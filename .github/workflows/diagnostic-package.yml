@@ -70,6 +70,7 @@ jobs:
           BUCKET: intgral-intcad-ci-cache-568714296605-eu-west-2
           QUAL_RUN_ID: ${{ inputs.qualification_run_id }}
           QUAL_RUN_ATTEMPT: ${{ inputs.qualification_run_attempt }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           set -a; . "$RUNNER_TEMP/aws.env"; set +a
