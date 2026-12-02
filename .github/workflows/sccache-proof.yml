@@ -1,0 +1,202 @@
+name: sccache cold/warm proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-west-2
+      ROLE_ARN: arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache
+      SCCACHE_BUCKET: intgral-intcad-ci-cache-568714296605-eu-west-2
+      SCCACHE_REGION: eu-west-2
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_RW_MODE: READ_WRITE
+      SCCACHE_S3_KEY_PREFIX: client-private/d2/sccache/${{ github.run_id }}-${{ github.run_attempt }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - name: Check out the exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Install pinned sccache
+        run: |
+          set -euo pipefail
+          url=https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL -o /tmp/sccache.tar.gz "$url"
+          echo "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89  /tmp/sccache.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/sccache.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/sccache-v0.18.0-x86_64-unknown-linux-musl/sccache /usr/local/bin/sccache
+          sccache --version
+
+      - name: Assume the Client role with GitHub OIDC
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
+          echo "::add-mask::$token"
+          creds=$(aws sts assume-role-with-web-identity \
+            --role-arn "$ROLE_ARN" \
+            --role-session-name "sccache-cold-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --web-identity-token "$token" --duration-seconds 3600 \
+            --query Credentials --output json)
+          access=$(jq -er .AccessKeyId <<<"$creds")
+          secret=$(jq -er .SecretAccessKey <<<"$creds")
+          session=$(jq -er .SessionToken <<<"$creds")
+          echo "::add-mask::$access"
+          echo "::add-mask::$secret"
+          echo "::add-mask::$session"
+          umask 077
+          {
+            echo "export AWS_ACCESS_KEY_ID='$access'"
+            echo "export AWS_SECRET_ACCESS_KEY='$secret'"
+            echo "export AWS_SESSION_TOKEN='$session'"
+          } > "$RUNNER_TEMP/aws.env"
+          chmod 600 "$RUNNER_TEMP/aws.env"
+          unset token creds access secret session
+
+      - name: Cold build with S3 cache
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/aws.env"; set +a
+          start=$(date +%s)
+          cargo build --release --locked
+          end=$(date +%s)
+          echo "wall_seconds=$((end - start))" | tee cold-wall.txt
+          sccache --show-stats | tee cold-stats.txt
+          sccache --show-stats --stats-format=json > cold-stats.json
+
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aws.env"
+
+      - name: Upload cold evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sccache-cold
+          path: |
+            cold-wall.txt
+            cold-stats.txt
+            cold-stats.json
+          retention-days: 7
+
+  warm:
+    needs: cold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-west-2
+      ROLE_ARN: arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache
+      SCCACHE_BUCKET: intgral-intcad-ci-cache-568714296605-eu-west-2
+      SCCACHE_REGION: eu-west-2
+      SCCACHE_S3_USE_SSL: "true"
+      SCCACHE_S3_RW_MODE: READ_WRITE
+      SCCACHE_S3_KEY_PREFIX: client-private/d2/sccache/${{ github.run_id }}-${{ github.run_attempt }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - name: Check out the exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Install pinned sccache
+        run: |
+          set -euo pipefail
+          url=https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL -o /tmp/sccache.tar.gz "$url"
+          echo "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89  /tmp/sccache.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/sccache.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/sccache-v0.18.0-x86_64-unknown-linux-musl/sccache /usr/local/bin/sccache
+          sccache --version
+
+      - name: Assume the Client role with GitHub OIDC
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
+          echo "::add-mask::$token"
+          creds=$(aws sts assume-role-with-web-identity \
+            --role-arn "$ROLE_ARN" \
+            --role-session-name "sccache-warm-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --web-identity-token "$token" --duration-seconds 3600 \
+            --query Credentials --output json)
+          access=$(jq -er .AccessKeyId <<<"$creds")
+          secret=$(jq -er .SecretAccessKey <<<"$creds")
+          session=$(jq -er .SessionToken <<<"$creds")
+          echo "::add-mask::$access"
+          echo "::add-mask::$secret"
+          echo "::add-mask::$session"
+          umask 077
+          {
+            echo "export AWS_ACCESS_KEY_ID='$access'"
+            echo "export AWS_SECRET_ACCESS_KEY='$secret'"
+            echo "export AWS_SESSION_TOKEN='$session'"
+          } > "$RUNNER_TEMP/aws.env"
+          chmod 600 "$RUNNER_TEMP/aws.env"
+          unset token creds access secret session
+
+      - name: Warm build with S3 cache and require hits
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/aws.env"; set +a
+          start=$(date +%s)
+          cargo build --release --locked
+          end=$(date +%s)
+          echo "wall_seconds=$((end - start))" | tee warm-wall.txt
+          sccache --show-stats | tee warm-stats.txt
+          sccache --show-stats --stats-format=json > warm-stats.json
+          python3 - <<'PY'
+          import json
+
+          def find(value, key):
+              if isinstance(value, dict):
+                  if key in value:
+                      return value[key]
+                  for item in value.values():
+                      found = find(item, key)
+                      if found is not None:
+                          return found
+              return None
+
+          stats = json.load(open("warm-stats.json"))
+          hits = find(stats, "cache_hits")
+          if isinstance(hits, dict):
+              hits = sum(v for v in hits.values() if isinstance(v, int))
+          if not isinstance(hits, int) or hits <= 0:
+              raise SystemExit("FAIL: warm build recorded no S3 cache hits")
+          print(f"PASS: warm build recorded {hits} cache hits")
+          PY
+
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aws.env"
+
+      - name: Upload warm evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sccache-warm
+          path: |
+            warm-wall.txt
+            warm-stats.txt
+            warm-stats.json
+          retention-days: 7
