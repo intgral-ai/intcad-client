@@ -120,10 +120,22 @@ jobs:
           digest=$(jq -er .sha256 /tmp/pointer.json)
           run_id=$(jq -er .run_id /tmp/pointer.json)
           attempt=$(jq -er .run_attempt /tmp/pointer.json)
-          test "$run_id" = "$EXPECTED_PLATFORM_RUN_ID"
-          test "$attempt" = "$EXPECTED_PLATFORM_RUN_ATTEMPT"
-          test "$key" = "$EXPECTED_PLATFORM_KEY"
-          test "$digest" = "$EXPECTED_PLATFORM_SHA256"
+          if [ "$run_id" != "$EXPECTED_PLATFORM_RUN_ID" ]; then
+            echo "FAIL: pointer run id $run_id does not match approved $EXPECTED_PLATFORM_RUN_ID"
+            exit 1
+          fi
+          if [ "$attempt" != "$EXPECTED_PLATFORM_RUN_ATTEMPT" ]; then
+            echo "FAIL: pointer attempt $attempt does not match approved $EXPECTED_PLATFORM_RUN_ATTEMPT"
+            exit 1
+          fi
+          if [ "$key" != "$EXPECTED_PLATFORM_KEY" ]; then
+            echo "FAIL: pointer key $key does not match approved $EXPECTED_PLATFORM_KEY"
+            exit 1
+          fi
+          if [ "$digest" != "$EXPECTED_PLATFORM_SHA256" ]; then
+            echo "FAIL: pointer digest $digest does not match approved $EXPECTED_PLATFORM_SHA256"
+            exit 1
+          fi
           case "$key" in
             shared/d2/smoke/platform-canary-*.txt) ;;
             *) echo "unexpected pointer key: $key"; exit 1 ;;
