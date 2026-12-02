@@ -1,0 +1,95 @@
+name: Client diagnostic package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-diagnostic-package
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Build the locked diagnostic binary
+        run: cargo build --release --locked
+
+      - name: Run the save/reopen diagnostic
+        run: ./target/release/intcad-client-diagnostic | tee diagnostic-run.txt
+
+      - name: Package the diagnostic artifact and handoff
+        run: |
+          set -euo pipefail
+          name="intcad-client-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-linux-x86_64.tar.gz"
+          tar -czf "$name" -C target/release intcad-client-diagnostic
+          digest=$(sha256sum "$name" | cut -d' ' -f1)
+          size=$(stat -c %s "$name")
+          python3 - "$name" "$digest" "$size" <<'PY'
+          import json, os, sys
+          name, digest, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          handoff = {
+              "schema": "intcad-client-diagnostic-handoff/1",
+              "source_sha": os.environ["GITHUB_SHA"],
+              "workflow_ref": os.environ["GITHUB_WORKFLOW_REF"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "platform_rev": "59e30f75f5064f17c1022c03838265d89bfe136d",
+              "test": "save/reopen features=1",
+              "artifact": {"name": name, "size": size, "sha256": digest},
+          }
+          with open("handoff.json", "w", encoding="utf-8") as f:
+              json.dump(handoff, f, sort_keys=True, indent=2)
+              f.write("\n")
+          PY
+          cat handoff.json
+
+      - name: Upload the artifact and handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagnostic-package
+          path: |
+            intcad-client-diagnostic-*.tar.gz
+            handoff.json
+          retention-days: 7
+
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the verifier at the same source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Download the diagnostic handoff
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostic-package
+          path: dist
+
+      - name: Verify the handoff and artifact
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 .github/scripts/verify_handoff.py dist/handoff.json dist/intcad-client-diagnostic-*.tar.gz
+
+      - name: Extract and run the exact verified artifact
+        run: |
+          set -euo pipefail
+          mkdir out
+          tar -xzf dist/intcad-client-diagnostic-*.tar.gz -C out
+          out/intcad-client-diagnostic
