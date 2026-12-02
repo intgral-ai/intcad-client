@@ -2,6 +2,23 @@ name: S3 OIDC smoke (Client)
 
 on:
   workflow_dispatch:
+    inputs:
+      platform_run_id:
+        description: Successful Platform run id that wrote the pointer
+        required: true
+        type: string
+      platform_run_attempt:
+        description: Platform run attempt
+        required: true
+        type: string
+      platform_key:
+        description: Exact shared canary key from that Platform run
+        required: true
+        type: string
+      platform_sha256:
+        description: SHA-256 of the exact shared canary bytes
+        required: true
+        type: string
 
 permissions:
   id-token: write
@@ -21,6 +38,10 @@ jobs:
       EXPECTED_SUB: repo:intgral-ai@317688259/intcad-client@1472230509:ref:refs/heads/main
       EXPECTED_AUD: sts.amazonaws.com
       EXPECTED_REPOSITORY: intgral-ai/intcad-client
+      EXPECTED_PLATFORM_RUN_ID: ${{ inputs.platform_run_id }}
+      EXPECTED_PLATFORM_RUN_ATTEMPT: ${{ inputs.platform_run_attempt }}
+      EXPECTED_PLATFORM_KEY: ${{ inputs.platform_key }}
+      EXPECTED_PLATFORM_SHA256: ${{ inputs.platform_sha256 }}
     steps:
       - name: Verify claims, reject wrong audience, assume role with the same token
         run: |
@@ -97,15 +118,24 @@ jobs:
             --key "shared/d2/smoke/platform-canary-pointer.json" /tmp/pointer.json > /dev/null
           key=$(jq -er .key /tmp/pointer.json)
           digest=$(jq -er .sha256 /tmp/pointer.json)
+          run_id=$(jq -er .run_id /tmp/pointer.json)
+          attempt=$(jq -er .run_attempt /tmp/pointer.json)
+          test "$run_id" = "$EXPECTED_PLATFORM_RUN_ID"
+          test "$attempt" = "$EXPECTED_PLATFORM_RUN_ATTEMPT"
+          test "$key" = "$EXPECTED_PLATFORM_KEY"
+          test "$digest" = "$EXPECTED_PLATFORM_SHA256"
           case "$key" in
             shared/d2/smoke/platform-canary-*.txt) ;;
             *) echo "unexpected pointer key: $key"; exit 1 ;;
           esac
+          listed=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "shared/d2/smoke/"             --query 'Contents[].Key' --output text)
+          grep -Fxq "$key" <(tr '\t' '\n' <<<"$listed")
+          grep -Fxq "shared/d2/smoke/platform-canary-pointer.json" <(tr '\t' '\n' <<<"$listed")
           aws s3api get-object --bucket "$BUCKET" --key "$key" /tmp/shared.txt > /dev/null
           actual=$(sha256sum /tmp/shared.txt | cut -d' ' -f1)
           test "$actual" = "$digest"
           grep -Fq 'intcad platform canary v1' /tmp/shared.txt
-          echo "shared pointer/read: PASS (key=$key digest=$digest)"
+          echo "shared list/pointer/read: PASS (key=$key digest=$digest)"
 
       - name: Verify private read/write and shared write denial
         run: |
