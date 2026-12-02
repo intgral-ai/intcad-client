@@ -183,6 +183,9 @@ jobs:
               if isinstance(value, int):
                   return value
               if isinstance(value, dict):
+                  counts = value.get("counts")
+                  if isinstance(counts, dict):
+                      return sum(total(item) for item in counts.values())
                   return sum(total(item) for item in value.values())
               return 0
 
