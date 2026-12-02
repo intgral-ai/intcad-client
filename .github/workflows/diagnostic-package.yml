@@ -2,6 +2,15 @@ name: Client diagnostic package
 
 on:
   workflow_dispatch:
+    inputs:
+      qualification_run_id:
+        description: Successful Platform qualification run id
+        required: true
+        type: string
+      qualification_run_attempt:
+        description: Platform qualification run attempt
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -11,7 +20,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+
+      - name: Assume the Client role with GitHub OIDC
+        env:
+          AWS_REGION: eu-west-2
+          ROLE_ARN: arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
+          echo "::add-mask::$token"
+          creds=$(aws sts assume-role-with-web-identity \
+            --role-arn "$ROLE_ARN" \
+            --role-session-name "qual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --web-identity-token "$token" --duration-seconds 900 \
+            --query Credentials --output json)
+          access=$(jq -er .AccessKeyId <<<"$creds")
+          secret=$(jq -er .SecretAccessKey <<<"$creds")
+          session=$(jq -er .SessionToken <<<"$creds")
+          echo "::add-mask::$access"
+          echo "::add-mask::$secret"
+          echo "::add-mask::$session"
+          umask 077
+          {
+            echo "export AWS_ACCESS_KEY_ID='$access'"
+            echo "export AWS_SECRET_ACCESS_KEY='$secret'"
+            echo "export AWS_SESSION_TOKEN='$session'"
+          } > "$RUNNER_TEMP/aws.env"
+          chmod 600 "$RUNNER_TEMP/aws.env"
+          unset token creds access secret session
+
+      - name: Download and verify the Platform qualification record
+        env:
+          AWS_REGION: eu-west-2
+          BUCKET: intgral-intcad-ci-cache-568714296605-eu-west-2
+          QUAL_RUN_ID: ${{ inputs.qualification_run_id }}
+          QUAL_RUN_ATTEMPT: ${{ inputs.qualification_run_attempt }}
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/aws.env"; set +a
+          key="shared/qualification/${QUAL_RUN_ID}-${QUAL_RUN_ATTEMPT}.json"
+          aws s3api get-object --bucket "$BUCKET" --key "$key" qualification.json > /dev/null
+          python3 .github/scripts/verify_qualification_ci.py qualification.json "$QUAL_RUN_ID" "$QUAL_RUN_ATTEMPT"
+
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aws.env"
+
   build:
+    needs: qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
