@@ -1,0 +1,50 @@
+name: OIDC deny probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  non_main_client:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Non-main ref must not assume the Client role
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
+          echo "::add-mask::$token"
+          if aws sts assume-role-with-web-identity \
+            --role-arn arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache \
+            --role-session-name "nonmain-${GITHUB_RUN_ID}" \
+            --web-identity-token "$token" --duration-seconds 900 >/dev/null 2>/tmp/err; then
+            echo "FAIL: non-main Client ref was allowed"
+            exit 1
+          fi
+          grep -Eq 'AccessDenied|InvalidIdentityToken|Not authorized' /tmp/err
+          echo "PASS: non-main Client ref rejected"
+
+  cross_repo_platform:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Client repo must not assume the Platform role
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
+          echo "::add-mask::$token"
+          if aws sts assume-role-with-web-identity \
+            --role-arn arn:aws:iam::568714296605:role/IntCAD-Platform-CI-Cache \
+            --role-session-name "crossrepo-${GITHUB_RUN_ID}" \
+            --web-identity-token "$token" --duration-seconds 900 >/dev/null 2>/tmp/err; then
+            echo "FAIL: Client repo assumed the Platform role"
+            exit 1
+          fi
+          grep -Eq 'AccessDenied|InvalidIdentityToken|Not authorized' /tmp/err
+          echo "PASS: cross-repo Platform role rejected"
