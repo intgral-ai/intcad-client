@@ -7,5 +7,5 @@ publish = false
 [workspace]
 
 [dependencies]
-solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "59e30f75f5064f17c1022c03838265d89bfe136d" }
+solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bc3b574927223d0a7a992e5927f5221563bc6494" }
 serde_json = "1"
