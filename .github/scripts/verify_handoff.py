@@ -10,11 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import tarfile
 from pathlib import Path
 
-EXPECTED_PLATFORM_REV = "59e30f75f5064f17c1022c03838265d89bfe136d"
 BINARY = "intcad-client-diagnostic"
 
 
@@ -70,8 +70,15 @@ def main() -> None:
         fail("run_id mismatch")
     if handoff.get("run_attempt") != int(os.environ.get("EXPECTED_RUN_ATTEMPT", "0")):
         fail("run_attempt mismatch")
-    if handoff.get("platform_rev") != EXPECTED_PLATFORM_REV:
-        fail("platform revision mismatch")
+    match = re.search(
+        r'solidcraft-engine\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"',
+        Path("Cargo.toml").read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    if match is None:
+        fail("Cargo.toml does not pin the Platform revision")
+    if handoff.get("platform_rev") != match.group(1):
+        fail("handoff platform revision does not match the Cargo.toml pin")
     if handoff.get("test") != "save/reopen features=1":
         fail("unexpected diagnostic test result")
 
