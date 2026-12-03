@@ -47,12 +47,11 @@ Excluded on purpose:
 - `crates/account-native`, `crates/ui-egui` and `crates/mcp`: consumers of
   entitlement/tickets APIs whose disposition is still pending. The frozen app still has
   `mod account` and imports `solidcraft_ui_egui`; those imports are unresolved here.
-- `crates/client-dfm`, `crates/entitlement`, `crates/dfm-rules`, `packages/*` and ticket
+- `crates/client-dfm`, `crates/entitlement`, `crates/dfm-rules`, other `packages/*` and ticket
   carriers: not imported. No private DFM/entitlement carrier is added.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
-- The seven `packages/assistant-web/dist` assets embedded by `src/assistant_web.rs`, the
-  Windows executable icon used only by `build.rs`, and font bundles: withheld pending
-  explicit asset disposition. Their `include_bytes!` paths are unresolved here.
+- Other font bundles are withheld. The six frozen Assistant frontend files and
+  their separate third-party notices are imported unchanged under the confirmed private scope.
 - `assets/icons/app/windows/exports/solidcraft-executable.ico` (build-only Windows input).
 - The 48 `height.png` maps, the other render catalogs, the SELENE native design, its
   fonts and every other referenced render payload: outside the confirmed 216 + 2
@@ -113,8 +112,8 @@ the public-loader analysis and the seam the Platform candidate now implements ar
   `solidcraft_engine::project::tickets`, `Session::tickets` and other Engine modules that
   the pinned published Platform `61361013` does not carry. Those are Platform/owner
   dispositions, not patched or stubbed here.
-- `src/assistant_web.rs` embeds seven `packages/assistant-web/dist` assets that are not
-  imported. `build.rs` references the Windows icon that is not imported.
+- The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still
+  references the Windows icon that is not imported.
 - `src/main.rs` and the Linux paths use `eframe`, `egui-winit`, `winit` and related
   windowing crates that are withheld from the manifest.
 
