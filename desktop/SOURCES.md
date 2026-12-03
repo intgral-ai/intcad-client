@@ -92,7 +92,8 @@ The 19 derived files are:
    `home::open_sample` on a sample copy before adoption into a nonblank active tab.
    `src/file_load.rs` uses the same fresh-session helper for the fresh open/recover/
    staged-import branches. The helper clones the host's optional `RenderProvider` when
-   present and leaves the session without one when absent; it does not change the
+   present and otherwise leaves the input session unchanged (these callers supply
+   provider-free inputs). It does not change the
    session's design, path, saved state or undo. Close-last uses `replace_design`, and
    tab switching swaps the whole `Session`, so the on/off state survives both.
 3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted

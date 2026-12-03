@@ -40,9 +40,9 @@ pub const MAX_OPEN: usize = 32;
 /// tab or for a design that is about to be adopted into one.
 ///
 /// The private render pack is attached per `Session`, not process-wide. New tabs, imported
-/// designs and sample copies must therefore inherit the window's provider when it has one and
-/// stay on the public fallback when it does not. The session's own design/path/saved/undo state
-/// is left untouched; `with_render_provider` changes only the source and its parsed cache.
+/// designs and sample copies attach the host provider if present; otherwise the input session
+/// is returned unchanged. The import and sample paths pass provider-free input sessions.
+/// `with_render_provider` changes only the source and its parsed cache, not design or history.
 pub(crate) fn inherit_render_provider(host: &Session, session: Session) -> Session {
     match host.render_provider() {
         Some(provider) => session.with_render_provider(provider.clone()),
