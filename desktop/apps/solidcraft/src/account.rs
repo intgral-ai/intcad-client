@@ -25,7 +25,7 @@ use solidcraft_account_native::{
     ProductSessionExchange, Secret, ServerVerifiedProductSession, StatusSessionVerifier, SystemIdentityClock, Transport, UreqDeviceCodeTransport,
     UreqTransport, WireConnection, WireCredentials, WorkOsPublicClient,
 };
-use solidcraft_engine::entitlement::{
+use intcad_entitlement::{
     AccountService, Admission, AuthenticatedHostScope, Availability, BillingResult, BudgetTable, Capability, CredentialErrorCode, EntryCategory,
     Grant, MonotonicClock, MonotonicInstant, OperationId, OperationStatus, OperationStore, Refusal, RefusalCode, SettlementIntent,
     UnsettledOperation,
@@ -724,8 +724,8 @@ fn unix_seconds() -> u64 {
 /// One operation's background renewal checkpoint. The window reads only a cached result.
 struct ControlRenewalJob {
     scope: AuthenticatedHostScope,
-    operation: solidcraft_engine::entitlement::OperationId,
-    grant: solidcraft_engine::entitlement::Grant,
+    operation: intcad_entitlement::OperationId,
+    grant: intcad_entitlement::Grant,
     generation: u64,
     cutoff: Arc<Mutex<Option<MonotonicInstant>>>,
     cancelled: Arc<AtomicBool>,
@@ -736,8 +736,8 @@ type ControlRenewalFactory = Box<
     dyn FnMut(
             CredentialSession,
             AuthenticatedHostScope,
-            solidcraft_engine::entitlement::OperationId,
-            solidcraft_engine::entitlement::Grant,
+            intcad_entitlement::OperationId,
+            intcad_entitlement::Grant,
         ) -> std::io::Result<ControlRenewalJob>
         + Send
         + Sync,
@@ -779,9 +779,9 @@ impl ControlRenewalJob {
     fn spawn<T: Transport + 'static>(
         session: CredentialSession,
         scope: AuthenticatedHostScope,
-        operation: solidcraft_engine::entitlement::OperationId,
-        grant: solidcraft_engine::entitlement::Grant,
-        fixture_schedule: Option<(solidcraft_engine::entitlement::ConservativeDeadline, Duration)>,
+        operation: intcad_entitlement::OperationId,
+        grant: intcad_entitlement::Grant,
+        fixture_schedule: Option<(intcad_entitlement::ConservativeDeadline, Duration)>,
         identity_gate: Option<(IdentityLifecycle, Arc<AtomicBool>)>,
         setup: impl FnOnce() -> (T, WireConnection, Box<dyn MonotonicClock>) + Send + 'static,
         mut wait_until_due: impl FnMut(Duration, &AtomicBool) -> bool + Send + 'static,
@@ -934,7 +934,7 @@ impl AccountRuntime {
     fn desktop_with_store(
         config: Option<DesktopAccountConfig>,
         directory: Option<&Path>,
-        mut open_store: impl FnMut(&str) -> Box<dyn solidcraft_engine::entitlement::CredentialStore + Send>,
+        mut open_store: impl FnMut(&str) -> Box<dyn intcad_entitlement::CredentialStore + Send>,
     ) -> Self {
         // No reviewed origin means there is no keyring namespace to open. Never fall back to
         // another origin or to pre-binding entries, even when a ledger is available.
@@ -999,7 +999,7 @@ impl AccountRuntime {
 
     /// A test-only runtime over a caller-supplied credential store.
     #[cfg(test)]
-    pub fn with_store<S: solidcraft_engine::entitlement::CredentialStore + Send + 'static>(store: S) -> Self {
+    pub fn with_store<S: intcad_entitlement::CredentialStore + Send + 'static>(store: S) -> Self {
         Self::new(CredentialSession::new(Box::new(store)), None, None)
     }
 
@@ -1270,12 +1270,12 @@ impl AccountService for HttpSessionAccountService {
         Some(Box::new(self.clone()))
     }
 
-    fn bridge_journal(&self) -> Option<solidcraft_engine::entitlement::BridgeJournal> {
+    fn bridge_journal(&self) -> Option<intcad_entitlement::BridgeJournal> {
         let root = self.ledger_root.clone()?;
         Some(Arc::new(move || FileOperationStore::open(&root).ok().map(|store| Box::new(store) as Box<dyn OperationStore>)))
     }
 
-    fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<solidcraft_engine::entitlement::BridgeScopeCheck> {
+    fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<intcad_entitlement::BridgeScopeCheck> {
         if scope != &self.proved_scope {
             return None;
         }
@@ -1310,7 +1310,7 @@ impl AccountService for HttpSessionAccountService {
         scope: &AuthenticatedHostScope,
         operation: &OperationId,
         required: Duration,
-        deadline: Option<&solidcraft_engine::entitlement::ConservativeDeadline>,
+        deadline: Option<&intcad_entitlement::ConservativeDeadline>,
     ) -> Result<Admission, Refusal> {
         self.check_admission()?;
         let Some(check) = self.bridge_scope_check(scope) else {
@@ -1489,7 +1489,7 @@ impl RestartVerifier {
             if let Ok(status) = receipt
                 && status.is_terminal()
                 && let Err(error) = ledger.mark_terminal(operation, status)
-                && error != solidcraft_engine::entitlement::OperationStoreError::TerminalState
+                && error != intcad_entitlement::OperationStoreError::TerminalState
             {
                 solidcraft_engine::note!("account: startup settlement could not persist the terminal receipt");
             }
@@ -2192,8 +2192,8 @@ impl AccountPort for DesktopAccountPort {
     fn control_admitted(
         &mut self,
         scope: &AuthenticatedHostScope,
-        operation: &solidcraft_engine::entitlement::OperationId,
-        grant: &solidcraft_engine::entitlement::Grant,
+        operation: &intcad_entitlement::OperationId,
+        grant: &intcad_entitlement::Grant,
     ) {
         // One slot, including a retired worker whose bounded request is still returning.
         if self
@@ -2228,7 +2228,7 @@ impl AccountPort for DesktopAccountPort {
         }
     }
 
-    fn control_finished(&mut self, operation: &solidcraft_engine::entitlement::OperationId) {
+    fn control_finished(&mut self, operation: &intcad_entitlement::OperationId) {
         if self.runtime.control_renewal.as_ref().is_some_and(|job| &job.operation == operation) {
             self.retire_control_renewal();
         }
@@ -2237,8 +2237,8 @@ impl AccountPort for DesktopAccountPort {
     fn renewed_control_cutoff(
         &self,
         scope: &AuthenticatedHostScope,
-        operation: &solidcraft_engine::entitlement::OperationId,
-        grant: &solidcraft_engine::entitlement::Grant,
+        operation: &intcad_entitlement::OperationId,
+        grant: &intcad_entitlement::Grant,
     ) -> Option<MonotonicInstant> {
         let job = self.runtime.control_renewal.as_ref()?;
         let credentials = &self.runtime.credentials;
@@ -2249,7 +2249,7 @@ impl AccountPort for DesktopAccountPort {
         (credentials.authority_generation() == job.generation && !job.cancelled.load(Ordering::SeqCst)).then_some(cutoff).flatten()
     }
 
-    fn renewal_refusal(&self, scope: &AuthenticatedHostScope, operation: &solidcraft_engine::entitlement::OperationId) -> Option<RefusalCode> {
+    fn renewal_refusal(&self, scope: &AuthenticatedHostScope, operation: &intcad_entitlement::OperationId) -> Option<RefusalCode> {
         self.runtime.credentials.renewal_refusal(scope, operation)
     }
 
@@ -2500,7 +2500,7 @@ mod tests {
 
     #[test]
     fn unavailable_system_clock_leaves_no_live_deadline() {
-        use solidcraft_engine::entitlement::ConservativeDeadline;
+        use intcad_entitlement::ConservativeDeadline;
 
         #[cfg(target_os = "linux")]
         let clock = SystemMonotonicClock { failed: AtomicBool::new(true) };
@@ -2525,7 +2525,7 @@ mod tests {
         ProductLogin, ProductSession, ProductSessionExchange, ProviderSession, Secret, Transport, TransportFailure, WireCredentials, WireRequest,
         WireResponse,
     };
-    use solidcraft_engine::entitlement::{
+    use intcad_entitlement::{
         AccountId, AccountService, Admission, Availability, BillingResult, Capability, CredentialError, CredentialErrorCode, CredentialStore,
         EntryCategory, Grant, HostSessionBinding, InstallationId, OperationId, OperationStatus, Refusal, RefusalCode,
     };
@@ -3743,7 +3743,7 @@ mod tests {
 
     #[test]
     fn desktop_restart_never_reads_or_sends_another_origins_credentials() {
-        use solidcraft_engine::entitlement::{OperationStore, TransportCorrelation};
+        use intcad_entitlement::{OperationStore, TransportCorrelation};
 
         let path = std::env::temp_dir().join(format!("intcad-origin-binding-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
@@ -3842,7 +3842,7 @@ mod tests {
 
     #[test]
     fn desktop_restart_replays_only_the_original_bridge_settlement_intent() {
-        use solidcraft_engine::entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
+        use intcad_entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
 
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!("intcad-restart-settlement-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -3930,7 +3930,7 @@ mod tests {
 
     #[test]
     fn startup_settlement_rotates_past_repeated_failures_without_exceeding_four_attempts() {
-        use solidcraft_engine::entitlement::TransportCorrelation;
+        use intcad_entitlement::TransportCorrelation;
 
         let path = std::env::temp_dir().join(format!("intcad-settlement-backlog-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
@@ -4031,7 +4031,7 @@ mod tests {
 
     #[test]
     fn startup_settlement_lock_survives_process_contention_and_releases_on_exit() {
-        use solidcraft_engine::entitlement::{TransportCorrelation, UnsettledOperation};
+        use intcad_entitlement::{TransportCorrelation, UnsettledOperation};
         use std::process::{Child, Command, Stdio};
 
         const ROOT: &str = "INTCAD_TEST_SETTLEMENT_PROCESS_ROOT";
@@ -4150,7 +4150,7 @@ mod tests {
 
     #[test]
     fn switching_accounts_during_startup_finalize_discards_the_receipt_and_stops_recovery() {
-        use solidcraft_engine::entitlement::TransportCorrelation;
+        use intcad_entitlement::TransportCorrelation;
 
         let path = std::env::temp_dir().join(format!("intcad-startup-finalize-switch-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
@@ -4827,11 +4827,11 @@ mod tests {
     #[test]
     fn a_wire_401_stops_the_original_control_operation_before_lease_expiry() {
         use solidcraft_account_native::OperationRenewal;
-        use solidcraft_engine::entitlement::{ConservativeDeadline, GrantId};
+        use intcad_entitlement::{ConservativeDeadline, GrantId};
         use std::sync::atomic::AtomicU64;
 
         struct FixtureBilling;
-        impl solidcraft_engine::entitlement::BillingPort for FixtureBilling {
+        impl intcad_entitlement::BillingPort for FixtureBilling {
             fn admit(&mut self, _: &OperationId, capability: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
                 Ok(Grant::from_server(GrantId::new("grant_desktop_test"), capability, MonotonicInstant::from_millis(60_000)))
             }
@@ -4946,9 +4946,9 @@ mod tests {
         let mut budget = BudgetTable::unverified_default();
         budget.set_verified(Capability::Control, EntryCategory::DirectControl, Duration::from_secs(1));
         struct Billing(MonotonicInstant);
-        impl solidcraft_engine::entitlement::BillingPort for Billing {
+        impl intcad_entitlement::BillingPort for Billing {
             fn admit(&mut self, _: &OperationId, capability: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
-                Ok(Grant::from_server(solidcraft_engine::entitlement::GrantId::new("grant_registration_fixture"), capability, self.0))
+                Ok(Grant::from_server(intcad_entitlement::GrantId::new("grant_registration_fixture"), capability, self.0))
             }
             fn commit(&mut self, _: &OperationId, result: BillingResult) -> Result<BillingResult, Refusal> {
                 Ok(result)
@@ -4998,7 +4998,7 @@ mod tests {
             }
         }
         struct Billing(Grant, Arc<AtomicUsize>);
-        impl solidcraft_engine::entitlement::BillingPort for Billing {
+        impl intcad_entitlement::BillingPort for Billing {
             fn admit(&mut self, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
                 Ok(self.0.clone())
             }
@@ -5096,7 +5096,7 @@ mod tests {
 
     #[test]
     fn native_control_renewal_wait_stops_without_sending_after_finish_or_switch() {
-        use solidcraft_engine::entitlement::{ConservativeDeadline, GrantId};
+        use intcad_entitlement::{ConservativeDeadline, GrantId};
 
         for switch in [false, true] {
             let mut session = active_session();
@@ -5147,7 +5147,7 @@ mod tests {
 
     #[test]
     fn background_control_renewal_only_publishes_a_matching_timely_reply() {
-        use solidcraft_engine::entitlement::{ConservativeDeadline, GrantId};
+        use intcad_entitlement::{ConservativeDeadline, GrantId};
         use std::sync::atomic::AtomicU64;
 
         #[derive(Clone)]
@@ -5161,7 +5161,7 @@ mod tests {
             }
         }
         struct Billing(Grant);
-        impl solidcraft_engine::entitlement::BillingPort for Billing {
+        impl intcad_entitlement::BillingPort for Billing {
             fn admit(&mut self, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
                 Ok(self.0.clone())
             }
@@ -5336,7 +5336,7 @@ mod tests {
     #[test]
     fn review_wire_401_blocks_dispatch_and_late_report_before_expiry() {
         use solidcraft_engine::dfm::run::{RunMeta, RunOutcome, RunStore};
-        use solidcraft_engine::entitlement::{GrantId, OperationRecord, OperationStore, RunId};
+        use intcad_entitlement::{GrantId, OperationRecord, OperationStore, RunId};
         use std::sync::atomic::AtomicUsize;
 
         struct Clock;
@@ -5353,7 +5353,7 @@ mod tests {
             on_admit: Box<dyn Fn(&OperationId) + Send>,
             calls: Arc<Mutex<Vec<&'static str>>>,
         }
-        impl solidcraft_engine::entitlement::BillingPort for Billing {
+        impl intcad_entitlement::BillingPort for Billing {
             fn admit(&mut self, operation: &OperationId, capability: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
                 self.calls.lock().unwrap().push("admit");
                 (self.on_admit)(operation);
@@ -5782,7 +5782,7 @@ mod tests {
 
     #[test]
     fn desktop_budget_verifies_only_the_recorded_pairs() {
-        use solidcraft_engine::entitlement::UpperBound;
+        use intcad_entitlement::UpperBound;
 
         let runtime = AccountRuntime::with_session(CredentialSession::without_persistence());
         for capability in Capability::ALL {
@@ -5832,7 +5832,7 @@ mod tests {
 
     struct NoBilling;
 
-    impl solidcraft_engine::entitlement::BillingPort for NoBilling {
+    impl intcad_entitlement::BillingPort for NoBilling {
         fn admit(&mut self, _operation: &OperationId, _capability: Capability, _entry: EntryCategory) -> Result<Grant, Refusal> {
             Err(Refusal::new(RefusalCode::AuthUnavailable, "no billing authority"))
         }

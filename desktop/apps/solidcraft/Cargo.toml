@@ -44,9 +44,9 @@ solidcraft-engine = { workspace = true }
 # feature selects this Client adapter, which the host attaches to every Session
 # construction boundary. See ../../CLIENT-RENDER-LIFECYCLE.md.
 intcad-render-provider = { workspace = true, optional = true }
-# Withheld pending entitlement/tickets disposition: solidcraft-account-native and
-# solidcraft-ui-egui are omitted from this partial workspace (see ../../SOURCES.md).
-# The frozen source still imports them; those imports are unresolved and documented.
+intcad-entitlement.workspace = true
+solidcraft-account-native.workspace = true
+# The remaining native account adapters and UI have not yet landed.
 # The D3D12 shader compiler the window starts with (#6756).
 solidcraft-gpu = { workspace = true }
 solidcraft-space-mouse = { workspace = true }

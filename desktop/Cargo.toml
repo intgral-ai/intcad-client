@@ -14,6 +14,8 @@
 resolver = "3"
 members = [
     "apps/solidcraft",
+    "crates/entitlement",
+    "crates/account-native",
     "crates/gpu",
     "crates/render-provider",
     "crates/render-resources",
@@ -37,6 +39,9 @@ robust = "1.2"
 solidcraft-geom = { git = "https://github.com/intgral-ai/intcad-platform", rev = "61361013f9461f6731cb732ecdc1af85fad4598d" }
 solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev = "61361013f9461f6731cb732ecdc1af85fad4598d" }
 solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "61361013f9461f6731cb732ecdc1af85fad4598d" }
+solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "61361013f9461f6731cb732ecdc1af85fad4598d" }
+intcad-entitlement = { path = "crates/entitlement" }
+solidcraft-account-native = { path = "crates/account-native" }
 solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "f5e8e9a29e0c9b7cf6c4040a5bc8878382b3c62f" }
 
 # Client-owned local crates included by the per-path allowlist.

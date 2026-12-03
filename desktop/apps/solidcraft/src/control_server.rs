@@ -1014,9 +1014,9 @@ mod tests {
     /// Host-side account/clock authority for this external-control harness. It never ships.
     struct ControlTestAccount;
 
-    impl solidcraft_engine::entitlement::AccountService for ControlTestAccount {
-        fn status(&self) -> Result<solidcraft_engine::entitlement::Availability, solidcraft_engine::entitlement::Refusal> {
-            Ok(solidcraft_engine::entitlement::Availability {
+    impl intcad_entitlement::AccountService for ControlTestAccount {
+        fn status(&self) -> Result<intcad_entitlement::Availability, intcad_entitlement::Refusal> {
+            Ok(intcad_entitlement::Availability {
                 online: true,
                 version_supported: true,
                 model_available: true,
@@ -1028,45 +1028,45 @@ mod tests {
 
         fn authorize(
             &mut self,
-            _scope: &solidcraft_engine::entitlement::AuthenticatedHostScope,
-            _capability: solidcraft_engine::entitlement::Capability,
-        ) -> Result<solidcraft_engine::entitlement::Grant, solidcraft_engine::entitlement::Refusal> {
-            Err(solidcraft_engine::entitlement::Refusal::new(solidcraft_engine::entitlement::RefusalCode::AuthUnavailable, "test authority"))
+            _scope: &intcad_entitlement::AuthenticatedHostScope,
+            _capability: intcad_entitlement::Capability,
+        ) -> Result<intcad_entitlement::Grant, intcad_entitlement::Refusal> {
+            Err(intcad_entitlement::Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test authority"))
         }
 
         fn begin(
             &mut self,
-            _scope: &solidcraft_engine::entitlement::AuthenticatedHostScope,
-            _operation: &solidcraft_engine::entitlement::OperationId,
-            _capability: solidcraft_engine::entitlement::Capability,
-            _entry: solidcraft_engine::entitlement::EntryCategory,
-        ) -> Result<solidcraft_engine::entitlement::Admission, solidcraft_engine::entitlement::Refusal> {
-            Err(solidcraft_engine::entitlement::Refusal::new(solidcraft_engine::entitlement::RefusalCode::AuthUnavailable, "test authority"))
+            _scope: &intcad_entitlement::AuthenticatedHostScope,
+            _operation: &intcad_entitlement::OperationId,
+            _capability: intcad_entitlement::Capability,
+            _entry: intcad_entitlement::EntryCategory,
+        ) -> Result<intcad_entitlement::Admission, intcad_entitlement::Refusal> {
+            Err(intcad_entitlement::Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test authority"))
         }
 
         fn finalize(
             &mut self,
-            _scope: &solidcraft_engine::entitlement::AuthenticatedHostScope,
-            _operation: &solidcraft_engine::entitlement::OperationId,
-            _result: solidcraft_engine::entitlement::BillingResult,
-        ) -> Result<solidcraft_engine::entitlement::OperationStatus, solidcraft_engine::entitlement::Refusal> {
-            Err(solidcraft_engine::entitlement::Refusal::new(solidcraft_engine::entitlement::RefusalCode::AuthUnavailable, "test authority"))
+            _scope: &intcad_entitlement::AuthenticatedHostScope,
+            _operation: &intcad_entitlement::OperationId,
+            _result: intcad_entitlement::BillingResult,
+        ) -> Result<intcad_entitlement::OperationStatus, intcad_entitlement::Refusal> {
+            Err(intcad_entitlement::Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test authority"))
         }
 
         fn operation(
             &self,
-            _scope: &solidcraft_engine::entitlement::AuthenticatedHostScope,
-            _operation: &solidcraft_engine::entitlement::OperationId,
-        ) -> Result<solidcraft_engine::entitlement::OperationStatus, solidcraft_engine::entitlement::Refusal> {
-            Ok(solidcraft_engine::entitlement::OperationStatus::Held)
+            _scope: &intcad_entitlement::AuthenticatedHostScope,
+            _operation: &intcad_entitlement::OperationId,
+        ) -> Result<intcad_entitlement::OperationStatus, intcad_entitlement::Refusal> {
+            Ok(intcad_entitlement::OperationStatus::Held)
         }
     }
 
     struct ControlTestClock;
 
-    impl solidcraft_engine::entitlement::MonotonicClock for ControlTestClock {
-        fn now(&self) -> solidcraft_engine::entitlement::MonotonicInstant {
-            solidcraft_engine::entitlement::MonotonicInstant::from_millis(0)
+    impl intcad_entitlement::MonotonicClock for ControlTestClock {
+        fn now(&self) -> intcad_entitlement::MonotonicInstant {
+            intcad_entitlement::MonotonicInstant::from_millis(0)
         }
 
         fn wall_now(&self) -> std::time::SystemTime {
@@ -1074,42 +1074,42 @@ mod tests {
         }
     }
 
-    impl solidcraft_engine::entitlement::BillingPort for ControlTestBilling {
+    impl intcad_entitlement::BillingPort for ControlTestBilling {
         fn admit(
             &mut self,
-            operation: &solidcraft_engine::entitlement::OperationId,
-            capability: solidcraft_engine::entitlement::Capability,
-            _entry: solidcraft_engine::entitlement::EntryCategory,
-        ) -> Result<solidcraft_engine::entitlement::Grant, solidcraft_engine::entitlement::Refusal> {
-            Ok(solidcraft_engine::entitlement::Grant::from_server(
-                solidcraft_engine::entitlement::GrantId::new(format!("grant_test_{}", operation.as_str())),
+            operation: &intcad_entitlement::OperationId,
+            capability: intcad_entitlement::Capability,
+            _entry: intcad_entitlement::EntryCategory,
+        ) -> Result<intcad_entitlement::Grant, intcad_entitlement::Refusal> {
+            Ok(intcad_entitlement::Grant::from_server(
+                intcad_entitlement::GrantId::new(format!("grant_test_{}", operation.as_str())),
                 capability,
-                solidcraft_engine::entitlement::MonotonicInstant::from_millis(60_000),
+                intcad_entitlement::MonotonicInstant::from_millis(60_000),
             ))
         }
 
         fn commit(
             &mut self,
-            _operation: &solidcraft_engine::entitlement::OperationId,
-            result: solidcraft_engine::entitlement::BillingResult,
-        ) -> Result<solidcraft_engine::entitlement::BillingResult, solidcraft_engine::entitlement::Refusal> {
+            _operation: &intcad_entitlement::OperationId,
+            result: intcad_entitlement::BillingResult,
+        ) -> Result<intcad_entitlement::BillingResult, intcad_entitlement::Refusal> {
             Ok(result)
         }
 
         fn release(
             &mut self,
-            _operation: &solidcraft_engine::entitlement::OperationId,
-            _reason: solidcraft_engine::entitlement::RefusalCode,
-        ) -> Result<(), solidcraft_engine::entitlement::Refusal> {
+            _operation: &intcad_entitlement::OperationId,
+            _reason: intcad_entitlement::RefusalCode,
+        ) -> Result<(), intcad_entitlement::Refusal> {
             Ok(())
         }
     }
 
-    fn control_test_budget() -> solidcraft_engine::entitlement::BudgetTable {
-        let mut budget = solidcraft_engine::entitlement::BudgetTable::unverified_default();
+    fn control_test_budget() -> intcad_entitlement::BudgetTable {
+        let mut budget = intcad_entitlement::BudgetTable::unverified_default();
         budget.set_verified(
-            solidcraft_engine::entitlement::Capability::Control,
-            solidcraft_engine::entitlement::EntryCategory::DirectControl,
+            intcad_entitlement::Capability::Control,
+            intcad_entitlement::EntryCategory::DirectControl,
             Duration::from_secs(30),
         );
         budget
@@ -1119,13 +1119,13 @@ mod tests {
     fn control_server_sets_external_category() {
         use solidcraft_ui_egui::control;
         let (control, _) = ControlRequest::trusted_control("engine.execute", json!({"command": "document.inspect"}));
-        assert_eq!(control.entry_category(), solidcraft_engine::entitlement::EntryCategory::DirectControl);
+        assert_eq!(control.entry_category(), intcad_entitlement::EntryCategory::DirectControl);
         assert!(!control::free_entry(control.entry_category()));
         let mut billing = ControlTestBilling;
         assert!(matches!(
-            control::admit_control_request(&control, &solidcraft_engine::entitlement::BudgetTable::unverified_default(), &mut billing),
-            solidcraft_engine::entitlement::Admission::Refused(solidcraft_engine::entitlement::Refusal {
-                code: solidcraft_engine::entitlement::RefusalCode::UnsafeToStart,
+            control::admit_control_request(&control, &intcad_entitlement::BudgetTable::unverified_default(), &mut billing),
+            intcad_entitlement::Admission::Refused(intcad_entitlement::Refusal {
+                code: intcad_entitlement::RefusalCode::UnsafeToStart,
                 ..
             })
         ));
@@ -1135,12 +1135,12 @@ mod tests {
     fn gui_paths_remain_free() {
         use solidcraft_ui_egui::control;
         let (gui, _) = ControlRequest::trusted_gui("engine.execute", json!({"command": "document.inspect"}));
-        assert_eq!(gui.entry_category(), solidcraft_engine::entitlement::EntryCategory::HumanGuiFree);
+        assert_eq!(gui.entry_category(), intcad_entitlement::EntryCategory::HumanGuiFree);
         assert!(control::free_entry(gui.entry_category()));
         let mut billing = ControlTestBilling;
         assert!(matches!(
-            control::admit_control_request(&gui, &solidcraft_engine::entitlement::BudgetTable::unverified_default(), &mut billing),
-            solidcraft_engine::entitlement::Admission::Allowed
+            control::admit_control_request(&gui, &intcad_entitlement::BudgetTable::unverified_default(), &mut billing),
+            intcad_entitlement::Admission::Allowed
         ));
     }
 
@@ -1158,10 +1158,10 @@ mod tests {
             let mut app = SolveApp::new(solidcraft_engine::Session::default(), Services::default());
             app.install_billing(Box::<ControlTestBilling>::default(), control_test_budget());
             app.install_commit_authority(
-                solidcraft_engine::entitlement::AuthenticatedHostScope::new(
-                    solidcraft_engine::entitlement::AccountId::new("control-test-account"),
-                    solidcraft_engine::entitlement::InstallationId::new("control-test-installation"),
-                    solidcraft_engine::entitlement::HostSessionBinding::new("control-test-session"),
+                intcad_entitlement::AuthenticatedHostScope::new(
+                    intcad_entitlement::AccountId::new("control-test-account"),
+                    intcad_entitlement::InstallationId::new("control-test-installation"),
+                    intcad_entitlement::HostSessionBinding::new("control-test-session"),
                 ),
                 Box::new(ControlTestAccount),
                 Box::new(ControlTestClock),
