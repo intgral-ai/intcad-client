@@ -7,7 +7,7 @@ acceptance.** This directory is a second Cargo workspace that carries the real f
 production source from the frozen desktop, the first-party agent-task contract/controller
 and its headless engine ports, and a tested private render-resource data slice that now has
 a Client `RenderProvider` adapter and a source-level first-window startup attachment. The
-UI carrier is present, but its withheld mcp and Engine ticket/DFM/agent-setup edges are
+UI carrier is present, but its MCP and private project/ticket and DFM edges are
 classified, not substituted. It does not
 replace the protected root diagnostic package, and it does not claim that the desktop
 can be built, run or exercised through its own UI here.
@@ -17,9 +17,9 @@ can be built, run or exercised through its own UI here.
 | Item | Value |
 | --- | --- |
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
-| Platform Engine pin | `https://github.com/intgral-ai/intcad-platform` rev `61361013f9461f6731cb732ecdc1af85fad4598d` |
+| Platform Engine pin | Isolated PR #9 preflight: `https://github.com/intgral-ai/intcad-platform` rev `cc7a454b9aa710b27004547a5cf2a5b61cca5844` |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
-| Workspace members | `apps/solidcraft`, `crates/agent-task`, `crates/agent-task-engine`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
+| Workspace members | `apps/solidcraft`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
@@ -44,14 +44,12 @@ Excluded on purpose:
 
 - Root diagnostic `Cargo.toml`, `Cargo.lock`, `.github/`, `src/` and `tests/`: untouched
   and outside this workspace.
-- `vendor/`: the candidate does not copy vendored third-party crates. Consequently the
-  offline registry cache must supply the third-party graph; crates absent from that cache
-  are withheld below rather than vendored.
-- `crates/mcp`, ticket carriers, and private DFM/rules are not imported here. The frozen
+- Vendored third-party crates other than the four documented window and accessibility patches.
+- `crates/mcp`, ticket carriers, and private DFM/rules are not yet imported here. The frozen
   first-party `crates/ui-egui` production source is imported by explicit path inventory
   (below), and the two frozen first-party agent-task crates are imported byte-for-byte in
   `crates/agent-task` and `crates/agent-task-engine`; the withheld first-party `mcp`
-  dependency and the Engine `project`/`dfm`/`agent_setup` modules are classified, not
+  dependency and the former Engine `project`/`dfm` modules are classified, not
   replaced by a ticket or DFM carrier. Native account adapters and private entitlement are present,
   including the production file ledger. The standalone account contract-vector verifier and
   ten account-native test modules remain withheld; product authentication checks were not
@@ -255,29 +253,18 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
   the one Platform Engine. Account paths consume `intcad_entitlement` in both crates.
   The frozen ticket call in `control_server.rs` is separately unresolved, and the UI
   production source still imports the withheld `solidcraft_mcp` crate plus the Platform
-  Engine `project`, `dfm` and `agent_setup` modules that the pinned Engine does not
+  Engine `project` and `dfm` modules that the pinned Engine does not
   provide. These are classified missing carriers, not replaced by a ticket/DFM shim.
-- The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still references
-  the Windows icon that is not imported.
-- `src/main.rs` and the Linux paths again declare `eframe`, `egui-winit` and `winit`,
-  and the desktop manifest patches them to the imported `vendor/` sources. With no
-  product lock, offline resolution now stops at the yanked `async-executor 1.14.0`
-  (Linux `zbus`), before any lock is written.
+- The six `src/assistant_web.rs` embedded paths and the Windows executable icon
+  are present. Windows compilation has not been verified here.
+- The desktop lock resolves the vendored window crates and non-yanked
+  `async-executor 1.14.1` and `clipboard-win 5.4.3`. Earlier preflights using
+  historical lock seeds are not evidence for this candidate.
 
-The legacy Engine-feature forwarding is reconciled: the default `bundled-render-library`
-no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. The
-real desktop default check (`cargo check --offline --locked`) exits 101 at the cached
-yanked `async-executor 1.14.0` (Linux `zbus`); `clipboard-win 5.4.1` (`egui-winit`'s
-`arboard`) is the other known cached yanked transitive. No product lock exists or was
-written. A separately identified disposable preflight (Platform PR #9 `cc7a454` and a
-scratch lock seeded with those two historical transitives) compiled `winit 0.30.13`,
-`egui-winit 0.36.2`, `egui-wgpu 0.36.2`, `eframe` and the imported UI crate, then
-reported the same 32 known missing-carrier diagnostics. The next code blocker is the
-published Engine `61361013`, which carries neither the `RenderProvider` seam the Client
-adapter needs nor the out-of-scope `solidcraft_engine::project` ticket module. The local
-integration harness proves the adapter and the real Session commands against the
-unpublished candidate `cc7a454`. No fake HTTPS pin, path Engine or artificial feature
-is committed to hide any of these blockers.
+The default `bundled-render-library` feature selects the private Client adapter.
+The separate shipping candidate retains Platform `61361013`, which does not
+provide the `RenderProvider` seam. Only this isolated preflight uses the PR #9
+revision; it does not change the shipping candidate's pin or the root diagnostic.
 
 ## Verification contract
 
@@ -287,16 +274,11 @@ From this directory:
 cargo check --offline --locked -p solidcraft --bin intcad
 ```
 
-Expected in this offline cache (exit 101, no lock written):
-
-```text
-error: failed to select a version for the requirement `async-executor = "^1.11.0"`
-  version 1.14.0 is yanked
-required by package `zbus v5.19.0`
-```
-
-With the vendored crates present, offline product resolution still requires a non-yanked dependency selection; no product lock was written. In the Agent lane the disposable PR #9 preflight (including temporary vendor inputs, historical lock seeds and frozen build inputs) resolved 686 packages with one Engine and reported 30 unresolved UI references: project 10, MCP 11, DFM 7 and agent setup 2. The vendor-only lane separately exercised all four patch paths. Neither run is a successful unified product build. The shipping manifests keep the published
-`61361013` pin.
+At `9ad3f80`, this check exited 101 after reporting 28 unresolved UI references:
+MCP 11, project 10, and DFM 7. The two former Agent setup imports resolved.
+The isolated lock contains one Engine at `cc7a454`.
+`cargo test --offline --locked -p intcad-agent-setup` passed 13 tests using
+temporary files. Neither result is a successful default build or window test.
 
 The private resource slice has its own offline checks that do not resolve this
 workspace:
