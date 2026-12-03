@@ -118,3 +118,49 @@ fn strict_parameter_check_refuses_an_extra_key_that_off_mode_accepts() {
     intcad_project::command::execute(&mut session, &host, "project.create", &params).unwrap().unwrap();
     assert!(scratch.0.join("Bracket/.intcad/project.toml").is_file());
 }
+
+#[test]
+fn admitted_ticket_target_refuses_replacement_project_with_unchanged_document_stamp() {
+    use intcad_project::command::{TicketTarget, TicketTargetError};
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let replacement = project::create(&scratch.0, "Plate", "Plate").unwrap();
+    let mut session = Session::default();
+    session.path = Some(made.design.to_string_lossy().into_owned());
+    let expected = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &expected).unwrap();
+    target.check(&mut session).unwrap();
+
+    std::fs::rename(made.project.folder(), scratch.0.join("saved-metadata")).unwrap();
+    std::fs::rename(replacement.project.folder(), made.project.folder()).unwrap();
+    assert_eq!(session.document_stamp(), expected);
+    assert!(matches!(target.check(&mut session), Err(TicketTargetError::ProjectChanged)));
+    assert!(tickets::list(made.project.root()).unwrap().is_empty());
+}
+
+#[test]
+fn admitted_ticket_target_refuses_changed_document_in_the_same_project() {
+    use intcad_project::command::{TicketTarget, TicketTargetError};
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let mut session = Session::default();
+    session.path = Some(made.design.to_string_lossy().into_owned());
+    let expected = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &expected).unwrap();
+    session.execute("solid.box", &json!({"width":10,"length":10,"height":10})).unwrap();
+    assert_ne!(session.document_stamp(), expected);
+    assert!(matches!(target.check(&mut session), Err(TicketTargetError::DocumentChanged)));
+    assert!(tickets::list(made.project.root()).unwrap().is_empty());
+}
+
+#[test]
+fn policy_resolves_private_and_engine_ids_without_accepting_unknown_spellings() {
+    use intcad_project::command::resolve_id;
+
+    assert_eq!(resolve_id(" PROJECT.CRITICAL_SET "), Some("project.critical_set"));
+    assert_eq!(resolve_id(" Ticket.Draft "), Some("ticket.draft"));
+    assert_eq!(resolve_id(" SOLID.BOX "), Some("solid.box"));
+    assert_eq!(resolve_id("ticket.unknown"), None);
+}

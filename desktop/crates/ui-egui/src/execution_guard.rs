@@ -107,7 +107,7 @@ pub(crate) fn cancelled(method: &str) -> GuardRefusal {
 const UI_ONLY: &[&str] = &["dfm.override", "project.ci_set", "project.critical_set", "project.data_set", "project.settings_set"];
 
 fn ui_only(command: &str) -> Option<&'static str> {
-    let canonical = solidcraft_engine::find_command(command).map_or(command, |spec| spec.id);
+    let canonical = intcad_project::command::resolve_id(command).unwrap_or(command);
     UI_ONLY.iter().copied().find(|id| *id == canonical)
 }
 
@@ -119,7 +119,7 @@ fn scan_id(id: Option<&str>, params: &Value, depth: usize) -> Option<&'static st
     if let Some(hit) = ui_only(id) {
         return Some(hit);
     }
-    let canonical = solidcraft_engine::find_command(id).map_or(id, |spec| spec.id);
+    let canonical = intcad_project::command::resolve_id(id).unwrap_or(id);
     match canonical {
         "engine.batch" | "batch" => scan_batch(params, depth + 1),
         "engine.execute" | "command" => scan_envelope(params, depth + 1),
@@ -161,10 +161,9 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
 fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
     let Some(raw) = raw else { return Ok(()) };
     // Canonical ids are for capability decisions only; dispatch receives the original spelling.
-    let Some(spec) = solidcraft_engine::find_command(raw) else {
+    let Some(id) = intcad_project::command::resolve_id(raw) else {
         return Ok(()); // Keep the engine's original unknown-command diagnostic.
     };
-    let id = spec.id;
     let excluded =
         matches!(id, "component.edit_in_place" | "component.finish_edit" | "component.update_links" | "timeline.play" | "appearance.favorite")
             || ["export", "import", "save", "library"].iter().any(|word| id.contains(word));

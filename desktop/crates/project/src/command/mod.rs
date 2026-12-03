@@ -7,6 +7,9 @@ use crate::project::tickets::Host;
 
 mod project;
 mod ticket;
+mod ticket_target;
+
+pub use ticket_target::{TicketTarget, TicketTargetError};
 
 type Run = fn(&mut Session, &Host, &Value) -> Result<Value>;
 
@@ -50,6 +53,11 @@ impl CommandSpec {
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
     let id = id.trim();
     project::COMMANDS.iter().chain(ticket::COMMANDS).find(|spec| spec.id.eq_ignore_ascii_case(id))
+}
+
+/// Resolve the spelling used by policy before dispatching a private or Platform command.
+pub fn resolve_id(id: &str) -> Option<&'static str> {
+    find(id).map(|spec| spec.id).or_else(|| solidcraft_engine::resolve_command_id(id))
 }
 
 /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
