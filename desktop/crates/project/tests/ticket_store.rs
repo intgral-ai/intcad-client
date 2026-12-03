@@ -137,6 +137,7 @@ fn admitted_ticket_target_refuses_replacement_project_with_unchanged_document_st
     assert_eq!(session.document_stamp(), expected);
     assert!(matches!(target.check(&mut session), Err(TicketTargetError::ProjectChanged)));
     assert!(tickets::list(made.project.root()).unwrap().is_empty());
+    assert!(tickets::events(made.project.root(), None).unwrap().is_empty());
 }
 
 #[test]
@@ -153,6 +154,7 @@ fn admitted_ticket_target_refuses_changed_document_in_the_same_project() {
     assert_ne!(session.document_stamp(), expected);
     assert!(matches!(target.check(&mut session), Err(TicketTargetError::DocumentChanged)));
     assert!(tickets::list(made.project.root()).unwrap().is_empty());
+    assert!(tickets::events(made.project.root(), None).unwrap().is_empty());
 }
 
 #[test]

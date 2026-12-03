@@ -19,6 +19,8 @@ pub(crate) enum GuardRefusal {
         expected: DocumentStamp,
         current: Option<DocumentStamp>,
     },
+    StaleProject,
+    ProjectUnavailable,
     Unsupported {
         capability: String,
     },
@@ -35,6 +37,7 @@ pub(crate) enum GuardRefusal {
 pub(crate) struct GuardedAdmission {
     pub(crate) expected: DocumentStamp,
     pub(crate) context: Arc<AtomicBool>,
+    ticket_target: Option<intcad_project::command::TicketTarget>,
 }
 
 fn invalid(field: &str, message: &str) -> GuardRefusal {
@@ -78,6 +81,8 @@ pub(crate) fn refusal_json(error: &GuardRefusal) -> Value {
             "The document changed before this write could apply.",
             json!({"expected":stamp_json(expected),"current":current.as_ref().map(stamp_json)}),
         ),
+        GuardRefusal::StaleProject => ("STALE_PROJECT", "The active project changed before this write could apply.", json!({})),
+        GuardRefusal::ProjectUnavailable => ("PROJECT_UNAVAILABLE", "The active design is not in a readable project.", json!({})),
         GuardRefusal::Unsupported { capability } => {
             ("UNSUPPORTED_CAPABILITY", "This execution path does not support guarded requests.", json!({"capability":capability}))
         }
@@ -315,14 +320,29 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
     if !context_live || current.as_ref() != Some(&expected) {
         return Err(GuardRefusal::Stale { expected, current });
     }
+    if let Some(target) = req.guarded.as_ref().and_then(|admission| admission.ticket_target.as_ref()) {
+        target.check(&mut app.session).map_err(|_| GuardRefusal::StaleProject)?;
+    }
     Ok(current)
+}
+
+fn single_ticket_write(req: &ControlRequest) -> bool {
+    matches!(req.method.as_str(), "engine.execute" | "command")
+        && control::execute_command(&req.params)
+            .and_then(intcad_project::command::find)
+            .is_some_and(|spec| matches!(spec.id, "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update"))
 }
 
 pub(crate) fn admit(app: &mut SolveApp, req: &mut ControlRequest) -> Result<(), GuardRefusal> {
     if let Some(expected) = check_application(app, req)?
         && req.guarded.is_none()
     {
-        req.guarded = Some(GuardedAdmission { expected, context: Arc::clone(&app.guarded_context) });
+        let ticket_target = if single_ticket_write(req) {
+            Some(intcad_project::command::TicketTarget::capture(&mut app.session, &expected).map_err(|_| GuardRefusal::ProjectUnavailable)?)
+        } else {
+            None
+        };
+        req.guarded = Some(GuardedAdmission { expected, context: Arc::clone(&app.guarded_context), ticket_target });
     }
     Ok(())
 }

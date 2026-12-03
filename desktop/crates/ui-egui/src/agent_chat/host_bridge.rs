@@ -451,6 +451,8 @@ fn before_work(details: &Value) -> bool {
         matches!(
             code,
             "STALE_DOCUMENT"
+                | "STALE_PROJECT"
+                | "PROJECT_UNAVAILABLE"
                 | "INVALID_REQUEST"
                 | "FORBIDDEN"
                 | "CANCELLED"

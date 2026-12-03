@@ -5759,6 +5759,34 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&app.session.doc, &doc));
     }
 
+    #[test]
+    fn queued_ticket_write_refuses_a_replaced_project_without_creating_records() {
+        use intcad_project::project::{self, tickets};
+
+        let base = vfs::temp_dir().join(format!("intcad-guarded-ticket-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let made = project::create(&base, "Bracket", "Bracket").unwrap();
+        let replacement = project::create(&base, "Plate", "Plate").unwrap();
+        let mut app = guard_app();
+        app.session.path = Some(made.design.to_string_lossy().into_owned());
+        let expected = guard_stamp(&mut app);
+        let (mut req, _) = ControlRequest::trusted_gui(
+            "engine.execute",
+            json!({"command":" TICKET.CREATE ","params":{"title":"Synthetic ticket"},"expectedDocument":expected}),
+        );
+        crate::execution_guard::admit(&mut app, &mut req).unwrap_or_else(|_| panic!("ticket request must pin its project"));
+
+        std::fs::rename(made.project.folder(), base.join("saved-metadata")).unwrap();
+        std::fs::rename(replacement.project.folder(), made.project.folder()).unwrap();
+        assert_eq!(guard_stamp(&mut app), expected);
+        let Outcome::Done(reply) = handle(&mut app, &egui::Context::default(), &mut req) else { panic!("expected a refusal") };
+        assert_eq!(reply["errorDetails"]["code"], "STALE_PROJECT", "{reply}");
+        assert!(req.local_no_effect.load(Ordering::Relaxed));
+        assert!(tickets::list(made.project.root()).unwrap().is_empty());
+        assert!(tickets::events(made.project.root(), None).unwrap().is_empty());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     // Catches writes/checkpoint allocation before final checking and guard loss in consuming routes.
     #[test]
     fn guarded_control_checks_before_checkpoint_and_consuming_routes() {
