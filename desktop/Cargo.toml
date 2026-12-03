@@ -14,6 +14,8 @@
 resolver = "3"
 members = [
     "apps/solidcraft",
+    "crates/agent-task",
+    "crates/agent-task-engine",
     "crates/entitlement",
     "crates/account-native",
     "crates/gpu",
@@ -50,8 +52,12 @@ solidcraft-gpu = { path = "crates/gpu" }
 solidcraft-space-mouse = { path = "crates/space-mouse" }
 solidcraft-suspend-clock = { path = "crates/suspend-clock" }
 solidcraft-3dx-client = { path = "crates/threedx-client" }
+# The frozen first-party agent-task contract/controller and its headless engine ports, imported
+# byte-for-byte from 70e6855 by explicit source inventory. Neither is published.
+solidcraft-agent-task = { path = "crates/agent-task" }
+solidcraft-agent-task-engine = { path = "crates/agent-task-engine" }
 # The frozen first-party egui front end, imported by explicit production-path inventory. Its
-# production source is present; its withheld agent-task/mcp dependencies are not substituted.
+# production source is present; its withheld mcp dependency is not substituted.
 solidcraft-ui-egui = { path = "crates/ui-egui" }
 
 # Client-owned private render pack. `intcad-render-resources` carries the frozen

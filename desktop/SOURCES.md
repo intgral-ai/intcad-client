@@ -4,10 +4,11 @@ Status: **partial, source-only candidate. Not a runnable product and not desktop
 acceptance.** This directory is a second Cargo workspace that carries the real frozen
 `solidcraft` desktop package (`[[bin]] intcad`), the frozen first-party
 `solidcraft-ui-egui` production source, a per-path allowlist of first-party
-production source from the frozen desktop, and a tested private render-resource data
-slice that now has a Client `RenderProvider` adapter and a source-level first-window
-startup attachment. The UI carrier is present, but its withheld agent-task/mcp and
-Engine ticket/DFM/agent-setup edges are classified, not substituted. It does not
+production source from the frozen desktop, the first-party agent-task contract/controller
+and its headless engine ports, and a tested private render-resource data slice that now has
+a Client `RenderProvider` adapter and a source-level first-window startup attachment. The
+UI carrier is present, but its withheld mcp and Engine ticket/DFM/agent-setup edges are
+classified, not substituted. It does not
 replace the protected root diagnostic package, and it does not claim that the desktop
 can be built, run or exercised through its own UI here.
 
@@ -18,7 +19,7 @@ can be built, run or exercised through its own UI here.
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
 | Platform Engine pin | `https://github.com/intgral-ai/intcad-platform` rev `61361013f9461f6731cb732ecdc1af85fad4598d` |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
-| Workspace members | `apps/solidcraft`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
+| Workspace members | `apps/solidcraft`, `crates/agent-task`, `crates/agent-task-engine`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
@@ -48,9 +49,10 @@ Excluded on purpose:
   are withheld below rather than vendored.
 - `crates/mcp`, ticket carriers, and private DFM/rules are not imported here. The frozen
   first-party `crates/ui-egui` production source is imported by explicit path inventory
-  (below), but its withheld first-party `agent-task`/`agent-task-engine`/`mcp` dependencies
-  and the Engine `project`/`dfm`/`agent_setup` modules are classified, not replaced by a
-  ticket or DFM carrier. Native account adapters and private entitlement are present,
+  (below), and the two frozen first-party agent-task crates are imported byte-for-byte in
+  `crates/agent-task` and `crates/agent-task-engine`; the withheld first-party `mcp`
+  dependency and the Engine `project`/`dfm`/`agent_setup` modules are classified, not
+  replaced by a ticket or DFM carrier. Native account adapters and private entitlement are present,
   including the production file ledger. The standalone account contract-vector verifier and
   ten account-native test modules remain withheld; product authentication checks were not
   removed.
@@ -94,14 +96,26 @@ The 19 derived files are:
    session's design, path, saved state or undo. Close-last uses `replace_design`, and
    tab switching swaps the whole `Session`, so the on/off state survives both.
 3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted
-   `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The three
-   withheld first-party agent dependencies are omitted rather than replaced; the frozen
-   production source still imports them, so a build names them as missing. No default
-   feature or production dependency edge was invented.
+   `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The
+   imported `solidcraft-agent-task` and `solidcraft-agent-task-engine` edges are declared;
+   the withheld first-party `solidcraft-mcp` dependency is omitted rather than replaced,
+   and the frozen production source still imports it, so a build names it as missing. No
+   default feature or production dependency edge was invented.
 
 Rights basis for these rows is the original INT-1501 migration scope: first-party Client
 production source under the repository's MIT OR Apache-2.0 declaration. This records the
 existing scope; it is not a new legal sign-off or a third-party clearance.
+
+## Frozen agent-task crates
+
+`crates/agent-task` and `crates/agent-task-engine` are imported from `70e6855` by the
+same explicit per-file inventory. They are the frozen first-party contract/controller
+and the headless Engine/Session/snapshot/validation ports; both retain `publish = false`.
+The eight Rust source files are byte-identical to `70e6855`; the two `Cargo.toml` files
+differ only by the required private `publish = false` line. No fixture, test-data,
+asset, vendor crate or third-party payload is included. The in-crate unit tests use
+fake ports and synthetic L-bracket geometry; focused offline runs pass 21 contract/
+controller and 14 engine tests against the disposable PR #9 preflight Engine.
 
 Build inputs remain outside this product import: the frozen UI themes, locales, icons,
 samples, fonts and models, the six Assistant web files' embedded notices, the Mastra
@@ -138,10 +152,10 @@ With the three app edges restored, offline resolution stops at the first absent 
 `winit` (`no matching package named 'winit' found`). A disposable preflight supplied the
 four frozen vendor copies read-only, the Platform PR #9 head, historical
 `async-executor`/`clipboard-win` lock entries and the frozen build inputs; it compiled
-`winit`, `egui-winit`, `egui-wgpu`, `eframe`, the Platform Engine and the imported UI
-crate, then stopped at the withheld `solidcraft_agent_task`/`solidcraft_agent_task_engine`/
-`solidcraft_mcp` crates and the absent Engine `project`/`dfm`/`agent_setup` modules
-(32 diagnostics). No product lock was written.
+`winit`, `egui-winit`, `egui-wgpu`, `eframe`, the Platform Engine, the imported UI
+crate and the two imported agent-task crates, then stopped at the withheld
+`solidcraft_mcp` crate and the absent Engine `project`/`dfm`/`agent_setup` modules
+(30 diagnostics). No product lock was written.
 
 ## Manifest adjustments from the frozen app
 
@@ -195,12 +209,13 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
 
 ## Unresolved imports/deps (documented, not hidden)
 
-- The frozen first-party UI crate is present and the app imports it. Account paths consume
-  `intcad_entitlement` in both crates. The frozen ticket call in `control_server.rs` is
-  separately unresolved, and the UI production source still imports the withheld
-  `solidcraft_agent_task`/`solidcraft_agent_task_engine`/`solidcraft_mcp` crates plus the
-  Platform Engine `project`, `dfm` and `agent_setup` modules that the pinned Engine does
-  not provide. These are classified missing carriers, not replaced by a ticket/DFM shim.
+- The frozen first-party UI crate is present and the app imports it. The two frozen
+  first-party agent-task crates are imported byte-for-byte and checked headlessly against
+  the one Platform Engine. Account paths consume `intcad_entitlement` in both crates.
+  The frozen ticket call in `control_server.rs` is separately unresolved, and the UI
+  production source still imports the withheld `solidcraft_mcp` crate plus the Platform
+  Engine `project`, `dfm` and `agent_setup` modules that the pinned Engine does not
+  provide. These are classified missing carriers, not replaced by a ticket/DFM shim.
 - The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still references
   the Windows icon that is not imported.
 - `src/main.rs` and the Linux paths again declare `eframe`, `egui-winit` and `winit`,
@@ -240,12 +255,13 @@ That is the withheld window-vendor limitation described above, not the UI or ren
 change.
 In the disposable one-Engine preflight (PR #9 `cc7a454`, the four frozen vendor
 copies, and frozen build inputs only), the workspace resolves (684 packages, one
-Engine) and checks the UI crate. The build then stops at exactly 32 unresolved
+Engine) and checks the UI crate. The two imported agent-task crates compile and their
+focused unit suites pass. The build then stops at exactly 30 unresolved
 diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11),
-`solidcraft_engine::dfm` (7), `solidcraft_engine::agent_setup` (2),
-`solidcraft_agent_task` (1) and `solidcraft_agent_task_engine` (1). No other UI
-compile error was reported, including in the routed entitlement code or the
-provider-inheritance helper. Those carriers are withheld/absent, so the preflight
+`solidcraft_engine::dfm` (7) and `solidcraft_engine::agent_setup` (2). No other UI
+compile error was reported, including in the routed entitlement code, the
+provider-inheritance helper or the task-runtime adapter. Those carriers are
+withheld/absent, so the preflight
 proves the source and manifest reach that boundary, not that the desktop builds.
 The two cached yanked transitives (`async-executor 1.14.0`, `clipboard-win 5.4.1`)
 were seeded only in the disposable preflight. The Client adapter is validated
