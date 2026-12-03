@@ -101,3 +101,18 @@ todo = "warn"
 too_many_arguments = "allow"
 type_complexity = "allow"
 neg_cmp_op_on_partial_ord = "allow"
+
+# Desktop-only vendored window/accessibility crates. The frozen app carried these
+# fixes, and replacing them with the registry archives would change window,
+# rendering and macOS accessibility behaviour. Sources, deltas and licence
+# provenance are recorded in vendor/PROVENANCE.md and vendor/PROVENANCE.tsv.
+[patch.crates-io]
+# Keep OpenGL pipelines, resolve textures and CAD callbacks at the same safe sample count.
+egui-wgpu = { path = "vendor/egui-wgpu" }
+# Preserve an empty native Paste when the root viewport explicitly opts in.
+egui-winit = { path = "vendor/egui-winit" }
+# Deliver trackpad pinch and rotation gestures on Wayland (zwp_pointer_gestures_v1),
+# which winit 0.30 never binds and eframe 0.36 still requires winit 0.30.
+winit = { path = "vendor/winit" }
+# macOS: dropping the accessibility adapter leaves AppKit's key-value observers intact (#7535).
+accesskit_macos = { path = "vendor/accesskit_macos" }

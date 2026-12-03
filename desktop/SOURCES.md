@@ -124,39 +124,57 @@ build inputs and `ATTRIBUTION.md` are held inputs and are not copied here. The s
 still references them, so a build stops at the first missing build input after
 resolution, not silently at a blank UI.
 
-## Window and accessibility vendor patches (investigated, not imported)
+## Window and accessibility vendor patches (imported)
 
-The frozen app's `[patch.crates-io]` block names four third-party crates. They were
-investigated from the frozen per-file provenance (`70e6855:vendor/` and
-`vendor/README.md`) and the official Cargo cache, and none is imported here.
+The frozen app's `[patch.crates-io]` block names four third-party crates. They are now
+imported from `70e6855:vendor/` byte-for-byte, and `desktop/Cargo.toml` carries the
+desktop-only patch block. `vendor/PROVENANCE.md` records the exact published revisions,
+checksums and licences; `vendor/PROVENANCE.tsv` records every retained file.
 
-| Crate | Frozen version | Frozen files | Files with `SolidCraft:` changes | Licence in vendor tree |
+| Crate | Frozen version | Frozen files | Files with local deltas | Licence |
 | --- | --- | ---: | ---: | --- |
-| `egui-wgpu` | 0.36.2 | 11 | 4 (`src/lib.rs`, `src/renderer.rs`, `src/setup.rs`, `src/winit.rs`) | MIT + Apache-2.0 |
+| `egui-wgpu` | 0.36.2 | 11 | 5 (`Cargo.toml`, `src/lib.rs`, `src/renderer.rs`, `src/setup.rs`, `src/winit.rs`) | MIT + Apache-2.0 |
 | `egui-winit` | 0.36.2 | 9 | 1 (`src/lib.rs`) | MIT + Apache-2.0 |
-| `winit` | 0.30.13 | 194 | 7 (`Cargo.toml`, `src/event.rs`, the Wayland gesture wiring and its changelog) | Apache-2.0 |
-| `accesskit_macos` | 0.26.3 | 16 | 2 (`Cargo.toml`, `src/subclass.rs`) | **no licence file**; `Cargo.toml` names MIT OR Apache-2.0 |
+| `winit` | 0.30.13 | 194 | 7 + 1 new (`Cargo.toml`, `src/event.rs`, Wayland gesture wiring and changelog, `src/platform_impl/linux/x11/event_processor.rs`, new `pointer_gesture.rs`) | Apache-2.0 |
+| `accesskit_macos` | 0.26.3 | 16 | 2 (`Cargo.toml`, `src/subclass.rs`) | MIT + Apache-2.0 + Chromium BSD (licence texts added) |
 
-Every crate keeps its upstream `Cargo.toml.orig`, and `vendor/README.md` states the
-upstream source and each local change. The official Cargo cache contains none of the
-four package archives (and no index entries for `egui-winit`, `egui-wgpu` or `winit`),
-so their provenance cannot be byte-verified against a downloaded crates.io artifact
-offline. `accesskit_macos` also has no notice/licence file in the frozen vendor copy.
+Provenance was verified against the official crates.io archives and their canonical
+tags:
 
-They stay excluded: `vendor/` is outside the per-path allowlist, and no separate
-third-party clearance/notice disposition covers them. Restoring only the registry
-references without these patches would be behaviorally different (MSAA and surface/
-device-loss handling, file-only Paste, Wayland pinch/rotation, macOS KVO subclassing),
-so this candidate does not claim equivalence to the frozen window.
+- `egui-winit`/`egui-wgpu` 0.36.2: checksums
+  `98466000559d66ba4db786a30448b01483946add4188e7f10f522a27b4fb89cc` and
+  `5cef1f6d1bba40b09a4d0d62cb822b81030922cfbf65c5373398c3a3caafc5bd`;
+  emilk/egui tag `0.36.2`, commit `49682f8baa058bf49e011035cfbd6e825f88a5ef`.
+- `winit` 0.30.13: checksum
+  `a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d`;
+  rust-windowing/winit tag `v0.30.13`, commit
+  `e9809ef54b18499bb4f2cac945719ecc2a61061b`.
+- `accesskit_macos` 0.26.3: checksum
+  `ce02dc63b43f0c9296af9ac946312a2dc8814427d7a64d2d600971dac55b6076`;
+  AccessKit tag `accesskit_macos-v0.26.3`, commit
+  `c88605b96d04431f9c3c792464a0f2f253480e94`. The backported `subclass.rs` and four
+  `tests/integration/` files are from 0.27.2, tag `accesskit_macos-v0.27.2`, commit
+  `f3026222559c7f5f46d8f25cb7404de68eb149f0`; those tests are byte-identical.
 
-With the three app edges restored, offline resolution stops at the first absent crate,
-`winit` (`no matching package named 'winit' found`). A disposable preflight supplied the
-four frozen vendor copies read-only, the Platform PR #9 head, historical
-`async-executor`/`clipboard-win` lock entries and the frozen build inputs; it compiled
-`winit`, `egui-winit`, `egui-wgpu`, `eframe`, the Platform Engine, the imported UI
-crate and the two imported agent-task crates, then stopped at the withheld
-`solidcraft_mcp` crate and the absent Engine `project`/`dfm`/`agent_setup` modules
-(30 diagnostics). No product lock was written.
+All five archives are non-yanked and their archive SHA-256 equals the public index
+`cksum`. The `egui` crate archives carry no licence files; the frozen MIT/Apache texts
+were checked against the `0.36.2` tag. The `accesskit_macos` 0.26.3 archive and frozen
+vendor tree carried none, so the exact MIT, Apache and Chromium BSD texts from the
+0.26.3 tag were added (identical at 0.27.2). `src/node.rs` is derived from Chromium and
+names `LICENSE.chromium`. No separate NOTICE file exists upstream.
+
+One winit delta is not described by the frozen `vendor/README.md`:
+`src/platform_impl/linux/x11/event_processor.rs` clears the window-local cursor cache on
+`CursorLeft`, the first-party patch `91faa47147b896c820e3f2345cb6b4ceec683594`
+(INT-1497). It is recorded in `vendor/PROVENANCE.md`; the frozen file bytes are retained.
+The other deltas match the frozen README, including the inline gesture tests in
+`pointer_gesture.rs` and the 0.27.2 `accesskit_macos` integration tests. Examples and
+external test targets that the frozen README says were dropped remain absent.
+
+The vendor tree is a third-party exception to the first-party path inventory; its
+per-file record is `vendor/PROVENANCE.tsv`, not `SOURCES.tsv`. Restoring the registry
+versions without these patches would change window, rendering and macOS accessibility
+behaviour, so the frozen patched crates are used.
 
 ## Manifest adjustments from the frozen app
 
@@ -168,9 +186,9 @@ crate and the two imported agent-task crates, then stopped at the withheld
    their frozen feature sets and OS scopes: `eframe` adds `default_fonts`, `wgpu`,
    `accesskit`, `wayland`, `x11` and `links`; `egui-winit = "=0.36.2"` applies to
    Windows, Linux and macOS; `winit = "0.30"` with `x11` applies to non-macOS Unix.
-   The four frozen `[patch.crates-io]` window/accessibility crates are not imported
-   (see the section above), so the edges are declared but the offline cache cannot
-   resolve them;
+   The four frozen `[patch.crates-io]` window/accessibility crates are imported under
+   `vendor/` (see the section above), so the patch block in `desktop/Cargo.toml`
+   resolves these edges to the retained frozen sources;
 3. adding the optional `intcad-render-provider` dependency and redefining the default
    `bundled-render-library` feature as `["dep:intcad-render-provider"]`. The old
    forwarding to `solidcraft-engine/bundled-render-library` is removed because the
@@ -220,21 +238,24 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
 - The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still references
   the Windows icon that is not imported.
 - `src/main.rs` and the Linux paths again declare `eframe`, `egui-winit` and `winit`,
-  but the four frozen patched window/accessibility crates are absent from the offline
-  registry cache and `vendor/` is not imported; resolution stops first at `winit`.
+  and the desktop manifest patches them to the imported `vendor/` sources. With no
+  product lock, offline resolution now stops at the yanked `async-executor 1.14.0`
+  (Linux `zbus`), before any lock is written.
 
 The legacy Engine-feature forwarding is reconciled: the default `bundled-render-library`
-no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. In this
-offline environment the real desktop default check stops even earlier, at the absent
-`winit` package, so no lock is written. Once the four vendor crates are supplied, the
-next resolution-only limit is the cached yanked `async-executor 1.14.0` (Linux `zbus`) and
-`clipboard-win 5.4.1` (`egui-winit`'s `arboard`); both were seeded only in a disposable
-preflight. The next code blocker is the published Engine `61361013`, which carries neither
-the `RenderProvider` seam the Client adapter needs nor the out-of-scope
-`solidcraft_engine::project` ticket module. The local integration harness proves the
-adapter and the real Session commands against the unpublished candidate `cc7a454`.
-No fake HTTPS pin, path Engine or artificial feature is committed to hide any of these
-blockers.
+no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. The
+real desktop default check (`cargo check --offline --locked`) exits 101 at the cached
+yanked `async-executor 1.14.0` (Linux `zbus`); `clipboard-win 5.4.1` (`egui-winit`'s
+`arboard`) is the other known cached yanked transitive. No product lock exists or was
+written. A separately identified disposable preflight (Platform PR #9 `cc7a454` and a
+scratch lock seeded with those two historical transitives) compiled `winit 0.30.13`,
+`egui-winit 0.36.2`, `egui-wgpu 0.36.2`, `eframe` and the imported UI crate, then
+reported the same 32 known missing-carrier diagnostics. The next code blocker is the
+published Engine `61361013`, which carries neither the `RenderProvider` seam the Client
+adapter needs nor the out-of-scope `solidcraft_engine::project` ticket module. The local
+integration harness proves the adapter and the real Session commands against the
+unpublished candidate `cc7a454`. No fake HTTPS pin, path Engine or artificial feature
+is committed to hide any of these blockers.
 
 ## Verification contract
 
@@ -247,27 +268,12 @@ cargo check --offline --locked -p solidcraft --bin intcad
 Expected in this offline cache (exit 101, no lock written):
 
 ```text
-error: no matching package named `winit` found
-location searched: crates.io index
-required by package `solidcraft v0.1.3`
+error: failed to select a version for the requirement `async-executor = "^1.11.0"`
+  version 1.14.0 is yanked
+required by package `zbus v5.19.0`
 ```
 
-That is the withheld window-vendor limitation described above, not the UI or render
-change.
-In the disposable one-Engine preflight (PR #9 `cc7a454`, the four frozen vendor
-copies, and frozen build inputs only), the workspace resolves (686 packages, one
-Engine) and checks the UI crate. The two imported agent-task crates compile and their
-focused unit suites pass. The build then stops at exactly 30 unresolved
-diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11),
-`solidcraft_engine::dfm` (7) and `solidcraft_engine::agent_setup` (2). No other UI
-compile error was reported, including in the routed entitlement code, the
-provider-inheritance helper or the task-runtime adapter. Those carriers are
-withheld/absent, so the preflight
-proves the source and manifest reach that boundary, not that the desktop builds.
-The two cached yanked transitives (`async-executor 1.14.0`, `clipboard-win 5.4.1`)
-were seeded only in the disposable preflight. The Client adapter is validated
-against the unpublished candidate only through the local harness described in
-`../evidence-integration/README.md`; the shipping manifests keep the published
+With the vendored crates present, offline product resolution still requires a non-yanked dependency selection; no product lock was written. In the Agent lane the disposable PR #9 preflight (including temporary vendor inputs, historical lock seeds and frozen build inputs) resolved 686 packages with one Engine and reported 30 unresolved UI references: project 10, MCP 11, DFM 7 and agent setup 2. The vendor-only lane separately exercised all four patch paths. Neither run is a successful unified product build. The shipping manifests keep the published
 `61361013` pin.
 
 The private resource slice has its own offline checks that do not resolve this
