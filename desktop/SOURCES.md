@@ -73,27 +73,35 @@ SHA-256, the working SHA-256, the disposition and the rights basis.
 | Imported files | 350 |
 | Production `.rs` | 347 (346 under `src/`, plus `build.rs`) |
 | Other imported files | 3 (`Cargo.toml`, `src/blur.wgsl`, `src/update/trusted-release-key.pub`) |
-| Byte-faithful to `70e6855` | 332 |
-| Deliberate derived changes | 18 |
+| Byte-faithful to `70e6855` | 331 |
+| Deliberate derived changes | 19 |
 | Excluded frozen files | 326 (174 `tests/`, 3 `examples/`, 147 test-only `src` modules, 2 `src/test_data` files) |
 
-The 18 derived files are:
+The 19 derived files are:
 
 1. **Entitlement carrier routing** — 15 files (14 direct plus the grouped import in
    `agent_chat/acp_client.rs`) spell `intcad_entitlement` instead of the removed
    `solidcraft_engine::entitlement`; 100 references in total. The names and signatures
    are unchanged, so this is the same accepted private carrier the app already uses.
 2. **Optional render-provider inheritance** — `src/documents.rs` adds
-   `fresh_session(&Session)` and uses it for new design, new tab and prepare-open;
-   `src/file_load.rs` uses it for the fresh open/recover/staged-import branches.
-   The helper clones the host's optional `RenderProvider` when present and leaves the
-   session without one when absent. Close-last uses `replace_design`, and tab switching
-   swaps the whole `Session`, so the on/off state survives both.
+   `inherit_render_provider(&Session, Session)` and `fresh_session(&Session)`. The
+   fresh-session helper is used for new design, new tab and prepare-open; the carrier
+   helper is used by `document.import` on the `Session::opened` result and by
+   `home::open_sample` on a sample copy before adoption into a nonblank active tab.
+   `src/file_load.rs` uses the same fresh-session helper for the fresh open/recover/
+   staged-import branches. The helper clones the host's optional `RenderProvider` when
+   present and leaves the session without one when absent; it does not change the
+   session's design, path, saved state or undo. Close-last uses `replace_design`, and
+   tab switching swaps the whole `Session`, so the on/off state survives both.
 3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted
    `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The three
    withheld first-party agent dependencies are omitted rather than replaced; the frozen
    production source still imports them, so a build names them as missing. No default
    feature or production dependency edge was invented.
+
+Rights basis for these rows is the original INT-1501 migration scope: first-party Client
+production source under the repository's MIT OR Apache-2.0 declaration. This records the
+existing scope; it is not a new legal sign-off or a third-party clearance.
 
 Build inputs remain outside this product import: the frozen UI themes, locales, icons,
 samples, fonts and models, the six Assistant web files' embedded notices, the Mastra
@@ -232,8 +240,8 @@ That is the withheld window-vendor limitation described above, not the UI or ren
 change.
 In the disposable one-Engine preflight (PR #9 `cc7a454`, the four frozen vendor
 copies, and frozen build inputs only), the workspace resolves (684 packages, one
-Engine) and compiles the UI crate. The build then stops at exactly 32 unresolved
-diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11), 
+Engine) and checks the UI crate. The build then stops at exactly 32 unresolved
+diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11),
 `solidcraft_engine::dfm` (7), `solidcraft_engine::agent_setup` (2),
 `solidcraft_agent_task` (1) and `solidcraft_agent_task_engine` (1). No other UI
 compile error was reported, including in the routed entitlement code or the

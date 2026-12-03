@@ -39,14 +39,18 @@ absence**. Do not hard-code `attach(Session::default())` in a tab path: that wou
 attach a pack even when the window started without one. Use one Client-boundary helper:
 
 ```rust
-/// A fresh design tab/document session that mirrors the window's host source.
-fn fresh_session(host: &Session) -> Session {
+/// Carry the host's optional source onto a session made for a tab or for adoption.
+pub(crate) fn inherit_render_provider(host: &Session, session: Session) -> Session {
     match host.render_provider() {
-        Some(provider) => Session::default().with_render_provider(provider.clone()),
-        None => Session::default(),
+        Some(provider) => session.with_render_provider(provider.clone()),
+        None => session,
     }
 }
 ```
+
+`fresh_session(host)` is `inherit_render_provider(host, Session::default())`. The
+helper changes only the source and its parsed cache; the session's design, path,
+saved state and undo are untouched.
 
 With the default `bundled-render-library` feature on, the first window has the provider
 and every new tab inherits it; with the feature off (or a host constructed without a
@@ -60,16 +64,26 @@ same on/off state survives open/compute/adoption and closing the last tab.
 | Switch document | `documents.rs:247` (`std::mem::replace(&mut app.session, slot.session)`) | No constructor edit. The whole `Session` (including its optional provider) is swapped into `DocSlot`, so switching back retains the outgoing document's provider/absence; verify the same key after switching back. |
 | Close last tab | `documents.rs:682` (`app.session.replace_design(Session::default())`) | `replace_design` retains the receiver's provider, so on/off state is preserved (none stays none). Keep this call; a serialized design never supplies a provider. If a caller could construct the receiver without a source, reapply through the outer `fresh_session`/`attach` boundary, not unconditionally in a close path. |
 | Open or compute (fresh/open path) | `file_load.rs:490` (`… else { Session::default() }`) | **Applied**: the `Session::default()` branch is `crate::documents::fresh_session(&app.session)`. Insert/update branches use `app.session.scratch()`, which copies the provider when present and stays absent when not. |
+| Import a host-kept design | `documents.rs:590` (`open_tab(app, Session::opened(doc, None))`) | **Applied**: `inherit_render_provider(&app.session, Session::opened(doc, None))` opens the tab. The imported design still opens saved with no path and no undo; the preexisting active tab's path/saved/undo state is unchanged, then the replaced tab closes as before. |
+| Open a built-in sample into a nonblank window | `home.rs:535` (`adopt(app, s.scratch())`) | **Applied**: after `copy.mark_saved()`, `adopt(app, inherit_render_provider(&app.session, copy))`. The copy keeps its own saved/path/undo state, the host's on/off source is inherited, and the preexisting tab is not mutated. |
 | Staged import (fresh session) | `file_load.rs:620` (`… else { Session::default() }`) | **Applied**: same change as `:490`. |
 | Accept/adopt the computed result | `file_load.rs:1071`, `:1091`, `:1094` (`accept_computed` / `adopt`) | No direct constructor edit. The result descends from the scratch/fresh session above; `accept_computed`/`replace_design` retain the receiver's provider/absence and clear only the parse cache. Verify both fresh/open and scratch/insert paths keep the same on/off state after adoption. |
 
 Acceptance for these sites is the checklist in
 `../2026-12-03-int-1501-session-render-provider/client-lifecycle.md`: test the same
-key at startup, after a new tab, after opening a file, and after switching back. Test
-both feature-on and feature-off hosts. The source is now imported and edited, but the UI cannot compile until the withheld
-agent-task/mcp carriers and Engine `project`/`dfm`/`agent_setup` modules exist. The
-four-site runtime checklist is therefore **not run** here; the preflight only shows
-that no unrelated UI compile error is reported before those missing carriers.
+key at startup, after a new tab, after opening a file, after importing a host design,
+after opening a sample into a nonblank window, and after switching back. Test both
+feature-on and feature-off hosts. The source is now imported and edited, but the UI
+cannot compile until the withheld agent-task/mcp carriers and Engine
+`project`/`dfm`/`agent_setup` modules exist. The four-site runtime checklist is
+therefore **not run** here.
+
+A scoped Session-level probe against the disposable PR #9 Engine (outside the product
+tree) tests the import/sample sequences, on/off inheritance, and preexisting
+path/saved/undo retention; it is not `SolveApp`, tab bookkeeping, or GUI runtime
+evidence. Static call-site checks verify that the two actual call sites above use the
+helper. The UI preflight only shows that no unrelated compile error is reported before
+the missing carriers.
 
 ## What the integration harness proves (and does not)
 

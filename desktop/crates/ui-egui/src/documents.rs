@@ -36,17 +36,23 @@ pub(crate) fn advance_render_batches(app: &mut SolveApp, ctx: &egui::Context) {
 /// Most designs open at once.
 pub const MAX_OPEN: usize = 32;
 
-/// A fresh design session that mirrors the host's optional render source, including its absence.
+/// Carry the host's optional render source, including its absence, onto a session made for a
+/// tab or for a design that is about to be adopted into one.
 ///
-/// The private render pack is attached per `Session`, not process-wide. New tabs, opened
-/// designs and staged imports must therefore inherit the window's provider when it has one and
-/// stay on the public fallback when it does not; a hard-coded `Session::default()` would attach
-/// no pack (or, worse, one chosen independently of the window).
-pub(crate) fn fresh_session(host: &Session) -> Session {
+/// The private render pack is attached per `Session`, not process-wide. New tabs, imported
+/// designs and sample copies must therefore inherit the window's provider when it has one and
+/// stay on the public fallback when it does not. The session's own design/path/saved/undo state
+/// is left untouched; `with_render_provider` changes only the source and its parsed cache.
+pub(crate) fn inherit_render_provider(host: &Session, session: Session) -> Session {
     match host.render_provider() {
-        Some(provider) => Session::default().with_render_provider(provider.clone()),
-        None => Session::default(),
+        Some(provider) => session.with_render_provider(provider.clone()),
+        None => session,
     }
+}
+
+/// A fresh design session that mirrors the host's optional render source, including its absence.
+pub(crate) fn fresh_session(host: &Session) -> Session {
+    inherit_render_provider(host, Session::default())
 }
 
 /// A design that is not the active one: everything that belongs to it alone.
@@ -587,7 +593,8 @@ pub fn import(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
         doc.name = name.to_string();
     }
     let replaced = app.docs.active;
-    open_tab(app, Session::opened(doc, None))?;
+    let opened = inherit_render_provider(&app.session, Session::opened(doc, None));
+    open_tab(app, opened)?;
     close(app, replaced, true);
     let errors = app.session.model.results.iter().filter(|r| r.error.is_some()).count();
     let revision = app.session.design_revision();

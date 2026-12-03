@@ -532,6 +532,7 @@ pub fn open_sample(app: &mut SolveApp, i: usize) {
         Some(s) => {
             let mut copy = s.scratch();
             copy.mark_saved();
+            let copy = crate::documents::inherit_render_provider(&app.session, copy);
             crate::documents::adopt(app, copy);
             app.home.open = false;
         }
