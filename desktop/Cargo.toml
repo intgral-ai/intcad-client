@@ -15,6 +15,7 @@ resolver = "3"
 members = [
     "apps/solidcraft",
     "crates/gpu",
+    "crates/render-resources",
     "crates/space-mouse",
     "crates/suspend-clock",
     "crates/threedx-client",
