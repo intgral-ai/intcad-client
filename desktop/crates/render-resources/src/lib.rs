@@ -128,6 +128,17 @@ pub fn asset_bytes(key: &str) -> Option<&'static [u8]> {
         .map(|entry| entry.bytes)
 }
 
+/// The frozen manifest SHA-256 for an exact catalog key, if it exists.
+///
+/// This is the same published digest the Engine compares against the catalogue; callers
+/// use it to check an identified resource without re-reading or hashing the bytes.
+pub fn asset_digest(key: &str) -> Option<[u8; 32]> {
+    generated::ASSETS
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.sha256)
+}
+
 /// Whether an exact catalog key exists, by key only.
 ///
 /// This backs `RenderProvider::has_asset`: it compares keys and never loads, copies,
@@ -327,6 +338,14 @@ mod tests {
             format!("{:x}", Sha256::digest(bytes)),
             "a67822d67efa9598d6ce0d9db84c73d232c3219476d8ef7f4da07aadcced2c02"
         );
+        let computed: [u8; 32] = Sha256::digest(bytes).into();
+        assert_eq!(
+            asset_digest("SURF-001/base_color"),
+            Some(computed),
+            "asset_digest must be the frozen manifest digest"
+        );
+        assert_eq!(asset_digest("SURF-999/base_color"), None);
+        assert_eq!(asset_digest("SURF-001/height"), None);
         for key in [
             "SURF-001/height",
             "SURF-999/base_color",

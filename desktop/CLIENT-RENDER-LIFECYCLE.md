@@ -17,7 +17,7 @@ Platform public catalog), `asset` returns embedded bytes for an exact key, and
 
 | Site | Frozen location | Status | Change |
 |---|---|---|---|
-| First window | `apps/solidcraft/src/main.rs:1353` | **applied (source only)** | `SolveApp::new(Session::default(), …)` became `SolveApp::new(startup_session(), …)`; `startup_session()` attaches the Client provider when the default `bundled-render-library` feature is on. |
+| First window | `apps/solidcraft/src/main.rs:1353` | **applied (source only)** | `SolveApp::new(Session::default(), …)` became `SolveApp::new(startup_session(), …)`; `startup_session()` attaches the Client provider when the default `bundled-render-library` feature is on and leaves no provider when it is off. |
 | Auxiliary/test sessions in the same app file | `main.rs:2130, 2289, 2423` | unchanged | These are fallback/test constructors, not the product's first window; they keep `Session::default()` and therefore the public/no-binary fallback. |
 
 `main.rs` is in the imported allowlist, but it still imports the withheld
@@ -32,20 +32,40 @@ are applied. They are the exact required changes, traced against the frozen sour
 `70e6855475aa55906128f8b7fd022259fbf062a4`; they must not be applied by copying the
 held carrier.
 
+New document sessions must inherit the **host's current optional source, including its
+absence**. Do not hard-code `attach(Session::default())` in a tab path: that would
+attach a pack even when the window started without one. Use one Client-boundary helper:
+
+```rust
+/// A fresh design tab/document session that mirrors the window's host source.
+fn fresh_session(host: &Session) -> Session {
+    match host.render_provider() {
+        Some(provider) => Session::default().with_render_provider(provider.clone()),
+        None => Session::default(),
+    }
+}
+```
+
+With the default `bundled-render-library` feature on, the first window has the provider
+and every new tab inherits it; with the feature off (or a host constructed without a
+provider), the first window has none and every new tab stays on the public fallback.
+Scratch copies and `replace_design` already copy/retain the receiver's provider, so the
+same on/off state survives open/compute/adoption and closing the last tab.
+
 | Native operation | Frozen site | Required delta |
 |---|---|---|
-| New design / new tab / prepare open | `documents.rs:612`, `:630`, `:645` (`open_tab(app, Session::default())`) | Replace the fresh argument with `intcad_render_provider::attach(Session::default())` so each new document starts with the host source. Do not share mutable design state. |
-| Switch document | `documents.rs:247` (`std::mem::replace(&mut app.session, slot.session)`) | No constructor edit. The whole `Session` (including its provider) is swapped into `DocSlot`, so switching back must retain the outgoing document's provider; verify the same key after switching back. |
-| Close last tab | `documents.rs:682` (`app.session.replace_design(Session::default())`) | `replace_design` already retains the receiver's provider, so the receiver keeps the host source. Keep this call, and add a check that a serialized design can never supply a provider. If the receiver's source could be absent, reapply at the outer boundary with `intcad_render_provider::attach(Session::default())`. |
-| Open or compute (fresh/open path) | `file_load.rs:490` (`… else { Session::default() }`) | Replace the `Session::default()` branch with `intcad_render_provider::attach(Session::default())`. Insert/update branches use `app.session.scratch()`, which already copies the provider. |
+| New design / new tab / prepare open | `documents.rs:612`, `:630`, `:645` (`open_tab(app, Session::default())`) | Replace the fresh argument with `fresh_session(&app.session)` (above), so the tab mirrors the host's provider when present and its absence when not. Do not share mutable design state. |
+| Switch document | `documents.rs:247` (`std::mem::replace(&mut app.session, slot.session)`) | No constructor edit. The whole `Session` (including its optional provider) is swapped into `DocSlot`, so switching back retains the outgoing document's provider/absence; verify the same key after switching back. |
+| Close last tab | `documents.rs:682` (`app.session.replace_design(Session::default())`) | `replace_design` retains the receiver's provider, so on/off state is preserved (none stays none). Keep this call; a serialized design never supplies a provider. If a caller could construct the receiver without a source, reapply through the outer `fresh_session`/`attach` boundary, not unconditionally in a close path. |
+| Open or compute (fresh/open path) | `file_load.rs:490` (`… else { Session::default() }`) | Replace the `Session::default()` branch with `fresh_session(&app.session)`. Insert/update branches use `app.session.scratch()`, which copies the provider when present and stays absent when not. |
 | Staged import (fresh session) | `file_load.rs:620` (`… else { Session::default() }`) | Same replacement as `:490`. |
-| Accept/adopt the computed result | `file_load.rs:1071`, `:1091`, `:1094` (`accept_computed` / `adopt`) | No direct constructor edit. The result descends from the scratch/fresh session above; `accept_computed`/`replace_design` retain the receiver's provider and clear only the parse cache. Verify both fresh/open and scratch/insert paths keep the same key after adoption. |
+| Accept/adopt the computed result | `file_load.rs:1071`, `:1091`, `:1094` (`accept_computed` / `adopt`) | No direct constructor edit. The result descends from the scratch/fresh session above; `accept_computed`/`replace_design` retain the receiver's provider/absence and clear only the parse cache. Verify both fresh/open and scratch/insert paths keep the same on/off state after adoption. |
 
 Acceptance for these sites is the checklist in
 `../2026-12-03-int-1501-session-render-provider/client-lifecycle.md`: test the same
-key at startup, after a new tab, after opening a file, and after switching back. That
-requires importing the withheld UI carrier under its own disposition and restoring its
-dev dependencies; it is **not run** here.
+key at startup, after a new tab, after opening a file, and after switching back. Test
+both feature-on and feature-off hosts. That requires importing the withheld UI carrier
+under its own disposition and restoring its dev dependencies; it is **not run** here.
 
 ## What the integration harness proves (and does not)
 
@@ -56,6 +76,12 @@ dev dependencies; it is **not run** here.
   `Session` and exercises `render.library.list`, `preview`, `environment.apply`,
   `surface.bind` and `render.preflight` with the actual 216-asset/2-catalog pack,
   including default fallback, session isolation and refusal.
+- Mapped preflight identity: the protocol executor's `admit` asserts every Target
+  slot's `TextureMap` role and frozen manifest SHA-256 before stripping the maps for
+  the numerical backend; a wrong slot (role mismatch) or wrong surface bytes (SHA
+  mismatch) is refused before stripping. The harness also performs an actual
+  design save/open round-trip: the opened design carries the setup but not a
+  provider, and reattaching at construction restores it.
 - Not proven: window creation, tab/document switching, file open/compute, GPU
   rendering, or any GUI. Those sites are either withheld (UI) or are not executed.
 
