@@ -2,12 +2,14 @@
 
 Status: **partial, source-only candidate. Not a runnable product and not desktop
 acceptance.** This directory is a second Cargo workspace that carries the real frozen
-`solidcraft` desktop package (`[[bin]] intcad`), a per-path allowlist of first-party
+`solidcraft` desktop package (`[[bin]] intcad`), the frozen first-party
+`solidcraft-ui-egui` production source, a per-path allowlist of first-party
 production source from the frozen desktop, and a tested private render-resource data
 slice that now has a Client `RenderProvider` adapter and a source-level first-window
-startup attachment. The withheld UI tab/open/close sites are specified, not applied.
-It does not replace the protected root diagnostic package, and it does not claim that
-the desktop can be built, run or exercised through its own UI here.
+startup attachment. The UI carrier is present, but its withheld agent-task/mcp and
+Engine ticket/DFM/agent-setup edges are classified, not substituted. It does not
+replace the protected root diagnostic package, and it does not claim that the desktop
+can be built, run or exercised through its own UI here.
 
 ## Identity
 
@@ -16,7 +18,7 @@ the desktop can be built, run or exercised through its own UI here.
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
 | Platform Engine pin | `https://github.com/intgral-ai/intcad-platform` rev `61361013f9461f6731cb732ecdc1af85fad4598d` |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
-| Workspace members | `apps/solidcraft`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client` |
+| Workspace members | `apps/solidcraft`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
@@ -44,7 +46,14 @@ Excluded on purpose:
 - `vendor/`: the candidate does not copy vendored third-party crates. Consequently the
   offline registry cache must supply the third-party graph; crates absent from that cache
   are withheld below rather than vendored.
-- `crates/ui-egui`, `crates/mcp`, ticket carriers, and private DFM/rules are not yet imported here. Native account adapters and private entitlement are present, including the production file ledger. The standalone account contract-vector verifier and ten account-native test modules remain withheld; product authentication checks were not removed.
+- `crates/mcp`, ticket carriers, and private DFM/rules are not imported here. The frozen
+  first-party `crates/ui-egui` production source is imported by explicit path inventory
+  (below), but its withheld first-party `agent-task`/`agent-task-engine`/`mcp` dependencies
+  and the Engine `project`/`dfm`/`agent_setup` modules are classified, not replaced by a
+  ticket or DFM carrier. Native account adapters and private entitlement are present,
+  including the production file ledger. The standalone account contract-vector verifier and
+  ten account-native test modules remain withheld; product authentication checks were not
+  removed.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
 - Other font bundles are withheld. The six frozen Assistant frontend files and
   their separate third-party notices are imported unchanged under the confirmed private scope.
@@ -52,6 +61,45 @@ Excluded on purpose:
 - The 48 `height.png` maps, the other render catalogs, the SELENE native design, its
   fonts and every other referenced render payload: outside the confirmed 216 + 2
   disposition and not imported.
+
+## Frozen `solidcraft-ui-egui` production source
+
+`crates/ui-egui` is imported from `70e6855:crates/ui-egui` by an explicit 350-path
+inventory, not by a directory copy. `SOURCES.tsv` records every path with the frozen
+SHA-256, the working SHA-256, the disposition and the rights basis.
+
+| Class | Count |
+| --- | ---: |
+| Imported files | 350 |
+| Production `.rs` | 347 (346 under `src/`, plus `build.rs`) |
+| Other imported files | 3 (`Cargo.toml`, `src/blur.wgsl`, `src/update/trusted-release-key.pub`) |
+| Byte-faithful to `70e6855` | 332 |
+| Deliberate derived changes | 18 |
+| Excluded frozen files | 326 (174 `tests/`, 3 `examples/`, 147 test-only `src` modules, 2 `src/test_data` files) |
+
+The 18 derived files are:
+
+1. **Entitlement carrier routing** — 15 files (14 direct plus the grouped import in
+   `agent_chat/acp_client.rs`) spell `intcad_entitlement` instead of the removed
+   `solidcraft_engine::entitlement`; 100 references in total. The names and signatures
+   are unchanged, so this is the same accepted private carrier the app already uses.
+2. **Optional render-provider inheritance** — `src/documents.rs` adds
+   `fresh_session(&Session)` and uses it for new design, new tab and prepare-open;
+   `src/file_load.rs` uses it for the fresh open/recover/staged-import branches.
+   The helper clones the host's optional `RenderProvider` when present and leaves the
+   session without one when absent. Close-last uses `replace_design`, and tab switching
+   swaps the whole `Session`, so the on/off state survives both.
+3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted
+   `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The three
+   withheld first-party agent dependencies are omitted rather than replaced; the frozen
+   production source still imports them, so a build names them as missing. No default
+   feature or production dependency edge was invented.
+
+Build inputs remain outside this product import: the frozen UI themes, locales, icons,
+samples, fonts and models, the six Assistant web files' embedded notices, the Mastra
+build inputs and `ATTRIBUTION.md` are held inputs and are not copied here. The source
+still references them, so a build stops at the first missing build input after
+resolution, not silently at a blank UI.
 
 ## Window and accessibility vendor patches (investigated, not imported)
 
@@ -80,17 +128,19 @@ so this candidate does not claim equivalence to the frozen window.
 
 With the three app edges restored, offline resolution stops at the first absent crate,
 `winit` (`no matching package named 'winit' found`). A disposable preflight supplied the
-four frozen vendor copies read-only, the Platform PR #9 head and historical
-`async-executor`/`clipboard-win` lock entries; it compiled `winit`, `egui-winit`,
-`egui-wgpu`, `eframe` and the Platform Engine, then reached only the withheld
-`solidcraft_ui_egui` imports plus the out-of-scope `solidcraft_engine::project` ticket
-call. No product lock was written.
+four frozen vendor copies read-only, the Platform PR #9 head, historical
+`async-executor`/`clipboard-win` lock entries and the frozen build inputs; it compiled
+`winit`, `egui-winit`, `egui-wgpu`, `eframe`, the Platform Engine and the imported UI
+crate, then stopped at the withheld `solidcraft_agent_task`/`solidcraft_agent_task_engine`/
+`solidcraft_mcp` crates and the absent Engine `project`/`dfm`/`agent_setup` modules
+(32 diagnostics). No product lock was written.
 
 ## Manifest adjustments from the frozen app
 
 `apps/solidcraft/Cargo.toml` differs from `70e6855` by:
 
-1. retaining the native account dependency, adding private `intcad-entitlement`, and withholding `solidcraft-ui-egui`;
+1. retaining the native account dependency, adding private `intcad-entitlement`, and
+   restoring `solidcraft-ui-egui` as a workspace path dependency;
 2. restoring the frozen `eframe`, `egui-winit` and `winit` target dependencies with
    their frozen feature sets and OS scopes: `eframe` adds `default_fonts`, `wgpu`,
    `accesskit`, `wayland`, `x11` and `links`; `egui-winit = "=0.36.2"` applies to
@@ -130,16 +180,21 @@ kinds with their frozen manifest digests. `crates/render-provider` (package
 `intcad-render-provider`, `publish = false`) implements the Platform `RenderProvider`
 seam over that table (catalog, borrowed-byte asset, cheap `has_asset`) and is the
 default `bundled-render-library` dependency of `apps/solidcraft`. The imported
-first-window site in `main.rs` attaches it; the withheld UI lifecycle sites are
-specified in `CLIENT-RENDER-LIFECYCLE.md`. The frozen/default vs Platform comparison,
-the public-loader analysis and the seam the Platform candidate now implements are in
-`PRIVATE-RENDER-RESOURCES.md`.
+first-window site in `main.rs` attaches it; the new/open UI sites inherit it through
+`documents::fresh_session` (`CLIENT-RENDER-LIFECYCLE.md`). The frozen/default vs Platform
+comparison, the public-loader analysis and the seam the Platform candidate now implements
+are in `PRIVATE-RENDER-RESOURCES.md`.
 
 ## Unresolved imports/deps (documented, not hidden)
 
-- `src/main.rs` imports `solidcraft_ui_egui::{Services, SolveApp}`; the UI crate is absent. Account paths now consume `intcad_entitlement`. The frozen ticket call in `control_server.rs` is separately unresolved; the Platform Engine does not provide the product ticket module.
-- The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still
-  references the Windows icon that is not imported.
+- The frozen first-party UI crate is present and the app imports it. Account paths consume
+  `intcad_entitlement` in both crates. The frozen ticket call in `control_server.rs` is
+  separately unresolved, and the UI production source still imports the withheld
+  `solidcraft_agent_task`/`solidcraft_agent_task_engine`/`solidcraft_mcp` crates plus the
+  Platform Engine `project`, `dfm` and `agent_setup` modules that the pinned Engine does
+  not provide. These are classified missing carriers, not replaced by a ticket/DFM shim.
+- The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still references
+  the Windows icon that is not imported.
 - `src/main.rs` and the Linux paths again declare `eframe`, `egui-winit` and `winit`,
   but the four frozen patched window/accessibility crates are absent from the offline
   registry cache and `vendor/` is not imported; resolution stops first at `winit`.
@@ -173,12 +228,19 @@ location searched: crates.io index
 required by package `solidcraft v0.1.3`
 ```
 
-That is the withheld window-vendor limitation described above, not the render change.
-Supplying the four frozen vendor copies still meets the cached yanked
-`async-executor 1.14.0` and `clipboard-win 5.4.1` entries before any build; those were
-seeded only in the disposable preflight. With both supplied, the build compiles the
-window graph and stops at the withheld `solidcraft_ui_egui` carrier and the
-out-of-scope `solidcraft_engine::project` ticket call. The Client adapter is validated
+That is the withheld window-vendor limitation described above, not the UI or render
+change.
+In the disposable one-Engine preflight (PR #9 `cc7a454`, the four frozen vendor
+copies, and frozen build inputs only), the workspace resolves (684 packages, one
+Engine) and compiles the UI crate. The build then stops at exactly 32 unresolved
+diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11), 
+`solidcraft_engine::dfm` (7), `solidcraft_engine::agent_setup` (2),
+`solidcraft_agent_task` (1) and `solidcraft_agent_task_engine` (1). No other UI
+compile error was reported, including in the routed entitlement code or the
+provider-inheritance helper. Those carriers are withheld/absent, so the preflight
+proves the source and manifest reach that boundary, not that the desktop builds.
+The two cached yanked transitives (`async-executor 1.14.0`, `clipboard-win 5.4.1`)
+were seeded only in the disposable preflight. The Client adapter is validated
 against the unpublished candidate only through the local harness described in
 `../evidence-integration/README.md`; the shipping manifests keep the published
 `61361013` pin.

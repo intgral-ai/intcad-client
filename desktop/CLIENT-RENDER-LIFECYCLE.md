@@ -1,9 +1,11 @@
 # Client render-provider lifecycle
 
 Status: **adapter implemented; the imported app's first-window startup is wired;
-the withheld UI tab/open/close sites are specified but not applied.** This is not a
-desktop, tab or runtime acceptance. Read the evidence in
-`../evidence-integration/` and `../evidence/` together with this file.
+the UI new/open/replace/switch sites are wired in the imported production source.**
+This is not a desktop, tab or runtime acceptance: the shipping pin still lacks the
+Engine API, the withheld carriers are absent, and no GUI was run. Read the evidence in
+`../evidence-integration/`, `../evidence/` and the UI landing report together with this
+file.
 
 The Platform Engine consumes a host-supplied `solidcraft_engine::render_provider::RenderProvider`
 attached per `Session`; there is no compiled feature and no process-global source. The
@@ -20,17 +22,17 @@ Platform public catalog), `asset` returns embedded bytes for an exact key, and
 | First window | `apps/solidcraft/src/main.rs:1353` | **applied (source only)** | `SolveApp::new(Session::default(), …)` became `SolveApp::new(startup_session(), …)`; `startup_session()` attaches the Client provider when the default `bundled-render-library` feature is on and leaves no provider when it is off. |
 | Auxiliary/test sessions in the same app file | `main.rs:2130, 2289, 2423` | unchanged | These are fallback/test constructors, not the product's first window; they keep `Session::default()` and therefore the public/no-binary fallback. |
 
-`main.rs` is in the imported allowlist, but it still imports the withheld
-`solidcraft_ui_egui` and windowing crates, so **this source edit is not compiled by
-the partial desktop workspace.** The startup wiring is proven only at the source and
-adapter level; the real Session commands are proven by the local integration harness.
+`main.rs` and the UI crate are both in the imported allowlist, but the window vendor
+and several withheld carriers are absent, so **these source edits are not compiled by
+the partial desktop workspace and no UI was run.** The startup wiring is proven at the
+source and adapter level; the real Session commands are proven by the local integration
+harness.
 
-## Withheld UI sites: precise deltas
+## Applied UI sites
 
-`crates/ui-egui` is deliberately not imported (`SOURCES.md`), so none of these edits
-are applied. They are the exact required changes, traced against the frozen source
-`70e6855475aa55906128f8b7fd022259fbf062a4`; they must not be applied by copying the
-held carrier.
+`crates/ui-egui` is imported by explicit production-path inventory (`SOURCES.md`), and
+these edits are applied in that source. They were traced against the frozen source
+`70e6855475aa55906128f8b7fd022259fbf062a4`; no test, fixture or held carrier was copied.
 
 New document sessions must inherit the **host's current optional source, including its
 absence**. Do not hard-code `attach(Session::default())` in a tab path: that would
@@ -52,20 +54,22 @@ provider), the first window has none and every new tab stays on the public fallb
 Scratch copies and `replace_design` already copy/retain the receiver's provider, so the
 same on/off state survives open/compute/adoption and closing the last tab.
 
-| Native operation | Frozen site | Required delta |
+| Native operation | Frozen site | Applied change |
 |---|---|---|
-| New design / new tab / prepare open | `documents.rs:612`, `:630`, `:645` (`open_tab(app, Session::default())`) | Replace the fresh argument with `fresh_session(&app.session)` (above), so the tab mirrors the host's provider when present and its absence when not. Do not share mutable design state. |
+| New design / new tab / prepare open | `documents.rs:612`, `:630`, `:645` (`open_tab(app, Session::default())`) | **Applied**: the fresh argument is `fresh_session(&app.session)`, so the tab mirrors the host's provider when present and its absence when not. No mutable design state is shared. |
 | Switch document | `documents.rs:247` (`std::mem::replace(&mut app.session, slot.session)`) | No constructor edit. The whole `Session` (including its optional provider) is swapped into `DocSlot`, so switching back retains the outgoing document's provider/absence; verify the same key after switching back. |
 | Close last tab | `documents.rs:682` (`app.session.replace_design(Session::default())`) | `replace_design` retains the receiver's provider, so on/off state is preserved (none stays none). Keep this call; a serialized design never supplies a provider. If a caller could construct the receiver without a source, reapply through the outer `fresh_session`/`attach` boundary, not unconditionally in a close path. |
-| Open or compute (fresh/open path) | `file_load.rs:490` (`… else { Session::default() }`) | Replace the `Session::default()` branch with `fresh_session(&app.session)`. Insert/update branches use `app.session.scratch()`, which copies the provider when present and stays absent when not. |
-| Staged import (fresh session) | `file_load.rs:620` (`… else { Session::default() }`) | Same replacement as `:490`. |
+| Open or compute (fresh/open path) | `file_load.rs:490` (`… else { Session::default() }`) | **Applied**: the `Session::default()` branch is `crate::documents::fresh_session(&app.session)`. Insert/update branches use `app.session.scratch()`, which copies the provider when present and stays absent when not. |
+| Staged import (fresh session) | `file_load.rs:620` (`… else { Session::default() }`) | **Applied**: same change as `:490`. |
 | Accept/adopt the computed result | `file_load.rs:1071`, `:1091`, `:1094` (`accept_computed` / `adopt`) | No direct constructor edit. The result descends from the scratch/fresh session above; `accept_computed`/`replace_design` retain the receiver's provider/absence and clear only the parse cache. Verify both fresh/open and scratch/insert paths keep the same on/off state after adoption. |
 
 Acceptance for these sites is the checklist in
 `../2026-12-03-int-1501-session-render-provider/client-lifecycle.md`: test the same
 key at startup, after a new tab, after opening a file, and after switching back. Test
-both feature-on and feature-off hosts. That requires importing the withheld UI carrier
-under its own disposition and restoring its dev dependencies; it is **not run** here.
+both feature-on and feature-off hosts. The source is now imported and edited, but the UI cannot compile until the withheld
+agent-task/mcp carriers and Engine `project`/`dfm`/`agent_setup` modules exist. The
+four-site runtime checklist is therefore **not run** here; the preflight only shows
+that no unrelated UI compile error is reported before those missing carriers.
 
 ## What the integration harness proves (and does not)
 
@@ -83,7 +87,9 @@ under its own disposition and restoring its dev dependencies; it is **not run** 
   design save/open round-trip: the opened design carries the setup but not a
   provider, and reattaching at construction restores it.
 - Not proven: window creation, tab/document switching, file open/compute, GPU
-  rendering, or any GUI. Those sites are either withheld (UI) or are not executed.
+  rendering, or any GUI. The four UI sites are wired in source but cannot run until the
+  missing carriers exist; the harness itself exercises only the adapter and Session
+  commands.
 
 ## Shipping pin boundary
 

@@ -1,0 +1,78 @@
+[package]
+name = "solidcraft-ui-egui"
+description = "SolidCraft user interface (egui + wgpu): the swappable front end"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcore-record = { workspace = true }
+solidcraft-engine = { workspace = true }
+# Entitlement types moved out of the Engine into the accepted private Client crate
+# `intcad-entitlement`; the frozen source's `solidcraft_engine::entitlement` references were
+# routed here (see SOURCES.md for this crate).
+intcad-entitlement = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+solidcraft-gpu = { workspace = true }
+solidcraft-space-mouse = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Reads a project's .intcad/ files for the next-step brief (agent_chat/project_brief.rs).
+toml = { workspace = true }
+log = { workspace = true }
+web-time = { workspace = true }
+# gif, webp, bmp, tiff: pictures attached to an agent chat message (GIF and WebP go as they are,
+# BMP and TIFF as PNG).
+image = { workspace = true, features = ["jpeg", "ico", "gif", "webp", "bmp", "tiff"] }
+ttf-parser = { workspace = true }
+# Right-to-left interface text (Hebrew): the Unicode Bidirectional Algorithm puts translated
+# strings in display order, which egui does not do itself (MIT OR Apache-2.0).
+unicode-bidi = "0.3"
+# The system's preferred languages on a first start (MIT OR Apache-2.0, maintained by
+# 1Password): the OS locale on desktop and, with `js`, `navigator.languages` in the browser (#10138).
+sys-locale = { version = "0.3.2", features = ["js"] }
+semver = { workspace = true }
+# Updates: the downloaded package's SHA-256 (against the release's SHA256SUMS.txt), its optional
+# minisign signature (MIT), and the portable .zip's executables.
+sha2 = { workspace = true }
+minisign-verify = "0.3"
+zip = { workspace = true }
+# Rasterises the icon SVGs (assets/icons/ui/design/svg) at the size they are drawn.
+tiny-skia = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# Ends an agent's process group with the system call (MIT; already in the tree through zip), and
+# reads the computer user's full name for the ticket record (`user`, already on for account-native).
+nix = { workspace = true, features = ["user"] }
+
+[target.'cfg(windows)'.dependencies]
+# Updates: the folder the Windows installer recorded, so an install outside Program Files is still
+# updated by its installer (MIT; already in the tree as a build dependency).
+winreg = "0.56"
+
+# Test-only dev-dependencies from the frozen manifest are not imported here: their source
+# (`tests/`, `test_data/` and the crate-level `*_tests` modules) is outside this production
+# import, and `solidcraft-engine/bundled-render-library` names an Engine feature the pinned
+# Platform Engine does not provide. Restore them with the accepted test carrier.
+
+# Pictures pasted into the agent chat; already in the tree, with the same features, through
+# egui-winit's clipboard.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The native AI harness task contract/controller and its real engine ports are withheld first-party
+# carriers: their production source is not part of this import and no accepted ownership/source
+# record exists yet. The frozen UI source still imports them, so the build reports them as missing
+# rather than substituting a ticket/MCP carrier.
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+# Opaque native HostAi continuation and routing identities (already locked).
+getrandom = "=0.3.4"
+
+[build-dependencies]
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+# Reads assets/icons/ui/design/palette.toml and aliases.toml into compiled tables.
+toml = { workspace = true }

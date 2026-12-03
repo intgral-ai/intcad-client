@@ -22,6 +22,7 @@ members = [
     "crates/space-mouse",
     "crates/suspend-clock",
     "crates/threedx-client",
+    "crates/ui-egui",
 ]
 
 [workspace.package]
@@ -49,6 +50,9 @@ solidcraft-gpu = { path = "crates/gpu" }
 solidcraft-space-mouse = { path = "crates/space-mouse" }
 solidcraft-suspend-clock = { path = "crates/suspend-clock" }
 solidcraft-3dx-client = { path = "crates/threedx-client" }
+# The frozen first-party egui front end, imported by explicit production-path inventory. Its
+# production source is present; its withheld agent-task/mcp dependencies are not substituted.
+solidcraft-ui-egui = { path = "crates/ui-egui" }
 
 # Client-owned private render pack. `intcad-render-resources` carries the frozen
 # 216 assets and two SELENE catalogs; `intcad-render-provider` exposes them through
@@ -66,9 +70,21 @@ quick-xml = "0.41"
 # ui
 egui = "0.36"
 eframe = { version = "0.36", default-features = false, features = ["persistence"] }
+egui-wgpu = "0.36"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 pollster = "0.4"
 rfd = "0.17"
+# The frozen first-party UI's production dependencies. Values and features are the frozen
+# workspace declarations; no dependency was added for a held/test-only input.
+web-time = "1"
+image = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+toml = "1"
+semver = "1"
+sha2 = "0.10"
+nix = { version = "0.31", default-features = false, features = ["signal", "fs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

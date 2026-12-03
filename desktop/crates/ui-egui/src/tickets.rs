@@ -1,0 +1,1880 @@
+//! The host side of the project's part tickets: the state the tickets view of the Assistant's page
+//! is told ([`page_state`]), the person's steps its buttons ask for ([`receive`]), Start's message and
+//! the note every message carries.
+//!
+//! The tickets are the project's own (`solidcraft_engine::project::tickets`). The agent drafts
+//! them, sets their states and says it has finished the ticket it works through the `ticket.*`
+//! commands; a person accepts or declines a draft, hands a confirmed ticket to the Assistant or
+//! works it, sets a state, and creates, edits, deletes or restores a ticket through
+//! the functions here, which the view's buttons call and no command reaches. Each such step names the revision the person saw, and the store refuses it
+//! when the ticket has changed since. The view's messages come in on its own channel ([`receive`]);
+//! the Assistant's view refuses them. Start sends the Assistant one message about that ticket, with
+//! its chip, and while the Assistant works a ticket every message carries it in full and the others
+//! by id, title and state ([`note`]).
+//!
+//! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+use solidcraft_engine::project::tickets::{self, Actor, Event, Goal, GoalState, State as TicketState, Ticket, Who};
+
+use crate::SolveApp;
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+use crate::i18n::{format as trf, tr};
+
+/// What the host keeps between frames for a Tickets view.
+#[derive(Default)]
+pub struct State {
+    /// The project's tickets, by number, as last read.
+    pub tickets: Vec<Ticket>,
+    /// The ticket whose details are open.
+    pub selected: Option<String>,
+    /// The open ticket's record, oldest first.
+    pub record: Vec<Event>,
+    /// The project's goals, by number, as last read.
+    pub goals: Vec<Goal>,
+    /// The goal whose page is open (a ticket's page and a goal's are never open together), and its
+    /// record, oldest first.
+    pub goal: Option<String>,
+    pub goal_record: Vec<Event>,
+    /// Every line of the project's record, as last read: who finished each ticket, who opened
+    /// each round.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    events: Vec<Event>,
+    /// Why the tickets could not be read or a button's step was refused.
+    pub error: Option<String>,
+    /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
+    pub refusal: Option<serde_json::Value>,
+    /// The project folder the tickets were read from.
+    root: Option<PathBuf>,
+    /// The design file that folder was found from.
+    path: Option<String>,
+    /// The store's write count when the tickets were read.
+    seen: Option<u64>,
+    /// The view's latest requests and how each went: the host's count of requests, the page's own
+    /// number for it, and whether the step was taken (a refusal's reason is `error`). Several, as
+    /// the page may send more than one between two states.
+    pub answered: Vec<(u64, Option<u64>, bool)>,
+    /// The open ticket is shown large over the window.
+    pub expanded: bool,
+    /// A part picked in the model: the view lists only the tickets that bear on it.
+    pub filter: Option<tickets::Part>,
+    /// The tickets whose 3D picture the app has tried to take, so a failed try is not repeated
+    /// every frame.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    viewed: Vec<String>,
+    /// The model's selection as parts when the view was last told it: a change sets `filter`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    picked: Vec<tickets::Part>,
+    /// Files taken into the project for the ticket being created, by their paths there.
+    pub adding: Vec<String>,
+    /// Files taken into the project for the comment being written on the open ticket.
+    pub commenting: Vec<String>,
+    /// Lines whose picture of the 3D view the agent asked for, as (ticket, line's `at`), and those
+    /// the app has tried, so a picture that cannot be taken is not tried every frame.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    views: Vec<(String, String)>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    views_tried: Vec<(String, String)>,
+    /// The picture attachments of the tickets, by path: the key they are served by and their bytes.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
+    /// Where the right rail's Tickets panel gives its place to the tickets view this frame.
+    pub(crate) web_place: Option<(egui::Rect, egui::LayerId)>,
+    /// Whether the host could make the tickets view's web view (`None`: not asked yet).
+    pub(crate) web_host: Option<bool>,
+    /// Each live ticket's state and whether the Assistant works it, as last read (`None`: not read
+    /// yet in this project), so the app sees the moves between two reads ([`follow_moves`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    last_states: Option<Vec<(String, TicketState, bool)>>,
+    /// How many times the store was read, and the read the moves were last looked for in.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    reads: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    followed: Option<u64>,
+    /// The goals whose last round closed without a picture, as last read.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    rounds_wanted: Vec<String>,
+    /// The design as it was when the Assistant took each ticket up, by ticket.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    started_bodies: BTreeMap<String, Arc<solidcraft_engine::doc::ModelState>>,
+    /// The design as it was when the Assistant's turn started.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    turn_bodies: Option<Arc<solidcraft_engine::doc::ModelState>>,
+    /// The goals whose round picture the app has tried to take.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    round_pictures_tried: Vec<String>,
+    /// The recent designs and the open project the user's projects were last found from, and those
+    /// projects ([`pass_host`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    recent_seen: Option<(Vec<String>, Option<PathBuf>)>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    projects: Vec<PathBuf>,
+}
+
+/// The rail's Tickets panel, each frame it gives up `rect` to the tickets view's web view.
+pub(crate) fn place(app: &mut SolveApp, ui: &egui::Ui, rect: egui::Rect) {
+    app.tickets.web_place = Some((rect, ui.layer_id()));
+}
+
+/// The host says whether it could make the tickets view's web view; without one the panel says so.
+pub fn set_host(app: &mut SolveApp, available: bool) {
+    app.tickets.web_host = Some(available);
+}
+
+/// A ticket is open large over the window: the Assistant's view gives way to it, as it does to
+/// the picture viewer, and comes back where it was when the ticket closes or goes back to the rail.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn open_large(app: &SolveApp) -> bool {
+    app.tickets.expanded && (app.tickets.selected.is_some() || app.tickets.goal.is_some())
+}
+
+/// The host, once a frame after the app's UI: where the tickets view goes, in the window's egui
+/// points, or `None` to hide it. In the rail, as for the Assistant's view
+/// (`agent_chat::web::placement`): it stays off the window's resize edges and off the panel's own
+/// resize grip, and it is hidden while a menu, a tooltip, a dialog or a floating panel lies over its
+/// place. With a ticket open large it lies over the window below the application bar (the page dims
+/// the rest), and only a menu, a popup or a dialog of the app hides it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
+    let (rect, layer) = app.tickets.web_place.take()?;
+    if open_large(app) {
+        let window = ctx.content_rect();
+        // The rail begins under the application bar: so does the ticket opened large.
+        let rect = window.with_min_y(app.shell.right_rail.map_or(window.top(), |rail| rail.top().max(window.top())));
+        let rect = if app.custom_titlebar { rect.intersect(crate::titlebar::inside_resize_zones(ctx)) } else { rect };
+        let popup = ctx.memory(|memory| {
+            memory.layer_ids().any(|other| {
+                other.order >= egui::Order::Foreground
+                    && memory.areas().is_visible(&other)
+                    && memory.area_rect(other.id).is_some_and(|area| area.intersects(rect))
+            })
+        });
+        return (rect.is_positive() && !popup && !crate::agent_chat::gallery_open(app)).then_some(rect);
+    }
+    let rect = if app.custom_titlebar { rect.intersect(crate::titlebar::inside_resize_zones(ctx)) } else { rect };
+    let grip = ctx.global_style().interaction.resize_grab_radius_side;
+    let rect = rect.with_min_x(rect.left() + grip);
+    // The picture viewer has the window and its keys while it is open, as for the Assistant's view.
+    if rect.width() < 1.0 || rect.height() < 1.0 || crate::agent_chat::gallery_open(app) {
+        return None;
+    }
+    (!crate::agent_chat::web::covered(ctx, layer, rect)).then_some(rect)
+}
+
+/// The folder of the open design's project, if it is in one.
+pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+    if app.tickets.path != app.session.path {
+        app.tickets.path = app.session.path.clone();
+        app.tickets.root = app.session.path.as_deref().and_then(|path| solidcraft_engine::project::Project::locate(std::path::Path::new(path)));
+        app.tickets.seen = None;
+        app.tickets.last_states = None;
+        app.tickets.started_bodies.clear();
+    }
+    app.tickets.root.clone()
+}
+
+/// Read the tickets again when the store was written or the project changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn refresh(app: &mut SolveApp) {
+    let Some(root) = root(app) else {
+        app.tickets.tickets.clear();
+        app.tickets.record.clear();
+        app.tickets.goals.clear();
+        app.tickets.goal_record.clear();
+        app.tickets.events.clear();
+        return;
+    };
+    let generation = tickets::generation();
+    if app.tickets.seen != Some(generation) {
+        app.tickets.seen = Some(generation);
+        match tickets::list(&root) {
+            // A refusal's reason stays until the person's next request, whoever writes meanwhile.
+            Ok(list) => app.tickets.tickets = list,
+            Err(error) => app.tickets.error = Some(error.to_string()),
+        }
+        match tickets::goals(&root) {
+            Ok(goals) => app.tickets.goals = goals,
+            Err(error) => app.tickets.error = Some(error.to_string()),
+        }
+        app.tickets.record = match &app.tickets.selected {
+            Some(id) => tickets::record(&root, id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        app.tickets.goal_record = match &app.tickets.goal {
+            Some(id) => tickets::record(&root, id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        app.tickets.events = tickets::events(&root, None).unwrap_or_default();
+        app.tickets.views = tickets::views_wanted(&root, None).unwrap_or_default();
+        app.tickets.rounds_wanted = tickets::round_pictures_wanted(&root).unwrap_or_default();
+        app.tickets.reads = app.tickets.reads.wrapping_add(1);
+        read_pictures(&mut app.tickets, &root);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn refresh(_app: &mut SolveApp) {}
+
+/// The largest picture attachment the view is served; a larger one shows as a file.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SERVED_PICTURE: u64 = 16 * 1024 * 1024;
+
+/// Whether a project path names a picture the view can show, by its extension.
+#[cfg(not(target_arch = "wasm32"))]
+fn picture_path(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
+    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
+/// Keep the pictures among the live tickets' attachments and the files taken in for a new ticket
+/// read, by path: a path read before is kept, one nothing names any more goes, and a file too large
+/// or not a picture is left out (it shows as a file).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_pictures(state: &mut State, root: &std::path::Path) {
+    let live = state.tickets.iter().filter(|t| !t.deleted).flat_map(|t| t.attachments.iter());
+    let comments = state.record.iter().chain(state.goal_record.iter()).flat_map(|e| e.attachments.iter());
+    let goals = state.goals.iter().flat_map(|g| g.attachments.iter().chain(g.rounds.iter().filter_map(|r| r.picture.as_ref())));
+    let named: Vec<String> = live
+        .chain(state.adding.iter())
+        .chain(comments)
+        .chain(state.commenting.iter())
+        .chain(goals)
+        .filter(|path| picture_path(path))
+        .cloned()
+        .collect();
+    let held = &mut state.pictures;
+    held.retain(|path, _| named.contains(path));
+    for path in &named {
+        if held.contains_key(path) {
+            continue;
+        }
+        // The same rules as at creation, again: a saved `..`, an absolute path or a link out of the
+        // project is not read, nor served to the page; the app's own `.intcad/rounds/` pictures are.
+        let Some(full) = tickets::served_file(root, path) else {
+            continue;
+        };
+        let small = std::fs::metadata(&full).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SERVED_PICTURE);
+        if let Some(bytes) = small.then(|| std::fs::read(&full).ok()).flatten() {
+            held.insert(path.clone(), (crate::agent_chat::web::picture_key(&bytes), Arc::new(bytes)));
+        }
+    }
+}
+
+/// The pictures the tickets view may show now, by the key [`page_state`] gives each; the host
+/// serves the bytes itself, and only those that are pictures.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pictures(app: &SolveApp) -> Vec<(String, Arc<Vec<u8>>)> {
+    app.tickets.pictures.values().map(|(key, bytes)| (key.clone(), Arc::clone(bytes))).collect()
+}
+
+/// The conversation's card under a tool call that drafted a part ticket (`ticket.draft`): the
+/// ticket's number, title and state as they are now (`{kind: ticket, …}` in host.ts); none for
+/// any other call, a ticket deleted since, or with the `part_tickets` preference off.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn drafted_card(app: &SolveApp, input: Option<&serde_json::Value>, output: Option<&str>) -> Option<serde_json::Value> {
+    if !app.preferences.part_tickets || !input?.to_string().contains("ticket.draft") {
+        return None;
+    }
+    // The reply names the ticket before anything else that could name one (`{"ticket": {"schemaVersion": 2,
+    // "id": "T-3", "parent": …`), whether it comes as JSON or as JSON inside text.
+    let output = output?;
+    let at = output.find("T-")?;
+    let digits: String = output[at + 2..].chars().take_while(char::is_ascii_digit).collect();
+    let id = format!("T-{digits}");
+    let ticket = app.tickets.tickets.iter().find(|ticket| ticket.id == id && !ticket.deleted)?;
+    Some(serde_json::json!({ "kind": "ticket", "id": ticket.id, "title": ticket.title, "state": ticket.state.as_str() }))
+}
+
+/// The tree's dot for a part (`kind` component or body, by its name): the state colour of the
+/// first ticket by number that bears on it and is neither done, void nor deleted; none without one.
+pub(crate) fn part_dot(app: &SolveApp, kind: &str, name: &str) -> Option<egui::Color32> {
+    let ticket = app.tickets.tickets.iter().find(|t| {
+        !t.deleted && !matches!(t.state, TicketState::Done | TicketState::Void) && t.parts.iter().any(|p| p.kind == kind && p.id == name)
+    })?;
+    let t = crate::theme::Tokens::get();
+    Some(match ticket.state {
+        TicketState::InProgress => t.agent_busy,
+        TicketState::Waiting => t.agent_ok,
+        TicketState::Blocked => t.error,
+        TicketState::Draft | TicketState::Confirmed | TicketState::Done | TicketState::Void => t.text_dim,
+    })
+}
+
+/// Whether an agent is connected, so the Assistant can take a ticket (one starting counts: a
+/// message waits for it).
+#[cfg(not(target_arch = "wasm32"))]
+fn connected(app: &SolveApp) -> bool {
+    use crate::agent_chat::State;
+    matches!(app.agent_chat.state(), State::Ready | State::Busy | State::Starting)
+}
+
+/// The parts selected in the model now, as a ticket names them: a body (or a face or edge of one)
+/// by its name, a placed component by its component's name.
+#[cfg(not(target_arch = "wasm32"))]
+fn selected_parts(app: &SolveApp) -> Vec<tickets::Part> {
+    use solidcraft_engine::Sel;
+    let doc = &app.session.doc;
+    let mut out: Vec<tickets::Part> = Vec::new();
+    for sel in &app.session.selection {
+        let part = match sel {
+            Sel::Body { name } | Sel::Face { body: name, .. } | Sel::Edge { body: name, .. } => {
+                tickets::Part { kind: "body".into(), id: name.clone() }
+            }
+            Sel::Occurrence { path } => {
+                let Some(occurrence) = path.last().and_then(|id| doc.occurrences.iter().find(|o| o.id == *id)) else { continue };
+                let Some(component) = doc.components.iter().find(|c| c.id == occurrence.component) else { continue };
+                tickets::Part { kind: "component".into(), id: component.name.clone() }
+            }
+            _ => continue,
+        };
+        if !part.id.is_empty() && !out.contains(&part) {
+            out.push(part);
+        }
+    }
+    out
+}
+
+/// The ticket in progress with the Assistant: the one the agent works on (not one a person works,
+/// nor a deleted one).
+pub fn current(app: &SolveApp) -> Option<&Ticket> {
+    app.tickets
+        .tickets
+        .iter()
+        .find(|ticket| ticket.state == TicketState::InProgress && ticket.worker == Some(tickets::Worker::Assistant) && !ticket.deleted)
+}
+
+/// Run a person's or the app's step on the store and read it again; a refusal is kept as the view's
+/// error.
+#[cfg(not(target_arch = "wasm32"))]
+fn apply<T>(app: &mut SolveApp, step: impl FnOnce(&std::path::Path) -> Result<T, tickets::TicketError>) -> Option<T> {
+    let root = root(app)?;
+    match step(&root) {
+        Ok(ticket) => {
+            app.tickets.error = None;
+            app.tickets.refusal = None;
+            refresh(app);
+            Some(ticket)
+        }
+        Err(error) => {
+            app.tickets.refusal = refusal_of(&error);
+            app.tickets.error = Some(error.to_string());
+            None
+        }
+    }
+}
+
+/// A refusal a person can meet, as the page words it: its kind and what it names. Any other keeps
+/// only the store's words (`error`).
+#[cfg(not(target_arch = "wasm32"))]
+fn refusal_of(error: &tickets::TicketError) -> Option<serde_json::Value> {
+    use serde_json::json;
+    use tickets::{NotDone, TicketError};
+    Some(match error {
+        TicketError::Stale { id, .. } => json!({ "kind": "stale", "id": id }),
+        TicketError::NotDone { why: NotDone::Subs(ids), .. } => json!({ "kind": "subs", "ids": ids }),
+        TicketError::Waits { open, .. } => json!({ "kind": "waits", "ids": open }),
+        _ => return None,
+    })
+}
+
+/// Confirm (接受): a person's step on a draft they saw at revision `seen`; `with_subs`: its
+/// sub-tickets that are still drafts go with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn confirm(app: &mut SolveApp, id: &str, seen: u64, with_subs: bool) {
+    let by = app.session.tickets.person();
+    apply(app, |root| tickets::confirm(root, id, seen, with_subs, &by));
+}
+
+/// Done: a person finishes a ticket seen at revision `seen`, past the store's gate.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn done(app: &mut SolveApp, id: &str, seen: u64) {
+    let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+    apply(app, |root| tickets::done(root, id, seen, &by, &limit));
+}
+
+/// New ticket: a person's own ticket, confirmed from the start. The files taken in for it are its
+/// attachments; they are let go once it is made.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn create(app: &mut SolveApp, mut draft: tickets::Draft) -> Option<Ticket> {
+    let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+    let design = app.session.path.clone();
+    let made = apply(app, |root| {
+        draft.design = draft.design.or_else(|| tickets::relative_design(root, std::path::Path::new(design.as_deref()?)));
+        tickets::create(root, draft, &by, &limit)
+    });
+    if made.is_some() {
+        app.tickets.adding.clear();
+    }
+    made
+}
+
+/// Edit: a person changes a ticket seen at revision `seen`, in any state.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn edit(app: &mut SolveApp, id: &str, seen: u64, edit: tickets::Edit) {
+    let by = app.session.tickets.person();
+    apply(app, |root| tickets::edit(root, id, Some(seen), edit, &by, None));
+}
+
+/// Delete: a person deletes a ticket seen at revision `seen`, its sub-tickets with it (kept,
+/// restorable); its page closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn delete(app: &mut SolveApp, id: &str, seen: u64) {
+    let by = app.session.tickets.person();
+    if apply(app, |root| tickets::delete(root, id, seen, &by)).is_some() && app.tickets.selected.as_deref() == Some(id) {
+        app.tickets.selected = None;
+        app.tickets.expanded = false;
+        app.tickets.record.clear();
+    }
+}
+
+/// Delete for good (永久删除): a person removes a ticket seen at revision `seen`, its sub-tickets
+/// with it; nothing restores it. Its page closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn purge(app: &mut SolveApp, id: &str, seen: u64) {
+    let by = app.session.tickets.person();
+    if let Some(gone) = apply(app, |root| tickets::purge(root, id, seen, &by))
+        && app.tickets.selected.as_ref().is_some_and(|open| gone.contains(open))
+    {
+        app.tickets.selected = None;
+        app.tickets.expanded = false;
+        app.tickets.record.clear();
+    }
+}
+
+/// Start: the ticket (seen at revision `seen`) goes in progress and the Assistant gets one message
+/// to work on it alone, with the ticket's chip. Only one ticket is worked on at a time, and only
+/// while an agent is connected: the ticket is not moved for nobody to work it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
+    if !connected(app) {
+        app.tickets.error = Some(tr("ui.tickets_why_offline").to_string());
+        app.tickets.refusal = Some(serde_json::json!({ "kind": "offline" }));
+        return;
+    }
+    if let Some(other) = current(app).filter(|ticket| ticket.id != id).map(|ticket| ticket.id.clone()) {
+        app.tickets.refusal = Some(serde_json::json!({ "kind": "busy", "id": other }));
+        app.tickets.error = Some(trf("ui.tickets_one_at_a_time", &[("id", &other)]));
+        return;
+    }
+    let by = app.session.tickets.person();
+    let Some(ticket) = apply(app, |root| tickets::start(root, id, seen, &by)) else { return };
+    let (said, said_files) = root(app).map(|root| comments(&root, &ticket.id)).unwrap_or_default();
+    let chip = crate::agent_chat::attach::Attachment {
+        id: 0,
+        name: format!("{} · {}", ticket.id, ticket.title.chars().take(40).collect::<String>()),
+        content: crate::agent_chat::attach::Content::Text(std::sync::Arc::new(format!("{}{said}", summary(&ticket)))),
+        thumb: None,
+    };
+    if let Err(reason) = crate::agent_chat::attach_ready(app, chip) {
+        crate::agent_chat::notify(app, reason, true);
+    }
+    // Its attachments and its comments' files go with the message, as files dropped on the
+    // Assistant go: pictures and PDFs whole where the agent takes them, any other file pointed to.
+    if let Some(root) = root(app) {
+        let mut files = ticket.attachments.clone();
+        files.extend(said_files.into_iter().filter(|file| !ticket.attachments.contains(file)));
+        for path in &files {
+            let Some(full) = tickets::in_project(&root, path) else {
+                continue;
+            };
+            if let Err(reason) = crate::agent_chat::attach::read(&full).and_then(|file| crate::agent_chat::attach_ready(app, file)) {
+                crate::agent_chat::notify(app, reason, true);
+            }
+        }
+    }
+    let text = trf("ui.tickets_start_message", &[("id", &ticket.id), ("title", &ticket.title)]);
+    if let Err(reason) = crate::agent_chat::send_with(app, ctx, text, None)
+        && !reason.is_empty()
+    {
+        app.tickets.error = Some(reason);
+    }
+}
+
+/// The conversation's card of a ticket the agent drafted: the right rail's Tickets panel opens on
+/// that ticket.
+pub fn show(app: &mut SolveApp, id: &str) {
+    app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_string();
+    app.tickets.selected = Some(id.to_string());
+    app.tickets.goal = None;
+    app.tickets.expanded = false;
+    app.tickets.error = None;
+    app.tickets.seen = None;
+}
+
+/// The most comments a hand-over carries, and their characters in all.
+#[cfg(not(target_arch = "wasm32"))]
+const HANDED_COMMENTS: usize = 10;
+#[cfg(not(target_arch = "wasm32"))]
+const HANDED_CHARACTERS: usize = 4000;
+
+/// A ticket's comments as the agent reads them when the ticket is handed to it: the newest
+/// [`HANDED_COMMENTS`], oldest first, each with who wrote it, within [`HANDED_CHARACTERS`] (an older
+/// one that does not fit is left out, the newest is cut); a person's reason for moving it back
+/// counts as a comment. With them, the files they carry.
+#[cfg(not(target_arch = "wasm32"))]
+fn comments(root: &std::path::Path, id: &str) -> (String, Vec<String>) {
+    let record = tickets::record(root, id).unwrap_or_default();
+    let said: Vec<&Event> =
+        record.iter().filter(|e| e.action == "comment" || (e.action == "moved" && e.actor == tickets::Actor::Person && e.note.is_some())).collect();
+    let mut kept: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut left = HANDED_CHARACTERS;
+    for event in said.iter().rev().take(HANDED_COMMENTS) {
+        let who = match event.actor {
+            tickets::Actor::Person => "the person",
+            tickets::Actor::Agent => "the Assistant",
+            tickets::Actor::App => "the app",
+        };
+        let moved =
+            if event.action == "moved" { format!(", moving it to {}", event.to.map(|to| to.as_str()).unwrap_or_default()) } else { String::new() };
+        let mut line = format!("- {who}{moved}, {}: {}", event.at, event.note.as_deref().unwrap_or_default());
+        if !event.attachments.is_empty() {
+            line += &format!(" [files: {}]", event.attachments.join(", "));
+        }
+        let length = line.chars().count();
+        if length > left {
+            if kept.is_empty() {
+                kept.push(line.chars().take(left).collect());
+                files.extend(event.attachments.iter().cloned());
+            }
+            break;
+        }
+        left -= length;
+        kept.push(line);
+        files.extend(event.attachments.iter().cloned());
+    }
+    if kept.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    kept.reverse();
+    let text = format!("\nComments, oldest first (what the person wrote is what they ask of you now):\n{}", kept.join("\n"));
+    (text, files)
+}
+
+/// A ticket in full, as the agent reads it.
+#[cfg(not(target_arch = "wasm32"))]
+fn summary(ticket: &Ticket) -> String {
+    let mut out = format!("{} \"{}\" ({})", ticket.id, ticket.title, ticket.state.as_str());
+    if !ticket.parts.is_empty() {
+        let parts: Vec<String> = ticket.parts.iter().map(|part| format!("{} {}", part.kind, part.id)).collect();
+        out += &format!("\nParts: {}", parts.join(", "));
+    }
+    if let Some(parent) = &ticket.parent {
+        out += &format!("\nUnder: {parent}");
+    }
+    if !ticket.text.is_empty() {
+        out += &format!("\n{}", ticket.text);
+    }
+    if !ticket.requirements.is_empty() {
+        out += "\nRequirement lines:";
+        for line in &ticket.requirements {
+            out += &format!("\n- {line}");
+        }
+    }
+    out
+}
+
+/// The Tickets block of the system note, while part tickets are on (INT-1514's prompt study, its words):
+/// the rules, which stay the same for the whole chat. `{DONE_RULE}` follows the project's setting
+/// (`.intcad/tickets.toml`, `after_finished`). Off: none.
+pub fn session_block(app: &mut SolveApp) -> Option<String> {
+    if !app.preferences.part_tickets {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let wait = root(app)
+        .and_then(|root| solidcraft_engine::project::ticket_settings(&root).ok())
+        .is_some_and(|settings| settings.after_finished == solidcraft_engine::project::AfterFinished::Wait);
+    #[cfg(target_arch = "wasm32")]
+    let wait = false;
+    Some(TICKETS_BLOCK.replace("{DONE_RULE}", if wait { DONE_WAITS } else { DONE_AT_ONCE }))
+}
+
+/// `{DONE_RULE}` with the project's default: done at once.
+pub const DONE_AT_ONCE: &str = "move it to done yourself.";
+/// `{DONE_RULE}` when the project keeps a finished ticket waiting for the person.
+pub const DONE_WAITS: &str = "move it to done; it then waits for the person's acceptance.";
+
+/// The Tickets block, before `{DONE_RULE}` is filled.
+pub const TICKETS_BLOCK: &str = r#"## Tickets
+Tickets are this project's shared work list. You run them; the person reads them.
+- A request with two or more pieces of work: first a goal, then one ticket per piece under it,
+  in working order, with `waits` where one needs another. One piece: one ticket, no goal.
+  A question, or a change finished within this reply: no ticket.
+- Work them in order, one at a time: in_progress, build, measure, {DONE_RULE} Then take the next
+  ready ticket in the same reply. Do not ask the person to confirm a ticket or to say "go on".
+- A detail the request does not give: choose a reasonable value, write it on the ticket as an
+  assumption, go on. This replaces "ask and wait" for ticket work. If a later ticket shows an
+  earlier assumption of yours was wrong, open a change ticket for the earlier part and go on.
+- A tool call refused or failed for a reason that is not about the requirements (the bridge
+  refused it for now, a time-out, "not run"): make the same call again, at most twice, before
+  you block anything.
+- Stop only when two things the person wrote contradict each other, the part cannot be made as
+  asked, or a tool call still fails after two retries: move that ticket to blocked, saying what
+  you need (for a tool call, quote the tool's error); do every ticket that does not wait for it;
+  list the blocked ones at the end.
+- A ticket no longer needed: void it with the reason.
+- While a goal is open, a change the person asks for becomes change tickets under it, in the
+  current round. A new round (goal_round) starts only after the goal is closed (goal_close).
+- Write tickets in the person's language."#;
+
+/// The first and last lines of the tickets' state a message carries: said to be the app's, not the
+/// person's, and the answer's language named.
+pub const STATE_OPENS: &str =
+    "[Intcad ticket state, written by the app with this message. It replaces earlier ticket states in this chat. These are not the person's words.]";
+pub const STATE_CLOSES: &str = "[The person's message follows. Answer in the language of that message.]";
+/// The most characters the tickets' state takes (about 600 tokens).
+pub const STATE_BUDGET: usize = 2400;
+/// The most characters of the ticket in progress it carries; the rest is a `ticket_get` away.
+#[cfg(not(target_arch = "wasm32"))]
+const IN_PROGRESS_CHARS: usize = 1200;
+/// The other tickets it names one by one, at most; more are counted by state.
+#[cfg(not(target_arch = "wasm32"))]
+const OTHERS_NAMED: usize = 10;
+/// The characters of a title it keeps for another ticket, and of a goal's.
+#[cfg(not(target_arch = "wasm32"))]
+const TITLE_CHARS: usize = 40;
+/// The goals it names, at most.
+#[cfg(not(target_arch = "wasm32"))]
+const GOALS_NAMED: usize = 5;
+
+/// A title cut to `n` characters, with an ellipsis when cut.
+#[cfg(not(target_arch = "wasm32"))]
+fn cut(text: &str, n: usize) -> String {
+    if text.chars().count() <= n { text.to_string() } else { format!("{}…", text.chars().take(n).collect::<String>()) }
+}
+
+/// The tickets' state every message carries while part tickets are on and the design is in a
+/// project (INT-1514's prompt study): only the state, between two bracketed lines that say it is the
+/// app's and which language to answer in, within [`STATE_BUDGET`]. The rules are the Tickets block
+/// of the system note ([`session_block`]). Off, or outside a project: none.
+pub fn note(app: &mut SolveApp) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !app.preferences.part_tickets {
+            return None;
+        }
+        let root = root(app)?;
+        refresh(app);
+        let goals = tickets::goals(&root).unwrap_or_default();
+        let by = app.session.tickets.assistant();
+        Some(state_note(&app.tickets.tickets, &goals, &by))
+    }
+}
+
+/// [`note`] for these tickets and goals, seen by the Assistant `by`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn state_note(all: &[Ticket], goals: &[tickets::Goal], by: &Who) -> String {
+    let live: Vec<&Ticket> = all.iter().filter(|t| !t.deleted).collect();
+    let mut lines: Vec<String> = vec![STATE_OPENS.to_string()];
+    let shown_goals: Vec<&tickets::Goal> =
+        goals.iter().filter(|g| matches!(g.state, tickets::GoalState::Open | tickets::GoalState::Blocked)).collect();
+    if live.is_empty() && shown_goals.is_empty() {
+        lines.push("This project has no tickets yet.".into());
+        lines.push(STATE_CLOSES.into());
+        return lines.join("\n");
+    }
+    for goal in shown_goals.iter().take(GOALS_NAMED) {
+        let progress = tickets::progress(&goal.id, all);
+        let round = goal.rounds.last().map_or(1, |round| round.number);
+        let mut line =
+            format!("Goal {} \"{}\", round {round}: {} of {} tickets done.", goal.id, cut(&goal.title, TITLE_CHARS), progress.done, progress.total);
+        if let Some(why) = &goal.blocked {
+            line += &format!(" Blocked: {}", cut(why, 80));
+        }
+        lines.push(line);
+    }
+    if shown_goals.len() > GOALS_NAMED {
+        lines.push(format!("And {} more open goals.", shown_goals.len() - GOALS_NAMED));
+    }
+    let working = live.iter().copied().find(|t| t.state == TicketState::InProgress && t.worker == Some(tickets::Worker::Assistant));
+    match working {
+        Some(ticket) => {
+            let full = format!("In progress with you: {}", summary(ticket));
+            let mut line = cut(&full, IN_PROGRESS_CHARS);
+            if full.chars().count() > IN_PROGRESS_CHARS {
+                line += &format!(" (cut: ticket_get {} has the rest)", ticket.id);
+            }
+            lines.push(line);
+        }
+        None => lines.push("In progress with you: none.".into()),
+    }
+    let next = tickets::next_ready(all, by, working.and_then(|t| t.goal.as_deref()));
+    let blocked: Vec<&str> = live.iter().filter(|t| t.state == TicketState::Blocked).map(|t| t.id.as_str()).collect();
+    lines.push(format!(
+        "Ready next: {}. Blocked: {}.",
+        next.map_or("none".to_string(), |t| t.id.clone()),
+        if blocked.is_empty() { "none".to_string() } else { blocked.join(", ") }
+    ));
+    let others: Vec<&Ticket> = live.iter().copied().filter(|t| working.is_none_or(|w| w.id != t.id)).collect();
+    if !others.is_empty() && others.len() <= OTHERS_NAMED {
+        let named: Vec<String> = others.iter().map(|t| format!("{} \"{}\" {}", t.id, cut(&t.title, TITLE_CHARS), t.state.as_str())).collect();
+        lines.push(format!("Other tickets: {}.", named.join("; ")));
+    } else if !others.is_empty() {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for t in &others {
+            match counts.iter_mut().find(|(state, _)| *state == t.state.as_str()) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((t.state.as_str(), 1)),
+            }
+        }
+        let counted: Vec<String> = counts.iter().map(|(state, n)| format!("{n} {state}")).collect();
+        lines.push(format!("Other tickets: {} (ticket_list names them).", counted.join(", ")));
+    }
+    lines.push(STATE_CLOSES.into());
+    let text = lines.join("\n");
+    if text.chars().count() <= STATE_BUDGET {
+        return text;
+    }
+    // A hostile folder (long goal reasons, many goals) still keeps the budget and both frames.
+    let room = STATE_BUDGET.saturating_sub(STATE_CLOSES.chars().count() + 1);
+    format!("{}\n{STATE_CLOSES}", text.chars().take(room).collect::<String>())
+}
+
+/// Hand every open ticket of the project to the Assistant, one after another (全部交给助手): one
+/// message, in the app's language, that it works them in order (INT-1514's prompt study).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_all(app: &mut SolveApp, ctx: &egui::Context) {
+    ask_assistant(app, ctx, tr("ui.tickets_run_all_message").to_string());
+}
+
+/// The person asks for a change to a closed goal: a message that opens its next round with their
+/// words and has the Assistant make the change tickets under it and work them.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_round(app: &mut SolveApp, ctx: &egui::Context, goal: &str, words: &str) {
+    let Some(root) = root(app) else { return };
+    let next = match tickets::load_goal(&root, goal) {
+        Ok(found) => found.rounds.last().map_or(1, |round| round.number).saturating_add(1),
+        Err(error) => {
+            app.tickets.error = Some(error.to_string());
+            return;
+        }
+    };
+    let text = trf("ui.tickets_round_message", &[("n", &next.to_string()), ("id", goal), ("words", words.trim())]);
+    ask_assistant(app, ctx, text);
+}
+
+/// Send the Assistant a message for the person, when an agent is connected.
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_assistant(app: &mut SolveApp, ctx: &egui::Context, text: String) {
+    if !connected(app) {
+        app.tickets.error = Some(tr("ui.tickets_why_offline").to_string());
+        app.tickets.refusal = Some(serde_json::json!({ "kind": "offline" }));
+        return;
+    }
+    if let Err(reason) = crate::agent_chat::send_with(app, ctx, text, None)
+        && !reason.is_empty()
+    {
+        app.tickets.error = Some(reason);
+    }
+}
+
+/// `tickets` of `ui.agent_chat` on the control channel, for the two buttons the page does not have
+/// yet: `{"run_all": true}` or `{"round": {"goal": "G-1", "words": "…"}}`. (Start and the draft
+/// from requirements.md are the page's own `ticket_start` and `ticket_ask_draft`.)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let _language = crate::i18n::scope(&app.preferences.language);
+    app.tickets.error = None;
+    if p.get("run_all").and_then(Value::as_bool) == Some(true) {
+        run_all(app, ctx);
+    } else if let Some(round) = p.get("round") {
+        let goal = round.get("goal").and_then(Value::as_str).ok_or("tickets: round needs goal")?;
+        let words = round.get("words").and_then(Value::as_str).filter(|w| !w.trim().is_empty()).ok_or("tickets: round needs the person's words")?;
+        start_round(app, ctx, goal, words);
+    } else {
+        return Err("tickets: run_all or round".into());
+    }
+    app.tickets.error.take().map_or(Ok(()), Err)
+}
+
+/// What the host tells the ticket commands, each frame: whether part tickets are on, the signed-in
+/// account (its id, which records keep for counting, and a name for people: login gives only the
+/// id today, `signed_in_view` in `apps/solidcraft/src/account.rs`, so the computer user's name),
+/// the plan (Free until login says which: INT-1505), and the user's projects whose tickets count
+/// with this one's (the recent designs' projects and the open one's). With no account port
+/// installed (the browser, tests) the account stays as the host set it.
+pub fn pass_host(app: &mut SolveApp) {
+    app.session.tickets.enabled = app.preferences.part_tickets;
+    tickets::note_switch(app.preferences.part_tickets);
+    if app.account.is_installed() {
+        let view = app.account.view();
+        app.session.tickets.account = view
+            .account_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| view.signed_in && !label.is_empty())
+            .map(|label| tickets::Person { account: label.to_string(), name: computer_user_name().unwrap_or_default() });
+    }
+    app.session.tickets.limit.plan = tickets::Plan::Free;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let open = root(app);
+        if app.tickets.recent_seen.as_ref() != Some(&(app.home.recent.clone(), open.clone())) {
+            let mut projects: Vec<PathBuf> = Vec::new();
+            for path in &app.home.recent {
+                if let Some(project) = solidcraft_engine::project::Project::locate(std::path::Path::new(path))
+                    && !projects.contains(&project)
+                {
+                    projects.push(project);
+                }
+            }
+            if let Some(open) = &open
+                && !projects.contains(open)
+            {
+                projects.push(open.clone());
+            }
+            app.tickets.projects = projects;
+            app.tickets.recent_seen = Some((app.home.recent.clone(), open));
+        }
+        app.session.tickets.limit.projects.clone_from(&app.tickets.projects);
+    }
+}
+
+/// The computer user's full name, read once: the account record's full name on macOS (the source
+/// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
+/// Windows (its full name is not read yet). None in the browser.
+pub(crate) fn computer_user_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(unix)]
+        let name = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok().flatten().map(|user| {
+            let gecos = user.gecos.to_string_lossy();
+            let full = gecos.split(',').next().unwrap_or_default().trim();
+            if full.is_empty() { user.name } else { full.to_string() }
+        });
+        #[cfg(windows)]
+        let name = std::env::var("USERNAME").ok();
+        #[cfg(not(any(unix, windows)))]
+        let name: Option<String> = None;
+        name.map(|name| name.trim().to_string()).filter(|name| !name.is_empty())
+    })
+    .clone()
+}
+
+/// The message starts a turn of the Assistant: the design as it is now is what a ticket finished
+/// in this turn is compared with, when the ticket was not seen starting.
+pub fn turn_started(app: &mut SolveApp) {
+    app.tickets.turn_bodies = Some(app.session.model.state());
+}
+
+/// The parts that differ between two evaluations: each body made or changed since `before` (a
+/// body of a placed component as that component), by name, each once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn changed_parts(
+    before: &solidcraft_engine::doc::ModelState,
+    now: &solidcraft_engine::doc::ModelState,
+    doc: &solidcraft_engine::doc::Document,
+) -> Vec<tickets::Part> {
+    let mut out: Vec<tickets::Part> = Vec::new();
+    for body in &now.bodies {
+        if before.bodies.iter().any(|old| old.name == body.name && old.body.same_shape(&body.body)) {
+            continue;
+        }
+        let component = doc.model_body_component(body);
+        let part = match doc.components.iter().find(|c| c.id == component && component != 0) {
+            Some(component) => tickets::Part { kind: "component".into(), id: component.name.clone() },
+            None => tickets::Part { kind: "body".into(), id: body.name.clone() },
+        };
+        if !part.id.is_empty() && !out.contains(&part) {
+            out.push(part);
+        }
+    }
+    out
+}
+
+/// After a read of the store, what the app does about the moves it saw (not on the first read of a
+/// project): a ticket the Assistant takes up has the design noted; a ticket the Assistant finished
+/// gets the parts its work changed and the design file recorded ([`tickets::record_parts`]); and a
+/// ticket that reached done has the design saved when it has a file.
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_moves(app: &mut SolveApp, root: &std::path::Path) {
+    let now: Vec<(String, TicketState, bool)> =
+        app.tickets.tickets.iter().filter(|t| !t.deleted).map(|t| (t.id.clone(), t.state, t.worker == Some(tickets::Worker::Assistant))).collect();
+    let Some(before) = app.tickets.last_states.replace(now.clone()) else { return };
+    let was = |id: &str| before.iter().find(|(known, _, _)| known == id).map(|(_, state, assistant)| (*state, *assistant));
+    let mut closed = false;
+    for (id, state, assistant) in &now {
+        let earlier = was(id);
+        if *state == TicketState::InProgress && *assistant && earlier != Some((TicketState::InProgress, true)) {
+            let design = app.session.model.state();
+            app.tickets.started_bodies.insert(id.clone(), design);
+        }
+        let finished = matches!(state, TicketState::Done | TicketState::Waiting) && earlier == Some((TicketState::InProgress, true));
+        if finished {
+            let base = app.tickets.started_bodies.remove(id).or_else(|| app.tickets.turn_bodies.clone());
+            if let Some(base) = base {
+                let parts = changed_parts(&base, &app.session.model.state(), &app.session.doc);
+                let design = app.session.path.as_deref().and_then(|path| tickets::relative_design(root, std::path::Path::new(path)));
+                if let Err(error) = tickets::record_parts(root, id, &parts, design.as_deref()) {
+                    log::warn!("the parts {id} changed were not recorded: {error}");
+                }
+            }
+        }
+        closed |= *state == TicketState::Done && earlier.is_some_and(|(was, _)| was != TicketState::Done);
+    }
+    if closed {
+        save_on_close(app);
+    }
+}
+
+/// A ticket reached done: the design is saved when it has a file and unsaved changes, unless it is
+/// read-only or changed on disk since it was opened (then the person decides, as for any save).
+#[cfg(not(target_arch = "wasm32"))]
+fn save_on_close(app: &mut SolveApp) {
+    if app.session.path.is_none() || !app.session.is_dirty() || app.session.read_only || app.session.disk_changed() {
+        return;
+    }
+    crate::save_job::start(app, "file.save", serde_json::json!({}));
+}
+
+/// A goal's round closed with no picture: the app takes one of the whole design, once per round.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveApp) -> Result<Vec<u8>, String>) {
+    let Some(root) = root(app) else { return };
+    refresh(app);
+    let wanted: Vec<String> = app.tickets.rounds_wanted.iter().filter(|goal| !app.tickets.round_pictures_tried.contains(goal)).cloned().collect();
+    for goal in wanted {
+        if app.tickets.round_pictures_tried.contains(&goal) {
+            continue;
+        }
+        app.tickets.round_pictures_tried.push(goal.clone());
+        match picture(app).and_then(|png| tickets::attach_round_picture(&root, &goal, &png).map_err(|error| error.to_string())) {
+            Ok(_) => refresh(app),
+            Err(error) => log::warn!("the picture of {goal}'s round was not taken: {error}"),
+        }
+    }
+}
+
+/// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
+/// the agent asked for taken.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tick(app: &mut SolveApp) {
+    let Some(root) = root(app) else { return };
+    refresh(app);
+    // Moves are looked for only when the store was read again.
+    if app.tickets.followed != Some(app.tickets.reads) {
+        app.tickets.followed = Some(app.tickets.reads);
+        follow_moves(app, &root);
+    }
+    attach_wanted_view(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_comment_views(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+    attach_round_pictures(app, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn tick(_app: &mut SolveApp) {}
+
+/// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
+/// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
+/// store attaches it under the project's `attachments/`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_wanted_view(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+    let wanted = app.tickets.tickets.iter().find(|t| t.wants_view && !t.deleted && !app.tickets.viewed.contains(&t.id)).map(|t| t.id.clone());
+    let Some(id) = wanted else { return };
+    app.tickets.viewed.push(id.clone());
+    match picture(app) {
+        Ok(png) => {
+            apply(app, |root| tickets::attach_view(root, &id, &png));
+        }
+        Err(error) => log::warn!("the 3D view's picture for {id} was not taken: {error}"),
+    }
+}
+
+/// The size of the 3D view's picture a ticket gets, in pixels.
+#[cfg(not(target_arch = "wasm32"))]
+const VIEW_PICTURE: (u32, u32) = (1280, 800);
+
+/// The tickets view's state as JSON (`TicketsState` in packages/assistant-web/src/host.ts): the
+/// project's tickets as the store keeps them, with what the store says of each (why it cannot be
+/// finished, the tickets it still waits for), the open ticket and its record, the last refusal and
+/// how the view's last request went, the model's selection and the picked part, and the view's
+/// words in the app's language. The page draws the tickets view instead of the conversation when
+/// it is pushed this.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_state(app: &mut SolveApp) -> String {
+    let _language = crate::i18n::scope(&app.preferences.language);
+    let project = root(app).is_some();
+    refresh(app);
+    if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
+        app.tickets.selected = None;
+        app.tickets.expanded = false;
+        app.tickets.record.clear();
+    }
+    if app.tickets.goal.as_ref().is_some_and(|id| !app.tickets.goals.iter().any(|goal| &goal.id == id)) {
+        app.tickets.goal = None;
+        app.tickets.expanded = false;
+        app.tickets.goal_record.clear();
+    }
+    let selection = selected_parts(app);
+    // Picking one part in the 3D view or the tree lists the tickets that bear on it; picking
+    // something else, or nothing, lists them all again. Clearing the filter holds until the next pick.
+    if selection != app.tickets.picked {
+        app.tickets.picked = selection.clone();
+        app.tickets.filter = match selection.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
+    }
+    let assistant = connected(app);
+    let next = current(app).and_then(|working| {
+        let by = app.session.tickets.assistant();
+        tickets::next_ready(&app.tickets.tickets, &by, working.goal.as_deref()).map(|next| next.id.clone())
+    });
+    let tickets = &app.tickets;
+    let file = |path: &String| attachment(path, &tickets.pictures);
+    let names = Names::of(&tickets.events);
+    serde_json::json!({
+        "view": "tickets",
+        "dark": crate::theme::is_dark(),
+        "language": app.preferences.language,
+        "strings": page_strings(),
+        "project": project,
+        "tickets": tickets.tickets.iter().map(|ticket| page_ticket(ticket, &tickets.tickets, &tickets.pictures, &names)).collect::<Vec<_>>(),
+        "selected": tickets.selected,
+        "record": tickets.record.iter().map(|event| page_event(event, &tickets.pictures)).collect::<Vec<_>>(),
+        "goals": tickets.goals.iter().map(|goal| page_goal(goal, &tickets.tickets, &tickets.pictures, &names)).collect::<Vec<_>>(),
+        "goal": tickets.goal,
+        "goalRecord": tickets.goal_record.iter().map(|event| page_event(event, &tickets.pictures)).collect::<Vec<_>>(),
+        "next": next,
+        "error": tickets.error,
+        "refusal": tickets.refusal,
+        "answered": tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+        "expanded": tickets.expanded && (tickets.selected.is_some() || tickets.goal.is_some()),
+        "filter": tickets.filter,
+        "selection": selection,
+        "adding": tickets.adding.iter().map(file).collect::<Vec<_>>(),
+        "commenting": tickets.commenting.iter().map(file).collect::<Vec<_>>(),
+        "assistant": assistant,
+    })
+    .to_string()
+}
+
+/// A file of the project as the page reads one (`TicketAttachment` in host.ts): its path, its
+/// name, and the key its picture is served by (none for any other file).
+#[cfg(not(target_arch = "wasm32"))]
+fn attachment(path: &String, pictures: &BTreeMap<String, (String, Arc<Vec<u8>>)>) -> serde_json::Value {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    serde_json::json!({ "path": path, "name": name, "picture": pictures.get(path).map(|(key, _)| key) })
+}
+
+/// A file a ticket or a goal links, marked `missing` when it is not in the project folder now.
+#[cfg(not(target_arch = "wasm32"))]
+fn linked(paths: &[String], missing: &[String], pictures: &BTreeMap<String, (String, Arc<Vec<u8>>)>) -> serde_json::Value {
+    paths
+        .iter()
+        .map(|path| {
+            let mut file = attachment(path, pictures);
+            file["missing"] = serde_json::Value::Bool(missing.contains(path));
+            file
+        })
+        .collect()
+}
+
+/// Who made a step or a ticket, as a person reads it: the person's name, 「<name> 的助手」 for a
+/// person's Assistant, the app's name; a line that names nobody (an earlier build's, or one whose
+/// name is only the account id) by its kind. Never the account id.
+#[cfg(not(target_arch = "wasm32"))]
+fn who_name(who: Option<&Who>, actor: Actor) -> String {
+    match who.map(|who| (who.kind, who.shown())) {
+        Some((Actor::App, _)) => tr("ui.tickets_actor_app").to_string(),
+        Some((Actor::Agent, Some(name))) => trf("ui.tickets_whose_assistant", &[("name", name)]),
+        Some((_, Some(name))) => name.to_string(),
+        _ => match actor {
+            Actor::Person => tr("ui.tickets_actor_person").to_string(),
+            Actor::Agent => tr("ui.tickets_actor_agent").to_string(),
+            Actor::App => tr("ui.tickets_actor_app").to_string(),
+        },
+    }
+}
+
+/// A person as people read them: their name, or 「你」 when the record names nobody but the
+/// account id. Never the id.
+#[cfg(not(target_arch = "wasm32"))]
+fn person_name(person: &tickets::Person) -> String {
+    person.shown().map_or_else(|| tr("ui.tickets_actor_person").to_string(), str::to_string)
+}
+
+/// What the record says about who did things, read once per state: who took each ticket to done
+/// (by the ticket's own id), and who opened each later round of each goal.
+#[cfg(not(target_arch = "wasm32"))]
+struct Names {
+    finished: BTreeMap<String, String>,
+    rounds: BTreeMap<String, Vec<String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Names {
+    fn of(events: &[Event]) -> Self {
+        let mut finished = BTreeMap::new();
+        let mut rounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for event in events {
+            let key = event.uid.clone().unwrap_or_else(|| event.ticket.clone());
+            if event.to == Some(TicketState::Done) {
+                finished.insert(key, who_name(event.by.as_ref(), event.actor));
+            } else if event.action == "round" {
+                let person = event.by.as_ref().and_then(Who::person).map(|person| person_name(&person)).unwrap_or_default();
+                rounds.entry(key).or_default().push(person);
+            }
+        }
+        Names { finished, rounds }
+    }
+}
+
+/// A record line as the page reads it (`TicketEvent` in host.ts): who made it by name (`who`), and
+/// its files as `{path, name, picture}`.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_event(event: &Event, pictures: &BTreeMap<String, (String, Arc<Vec<u8>>)>) -> serde_json::Value {
+    let mut value = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
+    value["who"] = serde_json::Value::from(who_name(event.by.as_ref(), event.actor));
+    if !event.attachments.is_empty() {
+        value["attachments"] = event.attachments.iter().map(|path| attachment(path, pictures)).collect();
+    }
+    value
+}
+
+/// A ticket as the page reads it (`Ticket` in host.ts): the store's own fields, each linked file
+/// as `{path, name, picture, missing}`, who made it, who it is assigned to, who works it and, once
+/// done, who did it, by name, and the store's reasons: `whyNotDone` (`{kind: subs, ids}`) and
+/// `openWaits`.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_ticket(ticket: &Ticket, all: &[Ticket], pictures: &BTreeMap<String, (String, Arc<Vec<u8>>)>, names: &Names) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let mut value = serde_json::to_value(ticket).unwrap_or_default();
+    let why = tickets::why_not_done(ticket, all).map(|why| match why {
+        tickets::NotDone::Subs(ids) => json!({ "kind": "subs", "ids": ids }),
+    });
+    let worker = ticket.worked_by.as_ref().map(|who| who_name(Some(who), who.kind));
+    let done_by = (ticket.state == TicketState::Done).then(|| names.finished.get(&ticket.uid).cloned().or_else(|| worker.clone())).flatten();
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert("attachments".into(), linked(&ticket.attachments, &ticket.missing, pictures));
+        fields.insert("whyNotDone".into(), why.unwrap_or(Value::Null));
+        fields.insert("openWaits".into(), json!(tickets::open_waits(ticket, all)));
+        fields.insert("creatorName".into(), json!(ticket.creator.as_ref().map(|who| who_name(Some(who), who.kind))));
+        fields.insert("assigneeName".into(), json!(ticket.assignee.as_ref().map(person_name)));
+        fields.insert("workerName".into(), json!(worker));
+        fields.insert("doneBy".into(), json!(done_by));
+    }
+    value
+}
+
+/// How a goal shows: blocked when it is, and also while it is open with a blocked ticket and none
+/// in progress (the Assistant's run stopped on that ticket); otherwise its own state.
+#[cfg(not(target_arch = "wasm32"))]
+fn shown_state(goal: &Goal, all: &[Ticket]) -> GoalState {
+    let mine = || all.iter().filter(|t| t.goal.as_deref() == Some(goal.id.as_str()) && !t.deleted);
+    let stopped = mine().any(|t| t.state == TicketState::Blocked) && !mine().any(|t| t.state == TicketState::InProgress);
+    if goal.state == GoalState::Open && stopped { GoalState::Blocked } else { goal.state }
+}
+
+/// A goal as the page reads it (`Goal` in host.ts): the store's request, checks and files, its
+/// shown state and progress (done of all its tickets, void and deleted left out), each check with
+/// the value the last closed round measured, and each round with who asked for it, its tickets,
+/// and once closed its picture, numbers and design copy.
+#[cfg(not(target_arch = "wasm32"))]
+fn page_goal(goal: &Goal, all: &[Ticket], pictures: &BTreeMap<String, (String, Arc<Vec<u8>>)>, names: &Names) -> serde_json::Value {
+    use serde_json::json;
+    let requester = goal.creator.as_ref().and_then(Who::person).map(|person| person_name(&person)).unwrap_or_default();
+    let progress = tickets::progress(&goal.id, all);
+    let last = goal.rounds.iter().rev().find(|round| round.closed.is_some() && !round.results.is_empty());
+    let checks: Vec<serde_json::Value> = goal
+        .checks
+        .iter()
+        .map(|line| {
+            let measured = last.and_then(|round| round.results.iter().find(|result| &result.check == line).map(|result| (round.number, result)));
+            json!({
+                "line": line,
+                "measured": measured.map(|(_, result)| result.measured.clone()),
+                "pass": measured.map(|(_, result)| result.pass),
+                "from": measured.map(|(n, _)| trf("ui.tickets_from_round", &[("n", &n.to_string())])),
+            })
+        })
+        .collect();
+    let later = names.rounds.get(&goal.uid);
+    let first = goal.rounds.first().map_or(1, |round| round.number);
+    let rounds: Vec<serde_json::Value> = goal
+        .rounds
+        .iter()
+        .enumerate()
+        .map(|(at, round)| {
+            let asked = at.checked_sub(1).and_then(|k| later.and_then(|names| names.get(k))).filter(|name| !name.is_empty()).cloned();
+            let mine: Vec<&String> = all
+                .iter()
+                .filter(|t| {
+                    t.goal.as_deref() == Some(goal.id.as_str()) && !t.deleted && t.state != TicketState::Void && t.round.unwrap_or(first) == round.number
+                })
+                .map(|t| &t.id)
+                .collect();
+            let prefix = format!("{}-round-{}-", goal.id, round.number);
+            let design = round.design.as_deref().map(|path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                name.strip_prefix(&prefix).unwrap_or(name).to_string()
+            });
+            json!({
+                "n": round.number,
+                "open": round.closed.is_none(),
+                "request": round.request,
+                "requester": round.request.as_ref().map(|_| asked.unwrap_or_else(|| requester.clone())),
+                "opened": round.opened,
+                "closed": round.closed,
+                "picture": round.picture.as_ref().and_then(|path| pictures.get(path)).map(|(key, _)| key),
+                "design": design,
+                "numbers": round.results.iter().map(|result| json!({ "line": result.check, "measured": result.measured, "pass": result.pass })).collect::<Vec<_>>(),
+                "tickets": mine,
+            })
+        })
+        .collect();
+    json!({
+        "id": goal.id,
+        "title": goal.title,
+        "state": goal.state.as_str(),
+        "shown": shown_state(goal, all).as_str(),
+        "request": goal.request,
+        "requester": requester,
+        "checks": checks,
+        "rounds": rounds,
+        "files": linked(&goal.attachments, &goal.missing, pictures),
+        "creator": goal.creator.as_ref().map(|who| who_name(Some(who), who.kind)),
+        "created": goal.created,
+        "blocked": goal.blocked,
+        "void": goal.void,
+        "revision": goal.revision,
+        "progress": { "done": progress.done, "total": progress.total },
+    })
+}
+
+/// The longest list the page may send (requirement lines, parts, attachments, waits); the store's
+/// own limits are lower.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SENT_LINES: usize = 64;
+
+/// The most a message from the tickets view may hold.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
+/// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
+/// Every message is answered in the next state (`answered`, the latest few): the page's own number for it (`ask`)
+/// and whether the step was taken, so the page shows a success only for a step that was.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result<(), String> {
+    let _language = crate::i18n::scope(&app.preferences.language);
+    let n = app.tickets.answered.last().map_or(1, |(n, _, _)| n.saturating_add(1));
+    if message.len() > MAX_MESSAGE_BYTES {
+        answer(app, (n, None, false));
+        return Err("message too long".into());
+    }
+    let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
+    let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+    let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    app.tickets.error = None;
+    app.tickets.refusal = None;
+    let done = if kind.starts_with("ticket_") { act(app, ctx, kind, &action) } else { Err(format!("unknown action {kind}")) };
+    answer(app, (n, ask, done.is_ok() && app.tickets.error.is_none()));
+    ctx.request_repaint();
+    done
+}
+
+/// The most answers the view is told at once: more than the page sends between two states.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_ANSWERS: usize = 16;
+
+/// Keep a request's answer among the latest ones the view is told.
+#[cfg(not(target_arch = "wasm32"))]
+fn answer(app: &mut SolveApp, answered: (u64, Option<u64>, bool)) {
+    app.tickets.answered.push(answered);
+    if app.tickets.answered.len() > MAX_ANSWERS {
+        app.tickets.answered.remove(0);
+    }
+}
+
+/// A list of text sent by the page, at most [`MAX_SENT_LINES`] long.
+#[cfg(not(target_arch = "wasm32"))]
+fn texts(kind: &str, name: &str, value: Option<&serde_json::Value>) -> Result<Vec<String>, String> {
+    use serde_json::Value;
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) if items.len() <= MAX_SENT_LINES => {
+            items.iter().map(|item| item.as_str().map(str::to_string).ok_or(format!("{kind}: an item of {name} is not text"))).collect()
+        }
+        Some(_) => Err(format!("{kind}: {name} must be at most {MAX_SENT_LINES} items of text")),
+    }
+}
+
+/// A message of the tickets view, `{"type": "ticket_…", "ask"?: n}` ([`receive`]). Each name in
+/// `TicketAction` (host.ts) has an arm here, and a test keeps the two equal:
+/// - choosing what is shown: `ticket_open` (`id`), `ticket_goal_open` (`id` of a goal),
+///   `ticket_close`, `ticket_expand` (`id` of a ticket or a goal), `ticket_collapse`,
+///   `ticket_filter_clear`;
+/// - a person's steps on a ticket seen at `revision`: `ticket_confirm` (`with_subs`, default
+///   true), `ticket_decline`, `ticket_start`, `ticket_work_myself`, `ticket_done`,
+///   `ticket_set_state` (`to`), `ticket_void` (`reason`), `ticket_delete`, `ticket_purge`
+///   (for good), and `ticket_restore` (no revision: a void or a deleted ticket);
+/// - a person's steps on a goal: `ticket_goal_void` (`reason`), `ticket_goal_restore`,
+///   `ticket_goal_round` (`words`: a message that opens its next round);
+/// - a person's changes: `ticket_create` (`title`, `text`, `requirements`, `parts`, `attachments`,
+///   `parent`), `ticket_edit` (any of `title`, `text`, `requirements`), `ticket_waits`
+///   (`waits`), `ticket_assign_parts` (the model's selection), `ticket_attach` (`id`, or null for
+///   the ticket being created: the app asks for the file), `ticket_comment` (`id`, `text`,
+///   `attachments`), `ticket_comment_attach` (`id`, `view`: a file the app asks for, or a picture
+///   of the 3D view now, for the comment being written); `ticket_set_state` may carry `reason`;
+/// - the app: `ticket_attachment` (`path`: a picture in the picture viewer, any other file in the
+///   system's program), `ticket_show_parts` (`id`), `ticket_ask_draft` and `ticket_run_all`
+///   (messages to the Assistant).
+///
+/// The store checks each step against the ticket's state and the revision the person saw; a
+/// refusal is the view's error. Anything else is refused with the reason.
+#[cfg(not(target_arch = "wasm32"))]
+fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let text = |name: &str| action.get(name).and_then(Value::as_str);
+    let id = || text("id").map(str::trim).filter(|id| tickets::number(id).is_some()).ok_or(format!("{kind}: no ticket id"));
+    let goal = || text("id").map(str::trim).filter(|id| tickets::goal_number(id).is_some()).ok_or(format!("{kind}: no goal id"));
+    let reason = || text("reason").map(str::trim).filter(|reason| !reason.is_empty()).map(str::to_string).ok_or(format!("{kind}: no reason"));
+    let seen = || action.get("revision").and_then(Value::as_u64).ok_or(format!("{kind}: no revision"));
+    let list = |name: &str| texts(kind, name, action.get(name));
+    let parts = || -> Result<Vec<tickets::Part>, String> {
+        match action.get("parts") {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) if items.len() <= MAX_SENT_LINES => {
+                serde_json::from_value(Value::Array(items.clone())).map_err(|error| format!("{kind}: parts: {error}"))
+            }
+            Some(_) => Err(format!("{kind}: parts must be at most {MAX_SENT_LINES} parts")),
+        }
+    };
+    match kind {
+        "ticket_open" => {
+            let id = id()?.to_string();
+            if app.tickets.selected.as_ref() != Some(&id) {
+                app.tickets.commenting.clear();
+            }
+            app.tickets.selected = Some(id);
+            app.tickets.goal = None;
+            app.tickets.goal_record.clear();
+            app.tickets.error = None;
+            // The open ticket's record is read with the tickets.
+            app.tickets.seen = None;
+            refresh(app);
+        }
+        "ticket_goal_open" => {
+            app.tickets.goal = Some(goal()?.to_string());
+            app.tickets.selected = None;
+            app.tickets.record.clear();
+            app.tickets.commenting.clear();
+            app.tickets.error = None;
+            app.tickets.seen = None;
+            refresh(app);
+        }
+        "ticket_close" => {
+            app.tickets.selected = None;
+            app.tickets.goal = None;
+            app.tickets.commenting.clear();
+            app.tickets.expanded = false;
+            app.tickets.record.clear();
+            app.tickets.goal_record.clear();
+            app.tickets.error = None;
+        }
+        "ticket_expand" => {
+            match goal() {
+                Ok(goal) => {
+                    app.tickets.goal = Some(goal.to_string());
+                    app.tickets.selected = None;
+                }
+                Err(_) => {
+                    app.tickets.selected = Some(id()?.to_string());
+                    app.tickets.goal = None;
+                }
+            }
+            app.tickets.expanded = true;
+            app.tickets.seen = None;
+            refresh(app);
+        }
+        "ticket_collapse" => app.tickets.expanded = false,
+        "ticket_filter_clear" => app.tickets.filter = None,
+        "ticket_confirm" => {
+            let with_subs = action.get("with_subs").and_then(Value::as_bool).unwrap_or(true);
+            confirm(app, id()?, seen()?, with_subs);
+        }
+        "ticket_decline" => {
+            let (id, seen, by) = (id()?, seen()?, app.session.tickets.person());
+            apply(app, |root| tickets::decline(root, id, seen, &by));
+        }
+        "ticket_start" => start(app, ctx, id()?, seen()?),
+        "ticket_work_myself" => {
+            let (id, seen, by) = (id()?, seen()?, app.session.tickets.person());
+            apply(app, |root| tickets::work_myself(root, id, seen, &by));
+        }
+        "ticket_done" => done(app, id()?, seen()?),
+        "ticket_set_state" => {
+            let to = text("to").ok_or(format!("{kind}: no state"))?;
+            let to: TicketState = serde_json::from_value(Value::from(to)).map_err(|_| format!("{kind}: `{to}` is not a state"))?;
+            let (id, seen, by, limit) = (id()?, seen()?, app.session.tickets.person(), app.session.tickets.limit.clone());
+            let reason = text("reason").map(str::to_string);
+            apply(app, |root| tickets::set_state(root, id, seen, to, reason, &by, &limit));
+        }
+        "ticket_delete" => delete(app, id()?, seen()?),
+        "ticket_purge" => purge(app, id()?, seen()?),
+        "ticket_void" => {
+            let (id, seen, why) = (id()?, seen()?, reason()?);
+            let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+            apply(app, |root| tickets::set_state(root, id, seen, TicketState::Void, Some(why), &by, &limit));
+        }
+        "ticket_goal_void" => {
+            let (id, why, by) = (goal()?, reason()?, app.session.tickets.person());
+            apply(app, |root| tickets::goal_state(root, id, GoalState::Void, Some(&why), &by));
+        }
+        "ticket_goal_restore" => {
+            let (id, by) = (goal()?, app.session.tickets.person());
+            apply(app, |root| tickets::restore_goal(root, id, &by));
+        }
+        "ticket_goal_round" => {
+            let (id, words) = (goal()?.to_string(), text("words").map(str::trim).filter(|w| !w.is_empty()).ok_or(format!("{kind}: no words"))?);
+            start_round(app, ctx, &id, words);
+        }
+        "ticket_run_all" => run_all(app, ctx),
+        "ticket_restore" => {
+            let (id, by, limit) = (id()?, app.session.tickets.person(), app.session.tickets.limit.clone());
+            apply(app, |root| tickets::restore(root, id, &by, &limit));
+        }
+        "ticket_create" => {
+            let title = text("title").ok_or(format!("{kind}: no title"))?.to_string();
+            let parent = text("parent").map(str::to_string);
+            let draft = tickets::Draft {
+                title,
+                text: text("text").unwrap_or_default().to_string(),
+                requirements: list("requirements")?,
+                parts: parts()?,
+                attachments: list("attachments")?,
+                parent,
+                ..tickets::Draft::default()
+            };
+            create(app, draft);
+        }
+        "ticket_edit" => {
+            let requirements = match action.get("requirements") {
+                None => None,
+                lines => Some(texts(kind, "requirements", lines)?),
+            };
+            let change = tickets::Edit {
+                title: text("title").map(str::to_string),
+                text: text("text").map(str::to_string),
+                requirements,
+                ..tickets::Edit::default()
+            };
+            if change == tickets::Edit::default() {
+                return Err(format!("{kind}: nothing to save"));
+            }
+            edit(app, id()?, seen()?, change);
+        }
+        "ticket_waits" => {
+            let change = tickets::Edit { waits: Some(list("waits")?), ..tickets::Edit::default() };
+            edit(app, id()?, seen()?, change);
+        }
+        "ticket_assign_parts" => {
+            let (id, seen) = (id()?, seen()?);
+            let selection = selected_parts(app);
+            if selection.is_empty() {
+                app.tickets.error = Some(tr("ui.tickets_select_first").to_string());
+                return Ok(());
+            }
+            // 指定 adds the selection to the parts the ticket bears on.
+            let mut parts = app.tickets.tickets.iter().find(|ticket| ticket.id == id).map(|ticket| ticket.parts.clone()).unwrap_or_default();
+            parts.extend(selection.into_iter().filter(|part| !parts.contains(part)).collect::<Vec<_>>());
+            edit(app, id, seen, tickets::Edit { parts: Some(parts), ..tickets::Edit::default() });
+        }
+        "ticket_attach" => {
+            let to = match action.get("id") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(id()?.to_string()),
+            };
+            attach(app, to.map(Target::Ticket));
+        }
+        "ticket_comment" => {
+            let id = id()?;
+            let body = text("text").unwrap_or_default();
+            let files = list("attachments")?;
+            let Some(root) = root(app) else { return Err(format!("{kind}: no project")) };
+            match tickets::comment(&root, id, &app.session.tickets.person(), body, &files, false) {
+                Ok(_) => {
+                    app.tickets.commenting.clear();
+                    refresh(app);
+                }
+                Err(error) => app.tickets.error = Some(error.to_string()),
+            }
+        }
+        "ticket_comment_attach" => {
+            let id = id()?.to_string();
+            if action.get("view").and_then(Value::as_bool).unwrap_or(false) {
+                comment_view_now(app, &id, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+            } else {
+                attach(app, Some(Target::Comment(id)));
+            }
+        }
+        "ticket_attachment" => open_attachment(app, text("path").ok_or(format!("{kind}: no path"))?)?,
+        "ticket_show_parts" => show_parts(app, id()?),
+        "ticket_ask_draft" => {
+            if !connected(app) {
+                app.tickets.error = Some(tr("ui.tickets_why_offline").to_string());
+                app.tickets.refusal = Some(serde_json::json!({ "kind": "offline" }));
+                return Ok(());
+            }
+            if let Err(reason) = crate::agent_chat::send_with(app, ctx, tr("ui.tickets_ask_draft_message").to_string(), None)
+                && !reason.is_empty()
+            {
+                app.tickets.error = Some(reason);
+            }
+        }
+        other => return Err(format!("unknown action {other}")),
+    }
+    Ok(())
+}
+
+/// Where a file chosen with 加附件 goes besides a new ticket.
+#[cfg(not(target_arch = "wasm32"))]
+enum Target {
+    Ticket(String),
+    /// The comment being written on that ticket.
+    Comment(String),
+}
+
+/// 加附件: the app asks for a file, takes it into the project ([`tickets::take_in`]: a file of the
+/// project stays where it is, any other is copied under `attachments/`) and adds it to ticket `to`
+/// as it is when the file is chosen, to the comment being written on it, or to the files of the
+/// ticket being created (`None`).
+#[cfg(not(target_arch = "wasm32"))]
+fn attach(app: &mut SolveApp, to: Option<Target>) {
+    app.pick_file(
+        tr("ui.tickets_attachments"),
+        &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
+        move |app, path| {
+            let (Some(path), Some(root)) = (path, root(app)) else { return };
+            let taken = match tickets::take_in(&root, std::path::Path::new(&path)) {
+                Ok(taken) => taken,
+                Err(error) => {
+                    app.tickets.error = Some(error.to_string());
+                    return;
+                }
+            };
+            let id = match to {
+                None => {
+                    if !app.tickets.adding.contains(&taken) {
+                        app.tickets.adding.push(taken);
+                    }
+                    read_pictures(&mut app.tickets, &root);
+                    return;
+                }
+                Some(Target::Comment(id)) => {
+                    // Only while that ticket is still the open one: its box is where the file goes.
+                    if app.tickets.selected.as_ref() == Some(&id) {
+                        take_for_comment(app, &root, taken);
+                    }
+                    return;
+                }
+                Some(Target::Ticket(id)) => id,
+            };
+            let Ok(ticket) = tickets::load(&root, &id) else { return };
+            let mut files = ticket.attachments.clone();
+            if !files.contains(&taken) {
+                files.push(taken);
+            }
+            edit(app, &id, ticket.revision, tickets::Edit { attachments: Some(files), ..tickets::Edit::default() });
+        },
+    );
+}
+
+/// Add a file taken into the project to the comment being written, at most
+/// [`tickets::MAX_COMMENT_FILES`].
+#[cfg(not(target_arch = "wasm32"))]
+fn take_for_comment(app: &mut SolveApp, root: &std::path::Path, taken: String) {
+    if app.tickets.commenting.contains(&taken) {
+        return;
+    }
+    if app.tickets.commenting.len() >= tickets::MAX_COMMENT_FILES {
+        app.tickets.error = Some(format!("a comment carries at most {} files", tickets::MAX_COMMENT_FILES));
+        return;
+    }
+    app.tickets.commenting.push(taken);
+    read_pictures(&mut app.tickets, root);
+}
+
+/// 当前 3D 视图 in the comment box: `picture` takes the view as it is now, saved under the project's
+/// `attachments/` and added to the comment being written on ticket `id`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+    let Some(root) = root(app) else { return };
+    let stored = picture(app).and_then(|png| tickets::store_view(&root, id, &png).map_err(|error| error.to_string()));
+    match stored {
+        Ok(path) => take_for_comment(app, &root, path),
+        Err(error) => app.tickets.error = Some(error),
+    }
+}
+
+/// The agent asked, with a comment or with "finished", for a picture of the 3D view: `picture`
+/// takes it as the view is now, once per line, and the store adds it to that line.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_comment_views(app: &mut SolveApp, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
+    let Some(wanted) = app.tickets.views.iter().find(|line| !app.tickets.views_tried.contains(line)).cloned() else { return };
+    app.tickets.views_tried.push(wanted.clone());
+    let Some(root) = root(app) else { return };
+    let (id, at) = wanted;
+    match picture(app).and_then(|png| tickets::comment_view(&root, &id, &at, &png).map_err(|error| error.to_string())) {
+        Ok(_) => refresh(app),
+        Err(error) => log::warn!("the 3D view's picture for a line of {id} was not added: {error}"),
+    }
+}
+
+/// Open an attachment the view names: only a path one of the live tickets carries. A picture opens
+/// in the picture viewer over the app with that ticket's other pictures; any other file in the
+/// system's program for it.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_attachment(app: &mut SolveApp, path: &str) -> Result<(), String> {
+    let root = root(app).ok_or("ticket_attachment: no project")?;
+    // The files of the ticket, comment or line that carries it, in their order.
+    let carried: Vec<String> = match app.tickets.tickets.iter().find(|ticket| !ticket.deleted && ticket.attachments.iter().any(|file| file == path)) {
+        Some(ticket) => ticket.attachments.clone(),
+        None => app
+            .tickets
+            .record
+            .iter()
+            .map(|event| &event.attachments)
+            .chain(std::iter::once(&app.tickets.commenting))
+            .find(|files| files.iter().any(|file| file == path))
+            .cloned()
+            .ok_or("ticket_attachment: no ticket or comment carries that file")?,
+    };
+    let shown: Vec<(Arc<Vec<u8>>, String)> = carried
+        .iter()
+        .filter_map(|file| app.tickets.pictures.get(file).map(|(_, bytes)| (Arc::clone(bytes), file.rsplit('/').next().unwrap_or(file).to_string())))
+        .collect();
+    if app.tickets.pictures.contains_key(path) {
+        let at = carried.iter().filter(|file| app.tickets.pictures.contains_key(*file)).position(|file| file == path).unwrap_or(0);
+        crate::agent_chat::show_pictures(app, shown, at);
+        return Ok(());
+    }
+    // The file as it is now: still in the project folder, not a link out of it, not the app's own
+    // folder.
+    let Some(full) = tickets::in_project(&root, path) else {
+        app.tickets.error = Some(format!("{path}: the file is no longer in the project"));
+        return Ok(());
+    };
+    match &app.services.open_file {
+        Some(open) => open(&full.to_string_lossy()),
+        None => app.tickets.error = Some(format!("{path}: no program opens files here")),
+    }
+    Ok(())
+}
+
+/// A placement's path from the root: its own id after those of the placements it sits in.
+#[cfg(not(target_arch = "wasm32"))]
+fn placement_path(doc: &solidcraft_engine::doc::Document, id: u64) -> Option<Vec<u64>> {
+    let mut path = vec![id];
+    let mut at = doc.occurrences.iter().find(|o| o.id == id)?;
+    for _ in 0..16 {
+        if at.parent == 0 {
+            return Some(path);
+        }
+        at = doc.occurrences.iter().find(|outer| outer.component == at.parent)?;
+        path.insert(0, at.id);
+    }
+    None
+}
+
+/// 点票上的件: the parts ticket `id` bears on, selected together in the model, so the 3D view
+/// highlights them and the tree shows them. A part the model no longer has is said, not guessed.
+#[cfg(not(target_arch = "wasm32"))]
+fn show_parts(app: &mut SolveApp, id: &str) {
+    use solidcraft_engine::Sel;
+    let Some(parts) = app.tickets.tickets.iter().find(|ticket| ticket.id == id && !ticket.deleted).map(|ticket| ticket.parts.clone()) else { return };
+    let doc = &app.session.doc;
+    let world = crate::open_meshing::session_world(&app.session);
+    let mut items: Vec<Sel> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for part in &parts {
+        let found: Vec<Sel> = match part.kind.as_str() {
+            "body" => world.body(&part.id).is_some().then(|| Sel::Body { name: part.id.clone() }).into_iter().collect(),
+            _ => {
+                let components: Vec<u64> = doc.components.iter().filter(|c| c.name == part.id).map(|c| c.id).collect();
+                doc.occurrences
+                    .iter()
+                    .filter(|o| components.contains(&o.component))
+                    .filter_map(|o| placement_path(doc, o.id))
+                    .map(|path| Sel::Occurrence { path })
+                    .collect()
+            }
+        };
+        if found.is_empty() {
+            missing.push(part.id.clone());
+        }
+        items.extend(found);
+    }
+    if !items.is_empty() {
+        let _ = app.run("select.set", serde_json::json!({ "items": items }));
+        crate::browser::reveal_pick(app);
+    }
+    if !missing.is_empty() {
+        app.tickets.error = Some(trf("ui.tickets_parts_missing", &[("parts", &missing.join(", "))]));
+    }
+}
+
+/// The tickets view's words, by the names the page gives them (`TicketStringKey` in
+/// packages/assistant-web/src/host.ts; a test keeps the two equal).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+    [
+        ("title", "ui.tickets_title"),
+        ("newTicket", "ui.tickets_new"),
+        ("empty", "ui.tickets_empty"),
+        ("noProject", "ui.tickets_no_project"),
+        ("previous", "ui.tickets_previous"),
+        ("next", "ui.tickets_next"),
+        ("more", "ui.tickets_more"),
+        ("stateDraft", "ui.tickets_state_draft"),
+        ("stateConfirmed", "ui.tickets_state_confirmed"),
+        ("stateInProgress", "ui.tickets_state_in_progress"),
+        ("stateWaiting", "ui.tickets_state_waiting"),
+        ("stateDone", "ui.tickets_state_done"),
+        ("stateBlocked", "ui.tickets_state_blocked"),
+        ("properties", "ui.tickets_properties"),
+        ("part", "ui.tickets_part"),
+        ("noPart", "ui.tickets_no_part"),
+        ("requirements", "ui.tickets_requirements"),
+        ("activity", "ui.tickets_activity"),
+        ("actorPerson", "ui.tickets_actor_person"),
+        ("actorAgent", "ui.tickets_actor_agent"),
+        ("actorApp", "ui.tickets_actor_app"),
+        ("didDrafted", "ui.tickets_did_drafted"),
+        ("didCreated", "ui.tickets_did_created"),
+        ("didEdited", "ui.tickets_did_edited"),
+        ("didConfirmed", "ui.tickets_did_confirmed"),
+        ("didStarted", "ui.tickets_did_started"),
+        ("didBlocked", "ui.tickets_did_blocked"),
+        ("didUnblocked", "ui.tickets_did_unblocked"),
+        ("didDone", "ui.tickets_did_done"),
+        ("confirm", "ui.tickets_confirm"),
+        ("start", "ui.tickets_start"),
+        ("done", "ui.tickets_done"),
+        ("delete", "ui.delete"),
+        ("cancel", "ui.cancel"),
+        ("create", "ui.tickets_create"),
+        ("fieldTitle", "ui.tickets_field_title"),
+        ("fieldText", "ui.tickets_field_text"),
+        ("fieldLines", "ui.tickets_field_lines"),
+        ("decline", "ui.tickets_decline"),
+        ("proposed", "ui.tickets_proposed"),
+        ("state", "ui.tickets_state"),
+        ("waitsFor", "ui.tickets_waits_for"),
+        ("setWaits", "ui.tickets_set_waits"),
+        ("worker", "ui.tickets_worker"),
+        ("workerNone", "ui.tickets_worker_none"),
+        ("workMyself", "ui.tickets_work_myself"),
+        ("whyOffline", "ui.tickets_why_offline"),
+        ("whyBusy", "ui.tickets_why_busy"),
+        ("whyWaits", "ui.tickets_why_waits"),
+        ("stillWaits", "ui.tickets_still_waits"),
+        ("whySubs", "ui.tickets_why_subs"),
+        ("attachments", "ui.tickets_attachments"),
+        ("attach", "ui.tickets_attach"),
+        ("subTickets", "ui.tickets_sub_tickets"),
+        ("addSub", "ui.tickets_add_sub"),
+        ("parent", "ui.tickets_parent"),
+        ("assign", "ui.tickets_assign"),
+        ("useSelection", "ui.tickets_use_selection"),
+        ("selectFirst", "ui.tickets_select_first"),
+        ("filterPart", "ui.tickets_filter_part"),
+        ("clear", "ui.clear"),
+        ("askDraft", "ui.tickets_ask_draft"),
+        ("deleted", "ui.tickets_deleted"),
+        ("noDeleted", "ui.tickets_no_deleted"),
+        ("restore", "ui.tickets_restore"),
+        ("deletedToast", "ui.tickets_deleted_toast"),
+        ("undo", "ui.undo"),
+        ("expand", "ui.tickets_expand"),
+        ("collapse", "ui.tickets_collapse"),
+        ("addText", "ui.tickets_add_text"),
+        ("didDeclined", "ui.tickets_did_declined"),
+        ("didDeleted", "ui.tickets_did_deleted"),
+        ("didRestored", "ui.tickets_did_restored"),
+        ("didTaken", "ui.tickets_did_taken"),
+        ("didMoved", "ui.tickets_did_moved"),
+        ("didFinished", "ui.tickets_did_finished"),
+        ("didViewAttached", "ui.tickets_did_view_attached"),
+        ("deleteWithSubs", "ui.tickets_delete_with_subs"),
+        ("confirmWithSubs", "ui.tickets_confirm_with_subs"),
+        ("together", "ui.tickets_together"),
+        ("onlyThis", "ui.tickets_only_this"),
+        ("withTicket", "ui.tickets_with_ticket"),
+        ("whyStale", "ui.tickets_why_stale"),
+        ("comment", "ui.tickets_comment"),
+        ("commentPlaceholder", "ui.tickets_comment_placeholder"),
+        ("backTitle", "ui.tickets_back_title"),
+        ("backWhy", "ui.tickets_back_why"),
+        ("backConfirm", "ui.tickets_back_confirm"),
+        ("attachFile", "ui.tickets_attach_file"),
+        ("attachViewNow", "ui.tickets_attach_view_now"),
+        ("removeFile", "ui.tickets_remove_file"),
+        ("goals", "ui.tickets_goals"),
+        ("standalone", "ui.tickets_standalone"),
+        ("round", "ui.tickets_round"),
+        ("progress", "ui.tickets_progress"),
+        ("nextUp", "ui.tickets_next_up"),
+        ("checks", "ui.tickets_checks"),
+        ("pass", "ui.tickets_pass"),
+        ("fail", "ui.tickets_fail"),
+        ("notMeasured", "ui.tickets_not_measured"),
+        ("rounds", "ui.tickets_rounds"),
+        ("roundOpen", "ui.tickets_round_open"),
+        ("roundClosed", "ui.tickets_round_closed"),
+        ("version", "ui.tickets_version"),
+        ("files", "ui.tickets_files"),
+        ("missing", "ui.tickets_missing"),
+        ("linkFile", "ui.tickets_link_file"),
+        ("assignee", "ui.tickets_assignee"),
+        ("creator", "ui.tickets_creator"),
+        ("goal", "ui.tickets_goal"),
+        ("inDesign", "ui.tickets_in_design"),
+        ("doneBy", "ui.tickets_done_by"),
+        ("request", "ui.tickets_request"),
+        ("requestOf", "ui.tickets_request_of"),
+        ("changeTickets", "ui.tickets_change_tickets"),
+        ("voidIt", "ui.tickets_void_it"),
+        ("voidTitle", "ui.tickets_void_title"),
+        ("voidWhy", "ui.tickets_void_why"),
+        ("voided", "ui.tickets_voided"),
+        ("deleteForever", "ui.tickets_delete_forever"),
+        ("purgeTitle", "ui.tickets_purge_title"),
+        ("purgeWithSubs", "ui.tickets_purge_with_subs"),
+        ("purgeBody", "ui.tickets_purge_body"),
+        ("setAside", "ui.tickets_set_aside"),
+        ("noSetAside", "ui.tickets_no_set_aside"),
+        ("runAll", "ui.tickets_run_all"),
+        ("nextRound", "ui.tickets_next_round"),
+        ("roundWords", "ui.tickets_round_words"),
+        ("didVoided", "ui.tickets_did_voided"),
+        ("didParts", "ui.tickets_did_parts"),
+        ("didGoalCreated", "ui.tickets_did_goal_created"),
+        ("didRound", "ui.tickets_did_round"),
+        ("didClosed", "ui.tickets_did_closed"),
+        ("didRoundPicture", "ui.tickets_did_round_picture"),
+    ]
+    .into_iter()
+    .map(|(name, key)| (name.to_string(), serde_json::Value::from(tr(key))))
+    .collect()
+}
+
+#[cfg(test)]
+#[path = "tickets_tests.rs"]
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "tickets_e2e.rs"]
+mod e2e;
