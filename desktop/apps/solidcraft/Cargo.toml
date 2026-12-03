@@ -14,7 +14,11 @@ path = "src/main.rs"
 
 [features]
 default = ["raytrace-cpu", "bundled-render-library", "profile"]
-bundled-render-library = ["solidcraft-engine/bundled-render-library"]
+# The functional render pack is now a Client source, not an Engine feature: the
+# frozen Engine's `bundled-render-library` feature is gone and the Platform Engine
+# consumes a host `RenderProvider` instead. Keep this default on so the desktop
+# still ships the original functional pack; it selects the private Client adapter.
+bundled-render-library = ["dep:intcad-render-provider"]
 raytrace-cpu = ["solidcraft-engine/raytrace-cpu"]
 # The profiler, compiled in so any build can say where its time goes (the Profile operations
 # preference, SOLIDCRAFT_PROFILE=1, diagnostics.profile); it records nothing until asked.
@@ -36,6 +40,10 @@ neg_cmp_op_on_partial_ord = "allow"
 
 [dependencies]
 solidcraft-engine = { workspace = true }
+# The private keyed render pack. Enabling the default `bundled-render-library`
+# feature selects this Client adapter, which the host attaches to every Session
+# construction boundary. See ../../CLIENT-RENDER-LIFECYCLE.md.
+intcad-render-provider = { workspace = true, optional = true }
 # Withheld pending entitlement/tickets disposition: solidcraft-account-native and
 # solidcraft-ui-egui are omitted from this partial workspace (see ../../SOURCES.md).
 # The frozen source still imports them; those imports are unresolved and documented.

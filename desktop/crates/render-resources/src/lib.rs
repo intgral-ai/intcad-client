@@ -85,6 +85,65 @@ pub fn read<'a>(catalog: &[Entry<'a>], key: &str, maximum: u64) -> Result<&'a [u
     Ok(entry.bytes)
 }
 
+/// The two frozen catalog kinds and their published manifest SHA-256 hex digests.
+///
+/// These are the exact `sha256` values in `assets/render/PRIVATE-RESOURCES.tsv`. The
+/// test below re-derives them from the embedded bytes, so a mismatch between the
+/// manifest digest and the bytes cannot pass silently.
+const CATALOG_DIGESTS: &[(&str, &str)] = &[
+    (
+        "selene_appearances",
+        "d71a4bb9a809d547c899800a5acbd0cfaeaf7374f5ac9acc64fb954bece13499",
+    ),
+    (
+        "selene_shots",
+        "eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e",
+    ),
+];
+
+/// Embedded catalog bytes and the independently published digest, by exact catalog kind.
+///
+/// This is the keyed source a `solidcraft_engine::render_provider::RenderProvider`
+/// returns from `catalog`: the bytes are borrowed `'static`, the digest is the frozen
+/// manifest value. Only `selene_appearances` and `selene_shots` are supplied; every
+/// other kind returns `None` so the Engine's public catalog remains the fallback.
+pub fn catalog(kind: &str) -> Option<(&'static [u8], &'static str)> {
+    let entry = generated::CATALOGS.iter().find(|entry| entry.key == kind)?;
+    let digest = CATALOG_DIGESTS
+        .iter()
+        .find(|(known, _)| *known == kind)
+        .map(|(_, digest)| *digest)?;
+    Some((entry.bytes, digest))
+}
+
+/// Embedded asset bytes for an exact catalog key, without copying, hashing or decoding.
+///
+/// This is the source a `RenderProvider::asset` returns. The Engine still enforces the
+/// key shape, the catalog's published size and the catalog SHA-256 before it copies the
+/// bytes; this function itself is a pure key lookup.
+pub fn asset_bytes(key: &str) -> Option<&'static [u8]> {
+    generated::ASSETS
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.bytes)
+}
+
+/// Whether an exact catalog key exists, by key only.
+///
+/// This backs `RenderProvider::has_asset`: it compares keys and never loads, copies,
+/// hashes or decodes an asset. It is deliberately not a path check and has no fallback.
+pub fn has_asset(key: &str) -> bool {
+    generated::ASSETS.iter().any(|entry| entry.key == key)
+}
+
+/// Iterate every frozen asset key in catalog order.
+///
+/// Callers use this for bounded enumeration (for example the provider's coverage
+/// check); it borrows the static table and does not touch asset bytes.
+pub fn asset_keys() -> impl Iterator<Item = &'static str> {
+    generated::ASSETS.iter().map(|entry| entry.key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +300,52 @@ mod tests {
                 read(generated::CATALOGS, entry.key, entry.bytes.len() as u64 - 1),
                 Err(ReadError::TooLarge)
             );
+        }
+    }
+
+    #[test]
+    fn published_catalog_digest_matches_the_embedded_bytes() {
+        use sha2::{Digest, Sha256};
+        for (kind, expected) in CATALOG_DIGESTS {
+            let (bytes, digest) = catalog(kind).unwrap_or_else(|| panic!("{kind} is not supplied"));
+            assert_eq!(&digest, expected, "{kind} must use its frozen manifest digest");
+            let computed = format!("{:x}", Sha256::digest(bytes));
+            assert_eq!(&computed, expected, "{kind} bytes must match that digest");
+        }
+        for kind in ["materials", "environments", "surfaces", "hdr", "scenes"] {
+            assert_eq!(catalog(kind), None, "{kind} must fall back to the public catalog");
+        }
+    }
+
+    #[test]
+    fn asset_bytes_and_has_asset_are_exact_key_lookups() {
+        use sha2::{Digest, Sha256};
+        assert!(has_asset("SURF-001/base_color"));
+        assert!(has_asset("HDR-001"));
+        let bytes = asset_bytes("SURF-001/base_color").expect("frozen base color");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(bytes)),
+            "a67822d67efa9598d6ce0d9db84c73d232c3219476d8ef7f4da07aadcced2c02"
+        );
+        for key in [
+            "SURF-001/height",
+            "SURF-999/base_color",
+            "HDR-025",
+            "hdr-001",
+            "../SURF-001/base_color",
+            "SURF-001/../base_color",
+            "",
+        ] {
+            assert!(!has_asset(key), "{key}");
+            assert_eq!(asset_bytes(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn every_advertised_asset_has_cheap_and_borrowed_access() {
+        for entry in generated::ASSETS {
+            assert!(has_asset(entry.key), "{}", entry.key);
+            assert_eq!(asset_bytes(entry.key), Some(entry.bytes), "{}", entry.key);
         }
     }
 }

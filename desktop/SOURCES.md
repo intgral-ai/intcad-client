@@ -4,8 +4,10 @@ Status: **partial, source-only candidate. Not a runnable product and not desktop
 acceptance.** This directory is a second Cargo workspace that carries the real frozen
 `solidcraft` desktop package (`[[bin]] intcad`), a per-path allowlist of first-party
 production source from the frozen desktop, and a tested private render-resource data
-slice that is **not wired** to the desktop Engine. It does not replace the protected
-root diagnostic package, and it does not claim that the desktop can be built or run.
+slice that now has a Client `RenderProvider` adapter and a source-level first-window
+startup attachment. The withheld UI tab/open/close sites are specified, not applied.
+It does not replace the protected root diagnostic package, and it does not claim that
+the desktop can be built, run or exercised through its own UI here.
 
 ## Identity
 
@@ -18,11 +20,15 @@ root diagnostic package, and it does not claim that the desktop can be built or 
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
+| Client adapter | `intcad-render-provider` implements the Platform `RenderProvider` seam over `intcad-render-resources`; wired at the imported first-window construction site |
 
 The frozen `solidcraft` package and its five frozen local crates keep their package
-names, versions, binary entry point, default feature set and workspace lints. The one
-Engine is the Platform HTTPS pin; no path copy of `solidcraft-engine` exists here.
-`intcad-render-resources` is a new private Client carrier, not a frozen import.
+names, versions, binary entry point, default feature set and workspace lints, except
+that the default `bundled-render-library` feature now selects the Client adapter
+instead of forwarding a removed Engine feature. The one Engine is the Platform HTTPS
+pin; no path copy of `solidcraft-engine` exists here.
+`intcad-render-resources` and `intcad-render-provider` are new private Client
+carriers, not frozen imports.
 
 ## Per-path allowlist and deliberate exclusions
 
@@ -54,18 +60,24 @@ Excluded on purpose:
 
 ## Manifest adjustments from the frozen app
 
-`apps/solidcraft/Cargo.toml` differs from `70e6855` only by:
+`apps/solidcraft/Cargo.toml` differs from `70e6855` by:
 
 1. removing the withheld `solidcraft-account-native` and `solidcraft-ui-egui`
    dependencies;
 2. removing `eframe` and the `egui-winit` target dependency, and removing the direct
    `winit` target dependency, because `eframe`/`egui-winit`/`winit` are absent from the
    offline registry cache and this candidate may not use `vendor/`;
-3. adding comments documenting those withholdings.
+3. adding the optional `intcad-render-provider` dependency and redefining the default
+   `bundled-render-library` feature as `["dep:intcad-render-provider"]`. The old
+   forwarding to `solidcraft-engine/bundled-render-library` is removed because the
+   replaced Engine has no such feature; the default set still includes the functional
+   render pack, now supplied by the Client.
+4. adding comments documenting those withholdings.
 
 The package identity, `[[bin]]`, `[features]` default set, lints and every remaining
 dependency are unchanged. `crates/gpu/Cargo.toml` additionally gets `publish = false`
-and its test-only `[dev-dependencies]` block is withheld. `crates/space-mouse/Cargo.toml`
+and its test-only `[dev-dependencies]` block is withheld; it has no legacy
+`bundled-render-library` reference in this partial candidate. `crates/space-mouse/Cargo.toml`
 gets `publish = false`. `crates/suspend-clock` and `crates/threedx-client` already carried
 `publish = false`; they are imported verbatim. Every local crate in this workspace is
 private (`publish = false`).
@@ -82,12 +94,15 @@ source is copied, and no other held payload is imported.
 every source blob digest, the frozen `library_data.rs` key/digest map, the two catalog
 blob ids and Platform absence before writing. `crates/render-resources` (package
 `intcad-render-resources`, `publish = false`) embeds the verified bytes and exposes a
-bounded exact-key reader and the two catalog kinds. It is compiled and unit-tested by
-the scoped harness, but it is **not** a dependency of `apps/solidcraft`: the pinned Engine
-has no public injection point for the built-in keyed catalog, so the bytes are not
-consumed by any desktop render command. The frozen/default vs Platform comparison, the
-public-loader analysis (including the raw file-path render/capture route) and the
-precise required Platform interface are in `PRIVATE-RENDER-RESOURCES.md`.
+bounded exact-key reader, cheap key-only `has_asset`/`asset_bytes`, and the two catalog
+kinds with their frozen manifest digests. `crates/render-provider` (package
+`intcad-render-provider`, `publish = false`) implements the Platform `RenderProvider`
+seam over that table (catalog, borrowed-byte asset, cheap `has_asset`) and is the
+default `bundled-render-library` dependency of `apps/solidcraft`. The imported
+first-window site in `main.rs` attaches it; the withheld UI lifecycle sites are
+specified in `CLIENT-RENDER-LIFECYCLE.md`. The frozen/default vs Platform comparison,
+the public-loader analysis and the seam the Platform candidate now implements are in
+`PRIVATE-RENDER-RESOURCES.md`.
 
 ## Unresolved imports/deps (documented, not hidden)
 
@@ -103,12 +118,15 @@ precise required Platform interface are in `PRIVATE-RENDER-RESOURCES.md`.
 - `src/main.rs` and the Linux paths use `eframe`, `egui-winit`, `winit` and related
   windowing crates that are withheld from the manifest.
 
-Because the default feature set is preserved, Cargo stops before compiling any of these
-source files: `cargo check --offline --locked -p solidcraft --bin intcad` reports the real
-upstream blocker, that the pinned Platform Engine has no `bundled-render-library` feature
-required by the frozen app's default features. No lock is generated because the actual
-manifest does not resolve; no fake source or artificial feature was introduced to hide
-this.
+The legacy Engine-feature forwarding is reconciled: the default `bundled-render-library`
+no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. The
+real desktop default check now stops earlier in this offline environment, at a cached
+yanked transitive (`async-executor 1.14.0`, required by the withheld Linux `zbus` path),
+so no lock is written. The next code blocker after that is that the published Engine
+`61361013` does not carry the `RenderProvider` seam the Client adapter needs; the local
+integration harness proves the adapter and the real Session commands against the
+unpublished candidate `cc7a454`. No fake HTTPS pin, path Engine or artificial feature is
+committed to hide either blocker.
 
 ## Verification contract
 
@@ -118,12 +136,22 @@ From this directory:
 cargo check --offline --locked -p solidcraft --bin intcad
 ```
 
-Expected (real upstream diagnostic, exit 101, no lock written):
+Expected in this offline cache (exit 101, no lock written; the old Engine-feature
+diagnostic is gone):
 
 ```text
-package `solidcraft` depends on `solidcraft-engine` with feature `bundled-render-library` but `solidcraft-engine` does not have that feature.
-help: available features: default, param-audit, profile, raytrace-cpu, solver-profiling
+error: failed to select a version for the requirement `async-executor = "^1.11.0"`
+  version 1.14.0 is yanked
+  ...
+  ... required by package `zbus v5.19.0`
 ```
+
+That is a withheld Linux dependency-cache limitation, not the render change. A check
+with network access or a refreshed cache would instead reach the next code blocker: the
+published Engine pin has no `render_provider` module. The Client adapter is validated
+against the unpublished candidate only through the local harness described in
+`../evidence-integration/README.md`; the shipping manifests keep the published
+`61361013` pin.
 
 The private resource slice has its own offline checks that do not resolve this
 workspace:
@@ -134,7 +162,9 @@ python3 tools/import_private_render_resources.py --source-repo <frozen repo> \
 cd ../../evidence-render-reader/runner && cargo test --offline
 ```
 
-Expected: 216 source digests match the pinned intake, and 10 scoped crate tests pass.
+Expected: 216 source digests match the pinned intake, and 13 scoped resource
+crate tests pass. The adapter's 4 unit tests and the 7 real-pack Session command tests
+run in `../evidence-integration/` against the local Platform candidate.
 
 The root diagnostic build, smoke, `--self-test-save-reopen` and `cargo test` remain the
 protected verification and are recorded in the sibling evidence directory on the same

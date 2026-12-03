@@ -1,10 +1,13 @@
 # Private render resources: implemented slice and required Engine interface
 
-Status: **private Client data slice implemented and tested; not wired to the desktop
-Engine.** This document records what was copied, what is verified, how the frozen
-behaviour compares with the pinned Platform, and the exact Platform interface that
-would be required before the existing built-in catalog commands could consume these
-bytes.
+Status: **private Client data slice implemented, adapted through the Platform
+`RenderProvider` seam, and wired at the imported first-window startup source; not a
+desktop acceptance.** The adapter is validated against the local unpublished Platform
+candidate (`cc7a454`), while the shipping desktop keeps the published `61361013` pin,
+so the default build still cannot consume the bytes until that revision is published.
+The withheld UI tab/open/close sites are specified in `CLIENT-RENDER-LIFECYCLE.md`.
+This document records what was copied, what is verified, and how the frozen behaviour
+compares with the pinned Platform.
 
 No Platform source was copied or edited. No public export, feature flip, reduced
 build, lock file, packaging, signing, push or external operation was performed.
@@ -48,32 +51,44 @@ and every other referenced payload are deliberately absent. The source rows are 
 4. `desktop/crates/render-resources/src/generated.rs` embeds the same 216 frozen keys
    and digests plus the two catalog kinds, generated from the frozen map rather than
    retyped. `intcad-render-resources` exposes a bounded `read`/`asset`/`selene_catalog`
-   API. `publish = false`; the crate is not a dependency of the app.
-5. Tests in the crate verify exact key shape (24 HDR + 192 textures, unique), every
-   asset's exact length and digest, the frozen Engine bounds, path-like/unlisted key
-   refusal, catalog digest bounds, and that only the two authorised catalogs exist.
-6. The scoped harness at `../../evidence-render-reader/runner` compiles the crate without
-   resolving the desktop workspace; the latest run is `../../evidence-render-reader/private-slice-green.log`.
+   API plus the cheap `has_asset`/`asset_bytes` and `catalog` (bytes + frozen manifest
+   digest) accessors the adapter uses. `publish = false`.
+5. `desktop/crates/render-provider` (package `intcad-render-provider`,
+   `publish = false`) implements `solidcraft_engine::render_provider::RenderProvider`:
+   `catalog` supplies only the two SELENE kinds (other kinds return `None` for the
+   public fallback), `asset` returns borrowed embedded bytes for an exact key, and
+   `has_asset` is a key-only check with no load/copy/hash/decode. `attach(session)` is
+   the Client boundary helper. It is the default `bundled-render-library` dependency of
+   the app, and `apps/solidcraft/src/main.rs` attaches it at the first-window construction.
+6. Tests in the resource crate verify exact key shape (24 HDR + 192 textures, unique),
+   every asset's exact length and digest, the frozen Engine bounds, path-like/unlisted
+   key refusal, catalog digest bounds, cheap/borrowed access and that only the two
+   authorised catalogs exist. The adapter adds unit coverage for catalog delegation,
+   the four distinct selected maps and key-only refusal.
+7. The scoped harnesses compile and test the crates without resolving the full desktop
+   workspace: `../../evidence-render-reader/runner` for the resource crate, and
+   `../evidence-integration/` for the adapter and real Session commands.
 
-This is a data carrier with passing admission tests. It does **not** claim that the
-desktop's render commands consume the bytes; the raw file-path route above is not
-implemented here, and the built-in catalog path requires the interface below.
+The data carrier and adapter now feed the Engine's keyed library commands. The raw
+file-path route is still not used, and the shipping pin boundary below is unchanged.
 
 ## Frozen/default behaviour vs the pinned Platform
 
 | Surface | Frozen desktop source `70e6855` | Pinned Platform `61361013` |
 | --- | --- | --- |
-| Engine feature | `bundled-render-library = []` (`crates/engine/Cargo.toml:14`) | feature absent; available: `default, param-audit, profile, raytrace-cpu, solver-profiling` |
-| App default | `["raytrace-cpu", "bundled-render-library", "profile"]` | unchanged in the desktop workspace; resolution fails because the pin lacks the feature |
-| `require_bundled` | returns `Ok` only when the feature is on; otherwise a real refusal (`crates/engine/src/cmd/render/library.rs:305`) | unconditional error `"this build does not include the optional binary texture/HDR pack"` (`library.rs:292`) |
+| Engine feature | `bundled-render-library = []` (`crates/engine/Cargo.toml:14`) | feature removed; the replacement is the per-session `RenderProvider` seam in the local candidate `cc7a454` |
+| App default | `["raytrace-cpu", "bundled-render-library", "profile"]` | default kept; `bundled-render-library` now selects the Client adapter instead of forwarding the removed Engine feature |
+| `require_bundled` / provider | returns `Ok` only when the feature is on; otherwise a real refusal (`crates/engine/src/cmd/render/library.rs:305`) | the pinned `61361013` still errors; the local candidate consults `Session::render_provider()` and only the Client adapter supplies the bytes |
 | `asset_bytes` | private; feature-gated data path, digest and 2 MiB/16 MiB bounds (`library.rs:312`) | private; calls `require_bundled` and therefore always errors before data lookup (`library.rs:296`) |
 | `library_data::asset` | private; 216 keys map to embedded bytes and published digests (`library_data.rs:25`) | private; returns `None` for every key (`library_data.rs:24`) |
 | SELENE catalogs | private; real 48-item appearance pack and 12-item shots catalog (`library_data.rs:15-16`) | private; both hard-coded to `{"items":[]}` (`library_data.rs:15-16`) |
 | Public surface | none for these tables | none for these tables; both `mod library` and `mod library_data` are private (`crates/engine/src/cmd/render.rs:17-18`) |
 
-The published pin cannot reproduce the frozen default behaviour. Its default desktop
-check stops at the resolver feature error, exactly as recorded in
-`../../evidence/05-desktop-check.stderr.log`; this slice does not hide that.
+The published pin cannot reproduce the frozen default behaviour. The default desktop
+check previously stopped at the resolver feature error (`../../evidence/05-desktop-check.stderr.log`);
+that forwarding is now reconciled, and the current offline check stops at a cached
+yanked transitive instead. The bytes are consumed only against the local candidate
+`cc7a454` in `../evidence-integration/`; the shipping pin is unchanged.
 
 ## Does the public generic loader suffice?
 
@@ -98,38 +113,32 @@ So a file-packaging route can supply raw HDR/texture bytes to explicit render ca
 but it cannot make the frozen built-in library commands behave as they did, and it does
 not carry the two catalog kinds. Wiring that route would change product call sites
 (including the withheld UI carrier) and packaging, and still would not reproduce the
-library semantics. For the keyed library slice, a Platform interface change is still
-required; this slice is therefore not presented as wired.
+library semantics. The keyed slice is therefore wired through the Platform seam, not
+through file paths.
 
-## Required Platform interface (precise, not applied)
+## Platform seam supplied by the local candidate
 
-The minimum clean seam is one public, bounded injection point owned by Platform:
+The local Platform candidate `cc7a454` provides the one public, bounded seam this slice
+needs; no Platform file was edited by this Client work:
 
-1. In `intcad-platform` at the pinned revision:
-   - `crates/engine/src/cmd/render/library.rs`: `fn asset_bytes` (`:296`) and
-     `pub(super) fn require_bundled` (`:292`) must consult a source supplied by a
-     public Engine API instead of only `library_data`.
-   - `crates/engine/src/cmd/render/library_data.rs`: `pub(super) fn asset` (`:24`) and
-     `pub(super) fn catalog` (`:5`) are the private fallbacks; the injected source must
-     be able to answer both without making these modules public wholesale.
-   - `crates/engine/src/cmd/render.rs`: `mod library; mod library_data;` (`:17-18`)
-     stay private; the public surface belongs in an Engine module, not by widening
-     these.
-2. The public API needs to expose a trait with the two bounded queries, for example:
-   - `fn asset(&self, key: &str) -> Option<(&'static [u8], &'static str)>`
-   - `fn catalog(&self, kind: &str) -> Option<&'static str>`
-   and one install/registration operation before any `Session` uses
-   `render.library.*` (a `OnceLock` registration is sufficient; no path joins).
-3. `solidcraft-engine` must publish a feature that enables the injection path, and the
-   desktop manifest must select it. The feature must not replace the real default set
-   with a reduced build; it only adds the Client source.
-4. The Client adapter can then implement that trait from
-   `intcad-render-resources`, keeping the key/digest table private. The app would install
-   it at startup, before commands run, and still would not export bytes publicly.
+- `crates/engine/src/render_provider.rs`: `RenderProvider` with
+  `catalog(kind) -> Result<Option<(&'static [u8], &'static str)>, String>`,
+  `asset(key) -> Result<Option<&'static [u8]>, String>` and a cheap `has_asset(key)`.
+- `crates/engine/src/lib.rs`: `Session::with_render_provider(Arc<dyn RenderProvider>)`,
+  `Session::render_provider()`, and `replace_design`/`scratch` retention semantics.
+- `crates/engine/src/cmd/render/library.rs`: the library commands now consult the
+  session provider, validate size/digest on the borrowed bytes and refuse invalid
+  supplied data without a public fallback. The private `mod library`/`mod library_data`
+  modules stay private.
 
-Without that Platform change, connecting these bytes to the built-in catalog commands
-would mean copying or editing Platform source, stubbing the Engine, or flipping the app
-feature to a no-op. None of those is done here and none would be honest wiring.
+The Client adapter implements that trait from `intcad-render-resources`, keeping the
+key/digest table private, and attaches it at session construction
+(`intcad_render_provider::attach`). No bytes are exported publicly, and no compiled
+feature decides availability.
+
+The shipping manifests keep the published `61361013` pin because `cc7a454` is
+unpublished; the local harness resolves it through a test-only `[patch]` path
+override. That publish-and-bump is the next blocker.
 
 ## Reproduction
 
@@ -143,17 +152,23 @@ python3 desktop/tools/import_private_render_resources.py \
 
 # Scoped unit tests without resolving the desktop workspace:
 cd ../../evidence-render-reader/runner && cargo test --offline
+
+# Adapter + real Session commands against the local Platform candidate (test-only):
+cd ../evidence-integration && cargo test --offline
 ```
 
 Expected: the verifier reports 216 assets and 2 catalogs, all source digests matching
-the pinned intake, and the scoped crate tests pass 10/10.
+the pinned intake; the resource crate passes 13/13; the adapter passes 4/4 and the
+real-pack Session command harness passes 7/7.
 
 ## Unchanged boundaries
 
 - The root diagnostic package, lock, CI and sources are untouched.
-- The desktop app's default feature set is untouched; its actual offline default check
-  still reports the upstream missing-feature diagnostic.
-- No `desktop/Cargo.lock` is generated because the real desktop manifests do not
-  resolve.
-- No Platform source is copied or edited, and no Platform interface change is proposed
-  as if it existed.
+- The desktop app's default feature set keeps `bundled-render-library`; it now selects
+  the Client adapter instead of a removed Engine feature. The offline default check's
+  first diagnostic is the cached yanked `async-executor`, then the unpublished
+  `RenderProvider` pin.
+- No `desktop/Cargo.lock` is generated because the real desktop manifests still do not
+  resolve offline (withheld UI deps and the cached yanked transitive).
+- No Platform source is copied or edited. The shipping manifests keep the published
+  `61361013` pin; only the test-only harness resolves the local candidate `cc7a454`.

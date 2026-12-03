@@ -15,6 +15,7 @@ resolver = "3"
 members = [
     "apps/solidcraft",
     "crates/gpu",
+    "crates/render-provider",
     "crates/render-resources",
     "crates/space-mouse",
     "crates/suspend-clock",
@@ -43,6 +44,12 @@ solidcraft-gpu = { path = "crates/gpu" }
 solidcraft-space-mouse = { path = "crates/space-mouse" }
 solidcraft-suspend-clock = { path = "crates/suspend-clock" }
 solidcraft-3dx-client = { path = "crates/threedx-client" }
+
+# Client-owned private render pack. `intcad-render-resources` carries the frozen
+# 216 assets and two SELENE catalogs; `intcad-render-provider` exposes them through
+# the Platform `RenderProvider` seam. Neither is published.
+intcad-render-resources = { path = "crates/render-resources" }
+intcad-render-provider = { path = "crates/render-provider" }
 
 # foundation
 thiserror = "2"

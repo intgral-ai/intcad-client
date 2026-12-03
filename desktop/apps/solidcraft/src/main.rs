@@ -56,6 +56,24 @@ mod window_fit;
 use solidcraft_engine::{Session, io};
 use solidcraft_ui_egui::{Services, SolveApp};
 
+/// Build the first-window session with the host's render source attached.
+///
+/// The private pack (216 frozen assets and the two SELENE catalogs) is attached at
+/// native session creation, never process-wide. With the default
+/// `bundled-render-library` feature this returns `Session::default()` carrying the
+/// Client `RenderProvider`; without it the Platform public catalog and no binary
+/// assets remain the fallback.
+fn startup_session() -> Session {
+    #[cfg(feature = "bundled-render-library")]
+    {
+        intcad_render_provider::attach(Session::default())
+    }
+    #[cfg(not(feature = "bundled-render-library"))]
+    {
+        Session::default()
+    }
+}
+
 /// Windows: put the restored window back inside the monitor's work area if it is out of reach
 /// (a gone monitor, another scale, a taskbar edge). Sizes are in points, the work area in pixels.
 #[cfg(target_os = "windows")]
@@ -1350,7 +1368,7 @@ fn main() -> eframe::Result {
             // now, so the answer is there when a file is opened (#10159).
             #[cfg(target_os = "linux")]
             desktop_chooser::start(&cc.egui_ctx);
-            let mut app = SolveApp::new(Session::default(), services(cc, &dialog_folder));
+            let mut app = SolveApp::new(startup_session(), services(cc, &dialog_folder));
             app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
             app.custom_titlebar = custom_titlebar;
             #[cfg(target_os = "windows")]

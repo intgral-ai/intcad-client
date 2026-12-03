@@ -1,0 +1,15 @@
+[package]
+name = "intcad-render-provider"
+description = "Client adapter that exposes the private INT-1501 render pack through the Platform RenderProvider seam"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+# Private Client carrier: never publish this desktop-separated candidate.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-engine = { workspace = true }
+intcad-render-resources = { workspace = true }
