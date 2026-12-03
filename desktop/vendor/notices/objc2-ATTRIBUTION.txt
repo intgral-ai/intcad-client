@@ -1,0 +1,83 @@
+objc2 MIT attribution and exact-origin trace
+=================================================
+
+1. accesskit_macos/src/patch.rs, lines 50-91
+   The file says: "The rest of this file is copied from objc2 with only minor
+   adaptations, to allow a method to be added to an existing class."
+
+   Exact source shape:
+   - objc2 0.4.1, crates/objc2/src/declare/mod.rs
+     - ClassBuilder::add_method_inner (line 440) and
+       method_type_encoding (line 298).
+   - The helper in patch.rs is adapted to a free function and uses a local
+     count_args helper, but its encoding/class_addMethod logic and error shape
+     match that source.
+   - accesskit_macos 0.26.3 declares objc2 = "0.5.1"; the locked/published
+     dependency line is objc2 0.5.2 (published 2024-05-21), which carries the
+     same add_method_inner/method_type_encoding code in
+     crates/objc2/src/runtime/declare.rs.
+   - AccessKit commit c2db1b0424e905d87691f8148f28b77405f29926
+     ("Workaround for libraries that put the macOS keyboard focus on the window
+     rather than the content view", 2023-08-07) introduced patch.rs. At that
+     date the current objc2 release was 0.4.1 (2023-07-31).
+   - AccessKit commit b3484c0fb1fef3ecd41ff9592978336c20b8b4f8
+     ("Use new objc2 crates", 2024-04-25) updated the imports; the copied
+     helper shape was retained.
+
+   objc2 0.4.1 provenance:
+   - crates.io archive SHA-256:
+     559c5a40fdd30eb5e344fbceacf7595a81e242529fb4e21cf5f43fb4f11ff98d
+   - .cargo_vcs_info.json:
+     3d9b6864af05592fc18b1ab27b3da9ed3896bc53 (path crates/objc2)
+   - tag objc2-0.4.1: lightweight, points to the same commit
+   - LICENSE.txt SHA-256:
+     e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5
+
+   objc2 0.5.2 provenance:
+   - crates.io archive SHA-256:
+     46a785d4eeff09c14c487497c162e92766fbb3e4059a71840cecc03d9a50b804
+   - .cargo_vcs_info.json:
+     4fc083f1c6d6784577e38b0ee8dbd344481e2fd2 (path crates/objc2)
+   - tag objc2-0.5.2: annotated tag object cb561b318f951e5d0dfce5515f2b81c634a00144,
+     peeled commit 4fc083f1c6d6784577e38b0ee8dbd344481e2fd2
+   - LICENSE.txt is byte-identical to 0.4.1:
+     e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5
+
+2. accesskit_macos/src/node.rs, lines 358-363
+   The file says: "derived from objc2 0.6 AnyObject::downcast_ref" and
+   "TODO: can be removed after updating objc2 to 0.6 which has
+   AnyObject::downcast_ref".
+
+   Exact source shape:
+   - objc2 0.6.3, crates/objc2/src/runtime/mod.rs,
+     AnyObject::downcast_ref (line 1489).
+   - AccessKit commit 9e07b158c34d6df3a0a08f1cc1ecdd1a0b7a943f
+     ("fix: Implement setting values on macOS (#615)", 2025-10-16) added the
+     helper. At that date objc2 0.6.3 (2025-10-04) was the current 0.6 release;
+     0.6.4 did not appear until 2026-02-26.
+   - The method body is identical in objc2 0.6.0 through 0.6.4. AccessKit's
+     helper is adapted to its 0.5 API (is_kind_of::<T>() on NSObject).
+
+   objc2 0.6.3 provenance:
+   - crates.io archive SHA-256:
+     b7c2599ce0ec54857b29ce62166b0ed9b4f6f1a70ccc9a71165b6154caca8c05
+   - .cargo_vcs_info.json:
+     b4167b582b2f75f9a1be75495c41b765344fd03c (path crates/objc2)
+   - tag objc2-0.6.3: lightweight, points to the same commit
+   - LICENSE.md SHA-256:
+     7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54
+
+   objc2 0.6.4 provenance:
+   - crates.io archive SHA-256:
+     3a12a8ed07aefc768292f076dc3ac8c48f3781c8f2d5851dd3d98950e8c5a89f
+   - .cargo_vcs_info.json:
+     8852b424193ca41602281b3d7540d7c8ed51e49a (path crates/objc2)
+   - tag objc2-0.6.4: lightweight, points to the same commit
+   - LICENSE.md is byte-identical to 0.6.3:
+     7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54
+
+Licence: objc2 is MIT only. The full MIT text retained in this bundle is the
+exact LICENSE.txt from 0.4.1/0.5.2. The 0.6.3/0.6.4 LICENSE.md is a licensing
+statement that names MIT and links to the MIT text; it does not embed the full
+MIT text, so both are retained. No current copyright line is inferred from the
+0.6 LICENSE.md; the only copyright line used is the one in the exact MIT text.

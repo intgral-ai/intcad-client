@@ -1,0 +1,21 @@
+Rust standard library attribution and exact-origin trace
+========================================================
+
+winit/src/platform_impl/windows/event_loop.rs, line 596 (exact source line):
+// Implementation taken from https://github.com/rust-lang/rust/blob/db5476571d9b27c862b95c1e64764b0ac8980e23/src/libstd/sys/windows/mod.rs
+
+Exact source:
+- rust-lang/rust commit db5476571d9b27c862b95c1e64764b0ac8980e23
+  (2018-08-02), file src/libstd/sys/windows/mod.rs, function
+  `dur2timeout` (line 240).
+- winit adapts Rust's `c::DWORD`/`max_value` spelling to `u32`/`u32::MAX`
+  and keeps the same rounding/INFINITE logic.
+- Rust is dual-licensed MIT OR Apache-2.0. The complete LICENSE-MIT,
+  LICENSE-APACHE and COPYRIGHT texts from that commit are retained in this
+  bundle. The source file also says "See the COPYRIGHT file at the top-level
+  directory".
+
+Notice text hashes:
+- LICENSE-MIT: 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+- LICENSE-APACHE: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+- COPYRIGHT: 6b9ef7ae7779d1383dbebc4d56cbf49ae3f22bd5fb248acb4994406175d4f85b

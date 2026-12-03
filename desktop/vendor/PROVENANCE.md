@@ -26,22 +26,28 @@ below are mirrored in `PROVENANCE.tsv`.
 All archives were fetched anonymously from `static.crates.io`; each SHA-256 equals
 the `cksum` in the public sparse index (`https://index.crates.io/`). None is yanked.
 
-| Crate | Version | crates.io SHA-256 | Published git revision | Canonical repository / tag |
-| --- | --- | --- | --- | --- |
-| `egui-wgpu` | 0.36.2 | `5cef1f6d1bba40b09a4d0d62cb822b81030922cfbf65c5373398c3a3caafc5bd` | `49682f8baa058bf49e011035cfbd6e825f88a5ef` (`crates/egui-wgpu`) | `https://github.com/emilk/egui` tag `0.36.2` |
-| `egui-winit` | 0.36.2 | `98466000559d66ba4db786a30448b01483946add4188e7f10f522a27b4fb89cc` | `49682f8baa058bf49e011035cfbd6e825f88a5ef` (`crates/egui-winit`) | `https://github.com/emilk/egui` tag `0.36.2` |
-| `winit` | 0.30.13 | `a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d` | `e9809ef54b18499bb4f2cac945719ecc2a61061b` | `https://github.com/rust-windowing/winit` tag `v0.30.13` |
-| `accesskit_macos` | 0.26.3 | `ce02dc63b43f0c9296af9ac946312a2dc8814427d7a64d2d600971dac55b6076` | `c88605b96d04431f9c3c792464a0f2f253480e94` (`platforms/macos`) | `https://github.com/AccessKit/accesskit` tag `accesskit_macos-v0.26.3` |
-| `accesskit_macos` | 0.27.2 | `123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84` | `f3026222559c7f5f46d8f25cb7404de68eb149f0` (`adapters/macos`) | `https://github.com/AccessKit/accesskit` tag `accesskit_macos-v0.27.2` |
+| Crate | Version | crates.io SHA-256 | Git tag ref | Tag object | Peeled commit / `.cargo_vcs_info.json` | Repo path |
+| --- | --- | --- | --- | --- | --- | --- |
+| `egui-wgpu` | 0.36.2 | `5cef1f6d1bba40b09a4d0d62cb822b81030922cfbf65c5373398c3a3caafc5bd` | `0.36.2` | `2ec7a836879b958f05ef542fab5a12a86250ef62` (annotated) | `49682f8baa058bf49e011035cfbd6e825f88a5ef` | `crates/egui-wgpu` |
+| `egui-winit` | 0.36.2 | `98466000559d66ba4db786a30448b01483946add4188e7f10f522a27b4fb89cc` | `0.36.2` | `2ec7a836879b958f05ef542fab5a12a86250ef62` (annotated) | `49682f8baa058bf49e011035cfbd6e825f88a5ef` | `crates/egui-winit` |
+| `winit` | 0.30.13 | `a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d` | `v0.30.13` | `45a6f047c7eb0d68f37138cbdd38eec9cd4c1575` (annotated) | `e9809ef54b18499bb4f2cac945719ecc2a61061b` | crate root |
+| `accesskit_macos` | 0.26.3 | `ce02dc63b43f0c9296af9ac946312a2dc8814427d7a64d2d600971dac55b6076` | `accesskit_macos-v0.26.3` | lightweight; same as commit | `c88605b96d04431f9c3c792464a0f2f253480e94` | `platforms/macos` |
+| `accesskit_macos` | 0.27.2 | `123828ceeec755b05255e3976cb0852993202de98a0626c97dd8d34246991f84` | `accesskit_macos-v0.27.2` | lightweight; same as commit | `f3026222559c7f5f46d8f25cb7404de68eb149f0` | `adapters/macos` |
 
-The `.cargo_vcs_info.json` inside each archive names the same commit. The tag
-objects are annotated; the peeled commit is the revision in the table. The 0.27.2
-archive is used only to verify the backported `accesskit_macos` test files and
-`subclass.rs`.
+The `.cargo_vcs_info.json` inside each archive names the peeled commit, not the
+annotated tag object. The winit and egui tags are annotated; the AccessKit tags
+are lightweight. The 0.27.2 archive is used only to verify the backported
+`accesskit_macos` test files and `subclass.rs`. No content divergence was found:
+the archives contain the tag's peeled commit and the usual Cargo normalization;
+`Cargo.toml.orig` is byte-identical to the published archive.
 
 ## Licences and notices
 
-The crates declare MIT OR Apache-2.0 in their manifests.
+The declarations are not uniform: `winit` is Apache-2.0 **only**;
+`egui-winit` and `egui-wgpu` are MIT OR Apache-2.0; `accesskit_macos` is MIT OR
+Apache-2.0, with `src/node.rs` additionally derived from Chromium under its BSD
+notice. objc2 and softbuffer code embedded in these crates is MIT and
+MIT OR Apache-2.0 respectively.
 
 | Text | Source | SHA-256 |
 | --- | --- | --- |
@@ -60,6 +66,46 @@ none. The three texts above are therefore added here from the exact upstream tag
 `LICENSE.chromium` is required because `src/node.rs` is derived from Chromium and its
 header points to that file. The AccessKit repository has no separate NOTICE or COPYING
 file at either revision.
+
+## Additional embedded attributions
+
+A source scan found these explicit attributions beyond the crate-level licences. The
+exact texts are kept outside the frozen code in `vendor/notices/` and embedded in
+`../NOTICE-BUNDLE.md`.
+
+| Location | Attribution / scope | Exact origin | Retained notice |
+| --- | --- | --- | --- |
+| `winit/src/keyboard.rs`, lines 3-70 | W3C UI Events KeyboardEvent key/code values; applies to `Key`/`KeyCode` enums, variants and their documentation | W3C UI Events specifications; winit v0.30.13 peeled commit `e9809ef…` | W3C full license + short notice, exact comment block |
+| `accesskit_macos/src/node.rs`, lines 6-9 | Chromium accessibility abstraction; BSD-style | AccessKit 0.26.3 commit `c88605b…`; Chromium `LICENSE.chromium` | Chromium BSD conditions/disclaimer + exact header |
+| `accesskit_macos/src/patch.rs`, lines 50-91 | copied from objc2 with minor adaptations | objc2 0.4.1 `crates/objc2/src/declare/mod.rs` (`add_method_inner`, `method_type_encoding`); 0.5.2 dependency carries the same helper; AccessKit commit `c2db1b0…` | objc2 MIT text; full trace in `notices/objc2-ATTRIBUTION.txt` |
+| `accesskit_macos/src/node.rs`, lines 358-363 | derived from objc2 0.6 `AnyObject::downcast_ref` | objc2 0.6.3 `crates/objc2/src/runtime/mod.rs`; AccessKit commit `9e07b15…` (0.6.4 not yet released) | objc2 MIT text + exact 0.6 `LICENSE.md`; full trace |
+| `winit/src/platform_impl/web/cursor.rs`, line 512 | adapted softbuffer web-cursor path | rust-windowing/softbuffer commit `ab7688e…` (Cargo.toml 0.3.2) | softbuffer MIT + Apache-2.0 texts + attribution |
+| `winit/src/platform_impl/windows/event_loop.rs`, line 596 | `dur2timeout` implementation from Rust std | rust-lang/rust commit `db5476571d9b27c862b95c1e64764b0ac8980e23`, `src/libstd/sys/windows/mod.rs` | Rust MIT + Apache-2.0 + COPYRIGHT + attribution |
+| `winit/src/platform_impl/windows/keyboard.rs`, lines 882-884 | `get_location` mapping from Druid | linebender/druid commit `5d5a68ce0bb2f3b876e44cf04e1d3d728bc1c4dd`, `druid-shell/src/platform/windows/keyboard.rs` | Druid Apache-2.0 + attribution |
+| `winit/src/platform_impl/linux/common/xkb/keymap.rs`, lines 34-40 | numeric keycode values from the Linux UAPI header | Linux `include/uapi/linux/input-event-codes.h`; no kernel revision pinned by winit | **OPEN / HELD**: header is `GPL-2.0-only WITH Linux-syscall-note`; exact revision and a legal determination of the numeric ABI mapping are missing |
+| `egui-wgpu/src/egui.wgsl`, lines 23-30 | interleaved-gradient shader technique, via rerun | shadertoy `llVGzG`; Jimenez 2014 | attribution preserved; no separate upstream licence text asserted; separate clearance question remains open for review |
+
+The Shadertoy and Linux UAPI rows are intentionally not treated as clearances.
+Upstream egui-wgpu contains the shader attribution but no separate licence text;
+the source remains distributed under egui-wgpu's MIT OR Apache-2.0 texts, and
+`notices/egui-wgpu-shader-ATTRIBUTION-NOTE.txt` records the open question. For the
+Linux UAPI keycode row, winit does not pin the kernel revision; that header is
+`GPL-2.0-only WITH Linux-syscall-note`, and the numeric ABI mapping needs a legal
+determination. `notices/linux-uapi-keycodes-OPEN-ROW.txt` records the precise
+missing evidence. Only that row is held.
+
+## Notice bundle and packaging
+
+`../NOTICE-BUNDLE.md` is generated deterministically by
+`../tools/verify_vendor_notices.py` from `notices/NOTICES.tsv` (27 entries with
+fixed order and SHA-256). The retained crate licence files are checked against the
+notice copies, and the W3C, Chromium, softbuffer and shader attribution blocks are
+checked as exact substrings of the frozen vendored files.
+
+Packaging responsibility remains open: this source-level bundle is not proof that
+an installer, app image or archive contains these notices. It must be read back
+from the actual artifact before distribution is claimed. No macOS execution is
+claimed; `accesskit_macos` was resolved and traced, not built or run on macOS.
 
 ## Local changes and attribution
 
@@ -109,4 +155,6 @@ their shipped source.
 
 `PROVENANCE.tsv` has 234 rows: 230 frozen vendor files, the three added AccessKit
 licence texts, and the frozen `README.md`. Its SHA-256 values are the retained
-working bytes, so the import can be re-audited without external services.
+working bytes, so the import can be re-audited without external services. The
+notice bundle is recorded separately in `notices/NOTICES.tsv` (27 fixed-order
+entries) and `../NOTICE-BUNDLE.sha256`.

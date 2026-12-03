@@ -1,0 +1,19 @@
+softbuffer attribution and exact-origin trace
+=================================================
+
+winit/src/platform_impl/web/cursor.rs, line 512:
+  // Adapted from https://github.com/rust-windowing/softbuffer/blob/ab7688e2ed2e2eca51b3c4e1863a5bd7fe85800e/src/web.rs#L196-L223
+
+Exact source:
+- rust-windowing/softbuffer commit
+  ab7688e2ed2e2eca51b3c4e1863a5bd7fe85800e
+  (Cargo.toml version 0.3.2, edition 2021).
+- The cited src/web.rs lines 196-223 contain the ImageData / Uint8ClampedArray
+  path that winit adapts for the web cursor path.
+- License declaration in that commit's Cargo.toml: MIT OR Apache-2.0.
+- LICENSE-MIT SHA-256:
+  0463bfa47d6d763d8c824333efb0e6d6df3946c13c3b077c78ed9f23ca50d0f2
+- LICENSE-APACHE SHA-256:
+  a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4
+
+Both exact texts are retained in this bundle.

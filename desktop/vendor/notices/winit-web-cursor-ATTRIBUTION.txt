@@ -1,0 +1,2 @@
+    // 1. Create an `ImageData` from the RGBA data.
+    // Adapted from https://github.com/rust-windowing/softbuffer/blob/ab7688e2ed2e2eca51b3c4e1863a5bd7fe85800e/src/web.rs#L196-L223

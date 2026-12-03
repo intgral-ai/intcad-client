@@ -1,0 +1,32 @@
+Held/open provenance row: Linux UAPI keycode values
+====================================================
+
+winit/src/platform_impl/linux/common/xkb/keymap.rs, lines 34-40 (exact source block):
+    // The keycode values are taken from linux/include/uapi/linux/input-event-codes.h, as
+    // libxkbcommon's documentation seems to suggest that the keycode values we're interested in
+    // are defined by the Linux kernel. If Winit programs end up being run on other Unix-likes,
+    // I can only hope they agree on what the keycodes mean.
+    //
+    // Some of the keycodes are likely superfluous for our purposes, and some are ones which are
+    // difficult to test the correctness of, or discover the purpose of. Because of this, they've
+
+Status: OPEN / HELD. This row is not cleared for distribution.
+
+What is known:
+- Winit does not name a kernel release or commit, so the exact header revision
+  behind the mapping is not pinned by this source.
+- The Linux UAPI header carries
+  `SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note`
+  (checked against Linux v6.12 include/uapi/linux/input-event-codes.h,
+  SHA-256 f9889a73d7d4f7e303d2d346a3622657169c5e8d7d354cb7a030ff47a7fdfdee).
+  Vojtech Pavlik and Hans de Goede hold copyright in that header.
+- The winit code copies only numeric ABI keycode values and names into a Rust
+  match; it does not copy the header text or its comments.
+
+Missing evidence needed to clear this row:
+1. the exact Linux header revision used as the reference, and
+2. a legal determination that the numeric ABI mapping is not a copyrightable
+   GPL work, or that the Linux-syscall-note covers this use.
+
+No GPL text is asserted as a licence for winit or this bundle. All other winit
+notice rows are cleared; only this row is held.

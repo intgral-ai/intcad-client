@@ -1,0 +1,22 @@
+Druid attribution and exact-origin trace
+=========================================
+
+winit/src/platform_impl/windows/keyboard.rs, lines 882-885 (exact source block):
+    // Use the native VKEY and the extended flag to cover most cases
+    // This is taken from the `druid` GUI library, specifically
+    // druid-shell/src/platform/windows/keyboard.rs
+    match vkey {
+
+Exact source:
+- linebender/druid commit 5d5a68ce0bb2f3b876e44cf04e1d3d728bc1c4dd
+  (2020-06-23, "Windows implementation of new key events").
+- file druid-shell/src/platform/windows/keyboard.rs, function `get_location`.
+- The same VKEY/extension mapping is present at Druid v0.8.3
+  (commit c02452ddeebc527992e8f112f434f23ce24c934d, path moved to
+  druid-shell/src/backend/windows/keyboard.rs).
+- Winit adapts the result type (`Location` to `KeyLocation`), keeping the
+  same VKEY/extension mapping.
+
+Licence in Druid at the exact commit:
+- LICENSE: Apache-2.0, SHA-256
+  cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30

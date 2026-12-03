@@ -1,0 +1,16 @@
+egui-wgpu shader attribution note
+==================================
+
+egui-wgpu/src/egui.wgsl, lines 23-30, preserves the upstream attribution:
+
+  Adapted from https://www.shadertoy.com/view/llVGzG
+  Originally presented in Jimenez 2014, "Next Generation Post-Processing in
+  Call of Duty"
+  via https://github.com/rerun-io/rerun/
+
+Upstream egui-wgpu 0.36.2 does not include a separate licence text for this
+shader technique. The shader is distributed as part of egui-wgpu under
+MIT OR Apache-2.0. This bundle preserves the attribution and does not assert a
+separate Shadertoy or Jimenez licence or copyright. That separate clearance
+question, if any, remains open for review; it does not replace the crate's own
+MIT OR Apache-2.0 texts.

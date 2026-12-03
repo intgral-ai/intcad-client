@@ -157,11 +157,25 @@ tags:
   `f3026222559c7f5f46d8f25cb7404de68eb149f0`; those tests are byte-identical.
 
 All five archives are non-yanked and their archive SHA-256 equals the public index
-`cksum`. The `egui` crate archives carry no licence files; the frozen MIT/Apache texts
-were checked against the `0.36.2` tag. The `accesskit_macos` 0.26.3 archive and frozen
-vendor tree carried none, so the exact MIT, Apache and Chromium BSD texts from the
-0.26.3 tag were added (identical at 0.27.2). `src/node.rs` is derived from Chromium and
-names `LICENSE.chromium`. No separate NOTICE file exists upstream.
+`cksum`; `.cargo_vcs_info.json` names the peeled commit. The `egui` crate archives
+carry no licence files; the frozen MIT/Apache texts were checked against the `0.36.2`
+tag. The `accesskit_macos` 0.26.3 archive and frozen vendor tree carried none, so the
+exact MIT, Apache and Chromium BSD texts from the 0.26.3 tag were added (identical at
+0.27.2). `src/node.rs` is derived from Chromium and names `LICENSE.chromium`. No
+separate upstream NOTICE or COPYING file exists.
+
+The explicit-embedded-attribution scan also found the winit keyboard W3C notice,
+the objc2 copied/derived helpers, the softbuffer-adapted web-cursor snippet, the
+Rust-std `dur2timeout` snippet, the Druid `get_location` mapping, and the egui-wgpu
+shader attribution. Their exact upstream texts and origin traces are in
+`vendor/notices/`, and the user-viewable generated bundle is `NOTICE-BUNDLE.md`, verified
+by `tools/verify_vendor_notices.py` (27 fixed-order entries). The shader attribution
+carries no separate upstream licence text and remains an open clearance note. The
+Linux UAPI keycode mapping row is **held**: winit does not pin the kernel revision,
+and the header is GPL-2.0-only WITH Linux-syscall-note; the precise missing evidence
+is recorded in `vendor/notices/linux-uapi-keycodes-OPEN-ROW.txt`. Packaging
+responsibility remains open until the actual artifact is read back; no macOS run is
+claimed.
 
 One winit delta is not described by the frozen `vendor/README.md`:
 `src/platform_impl/linux/x11/event_processor.rs` clears the window-local cursor cache on
