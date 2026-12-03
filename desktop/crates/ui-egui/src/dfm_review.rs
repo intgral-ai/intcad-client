@@ -546,7 +546,7 @@ pub(crate) fn resume_review(app: &mut SolveApp) {
     // No non-terminal Review row remains. The project's durable run records can still show an
     // already terminal operation; it is skipped, never reopened.
     let Some(path) = app.session.path.as_deref() else { return };
-    let Ok(Some(project)) = solidcraft_engine::project::Project::of(std::path::Path::new(path)) else { return };
+    let Ok(Some(project)) = intcad_project::project::Project::of(std::path::Path::new(path)) else { return };
     let run_store = solidcraft_engine::dfm::run::RunStore::new(project.root());
     let mut candidates = Vec::new();
     if let Ok(Some(submitted)) = run_store.submitted() {

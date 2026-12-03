@@ -5150,6 +5150,7 @@ dependencies = [
  "image",
  "intcad-agent-setup",
  "intcad-entitlement",
+ "intcad-project",
  "log",
  "minisign-verify",
  "nix 0.31.3",

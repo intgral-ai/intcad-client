@@ -2,7 +2,7 @@
 //! is told ([`page_state`]), the person's steps its buttons ask for ([`receive`]), Start's message and
 //! the note every message carries.
 //!
-//! The tickets are the project's own (`solidcraft_engine::project::tickets`). The agent drafts
+//! The tickets are the project's own (`intcad_project::project::tickets`). The agent drafts
 //! them, sets their states and says it has finished the ticket it works through the `ticket.*`
 //! commands; a person accepts or declines a draft, hands a confirmed ticket to the Assistant or
 //! works it, sets a state, and creates, edits, deletes or restores a ticket through
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-use solidcraft_engine::project::tickets::{self, Actor, Event, Goal, GoalState, State as TicketState, Ticket, Who};
+use intcad_project::project::tickets::{self, Actor, Event, Goal, GoalState, State as TicketState, Ticket, Who};
 
 use crate::SolveApp;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -28,6 +28,8 @@ use crate::i18n::{format as trf, tr};
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
 pub struct State {
+    /// Current native host state, populated by `pass_host` from preferences and account.
+    pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
     pub tickets: Vec<Ticket>,
     /// The ticket whose details are open.
@@ -169,7 +171,7 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
 pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     if app.tickets.path != app.session.path {
         app.tickets.path = app.session.path.clone();
-        app.tickets.root = app.session.path.as_deref().and_then(|path| solidcraft_engine::project::Project::locate(std::path::Path::new(path)));
+        app.tickets.root = app.session.path.as_deref().and_then(|path| intcad_project::project::Project::locate(std::path::Path::new(path)));
         app.tickets.seen = None;
         app.tickets.last_states = None;
         app.tickets.started_bodies.clear();
@@ -385,14 +387,14 @@ fn refusal_of(error: &tickets::TicketError) -> Option<serde_json::Value> {
 /// sub-tickets that are still drafts go with it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn confirm(app: &mut SolveApp, id: &str, seen: u64, with_subs: bool) {
-    let by = app.session.tickets.person();
+    let by = app.tickets.host.person();
     apply(app, |root| tickets::confirm(root, id, seen, with_subs, &by));
 }
 
 /// Done: a person finishes a ticket seen at revision `seen`, past the store's gate.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn done(app: &mut SolveApp, id: &str, seen: u64) {
-    let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+    let (by, limit) = (app.tickets.host.person(), app.tickets.host.limit.clone());
     apply(app, |root| tickets::done(root, id, seen, &by, &limit));
 }
 
@@ -400,7 +402,7 @@ pub fn done(app: &mut SolveApp, id: &str, seen: u64) {
 /// attachments; they are let go once it is made.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create(app: &mut SolveApp, mut draft: tickets::Draft) -> Option<Ticket> {
-    let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+    let (by, limit) = (app.tickets.host.person(), app.tickets.host.limit.clone());
     let design = app.session.path.clone();
     let made = apply(app, |root| {
         draft.design = draft.design.or_else(|| tickets::relative_design(root, std::path::Path::new(design.as_deref()?)));
@@ -415,7 +417,7 @@ pub fn create(app: &mut SolveApp, mut draft: tickets::Draft) -> Option<Ticket> {
 /// Edit: a person changes a ticket seen at revision `seen`, in any state.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn edit(app: &mut SolveApp, id: &str, seen: u64, edit: tickets::Edit) {
-    let by = app.session.tickets.person();
+    let by = app.tickets.host.person();
     apply(app, |root| tickets::edit(root, id, Some(seen), edit, &by, None));
 }
 
@@ -423,7 +425,7 @@ pub fn edit(app: &mut SolveApp, id: &str, seen: u64, edit: tickets::Edit) {
 /// restorable); its page closes.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn delete(app: &mut SolveApp, id: &str, seen: u64) {
-    let by = app.session.tickets.person();
+    let by = app.tickets.host.person();
     if apply(app, |root| tickets::delete(root, id, seen, &by)).is_some() && app.tickets.selected.as_deref() == Some(id) {
         app.tickets.selected = None;
         app.tickets.expanded = false;
@@ -435,7 +437,7 @@ pub fn delete(app: &mut SolveApp, id: &str, seen: u64) {
 /// with it; nothing restores it. Its page closes.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn purge(app: &mut SolveApp, id: &str, seen: u64) {
-    let by = app.session.tickets.person();
+    let by = app.tickets.host.person();
     if let Some(gone) = apply(app, |root| tickets::purge(root, id, seen, &by))
         && app.tickets.selected.as_ref().is_some_and(|open| gone.contains(open))
     {
@@ -460,7 +462,7 @@ pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
         app.tickets.error = Some(trf("ui.tickets_one_at_a_time", &[("id", &other)]));
         return;
     }
-    let by = app.session.tickets.person();
+    let by = app.tickets.host.person();
     let Some(ticket) = apply(app, |root| tickets::start(root, id, seen, &by)) else { return };
     let (said, said_files) = root(app).map(|root| comments(&root, &ticket.id)).unwrap_or_default();
     let chip = crate::agent_chat::attach::Attachment {
@@ -587,8 +589,8 @@ pub fn session_block(app: &mut SolveApp) -> Option<String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let wait = root(app)
-        .and_then(|root| solidcraft_engine::project::ticket_settings(&root).ok())
-        .is_some_and(|settings| settings.after_finished == solidcraft_engine::project::AfterFinished::Wait);
+        .and_then(|root| intcad_project::project::ticket_settings(&root).ok())
+        .is_some_and(|settings| settings.after_finished == intcad_project::project::AfterFinished::Wait);
     #[cfg(target_arch = "wasm32")]
     let wait = false;
     Some(TICKETS_BLOCK.replace("{DONE_RULE}", if wait { DONE_WAITS } else { DONE_AT_ONCE }))
@@ -666,7 +668,7 @@ pub fn note(app: &mut SolveApp) -> Option<String> {
         let root = root(app)?;
         refresh(app);
         let goals = tickets::goals(&root).unwrap_or_default();
-        let by = app.session.tickets.assistant();
+        let by = app.tickets.host.assistant();
         Some(state_note(&app.tickets.tickets, &goals, &by))
     }
 }
@@ -805,25 +807,25 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &serde_json::Value) -
 /// with this one's (the recent designs' projects and the open one's). With no account port
 /// installed (the browser, tests) the account stays as the host set it.
 pub fn pass_host(app: &mut SolveApp) {
-    app.session.tickets.enabled = app.preferences.part_tickets;
+    app.tickets.host.enabled = app.preferences.part_tickets;
     tickets::note_switch(app.preferences.part_tickets);
     if app.account.is_installed() {
         let view = app.account.view();
-        app.session.tickets.account = view
+        app.tickets.host.account = view
             .account_label
             .as_deref()
             .map(str::trim)
             .filter(|label| view.signed_in && !label.is_empty())
             .map(|label| tickets::Person { account: label.to_string(), name: computer_user_name().unwrap_or_default() });
     }
-    app.session.tickets.limit.plan = tickets::Plan::Free;
+    app.tickets.host.limit.plan = tickets::Plan::Free;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let open = root(app);
         if app.tickets.recent_seen.as_ref() != Some(&(app.home.recent.clone(), open.clone())) {
             let mut projects: Vec<PathBuf> = Vec::new();
             for path in &app.home.recent {
-                if let Some(project) = solidcraft_engine::project::Project::locate(std::path::Path::new(path))
+                if let Some(project) = intcad_project::project::Project::locate(std::path::Path::new(path))
                     && !projects.contains(&project)
                 {
                     projects.push(project);
@@ -837,7 +839,7 @@ pub fn pass_host(app: &mut SolveApp) {
             app.tickets.projects = projects;
             app.tickets.recent_seen = Some((app.home.recent.clone(), open));
         }
-        app.session.tickets.limit.projects.clone_from(&app.tickets.projects);
+        app.tickets.host.limit.projects.clone_from(&app.tickets.projects);
     }
 }
 
@@ -1028,7 +1030,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     }
     let assistant = connected(app);
     let next = current(app).and_then(|working| {
-        let by = app.session.tickets.assistant();
+        let by = app.tickets.host.assistant();
         tickets::next_ready(&app.tickets.tickets, &by, working.goal.as_deref()).map(|next| next.id.clone())
     });
     let tickets = &app.tickets;
@@ -1406,19 +1408,19 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
             confirm(app, id()?, seen()?, with_subs);
         }
         "ticket_decline" => {
-            let (id, seen, by) = (id()?, seen()?, app.session.tickets.person());
+            let (id, seen, by) = (id()?, seen()?, app.tickets.host.person());
             apply(app, |root| tickets::decline(root, id, seen, &by));
         }
         "ticket_start" => start(app, ctx, id()?, seen()?),
         "ticket_work_myself" => {
-            let (id, seen, by) = (id()?, seen()?, app.session.tickets.person());
+            let (id, seen, by) = (id()?, seen()?, app.tickets.host.person());
             apply(app, |root| tickets::work_myself(root, id, seen, &by));
         }
         "ticket_done" => done(app, id()?, seen()?),
         "ticket_set_state" => {
             let to = text("to").ok_or(format!("{kind}: no state"))?;
             let to: TicketState = serde_json::from_value(Value::from(to)).map_err(|_| format!("{kind}: `{to}` is not a state"))?;
-            let (id, seen, by, limit) = (id()?, seen()?, app.session.tickets.person(), app.session.tickets.limit.clone());
+            let (id, seen, by, limit) = (id()?, seen()?, app.tickets.host.person(), app.tickets.host.limit.clone());
             let reason = text("reason").map(str::to_string);
             apply(app, |root| tickets::set_state(root, id, seen, to, reason, &by, &limit));
         }
@@ -1426,15 +1428,15 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
         "ticket_purge" => purge(app, id()?, seen()?),
         "ticket_void" => {
             let (id, seen, why) = (id()?, seen()?, reason()?);
-            let (by, limit) = (app.session.tickets.person(), app.session.tickets.limit.clone());
+            let (by, limit) = (app.tickets.host.person(), app.tickets.host.limit.clone());
             apply(app, |root| tickets::set_state(root, id, seen, TicketState::Void, Some(why), &by, &limit));
         }
         "ticket_goal_void" => {
-            let (id, why, by) = (goal()?, reason()?, app.session.tickets.person());
+            let (id, why, by) = (goal()?, reason()?, app.tickets.host.person());
             apply(app, |root| tickets::goal_state(root, id, GoalState::Void, Some(&why), &by));
         }
         "ticket_goal_restore" => {
-            let (id, by) = (goal()?, app.session.tickets.person());
+            let (id, by) = (goal()?, app.tickets.host.person());
             apply(app, |root| tickets::restore_goal(root, id, &by));
         }
         "ticket_goal_round" => {
@@ -1443,7 +1445,7 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
         }
         "ticket_run_all" => run_all(app, ctx),
         "ticket_restore" => {
-            let (id, by, limit) = (id()?, app.session.tickets.person(), app.session.tickets.limit.clone());
+            let (id, by, limit) = (id()?, app.tickets.host.person(), app.tickets.host.limit.clone());
             apply(app, |root| tickets::restore(root, id, &by, &limit));
         }
         "ticket_create" => {
@@ -1504,7 +1506,7 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
             let body = text("text").unwrap_or_default();
             let files = list("attachments")?;
             let Some(root) = root(app) else { return Err(format!("{kind}: no project")) };
-            match tickets::comment(&root, id, &app.session.tickets.person(), body, &files, false) {
+            match tickets::comment(&root, id, &app.tickets.host.person(), body, &files, false) {
                 Ok(_) => {
                     app.tickets.commenting.clear();
                     refresh(app);

@@ -774,7 +774,7 @@ fn navigation(app: &SolveApp, ui: &mut egui::Ui, action: &mut Option<FileAction>
 /// make one beside it. Merely opening a design never creates anything.
 fn projectless_saved_design(app: &SolveApp) -> Option<String> {
     let path = app.session.path.as_deref().filter(|path| !path.is_empty())?;
-    solidcraft_engine::project::Project::locate(std::path::Path::new(path)).is_none().then(|| path.to_string())
+    intcad_project::project::Project::locate(std::path::Path::new(path)).is_none().then(|| path.to_string())
 }
 
 fn publish(id: &str, response: &egui::Response) {
@@ -1740,7 +1740,7 @@ mod tests {
         app.session.path = Some(path.clone());
         assert_eq!(projectless_saved_design(&app), Some(path.clone()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "showing the entry writes nothing");
-        solidcraft_engine::project::attach(&design).expect("attach");
+        intcad_project::project::attach(&design).expect("attach");
         assert_eq!(projectless_saved_design(&app), None, "a project beside it removes the entry");
         let _ = std::fs::remove_dir_all(&dir);
     }

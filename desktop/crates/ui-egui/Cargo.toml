@@ -16,6 +16,7 @@ solidcraft-engine = { workspace = true }
 # `intcad-entitlement`; the frozen source's `solidcraft_engine::entitlement` references were
 # routed here (see SOURCES.md for this crate).
 intcad-entitlement = { workspace = true }
+intcad-project.workspace = true
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 solidcraft-gpu = { workspace = true }

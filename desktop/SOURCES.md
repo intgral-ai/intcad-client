@@ -145,8 +145,11 @@ and two failed parity tests because `tests/fixtures/catalog/v1/messages.json`
 and `tests/fixtures/sink/` are outside the approved intake. The tests are
 unchanged; this is not a green rule suite.
 
-The private command handlers, native MCP wiring, and host-owned ticket state
-are separate from this storage slice and are not connected by it.
+The private project/ticket handlers and typed contracts are now built in
+`intcad-project`. The native UI's project lookups and existing Tickets panel
+use the private store and host state. The guarded desktop command route and
+native MCP have not been connected to this dispatcher; the local command
+tests do not exercise either route or prove billing and admission.
 
 ## Window and accessibility vendor patches (imported)
 

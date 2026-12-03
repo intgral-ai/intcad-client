@@ -1436,7 +1436,7 @@ pub(crate) fn find_cli() -> Option<std::path::PathBuf> {
 /// hands over nothing, and the agent works as it did before.
 pub(crate) fn handed_project(design: Option<&str>, files_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let root = files_root?;
-    let project = solidcraft_engine::project::Project::locate(std::path::Path::new(design?))?;
+    let project = intcad_project::project::Project::locate(std::path::Path::new(design?))?;
     let same = |a: &std::path::Path, b: &std::path::Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -1813,7 +1813,7 @@ pub(crate) fn refresh_dfm_auto(app: &mut SolveApp) {
         .session
         .path
         .as_deref()
-        .and_then(|path| solidcraft_engine::project::Project::of(std::path::Path::new(path)).ok().flatten())
+        .and_then(|path| intcad_project::project::Project::of(std::path::Path::new(path)).ok().flatten())
         .is_some_and(|project| project.ci().enabled);
     app.agent_chat.dfm.set_auto_enabled(enabled);
 }
