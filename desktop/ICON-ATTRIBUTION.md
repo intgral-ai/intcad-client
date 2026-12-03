@@ -385,3 +385,11 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`. `icon_data()` reads `palette
 ## Held inputs
 
 None.
+
+## Rust glyph module
+
+`crates/ui-egui/src/icons.rs` loads this frozen drawing code directly, separately from the generated SVG table.
+
+| File | Author | Origin | Licence |
+|---|---|---|---|
+| assets/icons/ui/source/glyphs.rs | SolidCraft / VectorCraft contributors | Original glyphs; caption geometry adapted from VectorCraft titlebar.rs (https://github.com/storytold/vectorcraft) | MIT OR Apache-2.0 |
