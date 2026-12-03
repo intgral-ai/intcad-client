@@ -44,11 +44,7 @@ Excluded on purpose:
 - `vendor/`: the candidate does not copy vendored third-party crates. Consequently the
   offline registry cache must supply the third-party graph; crates absent from that cache
   are withheld below rather than vendored.
-- `crates/account-native`, `crates/ui-egui` and `crates/mcp`: consumers of
-  entitlement/tickets APIs whose disposition is still pending. The frozen app still has
-  `mod account` and imports `solidcraft_ui_egui`; those imports are unresolved here.
-- `crates/client-dfm`, `crates/entitlement`, `crates/dfm-rules`, other `packages/*` and ticket
-  carriers: not imported. No private DFM/entitlement carrier is added.
+- `crates/ui-egui`, `crates/mcp`, ticket carriers, and private DFM/rules are not yet imported here. Native account adapters and private entitlement are present, including the production file ledger. The standalone account contract-vector verifier and ten account-native test modules remain withheld; product authentication checks were not removed.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
 - Other font bundles are withheld. The six frozen Assistant frontend files and
   their separate third-party notices are imported unchanged under the confirmed private scope.
@@ -61,8 +57,7 @@ Excluded on purpose:
 
 `apps/solidcraft/Cargo.toml` differs from `70e6855` by:
 
-1. removing the withheld `solidcraft-account-native` and `solidcraft-ui-egui`
-   dependencies;
+1. retaining the native account dependency, adding private `intcad-entitlement`, and withholding `solidcraft-ui-egui`;
 2. removing `eframe` and the `egui-winit` target dependency, and removing the direct
    `winit` target dependency, because `eframe`/`egui-winit`/`winit` are absent from the
    offline registry cache and this candidate may not use `vendor/`;
@@ -105,13 +100,7 @@ the public-loader analysis and the seam the Platform candidate now implements ar
 
 ## Unresolved imports/deps (documented, not hidden)
 
-- `src/main.rs` imports `solidcraft_ui_egui::{Services, SolveApp}`; `src/account.rs`,
-  `src/control_server.rs` and `src/assistant_web.rs` use account/entitlement/ticket
-  surfaces. `solidcraft-ui-egui` and `solidcraft-account-native` are withheld.
-- The frozen source uses `solidcraft_engine::entitlement`,
-  `solidcraft_engine::project::tickets`, `Session::tickets` and other Engine modules that
-  the pinned published Platform `61361013` does not carry. Those are Platform/owner
-  dispositions, not patched or stubbed here.
+- `src/main.rs` imports `solidcraft_ui_egui::{Services, SolveApp}`; the UI crate is absent. Account paths now consume `intcad_entitlement`. The frozen ticket call in `control_server.rs` is separately unresolved; the Platform Engine does not provide the product ticket module.
 - The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still
   references the Windows icon that is not imported.
 - `src/main.rs` and the Linux paths use `eframe`, `egui-winit`, `winit` and related
