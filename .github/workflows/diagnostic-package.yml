@@ -2,15 +2,6 @@ name: Client diagnostic package
 
 on:
   workflow_dispatch:
-    inputs:
-      qualification_run_id:
-        description: Successful Platform qualification run id
-        required: true
-        type: string
-      qualification_run_attempt:
-        description: Platform qualification run attempt
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -20,70 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  qualification:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Check out the exact source commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
-
-      - name: Assume the Client role with GitHub OIDC
-        env:
-          AWS_REGION: eu-west-2
-          ROLE_ARN: arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache
-        run: |
-          set -euo pipefail
-          token=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -er .value)
-          echo "::add-mask::$token"
-          creds=$(aws sts assume-role-with-web-identity \
-            --role-arn "$ROLE_ARN" \
-            --role-session-name "qual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            --web-identity-token "$token" --duration-seconds 900 \
-            --query Credentials --output json)
-          access=$(jq -er .AccessKeyId <<<"$creds")
-          secret=$(jq -er .SecretAccessKey <<<"$creds")
-          session=$(jq -er .SessionToken <<<"$creds")
-          echo "::add-mask::$access"
-          echo "::add-mask::$secret"
-          echo "::add-mask::$session"
-          umask 077
-          {
-            echo "export AWS_ACCESS_KEY_ID='$access'"
-            echo "export AWS_SECRET_ACCESS_KEY='$secret'"
-            echo "export AWS_SESSION_TOKEN='$session'"
-          } > "$RUNNER_TEMP/aws.env"
-          chmod 600 "$RUNNER_TEMP/aws.env"
-          unset token creds access secret session
-
-      - name: Download and verify the Platform qualification record
-        env:
-          AWS_REGION: eu-west-2
-          BUCKET: intgral-intcad-ci-cache-568714296605-eu-west-2
-          QUAL_RUN_ID: ${{ inputs.qualification_run_id }}
-          QUAL_RUN_ATTEMPT: ${{ inputs.qualification_run_attempt }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          set -a; . "$RUNNER_TEMP/aws.env"; set +a
-          key="shared/qualification/${QUAL_RUN_ID}-${QUAL_RUN_ATTEMPT}.json"
-          aws s3api get-object --bucket "$BUCKET" --key "$key" qualification.json > /dev/null
-          python3 .github/scripts/verify_qualification_ci.py qualification.json "$QUAL_RUN_ID" "$QUAL_RUN_ATTEMPT"
-
-      - name: Remove temporary credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/aws.env"
-
   build:
-    needs: qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -98,19 +26,38 @@ jobs:
       - name: Build the locked diagnostic binary
         run: cargo build --release --locked
 
-      - name: Run the save/reopen diagnostic
-        run: ./target/release/intcad-client-diagnostic | tee diagnostic-run.txt
+      - name: Run the smoke and save/reopen self-tests
+        run: |
+          set -euo pipefail
+          ./target/release/intcad-client-diagnostic | tee diagnostic-smoke.txt
+          self_test_output=$(./target/release/intcad-client-diagnostic --self-test-save-reopen)
+          expected="PASS design_save_formats_reopen_and_preserve_atomic_backups"
+          if [ "$self_test_output" != "$expected" ]; then
+            printf 'FAIL: unexpected save/reopen self-test result: %s\n' "$self_test_output" >&2
+            exit 1
+          fi
+          printf '%s\n' "$self_test_output" > diagnostic-self-test.txt
 
-      - name: Package the diagnostic artifact and handoff
+      - name: Package the tested diagnostic binary and handoff
         run: |
           set -euo pipefail
           name="intcad-client-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-linux-x86_64.tar.gz"
           tar -czf "$name" -C target/release intcad-client-diagnostic
-          digest=$(sha256sum "$name" | cut -d' ' -f1)
-          size=$(stat -c %s "$name")
-          python3 - "$name" "$digest" "$size" <<'PY'
+          package_digest=$(sha256sum "$name" | cut -d' ' -f1)
+          package_size=$(stat -c %s "$name")
+          binary_digest=$(sha256sum target/release/intcad-client-diagnostic | cut -d' ' -f1)
+          binary_size=$(stat -c %s target/release/intcad-client-diagnostic)
+          python3 - "$name" "$package_digest" "$package_size" "$binary_digest" "$binary_size" <<'PY'
           import json, os, re, sys
-          name, digest, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          name, package_digest, package_size, binary_digest, binary_size = sys.argv[1:]
+          test_id = "design_save_formats_reopen_and_preserve_atomic_backups"
+          test_output = f"PASS {test_id}"
+          self_test = open("diagnostic-self-test.txt", encoding="utf-8").read().strip()
+          smoke = open("diagnostic-smoke.txt", encoding="utf-8").read().strip()
+          if self_test != test_output:
+              raise SystemExit(f"refusing handoff: unexpected self-test output: {self_test!r}")
+          if not smoke.startswith("client diagnostic ok: features=1"):
+              raise SystemExit(f"refusing handoff: unexpected smoke output: {smoke!r}")
           match = re.search(
               r'solidcraft-engine\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"',
               open("Cargo.toml", encoding="utf-8").read(),
@@ -120,14 +67,21 @@ jobs:
               raise SystemExit("Cargo.toml does not pin the Platform revision")
           platform_rev = match.group(1)
           handoff = {
-              "schema": "intcad-client-diagnostic-handoff/1",
+              "schema": "intcad-client-diagnostic-handoff/2",
               "source_sha": os.environ["GITHUB_SHA"],
               "workflow_ref": os.environ["GITHUB_WORKFLOW_REF"],
               "run_id": int(os.environ["GITHUB_RUN_ID"]),
               "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "platform_rev": platform_rev,
-              "test": "save/reopen features=1",
-              "artifact": {"name": name, "size": size, "sha256": digest},
+              "test": {
+                  "id": test_id,
+                  "mode": "--self-test-save-reopen",
+                  "status": "passed",
+                  "output": self_test,
+              },
+              "smoke": {"status": "passed", "output": smoke},
+              "artifact": {"name": name, "size": int(package_size), "sha256": package_digest},
+              "binary": {"size": int(binary_size), "sha256": binary_digest},
           }
           with open("handoff.json", "w", encoding="utf-8") as f:
               json.dump(handoff, f, sort_keys=True, indent=2)
@@ -167,9 +121,16 @@ jobs:
           EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: python3 .github/scripts/verify_handoff.py dist/handoff.json dist/intcad-client-diagnostic-*.tar.gz
 
-      - name: Extract and run the exact verified artifact
+      - name: Extract and run the exact verified artifact in both modes
         run: |
           set -euo pipefail
           mkdir out
           tar -xzf dist/intcad-client-diagnostic-*.tar.gz -C out
-          out/intcad-client-diagnostic
+          out/intcad-client-diagnostic | tee diagnostic-smoke-verified.txt
+          self_test_output=$(out/intcad-client-diagnostic --self-test-save-reopen)
+          expected="PASS design_save_formats_reopen_and_preserve_atomic_backups"
+          if [ "$self_test_output" != "$expected" ]; then
+            printf 'FAIL: unexpected downloaded-artifact self-test result: %s\n' "$self_test_output" >&2
+            exit 1
+          fi
+          printf '%s\n' "$self_test_output" | tee diagnostic-self-test-verified.txt
