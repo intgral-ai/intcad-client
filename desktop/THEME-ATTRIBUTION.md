@@ -30,3 +30,9 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`, per-file rows from `ATTRIBUT
 | assets/styles/ui/themes/tokyo-night.json | SolidCraft contributors | original SolidCraft theme file adapting the colours of a published palette (Tokyo Night by enkia, https://github.com/enkia/tokyo-night-vscode-theme, MIT) | MIT OR Apache-2.0 |
 
 Not imported: `black.json` (no matching frozen attribution row; derived from Mastra playground-ui design tokens).
+
+## Rust palette module
+
+| File | Author | Origin | Licence |
+|---|---|---|---|
+| assets/styles/ui/palettes.rs | SolidCraft contributors | Original SolidCraft resource data or drawing code, collected without redesign | MIT OR Apache-2.0 |
