@@ -118,11 +118,11 @@ asset, vendor crate or third-party payload is included. The in-crate unit tests 
 fake ports and synthetic L-bracket geometry; focused offline runs pass 21 contract/
 controller and 14 engine tests against the disposable PR #9 preflight Engine.
 
-Build inputs remain outside this product import: the frozen UI themes, locales, icons,
-samples, fonts and models, the six Assistant web files' embedded notices, the Mastra
-build inputs and `ATTRIBUTION.md` are held inputs and are not copied here. The source
-still references them, so a build stops at the first missing build input after
-resolution, not silently at a blank UI.
+The complete frozen repository attribution catalog is not imported. The desktop's
+`ATTRIBUTION.md` is a locally authored About-page summary of the included inputs.
+Per-file source and rights records remain in `SOURCES.tsv` and the companion
+attribution files. Licence texts and platform notices are separate; delivery
+must be checked in the selected product artifacts.
 
 ## Window and accessibility vendor patches (imported)
 
