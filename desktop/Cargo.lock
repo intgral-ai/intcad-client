@@ -2572,6 +2572,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "intcad-project"
+version = "0.1.3"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solidcraft-dfm-rules",
+ "solidcraft-doc",
+ "solidcraft-engine",
+ "solidcraft-io",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "intcad-render-provider"
 version = "0.1.0"
 dependencies = [
@@ -4913,6 +4929,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "solidcraft-dfm-rules"
+version = "0.1.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

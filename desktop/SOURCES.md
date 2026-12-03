@@ -130,6 +130,24 @@ The private crate preserves the existing `solidcraft-io` atomic writer and
 `toml_edit` version line. The two native UI entry points now import this crate,
 without changing the configuration logic or starting an MCP server.
 
+## Private project storage
+
+`intcad-project` carries the frozen project model and durable ticket store.
+The ticket store uses the pinned Platform timestamp and atomic-write helpers;
+the desktop owns the project model, not the Platform Engine. Project freezing
+uses the previously validated factory-profile reader and the ten Rust modules
+of the local `solidcraft-dfm-rules` crate. No factory profiles or frozen
+fixtures are included. The original project and ticket test modules are not
+part of this intake; the local regression uses newly created temporary projects.
+`cargo test --offline --locked -p intcad-project` passes the durable ticket
+and project-isolation regression. The separate rule suite reports 61 passes
+and two failed parity tests because `tests/fixtures/catalog/v1/messages.json`
+and `tests/fixtures/sink/` are outside the approved intake. The tests are
+unchanged; this is not a green rule suite.
+
+The private command handlers, native MCP wiring, and host-owned ticket state
+are separate from this storage slice and are not connected by it.
+
 ## Window and accessibility vendor patches (imported)
 
 The frozen app's `[patch.crates-io]` block names four third-party crates. They are now
