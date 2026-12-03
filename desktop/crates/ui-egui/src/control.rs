@@ -5890,6 +5890,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn guarded_control_reaches_viewport_pick() {
+        let mut app = guard_app();
+        let expected = guard_stamp(&mut app);
+        let params = json!({"command":" VIEW.PICK ","params":{"x":1,"y":1},"expectedDocument":expected});
+        let reply = panel_control(&mut app, "engine.execute", params);
+        assert!(reply.get("errorDetails").is_none(), "viewport pick must reach its native handler: {reply}");
+        assert_eq!(guard_stamp(&mut app), expected);
+    }
+
     // Catches lossy numeric conversion, nullable/absent conflation, unknown fields and loose Id parsing.
     #[test]
     fn guarded_control_envelope_validation_is_integration_owned() {

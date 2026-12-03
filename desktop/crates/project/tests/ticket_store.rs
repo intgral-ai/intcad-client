@@ -164,3 +164,27 @@ fn policy_resolves_private_and_engine_ids_without_accepting_unknown_spellings() 
     assert_eq!(resolve_id(" SOLID.BOX "), Some("solid.box"));
     assert_eq!(resolve_id("ticket.unknown"), None);
 }
+
+#[test]
+fn admitted_ticket_target_accepts_a_relative_design_in_the_working_directory() {
+    use intcad_project::command::TicketTarget;
+
+    const CHILD: &str = "INTCAD_TICKET_TARGET_RELATIVE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut session = Session::default();
+        session.path = Some("Bracket.sc".into());
+        let expected = session.document_stamp();
+        TicketTarget::capture(&mut session, &expected).unwrap().check(&mut session).unwrap();
+        return;
+    }
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "admitted_ticket_target_accepts_a_relative_design_in_the_working_directory"])
+        .current_dir(made.project.root())
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+}

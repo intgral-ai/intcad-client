@@ -202,6 +202,8 @@ fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
             | "inspect.measure"
             | "inspect.clearance"
             | "inspect.interference"
+            // Read-only viewport operation handled by the window, not the Engine registry.
+            | "view.pick"
             // INT-1533: two reads the project brief points to. The DFM report reads the open
             // project's saved runs (a run id is checked against the runs folder); the settings
             // read names no file unless given `path`, which is refused below.

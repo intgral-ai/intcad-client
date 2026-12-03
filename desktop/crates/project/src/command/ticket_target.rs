@@ -36,7 +36,9 @@ impl ProjectTarget {
         // Resolve membership from the same path as the ticket handler. Canonicalize
         // only after lookup so a symlink does not pick a different project here.
         let project = Project::of(path).ok()??;
-        Some(Self { design: path.canonicalize().ok()?, root: project.root().canonicalize().ok()?, id: project.manifest().id.clone() })
+        let root = project.root();
+        let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+        Some(Self { design: path.canonicalize().ok()?, root: root.canonicalize().ok()?, id: project.manifest().id.clone() })
     }
 }
 
