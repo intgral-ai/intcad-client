@@ -254,7 +254,7 @@ required by package `solidcraft v0.1.3`
 That is the withheld window-vendor limitation described above, not the UI or render
 change.
 In the disposable one-Engine preflight (PR #9 `cc7a454`, the four frozen vendor
-copies, and frozen build inputs only), the workspace resolves (684 packages, one
+copies, and frozen build inputs only), the workspace resolves (686 packages, one
 Engine) and checks the UI crate. The two imported agent-task crates compile and their
 focused unit suites pass. The build then stops at exactly 30 unresolved
 diagnostics: `solidcraft_engine::project` (10), `solidcraft_mcp` (11),
