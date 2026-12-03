@@ -78,3 +78,43 @@ fn private_dispatch_refuses_disabled_and_strict_invalid_writes_then_persists_dra
     assert!(intcad_project::command::execute(&mut session, &host, "solid.box", &json!({})).is_none());
     assert!(solidcraft_engine::find_command("ticket.create").is_none());
 }
+
+#[test]
+fn private_dispatch_honors_host_refusal_before_writing() {
+    let scratch = Workspace::new();
+    let mut session = Session::default();
+    session.set_command_check(Some(std::sync::Arc::new(|id, _, _| {
+        if id == "project.create" { Err("host refused project creation".into()) } else { Ok(()) }
+    })));
+    let err = intcad_project::command::execute(
+        &mut session, &Host::default(), " PROJECT.CREATE ", &json!({"name":"Bracket","folder":scratch.0}),
+    ).unwrap().unwrap_err();
+    assert!(matches!(err, solidcraft_engine::EngineError::Refused { .. }));
+    assert!(!scratch.0.join("Bracket").exists());
+}
+
+#[test]
+fn private_dispatch_normalizes_null_before_the_host_check() {
+    let mut session = Session::default();
+    session.set_command_check(Some(std::sync::Arc::new(|_, params, _| {
+        assert!(params.as_object().is_some_and(serde_json::Map::is_empty));
+        Err("host received an empty object".into())
+    })));
+    let err = intcad_project::command::execute(&mut session, &Host::default(), "project.inspect", &json!(null)).unwrap().unwrap_err();
+    assert!(err.to_string().contains("host received an empty object"));
+}
+
+#[test]
+fn strict_parameter_check_refuses_an_extra_key_that_off_mode_accepts() {
+    let scratch = Workspace::new();
+    let mut session = Session::default();
+    let host = Host::default();
+    let params = json!({"name":"Bracket","folder":scratch.0,"typo":true});
+    session.param_check = ParamCheck::Strict;
+    let err = intcad_project::command::execute(&mut session, &host, "project.create", &params).unwrap().unwrap_err();
+    assert!(err.to_string().contains("typo"));
+    assert!(!scratch.0.join("Bracket").exists());
+    session.param_check = ParamCheck::Off;
+    intcad_project::command::execute(&mut session, &host, "project.create", &params).unwrap().unwrap();
+    assert!(scratch.0.join("Bracket/.intcad/project.toml").is_file());
+}

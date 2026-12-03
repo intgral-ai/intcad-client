@@ -1,7 +1,7 @@
 //! Client-only command contracts and execution. The host authorizes requests before invoking these handlers.
 use schemars::Schema;
 use serde_json::{Value, json};
-use solidcraft_engine::{Result, Session, params::bad, schema::{Contract, ParamCheck}};
+use solidcraft_engine::{EngineError, Result, Session, params::bad, schema::{Contract, ParamCheck}};
 
 use crate::project::tickets::Host;
 
@@ -56,6 +56,15 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 /// is a matched command and must not retry through a different route.
 pub fn execute(session: &mut Session, host: &Host, id: &str, params: &Value) -> Option<Result<Value>> {
     let spec = find(id)?;
+    let empty = Value::Object(Default::default());
+    let params = if params.is_null() { &empty } else { params };
+    if let Some(check) = session.command_check() {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(spec.id, params, session))) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => return Some(Err(EngineError::Refused { cmd: spec.id.into(), reason })),
+            Err(_) => return Some(Err(EngineError::Internal(spec.id.into(), "the host's command check failed".into()))),
+        }
+    }
     let level = session.param_check;
     let issues = match (level, spec.contract) {
         (ParamCheck::Off, _) | (_, None) => Vec::new(),
