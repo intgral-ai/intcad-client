@@ -63,6 +63,7 @@ winreg = "0.56"
 # Pictures pasted into the agent chat; already in the tree, with the same features, through
 # egui-winit's clipboard.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+intcad-agent-setup.workspace = true
 # The native AI harness task contract/controller and its real engine ports, imported
 # byte-for-byte from the frozen first-party source by explicit inventory.
 solidcraft-agent-task = { workspace = true }

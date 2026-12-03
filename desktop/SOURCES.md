@@ -124,6 +124,14 @@ Per-file source and rights records remain in `SOURCES.tsv` and the companion
 attribution files. Licence texts and platform notices are separate; delivery
 must be checked in the selected product artifacts.
 
+## Native AI client configuration
+
+`crates/agent-setup/src/lib.rs` is the frozen first-party
+`crates/engine/src/agent_setup.rs`, including its self-contained unit tests.
+The private crate preserves the existing `solidcraft-io` atomic writer and
+`toml_edit` version line. The two native UI entry points now import this crate,
+without changing the configuration logic or starting an MCP server.
+
 ## Window and accessibility vendor patches (imported)
 
 The frozen app's `[patch.crates-io]` block names four third-party crates. They are now

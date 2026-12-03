@@ -2556,6 +2556,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "intcad-agent-setup"
+version = "0.1.3"
+dependencies = [
+ "serde_json",
+ "solidcraft-io",
+ "toml_edit 0.25.21+spec-1.1.0",
+]
+
+[[package]]
 name = "intcad-entitlement"
 version = "0.1.3"
 dependencies = [
@@ -5113,6 +5122,7 @@ dependencies = [
  "egui-wgpu",
  "getrandom 0.3.4",
  "image",
+ "intcad-agent-setup",
  "intcad-entitlement",
  "log",
  "minisign-verify",

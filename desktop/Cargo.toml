@@ -14,6 +14,7 @@
 resolver = "3"
 members = [
     "apps/solidcraft",
+    "crates/agent-setup",
     "crates/agent-task",
     "crates/agent-task-engine",
     "crates/entitlement",
@@ -56,6 +57,7 @@ solidcraft-3dx-client = { path = "crates/threedx-client" }
 # byte-for-byte from 70e6855 by explicit source inventory. Neither is published.
 solidcraft-agent-task = { path = "crates/agent-task" }
 solidcraft-agent-task-engine = { path = "crates/agent-task-engine" }
+intcad-agent-setup = { path = "crates/agent-setup" }
 # The frozen first-party egui front end, imported by explicit production-path inventory. Its
 # production source is present; its withheld mcp dependency is not substituted.
 solidcraft-ui-egui = { path = "crates/ui-egui" }

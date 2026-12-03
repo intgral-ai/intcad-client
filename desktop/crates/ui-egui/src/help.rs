@@ -119,7 +119,7 @@ pub fn run(app: &mut SolveApp, ctx: &egui::Context, item: &str) {
 /// with the `intcad-cli` beside this program. One line per client.
 #[cfg(not(target_arch = "wasm32"))]
 fn connect_assistants() -> Vec<String> {
-    use solidcraft_engine::agent_setup as setup;
+    use intcad_agent_setup as setup;
     let Some(cli) = crate::agent_chat::find_cli() else {
         return vec!["intcad-cli was not found next to Intcad; run `intcad-cli mcp setup` from a terminal.".into()];
     };
