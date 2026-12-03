@@ -53,20 +53,57 @@ Excluded on purpose:
   fonts and every other referenced render payload: outside the confirmed 216 + 2
   disposition and not imported.
 
+## Window and accessibility vendor patches (investigated, not imported)
+
+The frozen app's `[patch.crates-io]` block names four third-party crates. They were
+investigated from the frozen per-file provenance (`70e6855:vendor/` and
+`vendor/README.md`) and the official Cargo cache, and none is imported here.
+
+| Crate | Frozen version | Frozen files | Files with `SolidCraft:` changes | Licence in vendor tree |
+| --- | --- | ---: | ---: | --- |
+| `egui-wgpu` | 0.36.2 | 11 | 4 (`src/lib.rs`, `src/renderer.rs`, `src/setup.rs`, `src/winit.rs`) | MIT + Apache-2.0 |
+| `egui-winit` | 0.36.2 | 9 | 1 (`src/lib.rs`) | MIT + Apache-2.0 |
+| `winit` | 0.30.13 | 194 | 7 (`Cargo.toml`, `src/event.rs`, the Wayland gesture wiring and its changelog) | Apache-2.0 |
+| `accesskit_macos` | 0.26.3 | 16 | 2 (`Cargo.toml`, `src/subclass.rs`) | **no licence file**; `Cargo.toml` names MIT OR Apache-2.0 |
+
+Every crate keeps its upstream `Cargo.toml.orig`, and `vendor/README.md` states the
+upstream source and each local change. The official Cargo cache contains none of the
+four package archives (and no index entries for `egui-winit`, `egui-wgpu` or `winit`),
+so their provenance cannot be byte-verified against a downloaded crates.io artifact
+offline. `accesskit_macos` also has no notice/licence file in the frozen vendor copy.
+
+They stay excluded: `vendor/` is outside the per-path allowlist, and no separate
+third-party clearance/notice disposition covers them. Restoring only the registry
+references without these patches would be behaviorally different (MSAA and surface/
+device-loss handling, file-only Paste, Wayland pinch/rotation, macOS KVO subclassing),
+so this candidate does not claim equivalence to the frozen window.
+
+With the three app edges restored, offline resolution stops at the first absent crate,
+`winit` (`no matching package named 'winit' found`). A disposable preflight supplied the
+four frozen vendor copies read-only, the Platform PR #9 head and historical
+`async-executor`/`clipboard-win` lock entries; it compiled `winit`, `egui-winit`,
+`egui-wgpu`, `eframe` and the Platform Engine, then reached only the withheld
+`solidcraft_ui_egui` imports plus the out-of-scope `solidcraft_engine::project` ticket
+call. No product lock was written.
+
 ## Manifest adjustments from the frozen app
 
 `apps/solidcraft/Cargo.toml` differs from `70e6855` by:
 
 1. retaining the native account dependency, adding private `intcad-entitlement`, and withholding `solidcraft-ui-egui`;
-2. removing `eframe` and the `egui-winit` target dependency, and removing the direct
-   `winit` target dependency, because `eframe`/`egui-winit`/`winit` are absent from the
-   offline registry cache and this candidate may not use `vendor/`;
+2. restoring the frozen `eframe`, `egui-winit` and `winit` target dependencies with
+   their frozen feature sets and OS scopes: `eframe` adds `default_fonts`, `wgpu`,
+   `accesskit`, `wayland`, `x11` and `links`; `egui-winit = "=0.36.2"` applies to
+   Windows, Linux and macOS; `winit = "0.30"` with `x11` applies to non-macOS Unix.
+   The four frozen `[patch.crates-io]` window/accessibility crates are not imported
+   (see the section above), so the edges are declared but the offline cache cannot
+   resolve them;
 3. adding the optional `intcad-render-provider` dependency and redefining the default
    `bundled-render-library` feature as `["dep:intcad-render-provider"]`. The old
    forwarding to `solidcraft-engine/bundled-render-library` is removed because the
    replaced Engine has no such feature; the default set still includes the functional
    render pack, now supplied by the Client.
-4. adding comments documenting those withholdings.
+4. adding comments documenting the render-provider change and the restored window edges.
 
 The package identity, `[[bin]]`, `[features]` default set, lints and every remaining
 dependency are unchanged. `crates/gpu/Cargo.toml` additionally gets `publish = false`
@@ -103,18 +140,22 @@ the public-loader analysis and the seam the Platform candidate now implements ar
 - `src/main.rs` imports `solidcraft_ui_egui::{Services, SolveApp}`; the UI crate is absent. Account paths now consume `intcad_entitlement`. The frozen ticket call in `control_server.rs` is separately unresolved; the Platform Engine does not provide the product ticket module.
 - The six `src/assistant_web.rs` embedded paths now resolve. `build.rs` still
   references the Windows icon that is not imported.
-- `src/main.rs` and the Linux paths use `eframe`, `egui-winit`, `winit` and related
-  windowing crates that are withheld from the manifest.
+- `src/main.rs` and the Linux paths again declare `eframe`, `egui-winit` and `winit`,
+  but the four frozen patched window/accessibility crates are absent from the offline
+  registry cache and `vendor/` is not imported; resolution stops first at `winit`.
 
 The legacy Engine-feature forwarding is reconciled: the default `bundled-render-library`
-no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. The
-real desktop default check now stops earlier in this offline environment, at a cached
-yanked transitive (`async-executor 1.14.0`, required by the withheld Linux `zbus` path),
-so no lock is written. The next code blocker after that is that the published Engine
-`61361013` does not carry the `RenderProvider` seam the Client adapter needs; the local
-integration harness proves the adapter and the real Session commands against the
-unpublished candidate `cc7a454`. No fake HTTPS pin, path Engine or artificial feature is
-committed to hide either blocker.
+no longer asks `solidcraft-engine` for a feature the pinned Engine does not have. In this
+offline environment the real desktop default check stops even earlier, at the absent
+`winit` package, so no lock is written. Once the four vendor crates are supplied, the
+next resolution-only limit is the cached yanked `async-executor 1.14.0` (Linux `zbus`) and
+`clipboard-win 5.4.1` (`egui-winit`'s `arboard`); both were seeded only in a disposable
+preflight. The next code blocker is the published Engine `61361013`, which carries neither
+the `RenderProvider` seam the Client adapter needs nor the out-of-scope
+`solidcraft_engine::project` ticket module. The local integration harness proves the
+adapter and the real Session commands against the unpublished candidate `cc7a454`.
+No fake HTTPS pin, path Engine or artificial feature is committed to hide any of these
+blockers.
 
 ## Verification contract
 
@@ -124,19 +165,20 @@ From this directory:
 cargo check --offline --locked -p solidcraft --bin intcad
 ```
 
-Expected in this offline cache (exit 101, no lock written; the old Engine-feature
-diagnostic is gone):
+Expected in this offline cache (exit 101, no lock written):
 
 ```text
-error: failed to select a version for the requirement `async-executor = "^1.11.0"`
-  version 1.14.0 is yanked
-  ...
-  ... required by package `zbus v5.19.0`
+error: no matching package named `winit` found
+location searched: crates.io index
+required by package `solidcraft v0.1.3`
 ```
 
-That is a withheld Linux dependency-cache limitation, not the render change. A check
-with network access or a refreshed cache would instead reach the next code blocker: the
-published Engine pin has no `render_provider` module. The Client adapter is validated
+That is the withheld window-vendor limitation described above, not the render change.
+Supplying the four frozen vendor copies still meets the cached yanked
+`async-executor 1.14.0` and `clipboard-win 5.4.1` entries before any build; those were
+seeded only in the disposable preflight. With both supplied, the build compiles the
+window graph and stops at the withheld `solidcraft_ui_egui` carrier and the
+out-of-scope `solidcraft_engine::project` ticket call. The Client adapter is validated
 against the unpublished candidate only through the local harness described in
 `../evidence-integration/README.md`; the shipping manifests keep the published
 `61361013` pin.

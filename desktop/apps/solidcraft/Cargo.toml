@@ -50,8 +50,7 @@ solidcraft-account-native.workspace = true
 # The D3D12 shader compiler the window starts with (#6756).
 solidcraft-gpu = { workspace = true }
 solidcraft-space-mouse = { workspace = true }
-# eframe is withheld: its native egui-winit/winit crates are not in the offline
-# registry cache and vendor/ is outside this candidate's allowlist.
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "links"] }
 egui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -71,7 +70,8 @@ url = "2.5"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
-# egui-winit is withheld with eframe. quick-xml remains a real direct dependency.
+# Root-only retention of file-only Paste intent; eframe still selects the adapter's features.
+egui-winit = { version = "=0.36.2", default-features = false }
 quick-xml = { workspace = true }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
@@ -127,7 +127,7 @@ libc = "0.2"
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-# winit is withheld with eframe (absent from the offline registry cache).
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 # Bringing the window forward on X11 when a close asks about unsaved designs (src/come_forward.rs):
 # the window's id, and the window manager request winit doesn't send (MIT OR Apache-2.0; both
 # already in the tree through eframe and winit).
