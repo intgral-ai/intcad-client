@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Source-level checks for the INT-1501 attribution-only product wording.
+
+These checks compare the shared statement, the two executable call sites, the
+Linux templates and the provenance ledger. They do not build either executable,
+resolve the Engine dependency, validate AppStream, package a DEB/RPM, or qualify
+any artifact. The pinned Engine bodies are covered by the Rust notice-composition
+test where the workspace can be built.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = ROOT / "desktop"
+SHARED = DESKTOP / "PRODUCT-ATTRIBUTION.txt"
+ABOUT = DESKTOP / "crates/ui-egui/src/help.rs"
+CLI = DESKTOP / "apps/solidcraft-cli/src/main.rs"
+NFPM = DESKTOP / "packaging/linux/nfpm.yaml"
+METAINFO = DESKTOP / "assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in"
+SOURCES_MD = DESKTOP / "SOURCES.md"
+SOURCES_TSV = DESKTOP / "SOURCES.tsv"
+ASSISTANT_NOTICES = DESKTOP / "packages/assistant-web/THIRD-PARTY-NOTICES.txt"
+WEB_VIEW_NOTICES = DESKTOP / "packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt"
+
+STATEMENT = (
+    "Intcad is an Intgral desktop CAD application and CLI derived from SolidCraft. "
+    "The SolidCraft materials identified in the accompanying attribution retain their applicable "
+    "MIT or Apache License 2.0 terms. Third-party components are covered by their respective terms, "
+    "identified in the accompanying notices. These notices do not grant additional rights in other "
+    "Intcad components."
+)
+OLD_ABOUT_LABEL = "Open-source parametric 3D CAD in Rust. Licensed MIT OR Apache-2.0."
+OLD_NFPM_LABEL = "Open-source, independent parametric 3D CAD"
+OLD_METAINFO_LABEL = "Intcad is an open-source parametric 3D CAD application written in Rust."
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def words(value: str) -> str:
+    return " ".join(value.split())
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def provenance_rows() -> dict[str, dict[str, str]]:
+    lines = read(SOURCES_TSV).splitlines()
+    header = lines[0].split("\t")
+    return {line.split("\t")[0]: dict(zip(header, line.split("\t"))) for line in lines[1:] if line}
+
+
+def function_body(source: str, start: str, end: str) -> str:
+    begin = source.index(start)
+    return source[begin : source.index(end, begin)]
+
+
+class SharedStatementTests(unittest.TestCase):
+    def test_the_shared_file_contains_only_the_approved_statement(self) -> None:
+        self.assertTrue(SHARED.is_file(), f"missing {SHARED.relative_to(ROOT)}")
+        self.assertEqual(STATEMENT, words(read(SHARED)))
+        self.assertEqual(STATEMENT, read(SHARED).strip())
+
+    def test_about_shows_the_statement_visibly_and_copies_it_first(self) -> None:
+        source = read(ABOUT)
+        self.assertIn('include_str!("../../../PRODUCT-ATTRIBUTION.txt")', source)
+        about = function_body(source, "fn about(", "#[cfg(test)]")
+        self.assertRegex(about, r"ui_kit::text\(\s*ui,\s*PRODUCT_ATTRIBUTION,")
+        self.assertNotIn(OLD_ABOUT_LABEL, about)
+
+        licences = function_body(source, "fn all_licences(", "#[derive(Default)]")
+        self.assertLess(licences.index("PRODUCT_ATTRIBUTION"), licences.index("solidcraft_engine::licences::all()"))
+        self.assertIn("solidcraft_engine::licences::all()", licences)
+        for engine_notice in ("NOTICE", "LICENSE_MIT", "LICENSE_APACHE", "THIRD_PARTY"):
+            self.assertIn(engine_notice, about, f"About no longer shows Engine {engine_notice}")
+        self.assertIn("UPSTREAM", source)
+        self.assertIn("not a current exhaustive inventory", source)
+
+    def test_existing_assistant_and_web_view_notices_stay_separate_and_byte_exact(self) -> None:
+        source = read(ABOUT)
+        self.assertIn('include_str!("../../../packages/assistant-web/THIRD-PARTY-NOTICES.txt")', source)
+        self.assertIn('include_str!("../../../packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt")', source)
+        self.assertIn("for notices in [WEB_VIEW_NOTICES, ASSISTANT_PAGE_NOTICES]", source)
+
+        rows = provenance_rows()
+        for rel in (
+            "packages/assistant-web/THIRD-PARTY-NOTICES.txt",
+            "packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt",
+        ):
+            self.assertEqual(rows[rel]["desktop_sha256"], sha256(DESKTOP / rel), f"{rel} changed from its recorded notice")
+            self.assertEqual("verbatim", rows[rel]["disposition"])
+            self.assertNotIn(STATEMENT, read(DESKTOP / rel))
+
+    def test_the_statement_is_embedded_once_not_copied_into_the_callers(self) -> None:
+        for path in (ABOUT, CLI):
+            source = read(path)
+            self.assertIn('include_str!("../../../PRODUCT-ATTRIBUTION.txt")', source)
+            self.assertNotIn(STATEMENT.split(". ")[0], source)
+
+
+class CliTests(unittest.TestCase):
+    def test_both_aliases_write_the_statement_before_the_unchanged_engine_text(self) -> None:
+        source = read(CLI)
+        self.assertIn('include_str!("../../../PRODUCT-ATTRIBUTION.txt")', source)
+        self.assertIn('Some("licences" | "licenses") =>', source)
+
+        arm = function_body(source, 'Some("licences" | "licenses") =>', 'Some("validate") =>')
+        self.assertIn("write_all(licence_notices().as_bytes())", arm)
+        self.assertIn("let _ = std::io::stdout()", arm)
+        self.assertNotIn("solidcraft_engine::licences::all().as_bytes()", arm)
+
+        composition = function_body(source, "fn licence_notices(", "fn usage(")
+        self.assertLess(composition.index("PRODUCT_ATTRIBUTION"), composition.index("solidcraft_engine::licences::all()"))
+        self.assertIn("UPSTREAM_NOTICES_HEADING", composition)
+        self.assertIn("HISTORICAL UPSTREAM", source)
+        self.assertIn("not a current exhaustive inventory", source)
+
+
+class LinuxTemplateTests(unittest.TestCase):
+    def test_nfpm_description_carries_the_statement_and_no_product_licence_field(self) -> None:
+        source = read(NFPM)
+        self.assertNotRegex(source, r"(?m)^license:")
+        self.assertNotIn(OLD_NFPM_LABEL, source)
+        self.assertIn(STATEMENT, words(source))
+
+        for token in (
+            "name: intcad",
+            "arch: ${NFPM_ARCH}",
+            "platform: linux",
+            "version: ${VERSION}",
+            "release: 1",
+            "section: graphics",
+            "priority: optional",
+            "maintainer: ${SOLIDCRAFT_MAINTAINER}",
+            "vendor: Intgral",
+            "homepage: https://github.com/intgral-ai/intcad",
+            "libgtk-3-0t64 | libgtk-3-0",
+            "libwebkit2gtk-4.1-0",
+            "mesa-vulkan-drivers",
+            "postinstall: packaging/linux/postinst.sh",
+            "src: ${STAGE}/usr/bin/intcad-cli",
+        ):
+            self.assertIn(token, source)
+
+    def test_appstream_description_carries_the_statement_without_inventing_an_spdx_licence(self) -> None:
+        source = read(METAINFO)
+        self.assertIn("<metadata_license>CC0-1.0</metadata_license>", source)
+        self.assertNotIn("<project_license>", source)
+        self.assertNotIn(OLD_METAINFO_LABEL, source)
+
+        description = source[source.index("<description>") : source.index("</description>")]
+        self.assertIn(STATEMENT, words(re.sub(r"<[^>]+>", " ", description)))
+
+        for token in (
+            "<id>ai.intgral.intcad</id>",
+            "<name>Intcad</name>",
+            "<summary>Independent parametric 3D CAD</summary>",
+            '<developer id="io.github.intgral-ai">',
+            '<launchable type="desktop-id">ai.intgral.intcad.desktop</launchable>',
+            '<icon type="stock">ai.intgral.intcad</icon>',
+            '<url type="homepage">https://github.com/intgral-ai/intcad</url>',
+            '<url type="bugtracker">https://github.com/intgral-ai/intcad-releases/issues</url>',
+            "<category>Graphics</category>",
+            "<category>3DGraphics</category>",
+            "<category>Engineering</category>",
+            "<keyword>cad</keyword>",
+            '<screenshot type="default">',
+            '<display_length compare="ge">760</display_length>',
+            "<control>keyboard</control>",
+            "<binary>intcad</binary>",
+            "<binary>intcad-cli</binary>",
+            "<id>ai.storyteller.solidcraft.desktop</id>",
+            '<content_rating type="oars-1.1"/>',
+            '<release version="@VERSION@" date="@DATE@"/>',
+        ):
+            self.assertIn(token, source)
+
+
+class ProvenanceTests(unittest.TestCase):
+    def test_changed_paths_record_their_exact_current_digest(self) -> None:
+        rows = provenance_rows()
+        changed = {
+            "PRODUCT-ATTRIBUTION.txt": "locally-authored",
+            "crates/ui-egui/src/help.rs": "derived",
+            "apps/solidcraft-cli/src/main.rs": "derived",
+            "packaging/linux/nfpm.yaml": "derived",
+            "assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in": "derived",
+        }
+        for path, disposition in changed.items():
+            self.assertIn(path, rows)
+            self.assertEqual(sha256(DESKTOP / path), rows[path]["desktop_sha256"], path)
+            self.assertEqual(disposition, rows[path]["disposition"], path)
+            self.assertIn("INT-1501", rows[path]["rights_basis"])
+
+        self.assertEqual("-", rows["PRODUCT-ATTRIBUTION.txt"]["source_sha256_70e6855"])
+        self.assertIn("Client-authored attribution wording", rows["PRODUCT-ATTRIBUTION.txt"]["rights_basis"])
+
+    def test_sources_md_names_the_client_text_and_its_digest(self) -> None:
+        source = read(SOURCES_MD)
+        self.assertIn("PRODUCT-ATTRIBUTION.txt", source)
+        self.assertIn("Client-authored attribution wording", source)
+        self.assertIn(sha256(SHARED), source)
+        for path in (
+            "crates/ui-egui/src/help.rs",
+            "apps/solidcraft-cli/src/main.rs",
+            "packaging/linux/nfpm.yaml",
+            "assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in",
+        ):
+            self.assertIn(path, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

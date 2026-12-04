@@ -15,6 +15,19 @@ pub const BUILD_DATE: &str = env!("SOLIDCRAFT_BUILD_DATE");
 /// guide site. Move it to the public guide when that is published (docs/releasing.md).
 pub const DOCS_URL: &str = "https://github.com/intgral-ai/intcad/blob/main/docs/book/src/SUMMARY.md";
 const ATTRIBUTION: &str = include_str!("../../../ATTRIBUTION.md");
+/// The Client-authored attribution statement shared with the CLI and Linux templates. It scopes
+/// the pre-existing Engine texts below instead of replacing them or claiming a product-wide SPDX
+/// value.
+const PRODUCT_ATTRIBUTION: &str = include_str!("../../../PRODUCT-ATTRIBUTION.txt");
+/// The pre-existing Engine output is upstream Platform material: keep it verbatim, but label it
+/// so its broad preamble is not read as a current Client-wide grant or a complete inventory.
+const UPSTREAM_NOTICES_HEADING: &str = "\
+================================================================================
+HISTORICAL UPSTREAM LICENCE AND NOTICE TEXTS
+================================================================================
+Preserved verbatim from the existing Engine calls. This is upstream Platform material,
+not a Client-wide licence grant. It is not a current exhaustive inventory.
+";
 use solidcraft_engine::licences::{LICENSE_APACHE, LICENSE_MIT, NOTICE, THIRD_PARTY};
 /// What the Assistant's page holds that is not Intcad's own (Mastra's components, the npm
 /// packages they import, the fonts), with the licence texts each part ships:
@@ -35,9 +48,14 @@ pub const WEB_VIEW_NOTICES: Option<&str> = Some(include_str!("../../../packaging
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub const WEB_VIEW_NOTICES: Option<&str> = None;
 
-/// Every licence text the program carries, as one text.
+/// Every licence text the program carries, as one text: the approved product statement first,
+/// then the unchanged upstream Engine notices, then the separate Assistant and WebView notices.
 fn all_licences() -> String {
-    let mut all = solidcraft_engine::licences::all();
+    let mut all = String::from(PRODUCT_ATTRIBUTION);
+    all.push_str("\n\n");
+    all.push_str(UPSTREAM_NOTICES_HEADING);
+    all.push('\n');
+    all.push_str(&solidcraft_engine::licences::all());
     for notices in [WEB_VIEW_NOTICES, ASSISTANT_PAGE_NOTICES].into_iter().flatten() {
         all.push('\n');
         all.push_str(&"=".repeat(80));
@@ -224,11 +242,7 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
                 &crate::i18n::format("help.build", &[("version", VERSION), ("commit", COMMIT), ("date", BUILD_DATE)]),
                 ui_kit::Text::Report("version", false),
             );
-            ui_kit::text(
-                ui,
-                crate::i18n::tr_label("Open-source parametric 3D CAD in Rust. Licensed MIT OR Apache-2.0."),
-                ui_kit::Text::Note("description"),
-            );
+            ui_kit::text(ui, PRODUCT_ATTRIBUTION, ui_kit::Text::Note("description"));
             let copy = ui_kit::button(ui, crate::i18n::tr_label("Copy diagnostic information"), ui_kit::Button::Normal);
             crate::scenario::publish_target("about:copy_diagnostics", copy.rect);
             if copy.clicked() {
@@ -290,6 +304,21 @@ mod tests {
         if let Some(notices) = ASSISTANT_PAGE_NOTICES {
             assert!(notices.contains("Apache License") && notices.contains("SIL Open Font License"));
             assert!(all_licences().ends_with(notices));
+        }
+    }
+
+    /// The approved statement leads the copied notice text; the upstream Engine body and the
+    /// separate Assistant and WebView notices remain byte-for-byte substrings of it.
+    #[test]
+    fn the_product_statement_leads_unchanged_upstream_and_gui_notices() {
+        let all = all_licences();
+        assert!(all.starts_with(PRODUCT_ATTRIBUTION));
+        assert!(all.contains("HISTORICAL UPSTREAM LICENCE AND NOTICE TEXTS"));
+        assert!(all.contains("not a current exhaustive inventory"));
+        let upstream = solidcraft_engine::licences::all();
+        assert!(all.contains(upstream.as_str()), "upstream Engine notices changed");
+        for notices in [WEB_VIEW_NOTICES, ASSISTANT_PAGE_NOTICES].into_iter().flatten() {
+            assert!(all.contains(notices), "a separate GUI notice was changed or dropped");
         }
     }
 

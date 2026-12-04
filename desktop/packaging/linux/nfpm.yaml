@@ -16,9 +16,13 @@ priority: optional
 maintainer: ${SOLIDCRAFT_MAINTAINER}
 vendor: Intgral
 homepage: https://github.com/intgral-ai/intcad
-license: MIT OR Apache-2.0
 description: |-
-  Open-source, independent parametric 3D CAD
+  Intcad is an Intgral desktop CAD application and CLI derived from SolidCraft.
+  The SolidCraft materials identified in the accompanying attribution retain their
+  applicable MIT or Apache License 2.0 terms. Third-party components are covered by
+  their respective terms, identified in the accompanying notices. These notices do
+  not grant additional rights in other Intcad components.
+
   Sketches with a constraint solver, a parametric feature timeline, components and
   joints, sheet metal; STEP, IGES, 3MF, STL and OBJ. Includes intcad-cli, a
   headless command runner and MCP server for AI agents.

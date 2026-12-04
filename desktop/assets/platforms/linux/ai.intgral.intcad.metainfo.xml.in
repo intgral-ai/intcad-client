@@ -4,7 +4,6 @@
 <component type="desktop-application">
   <id>ai.intgral.intcad</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT OR Apache-2.0</project_license>
   <name>Intcad</name>
   <summary>Independent parametric 3D CAD</summary>
   <developer id="io.github.intgral-ai">
@@ -12,9 +11,15 @@
   </developer>
   <description>
     <p>
-      Intcad is an open-source parametric 3D CAD application written in Rust. Sketch on a
-      plane, constrain and dimension the sketch, turn profiles into solids on a feature
-      timeline, and change a parameter to watch the timeline rebuild.
+      Intcad is an Intgral desktop CAD application and CLI derived from SolidCraft.
+      The SolidCraft materials identified in the accompanying attribution retain their
+      applicable MIT or Apache License 2.0 terms. Third-party components are covered by
+      their respective terms, identified in the accompanying notices. These notices do
+      not grant additional rights in other Intcad components.
+    </p>
+    <p>
+      Sketch on a plane, constrain and dimension the sketch, turn profiles into solids on
+      a feature timeline, and change a parameter to watch the timeline rebuild.
     </p>
     <ul>
       <li>Sketches with a constraint solver and parameter-driven dimensions</li>

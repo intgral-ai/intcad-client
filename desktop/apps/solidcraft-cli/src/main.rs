@@ -110,6 +110,17 @@ const USAGE_MCP: &str = "  intcad-cli mcp [--headless] [--in design.sc|script.js
 const USAGE_CRASHES: &str = "  intcad-cli crashes [list [--json] | show <id> | replay <id> | dir | clear [<id>]]\n";
 /// `licences`'s lines in the usage.
 const USAGE_LICENCES: &str = "  intcad-cli licences\n";
+/// The Client-authored attribution statement shared with the desktop About and clipboard.
+const PRODUCT_ATTRIBUTION: &str = include_str!("../../../PRODUCT-ATTRIBUTION.txt");
+/// The pre-existing Engine output is upstream Platform material: keep it verbatim, but label it
+/// so its broad preamble is not read as a current Client-wide grant or a complete inventory.
+const UPSTREAM_NOTICES_HEADING: &str = "\
+================================================================================
+HISTORICAL UPSTREAM LICENCE AND NOTICE TEXTS
+================================================================================
+Preserved verbatim from the existing Engine calls. This is upstream Platform material,
+not a Client-wide licence grant. It is not a current exhaustive inventory.
+";
 /// `gpu`'s lines in the usage.
 const USAGE_GPU: &str = "  intcad-cli gpu [--policy auto|hardware|software|cpu]\n      (the GPU adapters a headless render can open, best first, the one the policy picks and the tier it\n       lands on: gpu, gpu-software, or the CPU rasterizer (auto with no adapter, or cpu); the policy defaults\n       to SOLIDCRAFT_GPU, else auto; exits with an error when hardware or software finds no such adapter)\n";
 /// `icon`'s lines in the usage.
@@ -217,7 +228,7 @@ fn main() -> ExitCode {
         Some("licences" | "licenses") => {
             // Written, not print!ed: a closed pipe (`| head`) is not a crash.
             use std::io::Write as _;
-            let _ = std::io::stdout().lock().write_all(solidcraft_engine::licences::all().as_bytes());
+            let _ = std::io::stdout().lock().write_all(licence_notices().as_bytes());
             Ok(())
         }
         Some("validate") => validation::run(&args[1..]),
@@ -278,6 +289,12 @@ fn max_file_size(args: &mut Vec<String>) -> Result<(), String> {
 
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+/// The notice text both `licences` and `licenses` print: the approved product statement first,
+/// then the unchanged upstream Engine notices under an explicit upstream heading.
+fn licence_notices() -> String {
+    format!("{PRODUCT_ATTRIBUTION}\n\n{UPSTREAM_NOTICES_HEADING}\n{}", solidcraft_engine::licences::all())
 }
 
 /// The whole usage: every command's lines under one `usage:` line. The lines come from the
@@ -1129,4 +1146,20 @@ pub(crate) fn cmd_bench_open(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::*;
+
+    /// Both `licences` aliases call this composition: the approved statement leads the unchanged
+    /// Engine body, and the old broad label is gone.
+    #[test]
+    fn licence_notices_prefix_the_statement_to_unchanged_upstream_text() {
+        let text = licence_notices();
+        assert!(text.starts_with(PRODUCT_ATTRIBUTION));
+        assert!(text.contains(UPSTREAM_NOTICES_HEADING));
+        let upstream = solidcraft_engine::licences::all();
+        assert!(text.contains(upstream.as_str()), "upstream Engine notices changed");
+    }
 }

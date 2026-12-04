@@ -37,6 +37,30 @@ feature. The one Engine is the Platform HTTPS pin; no path copy of
 `intcad-render-resources` and `intcad-render-provider` are new private Client
 carriers, not frozen imports.
 
+## Product attribution wording (INT-1501)
+
+`PRODUCT-ATTRIBUTION.txt` is Client-authored attribution wording, not a licence
+text and not a frozen intake. It is the single statement embedded by the About
+dialog, the clipboard notice copy, and both `intcad-cli licences` / `licenses`
+aliases. Its SHA-256 is
+`43a6743df767d6507b20a18ae5c6f67b24dfcf843ddeccf396475d3301ed7b81`.
+
+The Linux descriptions carry an equivalent statement. The product-level
+`license` field in `packaging/linux/nfpm.yaml` and `project_license` element in
+the AppStream template were removed rather than assigned an inferred SPDX value;
+the AppStream `metadata_license` remains `CC0-1.0`. `SOURCES.tsv` records the
+exact working SHA-256 of every changed active path:
+
+- `crates/ui-egui/src/help.rs`
+- `apps/solidcraft-cli/src/main.rs`
+- `packaging/linux/nfpm.yaml`
+- `assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in`
+
+The pre-existing Engine notice body remains verbatim under a historical
+upstream heading, and the existing Assistant and WebView notices remain separate
+and unchanged. This wording adds no grant and does not close the notice-rights
+hold or claim a complete inventory.
+
 ## Per-path allowlist and deliberate exclusions
 
 `SOURCES.tsv` records, for every imported path, the frozen source SHA-256, the working
