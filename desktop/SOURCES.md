@@ -91,20 +91,23 @@ Use a fresh, isolated stage per invocation; never remove shared target paths.
 
 ### Held Agent, MSI and DMG sources
 
-`SOURCES.tsv` indexes all 40 separately approved private source inputs.
+`SOURCES.tsv` indexes all 48 separately approved private source inputs.
 The scoped provenance records retain the exact frozen and destination
 identities, credit and hold details:
 
 - [Built-in Agent (24 inputs)](packaging/mastra/AGENT-SOURCE-INTAKE.md):
   standalone source and lock only. Stage, assembly, pruning and smoke entry
-  points are held. No checking files or new desktop dispatch were added.
+  points are held. Desktop dispatch is unchanged.
+- [Agent checking skills (8 inputs)](packaging/mastra/AGENT-SKILLS-INTAKE.md):
+  Eight checking files are now present. The seven existing MCP Markdown files
+  are eligible only as inputs to a future Agent bundle; they were not copied.
 - [Windows x64 MSI (6 inputs)](packaging/windows/SOURCE-INTAKE.md):
   installer identity and source inputs; the package entry point is held.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
 
-This does not authorize packaging, redistribution, reusing existing MCP
-documentation as bundled skills, or building or running a bundled Agent.
+None of these intakes lifts a hold. Packaging, redistribution, and building
+or running a bundled Agent require separate approval.
 
 The frozen contract remains:
 
