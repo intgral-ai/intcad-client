@@ -89,9 +89,9 @@ tool identities before any packaging, including nfpm (historical version
 `2.47.0`) and AppImage tooling; there is no trusted AppImage pin in this intake.
 Use a fresh, isolated stage per invocation; never remove shared target paths.
 
-### Held Agent, MSI and DMG sources
+### Held Agent and package sources
 
-`SOURCES.tsv` indexes all 48 separately approved private source inputs.
+`SOURCES.tsv` indexes all 53 separately approved private source inputs.
 The scoped provenance records retain the exact frozen and destination
 identities, credit and hold details:
 
@@ -105,6 +105,10 @@ identities, credit and hold details:
   installer identity and source inputs; the package entry point is held.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
+- [Arch and Flatpak (5 inputs)](packaging/linux/ARCH-FLATPAK-INTAKE.md):
+  the four helper entry points exit before inspecting inputs or running any
+  packaging or smoke logic. The frozen Flatpak manifest is retained as data;
+  neither package producer is enabled, and shared Linux staging is unchanged.
 
 None of these intakes lifts a hold. Packaging, redistribution, and building
 or running a bundled Agent require separate approval.
