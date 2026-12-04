@@ -3,10 +3,12 @@ import errno
 import hashlib
 import io
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +28,19 @@ PHASES = (
 )
 
 
+@contextmanager
+def real_stdout():
+    """Give telemetry a real fileno-backed stream; return its readable file."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output:
+        with redirect_stdout(output):
+            yield output
+
+
+def read_text(output):
+    output.seek(0)
+    return output.read()
+
+
 class BuildTimingTests(unittest.TestCase):
     def timing_event(self, output):
         lines = output.splitlines()
@@ -34,24 +49,23 @@ class BuildTimingTests(unittest.TestCase):
         return json.loads(lines[0][len(PREFIX):])
 
     def test_success_reports_integer_elapsed_milliseconds_and_status(self):
-        output = io.StringIO()
-        with patch.object(build.time, "monotonic_ns", side_effect=[10**9, 3_500_999_999]), \
-                redirect_stdout(output):
-            with build.timed_phase("dependency-fetch"):
-                pass
-        event = self.timing_event(output.getvalue())
+        with real_stdout() as output:
+            with patch.object(build.time, "monotonic_ns", side_effect=[10**9, 3_500_999_999]):
+                with build.timed_phase("dependency-fetch"):
+                    pass
+            event = self.timing_event(read_text(output))
         self.assertEqual(event, {"phase": "dependency-fetch", "elapsed_ms": 2500, "status": "passed"})
         self.assertIs(type(event["elapsed_ms"]), int)
 
     def test_stage_exception_is_preserved_and_reported_failed(self):
         failure = subprocess.CalledProcessError(37, ["cargo", "build"])
-        output = io.StringIO()
-        with patch.object(build.time, "monotonic_ns", side_effect=[7_000_000_000, 10_000_000_999]), \
-                redirect_stdout(output), self.assertRaises(subprocess.CalledProcessError) as caught:
-            with build.timed_phase("cargo-release-build"):
-                raise failure
+        with real_stdout() as output:
+            with patch.object(build.time, "monotonic_ns", side_effect=[7_000_000_000, 10_000_000_999]), \
+                    self.assertRaises(subprocess.CalledProcessError) as caught:
+                with build.timed_phase("cargo-release-build"):
+                    raise failure
+            event = self.timing_event(read_text(output))
         self.assertIs(caught.exception, failure)
-        event = self.timing_event(output.getvalue())
         self.assertEqual(event, {"phase": "cargo-release-build", "elapsed_ms": 3000, "status": "failed"})
         self.assertIs(type(event["elapsed_ms"]), int)
 
@@ -59,17 +73,19 @@ class BuildTimingTests(unittest.TestCase):
         self.assertEqual(tuple(build.PHASES), PHASES)
         for name in PHASES:
             with self.subTest(name=name):
-                output = io.StringIO()
-                with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(output):
-                    with build.timed_phase(name):
-                        pass
-                self.assertEqual(self.timing_event(output.getvalue())["phase"], name)
+                with real_stdout() as output:
+                    with patch.object(build.time, "monotonic_ns", return_value=0):
+                        with build.timed_phase(name):
+                            pass
+                    event = self.timing_event(read_text(output))
+                self.assertEqual(event["phase"], name)
         for name in ("", "native_dependencies", "cargo", "cargo-release-build ", "cli-smoke\nforged"):
             with self.subTest(name=name):
-                output = io.StringIO()
-                with redirect_stdout(output), self.assertRaises(ValueError):
-                    build.timed_phase(name)
-                self.assertEqual(output.getvalue(), "")
+                with real_stdout() as output:
+                    with self.assertRaises(ValueError):
+                        build.timed_phase(name)
+                    text = read_text(output)
+                self.assertEqual(text, "")
 
     def test_build_stages_are_bracketed_without_changing_their_results(self):
         class FakeSandbox:
@@ -93,21 +109,20 @@ class BuildTimingTests(unittest.TestCase):
             scratch.mkdir()
             out = root / "out"
             sandbox = FakeSandbox(scratch / f"target/{build.TARGET}/release")
-            output = io.StringIO()
-            with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
-                    patch.object(build, "dependency_proxy", return_value=nullcontext()), \
-                    patch.object(build, "binary_evidence", return_value={}), \
-                    patch.object(build, "test_native_save", return_value=[]), \
-                    redirect_stdout(output):
-                engine, metadata_hash, binaries, tests = build.build_and_test(
-                    sandbox, candidate, root / "toolchain", scratch, out,
-                )
+            with real_stdout() as output:
+                with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
+                        patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                        patch.object(build, "binary_evidence", return_value={}), \
+                        patch.object(build, "test_native_save", return_value=[]):
+                    engine, metadata_hash, binaries, tests = build.build_and_test(
+                        sandbox, candidate, root / "toolchain", scratch, out,
+                    )
+                text = read_text(output)
             self.assertEqual((engine, tests), ("test-engine", []))
             self.assertEqual(metadata_hash, hashlib.sha256(b"{}").hexdigest())
             self.assertEqual(set(binaries), set(build.policy.BINARIES))
             self.assertEqual({path.name for path in out.iterdir()}, set(build.policy.BINARIES))
-            lines = output.getvalue().splitlines()
-            phases = [json.loads(line[len(PREFIX):]) for line in lines]
+            phases = [json.loads(line[len(PREFIX):]) for line in text.splitlines()]
             self.assertEqual([event["phase"] for event in phases], [
                 "dependency-fetch", "cargo-metadata", "cargo-release-build",
                 "binary-evidence", "cli-smoke", "staged-publish",
@@ -117,53 +132,13 @@ class BuildTimingTests(unittest.TestCase):
             self.assertEqual(sandbox.phases, ["dependency fetch", "cargo metadata", "desktop build"])
 
 
-class FailingStream:
-    def __init__(self, error, *, on_flush=False):
-        self.error = error
-        self.on_flush = on_flush
-
-    def write(self, text):
-        if not self.on_flush:
-            raise self.error
-        return len(text)
-
-    def flush(self):
-        if self.on_flush:
-            raise self.error
-
-
-def closed_stream():
-    stream = io.StringIO()
-    stream.close()
-    return stream
-
-
 class TimingOutputSinkTests(unittest.TestCase):
-    SINKS = (
-        ("closed", closed_stream),
-        ("write-oserror", lambda: FailingStream(OSError(errno.EIO, "write failed"))),
-        ("write-broken-pipe", lambda: FailingStream(BrokenPipeError(errno.EPIPE, "broken pipe"))),
-        ("flush-broken-pipe", lambda: FailingStream(BrokenPipeError(errno.EPIPE, "broken pipe"), on_flush=True)),
-    )
-
-    def test_sink_failure_does_not_abort_a_successful_stage(self):
-        for name, make_sink in self.SINKS:
-            with self.subTest(sink=name):
-                completed = []
-                with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(make_sink()):
-                    with build.timed_phase("cli-smoke"):
-                        completed.append(True)
-                self.assertEqual(completed, [True])
-
-    def test_sink_failure_does_not_mask_the_original_stage_exception(self):
-        for name, make_sink in self.SINKS:
-            with self.subTest(sink=name):
-                failure = subprocess.CalledProcessError(37, ["test-stage"])
-                with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(make_sink()), \
-                        self.assertRaises(subprocess.CalledProcessError) as caught:
-                    with build.timed_phase("cli-smoke"):
-                        raise failure
-                self.assertIs(caught.exception, failure)
+    def test_stream_without_fileno_gets_no_buffered_fallback(self):
+        output = io.StringIO()
+        with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(output):
+            with build.timed_phase("cli-smoke"):
+                pass
+        self.assertEqual(output.getvalue(), "")
 
     def test_stage_errors_of_sink_error_types_are_never_suppressed(self):
         for failure in (
@@ -172,11 +147,72 @@ class TimingOutputSinkTests(unittest.TestCase):
             OSError(errno.EIO, "stage failed"),
         ):
             with self.subTest(error=type(failure).__name__):
-                with patch.object(build.time, "monotonic_ns", return_value=0), \
-                        redirect_stdout(io.StringIO()), self.assertRaises(type(failure)) as caught:
-                    with build.timed_phase("cli-smoke"):
-                        raise failure
+                with real_stdout() as output:
+                    with patch.object(build.time, "monotonic_ns", return_value=0), \
+                            self.assertRaises(type(failure)) as caught:
+                        with build.timed_phase("cli-smoke"):
+                            raise failure
+                    text = read_text(output)
                 self.assertIs(caught.exception, failure)
+                self.assertIn('"status": "failed"', text)
+
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def run_child(source, *, keep_reader=False):
+    # Keep the child block-buffered; the regression is telemetry left in the
+    # stdio buffer at interpreter shutdown.
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    read_fd, write_fd = os.pipe()
+    if not keep_reader:
+        os.close(read_fd)
+    try:
+        process = subprocess.run(
+            [sys.executable, "-B", "-c", source], cwd=SCRIPTS, stdout=write_fd,
+            stderr=subprocess.PIPE, text=True, timeout=30, env=env,
+        )
+    finally:
+        os.close(write_fd)
+    if not keep_reader:
+        return process, ""
+    with os.fdopen(read_fd, "r", encoding="utf-8") as reader:
+        return process, reader.read()
+
+
+class TimingShutdownTests(unittest.TestCase):
+    SUCCESS = 'from desktop_build_run import timed_phase\nwith timed_phase("toolchain"):\n    pass\n'
+    EXIT = 'from desktop_build_run import timed_phase\nwith timed_phase("toolchain"):\n    raise SystemExit(37)\n'
+    ERROR = (
+        'from desktop_build_run import timed_phase\n'
+        'with timed_phase("toolchain"):\n'
+        '    raise RuntimeError("stage-boom")\n'
+    )
+
+    def test_closed_pipe_keeps_success_exit_zero(self):
+        process, _ = run_child(self.SUCCESS)
+        self.assertEqual(process.returncode, 0, process.stderr)
+
+    def test_closed_pipe_keeps_chosen_failure_exit(self):
+        process, _ = run_child(self.EXIT)
+        self.assertEqual(process.returncode, 37, process.stderr)
+
+    def test_closed_pipe_keeps_the_original_stage_error(self):
+        process, _ = run_child(self.ERROR)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        self.assertIn("RuntimeError: stage-boom", process.stderr)
+        self.assertNotIn("Exception ignored", process.stderr)
+
+    def test_healthy_pipe_receives_one_timing_event(self):
+        process, output = run_child(self.SUCCESS, keep_reader=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith(PREFIX))
+        event = json.loads(lines[0][len(PREFIX):])
+        self.assertEqual(event["phase"], "toolchain")
+        self.assertEqual(event["status"], "passed")
+        self.assertIs(type(event["elapsed_ms"]), int)
 
 
 if __name__ == "__main__":

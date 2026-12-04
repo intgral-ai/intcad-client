@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -70,11 +71,14 @@ class _TimedPhase:
             {"phase": self.name, "elapsed_ms": elapsed_ms, "status": status}, sort_keys=True,
         )
         try:
-            print(line, flush=True)
+            # Write the short line directly to the real descriptor. Bypassing
+            # the stdio buffer prevents CPython from retrying telemetry during
+            # interpreter shutdown, which can otherwise change the exit status.
+            os.write(sys.stdout.fileno(), (line + "\n").encode("utf-8"))
         except (OSError, ValueError):
-            # A closed or broken output sink is telemetry-only: never abort a
-            # successful stage, replace a stage exception, or fall back to
-            # another logging channel.
+            # A closed/broken descriptor or a stream without a real descriptor
+            # is telemetry-only: never abort a successful stage, replace a
+            # stage exception, or fall back to a buffered logging channel.
             pass
         # Preserve the stage's original exception and failure status.
         return False
