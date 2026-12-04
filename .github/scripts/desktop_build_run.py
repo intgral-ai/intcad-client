@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import desktop_build_policy as policy
@@ -35,6 +36,47 @@ CARGO_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
 }
+TIMING_PREFIX = "INTCAD_BUILD_TIMING "
+# Fixed controller phase IDs; producer text never names or fills a timing line.
+PHASES = (
+    "native-dependencies",
+    "toolchain",
+    "platform-verification",
+    "dependency-fetch",
+    "cargo-metadata",
+    # `cargo build --release` compiles and links in one invocation. Report this
+    # phase as combined, not as compile-only or an independent final link.
+    "cargo-release-build",
+    "binary-evidence",
+    "cli-smoke",
+    "staged-publish",
+)
+
+
+class _TimedPhase:
+    """Emit one fixed timing line without changing stage outputs or errors."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        self.started_ns = time.monotonic_ns()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        elapsed_ms = (time.monotonic_ns() - self.started_ns) // 1_000_000
+        status = "failed" if exc_type is not None else "passed"
+        print(TIMING_PREFIX + json.dumps(
+            {"phase": self.name, "elapsed_ms": elapsed_ms, "status": status}, sort_keys=True,
+        ), flush=True)
+        # Preserve the stage's original exception and failure status.
+        return False
+
+
+def timed_phase(name):
+    if name not in PHASES:
+        raise ValueError("unknown build phase")
+    return _TimedPhase(name)
 
 
 def output(*argv, **kwargs):
@@ -221,36 +263,42 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out):
     target = writable_directory(scratch / "target")
     proxy_socket = scratch / "fetch.sock"
     with dependency_proxy(proxy_socket):
-        sandbox.run(
-            "dependency fetch", ["/usr/bin/python3", "-I", "-B", "/fetch.py"], cwd="/tmp/home", timeout=900,
-            readonly=public | {fetch_script: "/fetch.py", proxy_socket: "/fetch.sock"},
-            writable={cache: "/cargo"}, env=CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"},
-        )
+        with timed_phase("dependency-fetch"):
+            sandbox.run(
+                "dependency fetch", ["/usr/bin/python3", "-I", "-B", "/fetch.py"], cwd="/tmp/home", timeout=900,
+                readonly=public | {fetch_script: "/fetch.py", proxy_socket: "/fetch.sock"},
+                writable={cache: "/cargo"}, env=CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"},
+            )
     offline = {"cwd": "/src/desktop", "readonly": public, "writable": {cache: "/cargo", target: "/target"},
                "env": CARGO_ENV | {"CARGO_NET_OFFLINE": "true"}}
-    metadata = sandbox.run(
-        "cargo metadata", ["/tools/bin/cargo", "metadata", "--format-version", "1",
-                          "--filter-platform", TARGET, "--locked", "--offline"],
-        limit=32 * 1024 * 1024, timeout=180, **offline,
-    )
+    with timed_phase("cargo-metadata"):
+        metadata = sandbox.run(
+            "cargo metadata", ["/tools/bin/cargo", "metadata", "--format-version", "1",
+                              "--filter-platform", TARGET, "--locked", "--offline"],
+            limit=32 * 1024 * 1024, timeout=180, **offline,
+        )
     engine = policy.resolved_engine(json.loads(metadata))
-    sandbox.run(
-        "desktop build", ["/tools/bin/cargo", "build", "--release", "--target", TARGET, "--locked", "--offline",
-                          "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli"],
-        timeout=3900, **offline,
-    )
+    with timed_phase("cargo-release-build"):
+        sandbox.run(
+            "desktop build", ["/tools/bin/cargo", "build", "--release", "--target", TARGET, "--locked", "--offline",
+                              "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli"],
+            timeout=3900, **offline,
+        )
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.
     tested = scratch / "tested"
-    tested.mkdir(mode=0o755)
-    for name in policy.BINARIES:
-        copy_regular(target, f"{TARGET}/release/{name}", tested / name)
-        (tested / name).chmod(0o555)
-    measured = binary_hashes(tested)
-    binaries = {name: facts | binary_evidence(sandbox, tested, name) for name, facts in measured.items()}
-    tests = test_native_save(sandbox, tested, scratch)
-    publish_binaries(tested, out, measured)
+    with timed_phase("binary-evidence"):
+        tested.mkdir(mode=0o755)
+        for name in policy.BINARIES:
+            copy_regular(target, f"{TARGET}/release/{name}", tested / name)
+            (tested / name).chmod(0o555)
+        measured = binary_hashes(tested)
+        binaries = {name: facts | binary_evidence(sandbox, tested, name) for name, facts in measured.items()}
+    with timed_phase("cli-smoke"):
+        tests = test_native_save(sandbox, tested, scratch)
+    with timed_phase("staged-publish"):
+        publish_binaries(tested, out, measured)
     return engine, hashlib.sha256(metadata).hexdigest(), binaries, tests
 
 
@@ -261,7 +309,8 @@ def main():
     runner = runner_facts()
     private = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-control"
     private.mkdir(mode=0o700)
-    native_dependencies = install_native_dependencies(private)
+    with timed_phase("native-dependencies"):
+        native_dependencies = install_native_dependencies(private)
     out = private.parent / "intcad-desktop-evidence"
     # This fresh scratch is never reused. Leave it to hosted VM teardown on
     # both success and failure; the controller must not traverse producer files
@@ -273,8 +322,10 @@ def main():
     sandbox = Sandbox("/usr/bin/bwrap", seccomp, launcher=("/usr/bin/sudo", "-n", "-u", "nobody", "--"))
     rust = scratch / "rust"
     rust.mkdir()
-    env, toolchain_dir, toolchain = install_toolchain(rust)
-    qualification = verify_platform(candidate / "desktop", env)
+    with timed_phase("toolchain"):
+        env, toolchain_dir, toolchain = install_toolchain(rust)
+    with timed_phase("platform-verification"):
+        qualification = verify_platform(candidate / "desktop", env)
     engine, metadata_hash, binaries, tests = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
     policy.verify_checkout(candidate)
     inventory = {
