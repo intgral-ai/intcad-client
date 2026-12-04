@@ -1662,6 +1662,11 @@ fn batch_run(b: &mut dyn Backend, a: &Map<String, Value>) -> (Value, bool) {
         }
     }
     let steps = &mapped;
+    // A held write must stop the entire batch before either transport or the
+    // oversized sequential path can dispatch an earlier step.
+    if let Some(id) = document_guard::held_ticket_write("engine.batch", &json!({"commands":steps})) {
+        return (json!(format!("not run: ticket writes are not available in this Client candidate ({id})")), true);
+    }
     let atomic_layout = rollback && steps.iter().any(layout_step);
     // A step the batch would refuse at its turn refuses it now, before anything runs (#5853).
     // Only where the commands run in this process: a running app may be another version, with
@@ -1815,6 +1820,32 @@ fn batch_run(b: &mut dyn Backend, a: &Map<String, Value>) -> (Value, bool) {
     start.finish(b);
     let reply = json!({"ok": true, "completed": results.len(), "results": results});
     (with_timings(reply, timed, rows, clock.ms()), false)
+}
+
+#[cfg(test)]
+mod ticket_hold_tests {
+    use super::*;
+
+    struct NoCalls;
+    impl Backend for NoCalls {
+        fn call(&mut self, _: &str, _: Value) -> Result<Value, String> {
+            panic!("a batch with a held ticket write must not contact the backend")
+        }
+        fn has_ui(&self) -> bool { true }
+        fn describe(&self) -> String { "synthetic test backend".into() }
+    }
+
+    #[test]
+    fn held_ticket_write_refuses_oversized_batch_before_any_step() {
+        let args = json!({"rollback":false,"commands":[
+            {"command":"parameters.list","params":{"padding":"x".repeat(solidcraft_engine::MAX_LINE)}},
+            {"command":"ticket.draft","params":{"title":"Synthetic"}}
+        ]});
+        let (reply, is_error) = batch_run(&mut NoCalls, args.as_object().unwrap());
+        assert!(is_error);
+        assert!(reply.as_str().unwrap().starts_with("not run:"));
+        assert!(reply.as_str().unwrap().contains("ticket.draft"));
+    }
 }
 
 /// `reply` with `timings` and `total_ms` when they were asked for.
