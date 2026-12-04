@@ -811,10 +811,9 @@ pub fn inspect(session: &mut Session, run: Option<&str>, model_digest: Option<&s
     let project = open_project(session)?;
     let store = RunStore::new(project.root());
     let live_config = project.freeze().ok().map(|frozen| frozen.config_digest);
-    let latest = store.latest().map_err(|error| internal(error.to_string()))?;
     let run_id = match run {
         Some(run) => Some(run.to_string()),
-        None => latest.as_ref().map(|latest| latest.run_id.clone()),
+        None => store.latest().map_err(|error| internal(error.to_string()))?.map(|latest| latest.run_id),
     };
     let Some(run_id) = run_id else {
         return Ok(Inspection {
@@ -832,12 +831,7 @@ pub fn inspect(session: &mut Session, run: Option<&str>, model_digest: Option<&s
             source_revision: None,
         });
     };
-    let meta = store.load_meta(&run_id).map_err(|error| internal(error.to_string()))?;
-    // A stopped or failed run has no `findings.json`; terminal metadata is still readable. Never
-    // turn a missing findings document into an unreadable run: the exact run and its outcome
-    // decide settlement, and a missing report stays explicit as `findings: None`.
-    let written = if store.is_complete(&run_id) { Some(store.load_findings(&run_id).map_err(|error| internal(error.to_string()))?) } else { None };
-    let summary = store.load_summary(&run_id).ok();
+    let (meta, written) = store.inspect_record(&run_id, &project.manifest().id).map_err(|error| internal(error.to_string()))?;
     let current_revision = session.document_stamp().revision.to_string();
     let digest_owned = model_digest.map(str::to_string);
     let current_model: Option<&str> = digest_owned.as_deref().or_else(|| {
@@ -845,7 +839,10 @@ pub fn inspect(session: &mut Session, run: Option<&str>, model_digest: Option<&s
         (!meta.source_revision.is_empty() && meta.source_revision == current_revision).then_some(meta.candidate_digest.as_str())
     });
     let fresh = freshness(&meta, current_model, live_config.as_deref());
-    let findings_value = written.as_ref().map(serde_json::to_value).transpose().map_err(|error| internal(error.to_string()))?;
+    let (findings_value, summary) = match written {
+        Some((findings, summary)) => (Some(serde_json::to_value(findings).map_err(|error| internal(error.to_string()))?), Some(summary)),
+        None => (None, None),
+    };
     Ok(Inspection {
         available: true,
         running: status().running,

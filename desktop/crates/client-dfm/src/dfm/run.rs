@@ -467,9 +467,55 @@ impl RunStore {
         fs::read_to_string(&path).map_err(|error| RunStoreError::io(&path, &error))
     }
 
-    /// A run folder is complete only when its `run.json` exists beside its findings.
-    pub fn is_complete(&self, run_id: &str) -> bool {
-        self.run_dir(run_id).is_ok_and(|dir| dir.join("run.json").is_file() && dir.join("findings.json").is_file())
+    /// Read evidence for one run and project. Inconsistent restores and partial
+    /// publications are errors, not successful reports or proof of no report.
+    pub(crate) fn inspect_record(
+        &self,
+        run_id: &str,
+        project_id: &str,
+    ) -> Result<(RunMeta, Option<(RunFindings, String)>), RunStoreError> {
+        let meta = self.load_meta(run_id)?;
+        let inconsistent = || RunStoreError::Invalid("the stored DFM run and report identities do not agree".into());
+        if meta.schema_version != RUN_SCHEMA_VERSION || meta.run_id != run_id || meta.project_id != project_id {
+            return Err(inconsistent());
+        }
+        let dir = self.run_dir(run_id)?;
+        if matches!(meta.outcome, RunOutcome::Cancelled | RunOutcome::Failed) {
+            // Publication can fail before findings.json is written. Check all
+            // outputs, and do not confuse a filesystem error with absence.
+            for name in ["profile.json", "report.json", "findings.json", "summary.md", "evidence"] {
+                let path = dir.join(name);
+                match fs::symlink_metadata(&path) {
+                    Ok(_) => return Err(RunStoreError::Invalid("a stopped DFM run has publication files; its result is uncertain".into())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(RunStoreError::io(&path, &error)),
+                }
+            }
+            return Ok((meta, None));
+        }
+        let findings = self.load_findings(run_id)?;
+        let report: ProjectReport = read_json(&dir.join("report.json"))?;
+        let profile: CheckProfile = read_json(&dir.join("profile.json"))?;
+        let profile_digest = validation::profile_digest(&profile).map_err(|error| RunStoreError::Validation(error.to_string()))?;
+        if findings.schema_version != findings::SCHEMA_VERSION
+            || report.schema_version != RUN_SCHEMA_VERSION
+            || findings.run_id != meta.run_id
+            || report.run_id != meta.run_id
+            || findings.project_id != meta.project_id
+            || report.project_id != meta.project_id
+            || findings.candidate_digest != meta.candidate_digest
+            || report.candidate_digest != meta.candidate_digest
+            || findings.config_digest != meta.config_digest
+            || report.config_digest != meta.config_digest
+            || findings.model_version != meta.model_version
+            || report.model_version != meta.model_version
+            || report.profile_digest != profile_digest
+            || findings.profile_digest != profile_digest
+        {
+            return Err(inconsistent());
+        }
+        let summary = self.load_summary(run_id)?;
+        Ok((meta, Some((findings, summary))))
     }
 }
 
