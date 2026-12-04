@@ -76,6 +76,11 @@ impl TicketTarget {
         params: &Value,
     ) -> Result<solidcraft_engine::Result<Value>, TicketTargetError> {
         let spec = super::find(id).filter(|s| matches!(s.id, "ticket.create" | "ticket.draft")).ok_or(TicketTargetError::Unsupported)?;
+        // The viewport services wants_view on a later frame, outside this
+        // request's scope and document pin. Do not schedule that work here.
+        if params.get("view").and_then(Value::as_bool) == Some(true) {
+            return Err(TicketTargetError::Unsupported);
+        }
         let root = &self.project.root;
         let own_scope = PathScope::new([root.clone()]);
         let allowed = |path: &Path| check_path(path, scope, &own_scope);

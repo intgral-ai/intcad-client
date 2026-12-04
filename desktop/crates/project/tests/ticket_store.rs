@@ -5,6 +5,32 @@ use serde_json::json;
 use solidcraft_engine::{Session, schema::ParamCheck};
 use tickets::{Draft, Host, Person, State};
 
+#[test]
+fn guarded_creation_does_not_schedule_a_later_unscoped_view_write() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let mut session = Session::default();
+    session.path = Some(made.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let pin = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        ..Default::default()
+    };
+    let root = made.project.root();
+    let scope = PathScope::new([root.to_path_buf()]);
+    for command in ["ticket.create", "ticket.draft"] {
+        let result = pin.create_ticket(&mut session, &host, &scope, command, &json!({"title":"Synthetic ticket","view":true}));
+        assert!(result.is_err(), "{command} did not refuse before dispatch");
+        assert!(tickets::list(root).unwrap().is_empty());
+        assert!(tickets::events(root, None).unwrap().is_empty());
+    }
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

@@ -453,7 +453,6 @@ fn before_work(details: &Value) -> bool {
             "STALE_DOCUMENT"
                 | "STALE_PROJECT"
                 | "PROJECT_UNAVAILABLE"
-                | "FILE_SCOPE_DENIED"
                 | "INVALID_REQUEST"
                 | "FORBIDDEN"
                 | "CANCELLED"
