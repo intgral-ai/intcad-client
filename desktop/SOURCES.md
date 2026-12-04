@@ -176,7 +176,7 @@ test modules, test data, or the Mastra backend.
 
 `apps/solidcraft-cli` contains the 17 production Rust portions and manifest
 approved from `70e6855`. `SOURCES.tsv` records their frozen and resulting hashes.
-No CLI test, corpus, or example files, inline test modules, simulated account
+No frozen CLI test, corpus, or example files, inline test modules, simulated account
 authority, test-only save stress command, delay hook, or dev-dependencies were
 imported. The existing `app_icon.rs` matches frozen blob
 `c5eaa37389bb6a886b91d997440dace80eb5b20e` and is reused.
@@ -185,8 +185,11 @@ The CLI uses private Client account, entitlement, Agent Setup, and MCP crates
 with the same Platform HTTPS Engine as the app. Headless MCP keeps the
 origin-bound store lock and unverified budget; a bridged or automatically
 switching backend has no charged authority. The existing MCP path scope and
-ticket/goal write hold are not bypassed. `bench-assistant` requires the app's
-existing All permission setting and does not set permissions over control.
+ticket/goal write hold are not bypassed. `bench-assistant` requires AI features
+already enabled and All permissions already configured in the app. It reads
+both from a read-only control reply and does not set either. Two locally
+authored synthetic regression tests cover this preflight and the registration
+payload without a live desktop or agent.
 The optional `bundled-render-library` feature attaches the existing Client
 provider to CLI sessions without enabling it by default.
 

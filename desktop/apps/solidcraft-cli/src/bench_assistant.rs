@@ -3,10 +3,10 @@
 //! The app is already running with `--control PORT`; everything goes through its control channel
 //! (`docs/control-protocol.md`), so the command needs no window code of its own. For each task it
 //! starts a new design, runs the task's prescribed setup (a box, for some), adds the endpoint as an
-//! API agent under the app's already-configured All permissions, starts a new chat, sends the
-//! prompt once and waits for the turn to end. The result is checked on the design
-//! (`document.inspect` with measurements), never on
-//! what the model says, except for the one question whose answer is the reply. A failed task is
+//! API agent only if the app already has AI features enabled and All permissions. It starts a new
+//! chat, sends the prompt once and waits for the turn to end. The result is checked on the design
+//! (`document.inspect` with measurements), never on what the model says, except for the one
+//! question whose answer is the reply. A failed task is
 //! put in one of the issue's failure categories from the conversation's items.
 //!
 //! ```text
@@ -433,23 +433,31 @@ fn wait_for_turn(control: &mut Control, mut chat: Value, began: Instant, end: In
     }
 }
 
+fn configure_benchmark_agent(base_url: &str, model: &str, mut chat: impl FnMut(Value) -> Result<Value, String>) -> Result<(), String> {
+    // Empty ui.agent_chat params inspect the app's top-level settings without changing them.
+    let state = chat(json!({}))?;
+    if state.get("features").and_then(Value::as_bool) != Some(true) {
+        return Err("bench-assistant requires AI features already enabled in the app".into());
+    }
+    if state.get("permissions").and_then(Value::as_str) != Some("all") {
+        return Err("bench-assistant requires All permissions already configured in the app".into());
+    }
+    let config = chat(json!({
+        "add_agent": {"id": AGENT_ID, "name": AGENT_NAME, "kind": "api", "base_url": base_url, "model": model},
+    }))?;
+    if !config["agents"].as_array().into_iter().flatten().any(|a| a["id"] == AGENT_ID) {
+        return Err("the app did not add the benchmark's agent".into());
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let o = options(args)?;
     let tasks = tasks()?;
     let mut control = Control::connect(o.connect, o.token)?;
     let help = control.call("ui.help", json!({}), Instant::now() + REQUEST_TIMEOUT)?;
     let version = help["version"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).ok_or("the app reported no version")?.to_string();
-    // The benchmark must never grant permissions through the control channel.
-    if control.chat(json!({}))?["permissions"] != "all" {
-        return Err("bench-assistant requires All permissions already configured in the app".into());
-    }
-    let config = control.chat(json!({
-        "features": true,
-        "add_agent": {"id": AGENT_ID, "name": AGENT_NAME, "kind": "api", "base_url": o.base_url, "model": o.model},
-    }))?;
-    if !config["agents"].as_array().into_iter().flatten().any(|a| a["id"] == AGENT_ID) {
-        return Err("the app did not add the benchmark's agent".into());
-    }
+    configure_benchmark_agent(o.base_url, o.model, |params| control.chat(params))?;
     let result = run_tasks(&mut control, &o, &tasks, &version);
     let _ = control.chat(json!({"stop": true}));
     result
@@ -523,4 +531,55 @@ fn run_tasks(control: &mut Control, o: &Options, tasks: &[Value], version: &str)
         say(format!("run {run}: {}/{} passed", rows.iter().filter(|r| r["passed"] == true).count(), rows.len()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE_URL: &str = "https://example.invalid/v1";
+    const MODEL: &str = "synthetic-model";
+
+    #[test]
+    fn benchmark_setup_refuses_unproven_settings_before_registration() {
+        let cases = [
+            json!({"features": false, "permissions": "all"}),
+            json!({"features": true, "permissions": "ask"}),
+            json!({"features": true, "permissions": "edits"}),
+            json!({"permissions": "all"}),
+            json!({"features": true}),
+            json!({"features": "true", "permissions": "all"}),
+            json!({"features": true, "permissions": true}),
+            json!({"preferences": {"features": true, "permissions": "all"}}),
+        ];
+        for state in cases {
+            let mut requests = Vec::new();
+            let result = configure_benchmark_agent(BASE_URL, MODEL, |request| {
+                requests.push(request);
+                Ok(if requests.len() == 1 { state.clone() } else { json!({"agents": [{"id": "api-bench-assistant"}]}) })
+            });
+            assert!(result.is_err(), "accepted unproven settings {state}");
+            assert_eq!(requests, [json!({})], "made a non-inspection request for {state}");
+        }
+    }
+
+    #[test]
+    fn benchmark_setup_registers_agent_without_changing_enabled_settings() {
+        let mut requests = Vec::new();
+        let result = configure_benchmark_agent(BASE_URL, MODEL, |request| {
+            requests.push(request);
+            Ok(if requests.len() == 1 { json!({"features": true, "permissions": "all"}) } else { json!({"agents": [{"id": "api-bench-assistant"}]}) })
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            requests,
+            [
+                json!({}),
+                json!({"add_agent": {
+                    "id": "api-bench-assistant", "name": "bench", "kind": "api",
+                    "base_url": "https://example.invalid/v1", "model": "synthetic-model"
+                }}),
+            ]
+        );
+    }
 }
