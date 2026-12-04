@@ -5335,8 +5335,10 @@ mod tests {
 
     #[test]
     fn review_wire_401_blocks_dispatch_and_late_report_before_expiry() {
-        use intcad_client_dfm::dfm::run::{RunMeta, RunOutcome, RunStore};
+        use intcad_client_dfm::dfm::findings::{RunFindings, SCHEMA_VERSION, SourceRef};
+        use intcad_client_dfm::dfm::run::{RunFiles, RunMeta, RunOutcome, RunStore};
         use intcad_entitlement::{GrantId, OperationRecord, OperationStore, RunId};
+        use solidcraft_engine::validation::{self, ValidationReport, ValidationState};
         use std::sync::atomic::AtomicUsize;
 
         struct Clock;
@@ -5443,7 +5445,7 @@ mod tests {
         let store = RunStore::new(project.project.root());
         let meta = RunMeta::new(
             run.as_str(),
-            "review-project",
+            &project.project.manifest().id,
             "sha256:candidate",
             "sha256:config",
             "model",
@@ -5452,17 +5454,39 @@ mod tests {
             RunOutcome::Superseded,
             None,
         );
-        store.write_stopped(&meta).unwrap();
-        std::fs::write(
-            store.run_dir(run.as_str()).unwrap().join("findings.json"),
-            json!({
-                "schemaVersion":2, "runId":run.as_str(), "candidateDigest":"sha256:candidate",
-                "profileDigest":"sha256:profile", "configDigest":"sha256:config", "modelVersion":"model",
-                "projectId":"review-project", "source":{"kind":"native"}, "findings":[], "rules":[], "notChecked":"",
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let profile = validation::native_basic_profile();
+        let report = ValidationReport {
+            schema_version: "1.0".into(),
+            run_id: meta.run_id.clone(),
+            candidate_id: "late-candidate".into(),
+            candidate_digest: meta.candidate_digest.clone(),
+            manifest_digest: "sha256:manifest".into(),
+            profile: validation::profile_ref(&profile).unwrap(),
+            runner: validation::local_runner_identity(),
+            state: ValidationState::Passed,
+            started_at: Some(meta.started_at.clone()),
+            finished_at: meta.ended_at.clone(),
+            checks: Vec::new(),
+            error: None,
+        };
+        let findings = RunFindings {
+            schema_version: SCHEMA_VERSION,
+            run_id: meta.run_id.clone(),
+            candidate_digest: meta.candidate_digest.clone(),
+            profile_digest: report.profile.digest.clone(),
+            config_digest: meta.config_digest.clone(),
+            model_version: meta.model_version.clone(),
+            project_id: meta.project_id.clone(),
+            source: SourceRef::Native,
+            findings: Vec::new(),
+            rules: Vec::new(),
+            not_checked: "Synthetic late report".into(),
+        };
+        // With no submission marker this complete run is superseded, not latest.
+        assert_eq!(
+            store.write_complete(&meta, &RunFiles { profile, report, findings, sheets: Vec::new() }).unwrap(),
+            RunOutcome::Superseded
+        );
         // Mark the mapped run as awaiting completion to exercise the live poll without
         // spawning a worker. The scripted result arrives while the clock is still at 20 s.
         app.dfm_review.running = true;
