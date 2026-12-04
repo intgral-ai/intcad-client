@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
 import desktop_cache_transfer as transfer
@@ -188,3 +190,66 @@ class PrivateCopyTests(unittest.TestCase):
             with self.subTest(objects=objects), self.assertRaises(transfer.TransferError):
                 self.copy()
         self.assertEqual(self.store.calls, [])
+
+
+class OfflineImportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.parent = Path(self.temp.name)
+        self.store = Store()
+        self.store.objects[PRIVATE + SUFFIX] = DATA
+        self.ledger = {"schema": 1, "receipt_sha256": "6" * 64, "producer_workflow_sha": WORKFLOW,
+                       "producer_run": 41, "client_run": 42, "public_context_sha256": CONTEXT,
+                       "shared_prefix": SHARED, "private_prefix": PRIVATE,
+                       "objects": [{"suffix": SUFFIX, "sha256": SHA, "bytes": len(DATA)}]}
+
+    def import_cache(self, *, digest=None, prefix=PRIVATE, parent=None):
+        raw = json.dumps(self.ledger).encode()
+        return transfer.import_seed(self.store, raw, digest or hashlib.sha256(raw).hexdigest(),
+                                    42, prefix, parent or self.parent)
+
+    def test_import_keeps_exact_key_and_uses_only_independent_private_reads(self):
+        previous = self.parent / "existing-cache"
+        previous.mkdir()
+        (previous / "unrelated").write_bytes(b"keep")
+        cache = self.import_cache()
+        file = cache / "a" / "2" / KEY
+        self.assertEqual(file.read_bytes(), DATA)
+        self.assertEqual(list(cache.glob("*/*/*")), [file])
+        self.assertNotEqual(cache, previous)
+        self.assertEqual((previous / "unrelated").read_bytes(), b"keep")
+        self.assertEqual([op for op, _ in self.store.calls], ["list", "get", "list"])
+        self.assertTrue(all(args.get("Prefix", args.get("Key")).startswith(PRIVATE)
+                            for _, args in self.store.calls))
+
+    def test_invalid_pin_prefix_or_suffix_never_access_store_or_stage_cache(self):
+        for args in ({"digest": "0" * 64}, {"prefix": SHARED},
+                     {"prefix": PRIVATE.replace("run-42", "run-43")}):
+            with self.subTest(args=args), self.assertRaises(transfer.TransferError):
+                self.import_cache(**args)
+        self.ledger["objects"][0]["suffix"] = "../wrong"
+        with self.assertRaises(transfer.TransferError):
+            self.import_cache()
+        self.assertEqual(self.store.calls, [])
+        self.assertEqual(list(self.parent.iterdir()), [])
+
+    def test_changed_or_extra_private_object_does_not_create_cache(self):
+        self.store.corrupt_readback = True
+        with self.assertRaises(transfer.TransferError):
+            self.import_cache()
+        self.store.corrupt_readback = False
+        self.store.insert_during_readback = True
+        with self.assertRaises(transfer.TransferError):
+            self.import_cache()
+        self.assertEqual(list(self.parent.iterdir()), [])
+
+    def test_linked_cache_parent_is_rejected_before_requests(self):
+        real = self.parent / "dir"
+        real.mkdir()
+        linked = self.parent / "link"
+        linked.symlink_to(real)
+        with self.assertRaises(transfer.TransferError):
+            self.import_cache(parent=linked)
+        self.assertEqual(self.store.calls, [])
+        self.assertEqual(list(real.iterdir()), [])
