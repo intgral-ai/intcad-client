@@ -1,0 +1,84 @@
+"""Controller lifecycle tests; no product build or provider calls."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import desktop_build_run as build
+
+
+class ScratchLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.addCleanup(self.remove_fixture_scratch)
+        self.scratch = None
+        self.fingerprint = None
+        self.out = self.root / "intcad-desktop-evidence"
+        self.marker = self.root / "controller-file"
+        self.marker.write_text("leave alone")
+        self.run_facts = {"run_id": 42, "run_attempt": 1}
+        self.failure = subprocess.CalledProcessError(37, ["test-build"])
+
+    def remove_fixture_scratch(self):
+        if self.scratch is not None:
+            shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def create_fingerprint(self, scratch):
+        fingerprint = scratch / "target/release/.fingerprint/test-producer"
+        fingerprint.mkdir(parents=True)
+        (fingerprint / "invoked.timestamp").write_text("producer fixture")
+        return fingerprint
+
+    def run_controller(self, *, fail=False):
+        def produce(sandbox, candidate, toolchain, scratch, out):
+            self.scratch = scratch
+            self.fingerprint = self.create_fingerprint(scratch)
+            (scratch / "producer-link").symlink_to(self.marker)
+            if fail:
+                raise self.failure
+            out.mkdir()
+            for name in ("intcad", "intcad-cli"):
+                (out / name).write_bytes(b"test binary")
+            return "test-engine", "test-metadata", {}, []
+
+        with patch.dict(os.environ, {"GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.root)}), \
+                patch.object(build.policy, "run_facts", return_value=self.run_facts), \
+                patch.object(build.policy, "verify_checkout"), \
+                patch.object(build, "runner_facts", return_value={"environment": "github-hosted"}), \
+                patch.object(build, "install_native_dependencies", return_value={}), \
+                patch.object(build, "install_toolchain", return_value=({}, self.root, {})), \
+                patch.object(build, "verify_platform", return_value={}), \
+                patch.object(build, "build_and_test", side_effect=produce):
+            build.main()
+
+    def assert_scratch_untouched(self):
+        self.assertEqual(self.scratch.parent, Path("/tmp"))
+        self.assertTrue(self.scratch.is_dir(), "scratch must remain for hosted VM teardown")
+        self.assertEqual(self.scratch.stat().st_mode & 0o777, 0o711)
+        self.assertEqual((self.fingerprint / "invoked.timestamp").read_text(), "producer fixture")
+        self.assertTrue((self.scratch / "producer-link").is_symlink())
+        self.assertEqual(self.marker.read_text(), "leave alone")
+
+    def test_success_leaves_cross_uid_scratch_for_vm_and_writes_inventory(self):
+        self.run_controller()
+        inventory = json.loads((self.out / "inventory.json").read_bytes())
+        self.assertEqual(inventory["run"], self.run_facts)
+        self.assertEqual({p.name for p in self.out.iterdir()}, {"intcad", "intcad-cli", "inventory.json"})
+        self.assert_scratch_untouched()
+
+    def test_failure_leaves_scratch_and_propagates_the_original_build_error(self):
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.run_controller(fail=True)
+        self.assertIs(caught.exception, self.failure)
+        self.assertFalse(self.out.exists())
+        self.assert_scratch_untouched()
+
+
+if __name__ == "__main__":
+    unittest.main()

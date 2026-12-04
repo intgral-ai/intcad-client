@@ -263,21 +263,19 @@ def main():
     private.mkdir(mode=0o700)
     native_dependencies = install_native_dependencies(private)
     out = private.parent / "intcad-desktop-evidence"
-    # The runner has a private control directory. Only individually designated
-    # inputs are readable through this disposable parent by the separate UID.
-    # The different UID owns parts of the disposable target/cache; files the
-    # controller cannot unlink are reclaimed with the hosted VM, never reused.
-    with tempfile.TemporaryDirectory(prefix="intcad-desktop-", dir="/tmp", ignore_cleanup_errors=True) as temp:
-        scratch = Path(temp)
-        scratch.chmod(0o711)
-        seccomp = scratch / "sandbox.bpf"
-        write_seccomp(seccomp)
-        sandbox = Sandbox("/usr/bin/bwrap", seccomp, launcher=("/usr/bin/sudo", "-n", "-u", "nobody", "--"))
-        rust = scratch / "rust"
-        rust.mkdir()
-        env, toolchain_dir, toolchain = install_toolchain(rust)
-        qualification = verify_platform(candidate / "desktop", env)
-        engine, metadata_hash, binaries, tests = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
+    # This fresh scratch is never reused. Leave it to hosted VM teardown on
+    # both success and failure; the controller must not traverse producer files
+    # for cleanup (Python 3.10 TemporaryDirectory can attempt to chmod them).
+    scratch = Path(tempfile.mkdtemp(prefix="intcad-desktop-", dir="/tmp"))
+    scratch.chmod(0o711)
+    seccomp = scratch / "sandbox.bpf"
+    write_seccomp(seccomp)
+    sandbox = Sandbox("/usr/bin/bwrap", seccomp, launcher=("/usr/bin/sudo", "-n", "-u", "nobody", "--"))
+    rust = scratch / "rust"
+    rust.mkdir()
+    env, toolchain_dir, toolchain = install_toolchain(rust)
+    qualification = verify_platform(candidate / "desktop", env)
+    engine, metadata_hash, binaries, tests = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
     policy.verify_checkout(candidate)
     inventory = {
         "schema": "intcad-desktop-build/1", "run": run,
