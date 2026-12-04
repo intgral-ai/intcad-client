@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::dfm::compile::{RunInput, SheetRef};
-use crate::dfm::run::{Freshness, Reservation, RunOutcome, RunRequest, RunResult, RunStore, freshness, run_once_reserved};
+use crate::dfm::run::{
+    Freshness, Reservation, RunMeta, RunOutcome, RunRequest, RunResult, RunStore, RunStoreError, SettlementDecision,
+    freshness, run_once_reserved,
+};
 use crate::project::Project;
 use solidcraft_engine::schema::snapshot::CandidateRef;
 use solidcraft_engine::validation::{Limits, SystemClock, ValidationPort, timestamp};
@@ -84,6 +87,11 @@ struct Last {
     run_id: String,
     outcome: RunOutcome,
     reason: Option<String>,
+}
+
+enum JobError {
+    BeforeRun(String),
+    Run(RunStoreError),
 }
 
 /// One queued or running job's ownership generation.
@@ -291,25 +299,65 @@ fn worker(rx: Receiver<Job>, shared: Arc<Shared>) {
         let result = run_job(&job, &shared);
         let last = match result {
             Ok(result) => Last { run_id: result.run_id.clone(), outcome: result.outcome, reason: result.reason },
-            Err(message) => {
-                // Port-open and other pre-run failures still pass through the single terminal
-                // gate: an accepted cancel before this point wins; once failure is admitted,
-                // a later dfm.cancel is refused.
-                let settlement = ServiceSettlement { shared: Arc::clone(&shared), generation: job.generation };
-                match crate::dfm::run::Settlement::settle(&settlement, crate::dfm::run::SettlementDecision::Failure) {
-                    crate::dfm::run::SettlementDecision::Cancelled => {
-                        Last { run_id: String::new(), outcome: RunOutcome::Cancelled, reason: Some("the check was cancelled".into()) }
-                    }
-                    _ => {
-                        if let Ok(mut error) = shared.error.lock() {
-                            *error = Some(message.clone());
-                        }
-                        Last { run_id: String::new(), outcome: RunOutcome::Failed, reason: Some(message) }
-                    }
-                }
-            }
+            Err(error) => worker_failure(&job, &shared, error),
         };
         worker_end(&shared, job.generation, last);
+    }
+}
+
+fn worker_failure(job: &Job, shared: &Arc<Shared>, error: JobError) -> Last {
+    let (pre_run, message) = match error {
+        JobError::BeforeRun(message) => (true, message),
+        JobError::Run(error) => (false, error.to_string()),
+    };
+    // The runner's fallback decisions stop work, but a stale generation or
+    // poisoned lock cannot authorize durable evidence for billing.
+    let decision = shared.book.lock().ok().and_then(|mut book| {
+        book.begin(job.generation).then(|| book.settle(job.generation, SettlementDecision::Failure))
+    });
+    let (outcome, reason) = if decision == Some(SettlementDecision::Cancelled) {
+        (RunOutcome::Cancelled, "the check was cancelled".to_owned())
+    } else {
+        (RunOutcome::Failed, message)
+    };
+    let mut last = Last { run_id: String::new(), outcome, reason: Some(reason.clone()) };
+    if pre_run
+        && matches!(decision, Some(SettlementDecision::Failure | SettlementDecision::Cancelled))
+        && let Some(reservation) = &job.reservation
+    {
+        let request = &job.request;
+        let mut meta = RunMeta::new(
+            &reservation.run_id,
+            &request.input.project_id,
+            &request.candidate.candidate_digest,
+            &request.input.config_digest,
+            &request.candidate.candidate_digest,
+            &request.started_at,
+            &timestamp(solidcraft_engine::validation::now_ms()),
+            outcome,
+            Some(reason.clone()),
+        );
+        meta.source_revision = request.candidate.source.revision.clone();
+        match RunStore::new(&request.project_root).write_new_stopped(&meta) {
+            Ok(()) => last.run_id = meta.run_id,
+            Err(error) => {
+                note_worker_error(shared, job.generation, format!("the DFM stop could not be recorded: {error}"));
+                return last;
+            }
+        }
+    }
+    if outcome == RunOutcome::Failed && decision.is_some() {
+        note_worker_error(shared, job.generation, reason);
+    }
+    last
+}
+
+fn note_worker_error(shared: &Shared, generation: JobGeneration, message: String) {
+    if let Ok(book) = shared.book.lock()
+        && book.begin(generation)
+        && let Ok(mut error) = shared.error.lock()
+    {
+        *error = Some(message);
     }
 }
 
@@ -374,32 +422,34 @@ impl crate::dfm::run::Settlement for ServiceSettlement {
     }
 }
 
-fn run_job(job: &Job, shared: &Arc<Shared>) -> Result<RunResult, String> {
+fn open_job_port(job: &Job, shared: &Shared) -> Result<Arc<ValidationPort>, String> {
     let base = job.store.clone().or_else(validation_store_root).ok_or_else(|| "this build has no app data folder for checks".to_string())?;
     let generic = generic_store_root().ok_or_else(|| "this build has no generic validation store".to_string())?;
     ensure_disjoint_queues(&queue_roots_for(&base, &generic))?;
     let desired = OpenPortConfig::for_bases(&base, &generic);
-    let port = match shared.port.lock() {
+    match shared.port.lock() {
         Ok(mut slot) => match slot.as_ref() {
-            Some(opened) if opened.config == desired => Arc::clone(&opened.port),
-            Some(opened) => {
-                return Err(format!(
-                    "the private validation port is open for {} / {}; the job was requested for {} / {}",
-                    opened.config.private_base.display(),
-                    opened.config.generic_base.display(),
-                    desired.private_base.display(),
-                    desired.generic_base.display()
-                ));
-            }
+            Some(opened) if opened.config == desired => Ok(Arc::clone(&opened.port)),
+            Some(opened) => Err(format!(
+                "the private validation port is open for {} / {}; the job was requested for {} / {}",
+                opened.config.private_base.display(),
+                opened.config.generic_base.display(),
+                desired.private_base.display(),
+                desired.generic_base.display()
+            )),
             None => {
                 let opened = open_port(job.candidates.clone(), Some(base))?;
                 let port = Arc::clone(&opened.port);
                 *slot = Some(opened);
-                port
+                Ok(port)
             }
         },
-        Err(_) => return Err("the DFM service port lock was poisoned".into()),
-    };
+        Err(_) => Err("the DFM service port lock was poisoned".into()),
+    }
+}
+
+fn run_job(job: &Job, shared: &Arc<Shared>) -> Result<RunResult, JobError> {
+    let port = open_job_port(job, shared).map_err(JobError::BeforeRun)?;
     let shared_for_run = Arc::clone(shared);
     let on_submitted = move |run_id: &str| {
         if let Ok(mut active) = shared_for_run.active.lock() {
@@ -407,7 +457,7 @@ fn run_job(job: &Job, shared: &Arc<Shared>) -> Result<RunResult, String> {
         }
     };
     let settlement = ServiceSettlement { shared: Arc::clone(shared), generation: job.generation };
-    run_once_reserved(&port, &job.request, &settlement, &on_submitted, job.reservation.as_ref()).map_err(|error| error.to_string())
+    run_once_reserved(&port, &job.request, &settlement, &on_submitted, job.reservation.as_ref()).map_err(JobError::Run)
 }
 
 /// The validation store root a check uses unless a host chooses another. This is deliberately
@@ -879,6 +929,104 @@ pub fn findings_for(session: &Session, run: &str) -> Result<crate::dfm::findings
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_worker_port_failure_leaves_readable_terminal_evidence() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                reset_for_tests();
+                solidcraft_engine::cmd::set_candidate_store(None);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let folder = std::env::temp_dir().join(format!("intcad-dfm-pre-port-{}", solidcraft_engine::validation::uuid_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let scratch = Scratch(folder);
+        let project = crate::project::create(&scratch.0, "Review", "part").unwrap();
+        let mut session = Session::default();
+        session.path = Some(project.design.to_string_lossy().into_owned());
+        let private = scratch.0.join("private");
+        let generic = scratch.0.join("generic");
+        let queue = private_queue_root(&private);
+        std::fs::create_dir_all(&queue).unwrap();
+        std::fs::write(queue.join("work"), b"not a directory").unwrap();
+        set_store_root(Some(private));
+        set_generic_store_root(Some(generic.clone()));
+        solidcraft_engine::cmd::set_candidate_store(Some(scratch.0.join("candidates")));
+
+        let store = RunStore::new(project.project.root());
+        for (run, cancel_queued, outcome, reason) in [
+            ("run-reserved-port-failure", false, "failed", "work folder"),
+            ("run-reserved-port-cancel", true, "cancelled", "cancelled"),
+        ] {
+            let before = Arc::new(crate::dfm::test_sync::TestGate::new());
+            let ended = Arc::new(crate::dfm::test_sync::TestGate::new());
+            crate::dfm::test_sync::set_gate("service.worker_before_begin", Arc::clone(&before));
+            crate::dfm::test_sync::set_gate("service.worker_after_end", Arc::clone(&ended));
+            let stop_at_ms = solidcraft_engine::validation::now_ms() + 60_000;
+            let operation_id = format!("op-{run}");
+            start_reserved(&mut session, Reservation { run_id: run.into(), operation_id, stop_at_ms }).unwrap();
+            before.wait_entered();
+            if cancel_queued {
+                assert!(cancel());
+            }
+            before.release();
+            ended.wait_entered();
+            ended.release();
+
+            let result = inspect(&mut session, Some(run), None).unwrap();
+            assert_eq!(result.run_id.as_deref(), Some(run));
+            assert_eq!(result.outcome.as_deref(), Some(outcome));
+            assert!(result.reason.as_deref().unwrap().contains(reason));
+            assert!(result.findings.is_none());
+            assert_eq!(std::fs::read_dir(store.run_dir(run).unwrap()).unwrap().count(), 1);
+        }
+        let kept = "run-reserved-port-failure";
+        let before = store.load_meta(kept).unwrap();
+        let ended = Arc::new(crate::dfm::test_sync::TestGate::new());
+        crate::dfm::test_sync::set_gate("service.worker_after_end", Arc::clone(&ended));
+        let stop_at_ms = solidcraft_engine::validation::now_ms() + 60_000;
+        start_reserved(&mut session, Reservation { run_id: kept.into(), operation_id: "op-reused-run".into(), stop_at_ms }).unwrap();
+        ended.wait_entered();
+        ended.release();
+        assert_eq!(store.load_meta(kept).unwrap(), before);
+        assert!(status().last_run.is_none(), "a failed write cannot provide new terminal evidence");
+        assert!(store.submitted().unwrap().is_none());
+        assert!(store.latest().unwrap().is_none());
+        assert!(!queue.join("runs").exists() && !generic.join("runs").exists());
+
+        // A stale completion can appear cancelled to the runner, but only the
+        // owning generation is permitted to leave durable stop evidence.
+        let shared = Arc::new(Shared::default());
+        let (generation, _) = shared.book.lock().unwrap().reserve(false).unwrap();
+        shared.book.lock().unwrap().reserve(false).unwrap();
+        let snapshot = session.execute("document.snapshot.capture", &json!({})).unwrap();
+        let stale = Job {
+            request: RunRequest {
+                project_root: project.project.root().into(),
+                candidate: serde_json::from_value(snapshot["candidate"].clone()).unwrap(),
+                input: RunInput::from_frozen(&project.project.freeze().unwrap(), "native"),
+                sheets: Vec::new(),
+                started_at: timestamp(solidcraft_engine::validation::now_ms()),
+            },
+            candidates: None,
+            store: None,
+            reservation: Some(Reservation { run_id: "run-stale".into(), operation_id: "op-stale".into(), stop_at_ms }),
+            generation,
+        };
+        let last = worker_failure(&stale, &shared, JobError::BeforeRun("not run".into()));
+        assert!(last.run_id.is_empty(), "a stale generation cannot prove a terminal stop");
+        assert!(!store.run_dir("run-stale").unwrap().exists());
+        assert!(shared.error.lock().unwrap().is_none(), "a stale generation cannot report errors for the owner");
+
+        let generation = shared.book.lock().unwrap().current.unwrap().generation;
+        let owned = Job { generation, ..stale };
+        let last = worker_failure(&owned, &shared, JobError::Run(RunStoreError::Validation("outcome unknown".into())));
+        assert!(last.run_id.is_empty(), "an error from the run cannot prove a pre-submission stop");
+        assert!(!store.run_dir("run-stale").unwrap().exists());
+    }
 
     #[test]
     fn queued_cancel_is_retained_until_begin_and_blocks_commit() {

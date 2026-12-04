@@ -412,6 +412,18 @@ impl RunStore {
         Ok(outcome)
     }
 
+    /// Record pre-submission evidence without replacing any prior record or
+    /// partial publication at the reserved run identity.
+    pub(crate) fn write_new_stopped(&self, meta: &RunMeta) -> Result<(), RunStoreError> {
+        if !matches!(meta.outcome, RunOutcome::Failed | RunOutcome::Cancelled) {
+            return Err(RunStoreError::Invalid("a new stopped DFM record needs a failed or cancelled outcome".into()));
+        }
+        let dir = self.run_dir(&meta.run_id)?;
+        create_dir(&self.runs_dir())?;
+        fs::create_dir(&dir).map_err(|error| RunStoreError::io(&dir, &error))?;
+        self.write_meta(meta)
+    }
+
     fn is_newest(&self, meta: &RunMeta) -> bool {
         match self.submitted() {
             Ok(Some(submitted)) => {
