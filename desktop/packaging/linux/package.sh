@@ -76,6 +76,16 @@ required_executable() {
   fi
 }
 
+# The diagnostic checkout can point its target back into this workspace.
+# Resolve only that fixed alias for comparison; candidate paths must still
+# pass the desktop-only, no-symlink check before any input is inspected.
+DIAGNOSTIC_TARGET="$(realpath -m -- "${ROOT%/*}/target")"
+overlaps_diagnostic_target() {
+  [[ "$1" == "$DIAGNOSTIC_TARGET" ||
+     "$1" == "${DIAGNOSTIC_TARGET%/}/"* ||
+     "$DIAGNOSTIC_TARGET" == "$1/"* ]]
+}
+
 echo "==> Preflight for intcad-$VERSION-linux-$ARCH ($FORMATS; no output to $DIST)"
 required_file "$ROOT/Cargo.lock" "desktop workspace lock"
 required_file "$ROOT/apps/solidcraft/Cargo.toml" "native desktop"
@@ -83,6 +93,8 @@ required_file "$ROOT/apps/solidcraft-cli/Cargo.toml" "native CLI"
 BIN="$(desktop_path "$CARGO_TARGET_DIR/${CROSS_TARGET:+$CROSS_TARGET/}release")"
 if ! desktop_input_path "$BIN"; then
   echo "invalid desktop binary path: symlink or outside desktop root (no diagnostic target): $BIN" >&2
+elif overlaps_diagnostic_target "$BIN"; then
+  echo "invalid desktop binary path: overlaps diagnostic target: $BIN" >&2
 else
   required_executable "$BIN/intcad" "native desktop"
   required_executable "$BIN/intcad-cli" "native CLI"
@@ -111,6 +123,8 @@ if [ "$ARCH" = x86_64 ]; then
   AGENT="$(desktop_path "${SOLIDCRAFT_MASTRA_AGENT_DIR:-$CARGO_TARGET_DIR/mastra-agent/x86_64-unknown-linux-gnu}")"
   if ! desktop_input_path "$AGENT"; then
     echo "invalid bundled Agent path: symlink or outside desktop root: $AGENT" >&2
+  elif overlaps_diagnostic_target "$AGENT"; then
+    echo "invalid bundled Agent path: overlaps diagnostic target: $AGENT" >&2
   else
     required_executable "$AGENT/node" "bundled Agent Node runtime"
     for path in agent.json agent/main.mjs licenses/THIRD-PARTY-LICENSES.txt licenses/NODE-LICENSE.txt; do
