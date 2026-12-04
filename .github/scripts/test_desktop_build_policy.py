@@ -7,9 +7,9 @@ from pathlib import Path
 import desktop_build_policy as policy
 
 
-SOURCE = "de4f00bde2822508f973250de0ae39d163e3e154"
-TREE = "07138ab9b1da56c6ca464406090c72d845f349f8"
-REF = "refs/heads/int1501/source-candidate-9f8fae9"
+SOURCE = "6295d68970b36dfad1f4fd0b3addf9eb3c69e917"
+TREE = "b8b1eebab4c7dc98e49b4e0fc603e494c28ae583"
+REF = "refs/heads/int1501/desktop-test-0.1.4"
 CONTROL = "a" * 40
 ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
 
@@ -86,6 +86,8 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         self.assertEqual(policy.admit_source_ref(self.ref), SOURCE)
         for payload in [
             [], {"ref": REF, "object": []}, self.ref | {"ref": "refs/tags/main"},
+            {"ref": "refs/heads/int1501/source-candidate-9f8fae9",
+             "object": {"type": "commit", "sha": "de4f00bde2822508f973250de0ae39d163e3e154"}},
             self.ref | {"object": {"type": "tag", "sha": SOURCE}},
             self.ref | {"object": {"type": "commit", "sha": CONTROL}},
             self.ref | {"object": {"type": "commit", "sha": SOURCE[:7]}},
@@ -94,7 +96,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "c45d4395b437be71b06a8aa60231162394bb290c58349f7b4967385bb77c5616"
+        lock = "ecd9cecbb54940ec4bc4e9eaa5eced3a529a7470c38c68b75304b99bb9a61bd3"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):

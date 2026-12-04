@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_build_fetch as fetch
 import desktop_build_isolation as isolation
@@ -60,6 +60,39 @@ class ProducerHandoffTests(unittest.TestCase):
             (tested / "intcad-cli").write_bytes(b"other")
             with self.assertRaises(policy.PolicyError):
                 build.publish_binaries(tested, root / "refused", expected)
+
+
+class BinaryEvidenceTests(unittest.TestCase):
+    def evidence(self, name, version):
+        binary = f"/tested/{name}"
+        # Stand in for the sandbox command outputs, not the evidence gate.
+        responses = {
+            "binary version": f"{name} {version}\n",
+            "ELF inspection": "[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n",
+            "loader inspection": "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x1234)\n",
+        }
+
+        def run(label, argv, **kwargs):
+            if label == "binary version":
+                self.assertEqual(argv, [binary, "--version"])
+            return responses[label].encode()
+
+        sandbox = Mock(spec=isolation.Sandbox)
+        sandbox.run.side_effect = run
+        return build.binary_evidence(sandbox, Path("/controller/tested"), name)
+
+    def test_accepts_exact_0_1_4_for_each_binary(self):
+        for name in ("intcad", "intcad-cli"):
+            with self.subTest(name=name):
+                self.assertEqual(self.evidence(name, "0.1.4")["version"], f"{name} 0.1.4")
+
+    def test_rejects_0_1_3_and_non_exact_0_1_4_for_each_binary(self):
+        for name in ("intcad", "intcad-cli"):
+            for version in ("0.1.3", "0.1.40", "0.1.4-beta.1"):
+                with self.subTest(name=name, version=version), self.assertRaisesRegex(
+                    policy.PolicyError, f"wrong version: {name}$",
+                ):
+                    self.evidence(name, version)
 
 
 class FetchPolicyTests(unittest.TestCase):

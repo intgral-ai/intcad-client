@@ -18,7 +18,7 @@ from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_s
 TARGET = "x86_64-unknown-linux-gnu"
 RUST = "1.99.1"
 GLIBC = "glibc 2.35"
-PRODUCT_VERSION = "0.1.3"
+PRODUCT_VERSION = "0.1.4"
 INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
 APT_PACKAGES = (
     "build-essential", "pkg-config", "ca-certificates", "git",
