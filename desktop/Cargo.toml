@@ -14,6 +14,7 @@
 resolver = "3"
 members = [
     "apps/solidcraft",
+    "apps/solidcraft-cli",
     "crates/agent-setup",
     "crates/agent-task",
     "crates/agent-task-engine",

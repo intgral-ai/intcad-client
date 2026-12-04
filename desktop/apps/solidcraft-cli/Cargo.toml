@@ -1,0 +1,38 @@
+[package]
+name = "solidcraft-cli"
+description = "Intcad headless CLI: run command scripts, measure, export, render snapshots, replay oracle recipes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "intcad-cli"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "intcad-cli"
+path = "src/main.rs"
+
+[features]
+default = ["raytrace-cpu", "profile"]
+bundled-render-library = ["dep:intcad-render-provider"]
+raytrace-cpu = ["solidcraft-engine/raytrace-cpu"]
+# The profiler, compiled in so any build can say where its time goes (`--profile`,
+# SOLIDCRAFT_PROFILE=1); it records nothing until asked.
+profile = ["solidcraft-engine/profile"]
+
+[dependencies]
+intcad-agent-setup = { workspace = true }
+intcad-client-dfm = { workspace = true } # private queue identity and overlap check only
+intcad-entitlement = { workspace = true }
+intcad-render-provider = { workspace = true, optional = true }
+solidcore-record = { workspace = true }
+solidcraft-engine = { workspace = true }
+solidcraft-account-native = { workspace = true }
+solidcraft-gpu = { workspace = true }
+solidcraft-mcp = { workspace = true }
+solidcraft-suspend-clock = { workspace = true }
+getrandom = "0.3"
+log = { workspace = true }
+serde_json = { workspace = true }

@@ -2,7 +2,8 @@
 
 Status: **partial candidate with a local Linux development build; no desktop
 acceptance.** This directory is a second Cargo workspace that carries the real frozen
-`solidcraft` desktop package (`[[bin]] intcad`), the frozen first-party
+`solidcraft` desktop package (`[[bin]] intcad`), the private production
+`solidcraft-cli` package (`[[bin]] intcad-cli`), the frozen first-party
 `solidcraft-ui-egui` production source, a per-path allowlist of first-party
 production source from the frozen desktop, the first-party agent-task contract/controller
 and its headless engine ports, and a tested private render-resource data slice that now has
@@ -19,9 +20,10 @@ have not been verified.
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
 | Platform Engine pin | PR #9 merged into Platform `main`: `https://github.com/intgral-ai/intcad-platform` rev `bf8988db47105666e33d29a5fad32d4d95d857db` (tree `deec47961f6b3a7411ac508d4926ddf6be096fa2`) |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
-| Workspace members | `apps/solidcraft`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/client-dfm`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
+| Workspace members | `apps/solidcraft`, `apps/solidcraft-cli`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/client-dfm`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
+| CLI package | `solidcraft-cli` v0.1.3, `publish = false`, `[[bin]] intcad-cli` at `src/main.rs`; defaults `["raytrace-cpu", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
 | Client adapter | `intcad-render-provider` implements the Platform `RenderProvider` seam over `intcad-render-resources`; wired at the imported first-window construction site |
 
@@ -167,8 +169,34 @@ seven owner-approved embedded documents. The account and ticket lookups point to
 private Client crates. The headless preference no longer requires a `Session`
 ticket field. During this preflight, programmatic ticket and goal writes are
 held locally before a call is forwarded to a peer; the private dispatcher is not
-reachable from native MCP. No reference scripts, frozen test modules, test data,
-Mastra backend, or CLI carrier are included here.
+reachable from native MCP. This slice does not include reference scripts, frozen
+test modules, test data, or the Mastra backend.
+
+## Native CLI production intake
+
+`apps/solidcraft-cli` contains the 17 production Rust portions and manifest
+approved from `70e6855`. `SOURCES.tsv` records their frozen and resulting hashes.
+No CLI test, corpus, or example files, inline test modules, simulated account
+authority, test-only save stress command, delay hook, or dev-dependencies were
+imported. The existing `app_icon.rs` matches frozen blob
+`c5eaa37389bb6a886b91d997440dace80eb5b20e` and is reused.
+
+The CLI uses private Client account, entitlement, Agent Setup, and MCP crates
+with the same Platform HTTPS Engine as the app. Headless MCP keeps the
+origin-bound store lock and unverified budget; a bridged or automatically
+switching backend has no charged authority. The existing MCP path scope and
+ticket/goal write hold are not bypassed. `bench-assistant` requires the app's
+existing All permission setting and does not set permissions over control.
+The optional `bundled-render-library` feature attaches the existing Client
+provider to CLI sessions without enabling it by default.
+
+Ordinary local validation uses the Platform port. Controlled CLI DFM is held:
+the pin has no `ValidationPort::refuse_claimed` or `run_claimed_settled` to
+preserve the frozen settlement path. `validate submit` and `validate skill`
+refuse a DFM-bearing profile before opening a worker or requesting authority.
+The CLI uses only the private DFM queue identity and overlap check, not its
+runner or dispatcher; validation rejects private queue paths and stores with
+legacy controlled-run markers. The product app and root diagnostic are unchanged.
 
 ## Window and accessibility vendor patches (imported)
 

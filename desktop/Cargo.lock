@@ -4944,6 +4944,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-cli"
+version = "0.1.3"
+dependencies = [
+ "getrandom 0.3.4",
+ "intcad-agent-setup",
+ "intcad-client-dfm",
+ "intcad-entitlement",
+ "intcad-render-provider",
+ "log",
+ "serde_json",
+ "solidcore-record",
+ "solidcraft-account-native",
+ "solidcraft-engine",
+ "solidcraft-gpu",
+ "solidcraft-mcp",
+ "solidcraft-suspend-clock",
+]
+
+[[package]]
 name = "solidcraft-derive"
 version = "0.1.3"
 source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
