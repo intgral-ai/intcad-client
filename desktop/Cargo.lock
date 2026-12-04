@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "intcad-agent-setup"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde_json",
  "solidcraft-io",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "intcad-client-dfm"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "intcad-project",
  "schemars",
@@ -2586,14 +2586,14 @@ dependencies = [
 
 [[package]]
 name = "intcad-entitlement"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "intcad-project"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "schemars",
  "serde",
@@ -4856,7 +4856,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "block2 0.6.2",
  "eframe",
@@ -4906,11 +4906,11 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-3dx-client"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "solidcraft-account-native"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "dirs-sys",
  "intcad-entitlement",
@@ -4928,7 +4928,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-agent-task"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4936,7 +4936,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-agent-task-engine"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde_json",
  "solidcraft-agent-task",
@@ -4945,7 +4945,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "getrandom 0.3.4",
  "intcad-agent-setup",
@@ -4974,7 +4974,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-dfm-rules"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-gpu"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "log",
  "pollster 0.4.0",
@@ -5104,7 +5104,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-mcp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "intcad-entitlement",
  "intcad-project",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-space-mouse"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
 ]
@@ -5183,7 +5183,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-suspend-clock"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -5192,7 +5192,7 @@ dependencies = [
 
 [[package]]
 name = "solidcraft-ui-egui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "arboard",
  "egui",

@@ -21,17 +21,19 @@ have not been verified.
 | Platform Engine pin | PR #9 merged into Platform `main`: `https://github.com/intgral-ai/intcad-platform` rev `bf8988db47105666e33d29a5fad32d4d95d857db` (tree `deec47961f6b3a7411ac508d4926ddf6be096fa2`) |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
 | Workspace members | `apps/solidcraft`, `apps/solidcraft-cli`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/client-dfm`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
-| App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
+| App package | `solidcraft` v0.1.4, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
-| CLI package | `solidcraft-cli` v0.1.3, `publish = false`, `[[bin]] intcad-cli` at `src/main.rs`; defaults `["raytrace-cpu", "profile"]` (unchanged) |
+| CLI package | `solidcraft-cli` v0.1.4, `publish = false`, `[[bin]] intcad-cli` at `src/main.rs`; defaults `["raytrace-cpu", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
 | Client adapter | `intcad-render-provider` implements the Platform `RenderProvider` seam over `intcad-render-resources`; wired at the imported first-window construction site |
 
-The frozen `solidcraft` package and its five frozen local crates keep their package
-names, versions, binary entry point, default feature set and workspace lints, except
-that the default `bundled-render-library` feature now selects the Client adapter
-instead of forwarding a removed Engine feature. The one Engine is the Platform HTTPS
-pin; no path copy of `solidcraft-engine` exists here.
+The package versions above are for the current desktop workspace; previously built
+artifacts keep their original versions. The frozen `solidcraft` package and its
+five frozen local crates keep their package names, binary entry point, default
+feature set and workspace lints, except that the default `bundled-render-library`
+feature now selects the Client adapter instead of forwarding a removed Engine
+feature. The one Engine is the Platform HTTPS pin; no path copy of
+`solidcraft-engine` exists here.
 `intcad-render-resources` and `intcad-render-provider` are new private Client
 carriers, not frozen imports.
 
