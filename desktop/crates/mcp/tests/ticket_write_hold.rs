@@ -1,0 +1,39 @@
+use serde_json::json;
+use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
+
+#[test]
+fn auto_refuses_held_ticket_writes_before_discovering_a_peer() {
+    let mut backend = Auto::new(Headless::default(), Box::new(|| panic!("a held write must not look for a peer")), None);
+    let reply = backend.call("command", json!({"id":" TICKET.CREATE ","params":{"title":"Synthetic"}})).unwrap_err();
+    assert!(reply.contains("ticket writes are not available"), "{reply}");
+}
+
+#[test]
+fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for id in ["ticket.create", "ticket.draft", "ticket.edit", "ticket.update", "goal.create", "goal.update"] {
+        let wrapped = format!(" {} ", id.to_ascii_uppercase());
+        for (method, params) in [
+            ("command", json!({"id":wrapped})),
+            ("engine.batch", json!({"commands":[{"command":"execute","params":{"id":wrapped}}]})),
+            ("engine.script", json!([{"id":wrapped}])),
+        ] {
+            let reply = backend.call(method, params).unwrap_err();
+            assert!(reply.contains("ticket writes are not available") && reply.contains(id), "{reply}");
+            assert!(!reply.contains("engine.batch unavailable"), "{reply}");
+        }
+    }
+}
+
+#[test]
+fn guarded_remote_refuses_ticket_writes_without_a_peer() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    let result = backend.call_guarded(
+        "engine.execute",
+        json!({"command":"ticket.draft","expectedDocument":{"documentId":"synthetic","revision":"0"}}),
+    );
+    let Err(GuardedCallError::Rejected { error_details, .. }) = result else { panic!("expected local refusal") };
+    assert_eq!(error_details["code"], "UNSUPPORTED_CAPABILITY");
+    assert_eq!(error_details["details"]["capability"], "ticket.draft");
+    assert_eq!(error_details["retry"], "never");
+}

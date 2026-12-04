@@ -7,8 +7,8 @@ acceptance.** This directory is a second Cargo workspace that carries the real f
 production source from the frozen desktop, the first-party agent-task contract/controller
 and its headless engine ports, and a tested private render-resource data slice that now has
 a Client `RenderProvider` adapter and a source-level first-window startup attachment. The
-UI carrier is present, but its MCP and private project/ticket and DFM edges are
-classified, not substituted. It does not
+UI carrier is present. Its native MCP dependency compiles, private ticket
+control writes remain held, and the DFM runtime edges remain unresolved. It does not
 replace the protected root diagnostic package, and it does not claim that the desktop
 can be built, run or exercised through its own UI here.
 
@@ -19,7 +19,7 @@ can be built, run or exercised through its own UI here.
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
 | Platform Engine pin | Isolated PR #9 preflight: `https://github.com/intgral-ai/intcad-platform` rev `cc7a454b9aa710b27004547a5cf2a5b61cca5844` |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
-| Workspace members | `apps/solidcraft`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/gpu`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/entitlement`, `crates/account-native`, `crates/render-provider`, `crates/ui-egui` |
+| Workspace members | `apps/solidcraft`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
 | App default features | `default = ["raytrace-cpu", "bundled-render-library", "profile"]` (unchanged) |
 | Private render data | 216 frozen binary resources + 2 SELENE catalogs, byte-verified against the disposition intake and the frozen `library_data.rs` key map |
@@ -45,12 +45,10 @@ Excluded on purpose:
 - Root diagnostic `Cargo.toml`, `Cargo.lock`, `.github/`, `src/` and `tests/`: untouched
   and outside this workspace.
 - Vendored third-party crates other than the four documented window and accessibility patches.
-- `crates/mcp`, ticket carriers, and private DFM/rules are not yet imported here. The frozen
+- The full private DFM worker is not yet imported here. The frozen
   first-party `crates/ui-egui` production source is imported by explicit path inventory
   (below), and the two frozen first-party agent-task crates are imported byte-for-byte in
-  `crates/agent-task` and `crates/agent-task-engine`; the withheld first-party `mcp`
-  dependency and the former Engine `project`/`dfm` modules are classified, not
-  replaced by a ticket or DFM carrier. Native account adapters and private entitlement are present,
+  `crates/agent-task` and `crates/agent-task-engine`. Native account adapters and private entitlement are present,
   including the production file ledger. The standalone account contract-vector verifier and
   ten account-native test modules remain withheld; product authentication checks were not
   removed.
@@ -97,9 +95,8 @@ The 19 derived files are:
 3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted
    `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The
    imported `solidcraft-agent-task` and `solidcraft-agent-task-engine` edges are declared;
-   the withheld first-party `solidcraft-mcp` dependency is omitted rather than replaced,
-   and the frozen production source still imports it, so a build names it as missing. No
-   default feature or production dependency edge was invented.
+   the approved `solidcraft-mcp` crate is declared under the native target.
+   No default feature or replacement production dependency was invented.
 
 Rights basis for these rows is the original INT-1501 migration scope: first-party Client
 production source under the repository's MIT OR Apache-2.0 declaration. This records the
@@ -150,6 +147,16 @@ The private project/ticket handlers and typed contracts are now built in
 use the private store and host state. The guarded desktop command route and
 native MCP have not been connected to this dispatcher; the local command
 tests do not exercise either route or prove billing and admission.
+
+## Native MCP compile slice
+
+The private native MCP crate carries its eight frozen production Rust files and
+seven owner-approved embedded documents. The account and ticket lookups point to
+private Client crates. The headless preference no longer requires a `Session`
+ticket field. During this preflight, programmatic ticket and goal writes are
+held locally before a call is forwarded to a peer; the private dispatcher is not
+reachable from native MCP. No reference scripts, frozen test modules, test data,
+Mastra backend, or CLI carrier are included here.
 
 ## Window and accessibility vendor patches (imported)
 
@@ -272,10 +279,9 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
 - The frozen first-party UI crate is present and the app imports it. The two frozen
   first-party agent-task crates are imported byte-for-byte and checked headlessly against
   the one Platform Engine. Account paths consume `intcad_entitlement` in both crates.
-  The frozen ticket call in `control_server.rs` is separately unresolved, and the UI
-  production source still imports the withheld `solidcraft_mcp` crate plus the Platform
-  Engine `project` and `dfm` modules that the pinned Engine does not
-  provide. These are classified missing carriers, not replaced by a ticket/DFM shim.
+  The control-server ticket preference lookup uses the private project crate.
+  The UI production source still imports the former Engine `dfm` module, which
+  the pinned Engine does not provide. There is no DFM shim.
 - The six `src/assistant_web.rs` embedded paths and the Windows executable icon
   are present. Windows compilation has not been verified here.
 - The desktop lock resolves the vendored window crates and non-yanked
@@ -295,8 +301,9 @@ From this directory:
 cargo check --offline --locked -p solidcraft --bin intcad
 ```
 
-At `9ad3f80`, this check exited 101 after reporting 28 unresolved UI references:
-MCP 11, project 10, and DFM 7. The two former Agent setup imports resolved.
+After importing native MCP, this check exited 101 after reporting seven
+unresolved `solidcraft_engine::dfm` references. The prior 11 MCP import
+diagnostics no longer occur. No GUI or CLI acceptance was run.
 The isolated lock contains one Engine at `cc7a454`.
 `cargo test --offline --locked -p intcad-agent-setup` passed 13 tests using
 temporary files. Neither result is a successful default build or window test.

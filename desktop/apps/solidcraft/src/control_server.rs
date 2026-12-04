@@ -836,7 +836,7 @@ fn send_events(design: &DesignWatch, lines: &Lines, stop: &AtomicBool, mut seen:
 fn capabilities() -> Value {
     json!({"param_check": solidcraft_engine::schema::ParamCheck::ALL.map(|l| l.name()),
         "guardedExecution":{"version":"1.0","execute":true,"batch":true},
-        "partTickets": solidcraft_engine::project::tickets::switch_noted()})
+        "partTickets": intcad_project::project::tickets::switch_noted()})
 }
 
 /// Write `reply` on the connection: through its subscription once it has one.

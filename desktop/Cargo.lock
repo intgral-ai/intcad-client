@@ -4848,6 +4848,7 @@ dependencies = [
  "gtk",
  "hidapi",
  "intcad-entitlement",
+ "intcad-project",
  "intcad-render-provider",
  "keyring",
  "libc",
@@ -5062,6 +5063,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcraft-mcp"
+version = "0.1.3"
+dependencies = [
+ "intcad-entitlement",
+ "intcad-project",
+ "serde_json",
+ "solidcraft-engine",
+]
+
+[[package]]
 name = "solidcraft-profile"
 version = "0.1.3"
 source = "git+https://github.com/intgral-ai/intcad-platform?rev=cc7a454b9aa710b27004547a5cf2a5b61cca5844#cc7a454b9aa710b27004547a5cf2a5b61cca5844"
@@ -5163,6 +5174,7 @@ dependencies = [
  "solidcraft-agent-task-engine",
  "solidcraft-engine",
  "solidcraft-gpu",
+ "solidcraft-mcp",
  "solidcraft-space-mouse",
  "sys-locale",
  "tiny-skia",

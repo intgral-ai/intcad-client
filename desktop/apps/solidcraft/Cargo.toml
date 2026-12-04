@@ -45,6 +45,7 @@ solidcraft-engine = { workspace = true }
 # construction boundary. See ../../CLIENT-RENDER-LIFECYCLE.md.
 intcad-render-provider = { workspace = true, optional = true }
 intcad-entitlement.workspace = true
+intcad-project.workspace = true
 solidcraft-account-native.workspace = true
 # The frozen first-party desktop front end, imported by production-path inventory.
 solidcraft-ui-egui = { workspace = true }
