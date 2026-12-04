@@ -1,0 +1,169 @@
+"""Copy verified Platform seeds into one Client-owned S3 prefix.
+
+The caller must independently admit the protected workflow and artifact,
+then supply its selected workflow SHA, run ID and receipt SHA-256. The
+S3 client is injected; this module neither acquires credentials nor
+enables a workflow. A failure never returns an importable ledger.
+"""
+
+import base64
+import hashlib
+import json
+import re
+
+BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
+OWNER = "568714296605"
+MAX_COUNT = 8
+MAX_OBJECT = 8 * 1024 * 1024
+MAX_TOTAL = 32 * 1024 * 1024
+PLATFORM_REVISION = "bf8988db47105666e33d29a5fad32d4d95d857db"
+
+
+class TransferError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise TransferError(message)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _build_context(receipt):
+    compile = receipt.get("compile")
+    lock = receipt.get("lock_sha256")
+    package = f"git+https://github.com/intgral-ai/intcad-platform?rev={PLATFORM_REVISION}#solidcraft-geom@0.1.3"
+    require(receipt.get("platform_revision") == PLATFORM_REVISION
+            and isinstance(lock, str) and re.fullmatch(r"[a-f0-9]{64}", lock)
+            and isinstance(compile, dict)
+            and set(compile) == {"package_id", "features", "profile", "target", "invocation_sha256"}
+            and compile["package_id"] == package and compile["target"] == "x86_64-unknown-linux-gnu"
+            and compile["profile"] == "release", "missing or unexpected build context")
+    invocation = compile["invocation_sha256"]
+    features = compile["features"]
+    require(isinstance(invocation, str) and re.fullmatch(r"[a-f0-9]{64}", invocation)
+            and isinstance(features, list) and all(isinstance(f, str) for f in features)
+            and features == sorted(set(features)), "invalid invocation context")
+    context = {key: receipt[key] for key in ("platform_revision", "lock_sha256", "compile")}
+    return sha256(json.dumps(context, separators=(",", ":"), sort_keys=True).encode())
+
+
+def _receipt(raw, digest, workflow_sha, producer_run):
+    require(isinstance(raw, bytes) and 0 < len(raw) <= 64 * 1024 and sha256(raw) == digest,
+            "receipt bytes are not the admitted bytes")
+    require(isinstance(workflow_sha, str) and re.fullmatch(r"[0-9a-f]{40}", workflow_sha),
+            "missing admitted workflow SHA")
+    try:
+        receipt = json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise TransferError("malformed receipt") from exc
+    require(isinstance(receipt, dict)
+            and all(type(receipt.get(n)) is int for n in ("schema", "repository_id", "attempt", "run_id"))
+            and (receipt["schema"], receipt["repository_id"], receipt["attempt"], receipt["run_id"])
+                == (1, 1472230006, 1, producer_run)
+            and receipt.get("workflow_sha") == workflow_sha, "producer identity mismatch")
+    objects = receipt.get("objects")
+    require(isinstance(objects, list) and 1 <= len(objects) <= MAX_COUNT, "object count outside limit")
+    verified = {}
+    total = 0
+    for row in objects:
+        require(isinstance(row, dict) and set(row) == {"suffix", "bytes", "sha256"}, "invalid object row")
+        suffix, size, digest = (row[n] for n in ("suffix", "bytes", "sha256"))
+        require(isinstance(suffix, str) and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                and type(size) is int and 0 < size <= MAX_OBJECT, "object metadata outside limits")
+        key = suffix.rsplit("/", 1)[-1]
+        require(re.fullmatch(r"[0-9a-f]{64}", key) and suffix == f"{key[0]}/{key[1]}/{key[2]}/{key}"
+                and suffix not in verified, "noncanonical or duplicate suffix")
+        verified[suffix] = row
+        total += size
+    require(total <= MAX_TOTAL, "aggregate object budget exceeded")
+    return _build_context(receipt), verified
+
+
+def _list(store, prefix):
+    objects = {}
+    tokens = set()
+    args = {"Bucket": BUCKET, "ExpectedBucketOwner": OWNER, "Prefix": prefix, "MaxKeys": MAX_COUNT + 1}
+    for _ in range(MAX_COUNT + 1):
+        listing = store.list_objects_v2(**args)
+        require(type(listing.get("IsTruncated")) is bool and not listing.get("CommonPrefixes"),
+                "incomplete listing")
+        for item in listing.get("Contents", []):
+            key, size, etag = (item.get(n) for n in ("Key", "Size", "ETag"))
+            require(isinstance(key, str) and key.startswith(prefix) and key not in objects
+                    and type(size) is int and isinstance(etag, str) and etag, "invalid listing entry")
+            objects[key] = (size, etag)
+            require(len(objects) <= MAX_COUNT, "prefix exceeds object budget")
+        if not listing["IsTruncated"]:
+            return objects
+        token = listing.get("NextContinuationToken")
+        require(isinstance(token, str) and token and token not in tokens, "invalid listing continuation")
+        tokens.add(token)
+        args["ContinuationToken"] = token
+    raise TransferError("listing exceeds page budget")
+
+
+def _read(store, key, etag, row):
+    result = store.get_object(Bucket=BUCKET, ExpectedBucketOwner=OWNER, Key=key, IfMatch=etag)
+    body = result["Body"]
+    try:
+        size = row["bytes"]
+        require(result.get("ContentLength") == size and result.get("ServerSideEncryption") == "AES256",
+                "unexpected object size or encryption")
+        content = body.read(size + 1)
+        require(len(content) == size and sha256(content) == row["sha256"], "object bytes changed")
+        return content
+    finally:
+        body.close()
+
+
+def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, client_run,
+              shared_prefix, private_prefix):
+    """Copy and read back all objects. Never overwrite, delete, or write shared.
+
+    The caller enforces exclusive run-prefix ownership and an immutable
+    producer prefix. Listings and conditional object operations are not
+    a cross-key atomic snapshot or a substitute for those controls.
+    """
+    require(all(type(n) is int and 0 < n < 10**20 for n in (producer_run, client_run)),
+            "invalid run ID")
+    for prefix, scope, run in ((shared_prefix, "shared", producer_run),
+                               (private_prefix, "client-private", client_run)):
+        require(isinstance(prefix, str) and re.fullmatch(
+            rf"{scope}/d2/sccache/int1501/[0-9a-f]{{64}}/run-{run}-1/", prefix), "unexpected prefix")
+    context, rows = _receipt(raw_receipt, receipt_sha256, workflow_sha, producer_run)
+    require(shared_prefix == f"shared/d2/sccache/int1501/{context}/run-{producer_run}-1/",
+            "shared prefix does not bind the admitted build context")
+    source = _list(store, shared_prefix)
+    require(set(source) == {shared_prefix + suffix for suffix in rows}, "source object set mismatch")
+    require(not _list(store, private_prefix), "private prefix must start empty")
+    pending = {}
+    for suffix, row in sorted(rows.items()):
+        key = shared_prefix + suffix
+        size, etag = source[key]
+        require(size == row["bytes"], "source listing size mismatch")
+        pending[suffix] = _read(store, key, etag, row)
+
+    for suffix, content in pending.items():
+        row = rows[suffix]
+        store.put_object(Bucket=BUCKET, ExpectedBucketOwner=OWNER, Key=private_prefix + suffix,
+                         Body=content, ContentLength=row["bytes"], IfNoneMatch="*",
+                         ChecksumSHA256=base64.b64encode(bytes.fromhex(row["sha256"])).decode("ascii"),
+                         ServerSideEncryption="AES256")
+    destination = _list(store, private_prefix)
+    require(set(destination) == {private_prefix + suffix for suffix in rows}, "private object set mismatch")
+    for suffix, row in sorted(rows.items()):
+        public_key, private_key = shared_prefix + suffix, private_prefix + suffix
+        size, etag = destination[private_key]
+        require(size == row["bytes"], "destination listing size mismatch")
+        _read(store, private_key, etag, row)
+        _read(store, public_key, source[public_key][1], row)
+    require(_list(store, shared_prefix) == source, "source changed during readback")
+    require(_list(store, private_prefix) == destination, "private prefix changed during readback")
+    return {"schema": 1, "receipt_sha256": receipt_sha256, "producer_workflow_sha": workflow_sha,
+            "producer_run": producer_run, "client_run": client_run, "public_context_sha256": context,
+            "shared_prefix": shared_prefix, "private_prefix": private_prefix,
+            "objects": [rows[suffix] for suffix in sorted(rows)]}
