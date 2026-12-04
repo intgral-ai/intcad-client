@@ -76,8 +76,9 @@ root, not the enclosing diagnostic workspace, supplies its manifest and default
 target paths. It lists absent or invalid inputs but does not authenticate
 staged bytes. No file presence or environment flag lifts the hold; preflight
 does not build, stage, run hooks or product executables, download tools, or
-create `DIST`. The Agent payload, assembly and validation sources, legacy
-Mastra workflow, and release automation were not imported.
+create `DIST`. The Agent payload, legacy Mastra workflow, and release
+automation were not imported. The separately approved Agent assembly and
+validation sources described below remain held.
 
 Before enabling a producer, review and verify both real Rust executables,
 `intcad` and `intcad-cli`, from the same approved desktop revision on the
@@ -87,6 +88,23 @@ fallback. The historical Agent was only built for Linux x86_64. Require approved
 tool identities before any packaging, including nfpm (historical version
 `2.47.0`) and AppImage tooling; there is no trusted AppImage pin in this intake.
 Use a fresh, isolated stage per invocation; never remove shared target paths.
+
+### Held Agent, MSI and DMG sources
+
+`SOURCES.tsv` indexes all 40 separately approved private source inputs.
+The scoped provenance records retain the exact frozen and destination
+identities, credit and hold details:
+
+- [Built-in Agent (24 inputs)](packaging/mastra/AGENT-SOURCE-INTAKE.md):
+  standalone source and lock only. Stage, assembly, pruning and smoke entry
+  points are held. No checking files or new desktop dispatch were added.
+- [Windows x64 MSI (6 inputs)](packaging/windows/SOURCE-INTAKE.md):
+  installer identity and source inputs; the package entry point is held.
+- [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
+  app identity and disk image inputs; the package entry point is held.
+
+This does not authorize packaging, redistribution, reusing existing MCP
+documentation as bundled skills, or building or running a bundled Agent.
 
 The frozen contract remains:
 
