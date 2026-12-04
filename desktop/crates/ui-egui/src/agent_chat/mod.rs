@@ -1858,7 +1858,7 @@ pub(crate) fn run_dfm(app: &mut SolveApp) -> bool {
 #[allow(dead_code)]
 pub(crate) fn cancel_dfm(app: &mut SolveApp) -> bool {
     let _ = app;
-    solidcraft_engine::dfm::service::cancel()
+    intcad_client_dfm::dfm::service::cancel()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1872,7 +1872,7 @@ pub(crate) fn cancel_dfm(_app: &mut SolveApp) -> bool {
 #[allow(dead_code)]
 pub(crate) fn running_dfm(app: &SolveApp) -> Option<String> {
     let _ = app;
-    solidcraft_engine::dfm::service::status().active_run
+    intcad_client_dfm::dfm::service::status().active_run
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1890,7 +1890,7 @@ pub(crate) struct DfmState {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn dfm_state() -> DfmState {
-    DfmState { running: solidcraft_engine::dfm::service::status().running }
+    DfmState { running: intcad_client_dfm::dfm::service::status().running }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3302,7 +3302,7 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         }
         // A person's edit makes the old report stale and stops its check; it starts nothing.
         #[cfg(not(target_arch = "wasm32"))]
-        solidcraft_engine::dfm::service::cancel_if_stale(&mut app.session);
+        intcad_client_dfm::dfm::service::cancel_if_stale(&mut app.session);
     }
     if !app.agent_chat.held.is_empty() || app.agent_chat.state() == State::Busy {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));

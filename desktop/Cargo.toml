@@ -19,6 +19,7 @@ members = [
     "crates/agent-task-engine",
     "crates/entitlement",
     "crates/account-native",
+    "crates/client-dfm",
     "crates/dfm-rules",
     "crates/gpu",
     "crates/mcp",
@@ -48,8 +49,10 @@ solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev
 solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
 solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
 solidcraft-doc = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
+solidcraft-kernel = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
 intcad-entitlement = { path = "crates/entitlement" }
 intcad-project = { path = "crates/project" }
+intcad-client-dfm = { path = "crates/client-dfm" }
 solidcraft-mcp = { path = "crates/mcp" }
 solidcraft-account-native = { path = "crates/account-native" }
 solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "f5e8e9a29e0c9b7cf6c4040a5bc8878382b3c62f" }
@@ -98,6 +101,7 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 toml = "1"
 semver = "1"
 sha2 = "0.10"
+schemars = "1.2"
 nix = { version = "0.31", default-features = false, features = ["signal", "fs"] }
 
 [workspace.lints.rust]

@@ -153,5 +153,8 @@ gtk = "0.18"
 # never starts). Already in the tree through wry's x11 support.
 gdkx11 = "0.18"
 
+[dev-dependencies]
+intcad-client-dfm.workspace = true
+
 [build-dependencies]
 embed-resource = "3.0.11"

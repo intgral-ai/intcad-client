@@ -547,7 +547,7 @@ pub(crate) fn resume_review(app: &mut SolveApp) {
     // already terminal operation; it is skipped, never reopened.
     let Some(path) = app.session.path.as_deref() else { return };
     let Ok(Some(project)) = intcad_project::project::Project::of(std::path::Path::new(path)) else { return };
-    let run_store = solidcraft_engine::dfm::run::RunStore::new(project.root());
+    let run_store = intcad_client_dfm::dfm::run::RunStore::new(project.root());
     let mut candidates = Vec::new();
     if let Ok(Some(submitted)) = run_store.submitted() {
         candidates.push(submitted.run_id);
@@ -689,8 +689,8 @@ pub fn start_with_operation(app: &mut SolveApp, operation: OperationId) -> Resul
     if let Some(error) = renewal_refusal(app, &operation) {
         return Err(error);
     }
-    let reservation = solidcraft_engine::dfm::run::Reservation { run_id: run, operation_id: operation.as_str().to_string(), stop_at_ms };
-    match solidcraft_engine::dfm::service::start_reserved(&mut app.session, reservation) {
+    let reservation = intcad_client_dfm::dfm::run::Reservation { run_id: run, operation_id: operation.as_str().to_string(), stop_at_ms };
+    match intcad_client_dfm::dfm::service::start_reserved(&mut app.session, reservation) {
         Ok(_) => {
             app.dfm_review.running = true;
             app.dfm_review.cancelling = false;

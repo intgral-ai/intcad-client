@@ -5335,7 +5335,7 @@ mod tests {
 
     #[test]
     fn review_wire_401_blocks_dispatch_and_late_report_before_expiry() {
-        use solidcraft_engine::dfm::run::{RunMeta, RunOutcome, RunStore};
+        use intcad_client_dfm::dfm::run::{RunMeta, RunOutcome, RunStore};
         use intcad_entitlement::{GrantId, OperationRecord, OperationStore, RunId};
         use std::sync::atomic::AtomicUsize;
 
