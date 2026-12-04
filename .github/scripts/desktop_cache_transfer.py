@@ -132,6 +132,13 @@ def _read(store, key, etag, row):
         body.close()
 
 
+def _create(store, key, row, content):
+    store.put_object(Bucket=BUCKET, ExpectedBucketOwner=OWNER, Key=key,
+                     Body=content, ContentLength=row["bytes"], IfNoneMatch="*",
+                     ChecksumSHA256=base64.b64encode(bytes.fromhex(row["sha256"])).decode("ascii"),
+                     ServerSideEncryption="AES256")
+
+
 def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, client_run,
               shared_prefix, private_prefix):
     """Copy and read back all objects. Never overwrite, delete, or write shared.
@@ -160,11 +167,7 @@ def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, cl
         pending[suffix] = _read(store, key, etag, row)
 
     for suffix, content in pending.items():
-        row = rows[suffix]
-        store.put_object(Bucket=BUCKET, ExpectedBucketOwner=OWNER, Key=private_prefix + suffix,
-                         Body=content, ContentLength=row["bytes"], IfNoneMatch="*",
-                         ChecksumSHA256=base64.b64encode(bytes.fromhex(row["sha256"])).decode("ascii"),
-                         ServerSideEncryption="AES256")
+        _create(store, private_prefix + suffix, rows[suffix], content)
     destination = _list(store, private_prefix)
     require(set(destination) == {private_prefix + suffix for suffix in rows}, "private object set mismatch")
     for suffix, row in sorted(rows.items()):
@@ -181,6 +184,18 @@ def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, cl
             "objects": [rows[suffix] for suffix in sorted(rows)]}
 
 
+def _private_rows(raw_ledger, ledger_sha256, client_run, private_prefix):
+    require(type(client_run) is int and 0 < client_run < 10**20
+            and isinstance(private_prefix, str)
+            and re.fullmatch(rf"client-private/d2/sccache/int1501/[0-9a-f]{{64}}/run-{client_run}-1/",
+                             private_prefix), "unexpected private prefix")
+    ledger = _load_admitted(raw_ledger, ledger_sha256)
+    require(type(ledger.get("schema")) is int and ledger["schema"] == 1
+            and type(ledger.get("client_run")) is int and ledger["client_run"] == client_run
+            and ledger.get("private_prefix") == private_prefix, "copy ledger identity mismatch")
+    return _object_rows(ledger.get("objects"))
+
+
 def import_seed(store, raw_ledger, ledger_sha256, client_run, private_prefix, cache_parent):
     """Re-read private objects and return a fresh local disk-cache directory.
 
@@ -189,18 +204,10 @@ def import_seed(store, raw_ledger, ledger_sha256, client_run, private_prefix, ca
     passes a pinned ledger, expected run and exact prefix. Mount only the
     returned cache directory into a new offline sandbox after this succeeds.
     """
-    require(type(client_run) is int and 0 < client_run < 10**20
-            and isinstance(private_prefix, str)
-            and re.fullmatch(rf"client-private/d2/sccache/int1501/[0-9a-f]{{64}}/run-{client_run}-1/",
-                             private_prefix), "unexpected import prefix")
     parent = Path(cache_parent)
     require(parent.is_dir() and parent.resolve() == Path(os.path.abspath(parent)),
             "cache parent must be a real directory without symlinks")
-    ledger = _load_admitted(raw_ledger, ledger_sha256)
-    require(type(ledger.get("schema")) is int and ledger["schema"] == 1
-            and type(ledger.get("client_run")) is int and ledger["client_run"] == client_run
-            and ledger.get("private_prefix") == private_prefix, "import ledger identity mismatch")
-    rows = _object_rows(ledger.get("objects"))
+    rows = _private_rows(raw_ledger, ledger_sha256, client_run, private_prefix)
     before = _list(store, private_prefix)
     require(set(before) == {private_prefix + suffix for suffix in rows}, "private seed set mismatch")
     pending = {}
@@ -223,3 +230,74 @@ def import_seed(store, raw_ledger, ledger_sha256, client_run, private_prefix, ca
         shutil.rmtree(cache)
         raise
     return cache
+
+
+def export_new(store, raw_ledger, ledger_sha256, raw_attribution, attribution_sha256,
+               client_run, private_prefix, build_sha256, objects):
+    """Export only independently observed successful stores to the private run prefix.
+
+    The caller authenticates the controller's attribution record independently
+    of candidate output and binds it to the completed build and copy ledger.
+    Pinning bytes is not a substitute for that authentication. Submit detached
+    bytes from the controller's snapshot, never candidate-provided paths.
+    The private write session and exclusive prefix are caller preconditions.
+    Failed or partial exports return no receipt and leave objects to expire.
+    """
+    seeds = _private_rows(raw_ledger, ledger_sha256, client_run, private_prefix)
+    receipt = _load_admitted(raw_attribution, attribution_sha256)
+    require(isinstance(build_sha256, str) and re.fullmatch(r"[a-f0-9]{64}", build_sha256)
+            and type(receipt.get("schema")) is int and receipt["schema"] == 1
+            and type(receipt.get("client_run")) is int and receipt["client_run"] == client_run
+            and receipt.get("private_prefix") == private_prefix and receipt.get("ledger_sha256") == ledger_sha256
+            and receipt.get("build_sha256") == build_sha256, "attribution identity mismatch")
+    stores = receipt.get("stores")
+    require(isinstance(stores, list) and 0 < len(stores) <= MAX_COUNT, "invalid attributed store count")
+    rows = []
+    requests = set()
+    for entry in stores:
+        require(isinstance(entry, dict) and set(entry) ==
+                {"request_id", "invocation_sha256", "outcome", "suffix", "sha256", "bytes"},
+                "invalid attributed store")
+        request_id, invocation = entry["request_id"], entry["invocation_sha256"]
+        require(isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id)
+                and request_id not in requests and isinstance(invocation, str)
+                and re.fullmatch(r"[a-f0-9]{64}", invocation) and entry["outcome"] == "stored",
+                "store evidence missing or conflicting")
+        requests.add(request_id)
+        rows.append({key: entry[key] for key in ("suffix", "sha256", "bytes")})
+    novel = _object_rows(rows)
+    require(not (seeds.keys() & novel.keys()) and isinstance(objects, dict) and objects.keys() == novel.keys(),
+            "seed collision or unattributed object")
+    expected = seeds | novel
+    require(len(expected) <= MAX_COUNT and sum(row["bytes"] for row in expected.values()) <= MAX_TOTAL,
+            "private prefix would exceed object budget")
+    validated = {}
+    for suffix, row in novel.items():
+        content = objects[suffix]
+        require(type(content) is bytes and len(content) == row["bytes"] and sha256(content) == row["sha256"],
+                "attributed object bytes changed")
+        validated[suffix] = content
+
+    before = _list(store, private_prefix)
+    require(set(before) == {private_prefix + suffix for suffix in seeds}, "private seed set mismatch")
+    for suffix, row in sorted(seeds.items()):
+        key = private_prefix + suffix
+        size, etag = before[key]
+        require(size == row["bytes"], "private seed size mismatch")
+        _read(store, key, etag, row)
+    for suffix, content in sorted(validated.items()):
+        _create(store, private_prefix + suffix, novel[suffix], content)
+
+    after = _list(store, private_prefix)
+    require(set(after) == {private_prefix + suffix for suffix in expected}
+            and all(after[key] == metadata for key, metadata in before.items()),
+            "private object set or existing seed identity changed")
+    for suffix, row in sorted(expected.items()):
+        key = private_prefix + suffix
+        size, etag = after[key]
+        require(size == row["bytes"], "private listing size mismatch")
+        _read(store, key, etag, row)
+    require(_list(store, private_prefix) == after, "private prefix changed during export readback")
+    return {"schema": 1, "client_run": client_run, "private_prefix": private_prefix,
+            "build_sha256": build_sha256, "ledger_sha256": ledger_sha256,
+            "attribution_sha256": attribution_sha256, "objects": sorted(stores, key=lambda row: row["suffix"])}

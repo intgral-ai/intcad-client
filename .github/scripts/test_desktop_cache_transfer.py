@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import desktop_cache_transfer as transfer
 
@@ -253,3 +254,139 @@ class OfflineImportTests(unittest.TestCase):
             self.import_cache(parent=linked)
         self.assertEqual(self.store.calls, [])
         self.assertEqual(list(real.iterdir()), [])
+
+
+class PrivateExportTests(unittest.TestCase):
+    novel_key = "c8f" + "7" * 61
+    novel_suffix = f"c/8/f/{novel_key}"
+    novel_bytes = b"independently observed compile output"
+    build = "7" * 64
+
+    def setUp(self):
+        self.store = Store()
+        self.store.objects[PRIVATE + SUFFIX] = DATA
+        self.ledger = json.dumps({"schema": 1, "client_run": 42, "private_prefix": PRIVATE,
+                                  "objects": [{"suffix": SUFFIX, "sha256": SHA, "bytes": len(DATA)}]}).encode()
+        self.ledger_sha = hashlib.sha256(self.ledger).hexdigest()
+        self.novel_sha = hashlib.sha256(self.novel_bytes).hexdigest()
+        self.attestation = {
+            "schema": 1, "client_run": 42, "private_prefix": PRIVATE, "ledger_sha256": self.ledger_sha,
+            "build_sha256": self.build,
+            "stores": [{"request_id": "req-1", "invocation_sha256": "8" * 64, "outcome": "stored",
+                        "suffix": self.novel_suffix, "sha256": self.novel_sha, "bytes": len(self.novel_bytes)}],
+        }
+        self.objects = {self.novel_suffix: self.novel_bytes}
+
+    def export(self, *, pin=None, prefix=PRIVATE, build=None):
+        raw = json.dumps(self.attestation).encode()
+        return transfer.export_new(self.store, self.ledger, self.ledger_sha, raw,
+                                   pin or hashlib.sha256(raw).hexdigest(), 42, prefix,
+                                   build or self.build, self.objects)
+
+    def test_creates_only_attributed_key_and_reads_back_seed_and_novel_objects(self):
+        result = self.export()
+        self.assertEqual(result["objects"], self.attestation["stores"])
+        self.assertEqual(self.store.objects[PRIVATE + SUFFIX], DATA)
+        self.assertEqual(self.store.objects[PRIVATE + self.novel_suffix], self.novel_bytes)
+        put, = [args for op, args in self.store.calls if op == "put"]
+        self.assertEqual((put["Key"], put["IfNoneMatch"]), (PRIVATE + self.novel_suffix, "*"))
+        self.assertCountEqual([args["Key"] for op, args in self.store.calls if op == "get"],
+                              [PRIVATE + SUFFIX, PRIVATE + SUFFIX, PRIVATE + self.novel_suffix])
+        self.assertTrue(all(args.get("Prefix", args.get("Key")).startswith(PRIVATE)
+                            for _, args in self.store.calls))
+
+    def test_unpinned_or_wrong_build_attribution_does_not_access_store(self):
+        for args in ({"pin": "0" * 64}, {"prefix": SHARED}, {"build": "0" * 64}):
+            with self.subTest(args=args), self.assertRaises(transfer.TransferError):
+                self.export(**args)
+        self.assertEqual(self.store.calls, [])
+
+    def test_conflicting_or_unknown_outcome_does_not_access_store(self):
+        row = self.attestation["stores"][0]
+        for records in ([row, row], [row | {"outcome": "unknown"}], [row | {"invocation_sha256": ""}]):
+            self.attestation["stores"] = records
+            with self.subTest(records=records), self.assertRaises(transfer.TransferError):
+                self.export()
+        self.assertEqual(self.store.calls, [])
+
+    def test_cannot_export_seed_key_or_unattributed_bytes(self):
+        self.objects[SUFFIX] = DATA
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+        self.attestation["stores"][0].update(suffix=SUFFIX, bytes=len(DATA), sha256=SHA)
+        self.objects = {SUFFIX: DATA}
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+        self.assertEqual(self.store.calls, [])
+
+    def test_mutated_novel_bytes_never_written(self):
+        self.objects[self.novel_suffix] = b"!" * len(self.novel_bytes)
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+        self.assertEqual(self.store.calls, [])
+
+    def test_preexisting_novel_key_never_overwritten(self):
+        self.store.objects[PRIVATE + self.novel_suffix] = self.novel_bytes
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+        self.assertFalse(any(op == "put" for op, _ in self.store.calls))
+
+    def test_corrupt_novel_readback_returns_no_receipt(self):
+        get = self.store.get_object
+
+        def corrupt_if_novel(**params):
+            result = get(**params)
+            if params["Key"] == PRIVATE + self.novel_suffix:
+                result["Body"].close()
+                result["Body"] = io.BytesIO(b"!" * len(self.novel_bytes))
+            return result
+
+        self.store.get_object = corrupt_if_novel
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+        self.assertEqual(self.store.objects[PRIVATE + SUFFIX], DATA)
+
+    def test_seed_changes_during_export_returns_no_receipt(self):
+        put = self.store.put_object
+
+        def mutate_seed(**params):
+            result = put(**params)
+            self.store.objects[PRIVATE + SUFFIX] = b"!" * len(DATA)
+            return result
+
+        self.store.put_object = mutate_seed
+        with self.assertRaises(transfer.TransferError):
+            self.export()
+
+    def test_upload_uses_validated_snapshot_when_caller_replaces_value(self):
+        list_objects = self.store.list_objects_v2
+
+        def replace_value(**params):
+            self.objects[self.novel_suffix] = b"!" * len(self.novel_bytes)
+            return list_objects(**params)
+
+        self.store.list_objects_v2 = replace_value
+        receipt = self.export()
+        uploaded, = [args["Body"] for op, args in self.store.calls if op == "put"]
+        self.assertEqual(uploaded, self.novel_bytes)
+        self.assertEqual(receipt["objects"][0]["sha256"], self.novel_sha)
+
+    def test_extra_object_inserted_during_novel_readback_returns_no_receipt(self):
+        get = self.store.get_object
+
+        def insert_after_read(**params):
+            result = get(**params)
+            if params["Key"] == PRIVATE + self.novel_suffix:
+                self.store.objects[PRIVATE + "unattributed"] = b"extra"
+            return result
+
+        self.store.get_object = insert_after_read
+        with self.assertRaisesRegex(transfer.TransferError, "changed during export readback"):
+            self.export()
+
+    def test_combined_seed_and_export_budget_checked_before_provider_calls(self):
+        combined = len(DATA) + len(self.novel_bytes)
+        with patch.object(transfer, "MAX_TOTAL", combined - 1):
+            with self.assertRaisesRegex(transfer.TransferError, "private prefix would exceed object budget"):
+                self.export()
+        self.assertEqual(self.store.calls, [])
