@@ -92,7 +92,8 @@ def install_toolchain(scratch):
     }
     rustup = shutil.which("rustup")
     policy.require(rustup, "runner did not provide rustup")
-    subprocess.run([rustup, "toolchain", "install", RUST, "--profile", "minimal"],
+    # The runner's Rustup is outside the private CARGO_HOME and must not self-update there.
+    subprocess.run([rustup, "toolchain", "install", RUST, "--profile", "minimal", "--no-self-update"],
                    cwd=scratch, env=env, check=True)
     cargo = output(rustup, "which", "--toolchain", RUST, "cargo", cwd=scratch, env=env)
     env["PATH"] = f"{Path(cargo).parent}:{env['PATH']}"
