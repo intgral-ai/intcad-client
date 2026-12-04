@@ -1,4 +1,5 @@
 """Controller build timing tests; no product build or provider calls."""
+import errno
 import hashlib
 import io
 import json
@@ -114,6 +115,68 @@ class BuildTimingTests(unittest.TestCase):
             self.assertEqual({event["status"] for event in phases}, {"passed"})
             self.assertTrue(all(type(event["elapsed_ms"]) is int for event in phases))
             self.assertEqual(sandbox.phases, ["dependency fetch", "cargo metadata", "desktop build"])
+
+
+class FailingStream:
+    def __init__(self, error, *, on_flush=False):
+        self.error = error
+        self.on_flush = on_flush
+
+    def write(self, text):
+        if not self.on_flush:
+            raise self.error
+        return len(text)
+
+    def flush(self):
+        if self.on_flush:
+            raise self.error
+
+
+def closed_stream():
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+class TimingOutputSinkTests(unittest.TestCase):
+    SINKS = (
+        ("closed", closed_stream),
+        ("write-oserror", lambda: FailingStream(OSError(errno.EIO, "write failed"))),
+        ("write-broken-pipe", lambda: FailingStream(BrokenPipeError(errno.EPIPE, "broken pipe"))),
+        ("flush-broken-pipe", lambda: FailingStream(BrokenPipeError(errno.EPIPE, "broken pipe"), on_flush=True)),
+    )
+
+    def test_sink_failure_does_not_abort_a_successful_stage(self):
+        for name, make_sink in self.SINKS:
+            with self.subTest(sink=name):
+                completed = []
+                with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(make_sink()):
+                    with build.timed_phase("cli-smoke"):
+                        completed.append(True)
+                self.assertEqual(completed, [True])
+
+    def test_sink_failure_does_not_mask_the_original_stage_exception(self):
+        for name, make_sink in self.SINKS:
+            with self.subTest(sink=name):
+                failure = subprocess.CalledProcessError(37, ["test-stage"])
+                with patch.object(build.time, "monotonic_ns", return_value=0), redirect_stdout(make_sink()), \
+                        self.assertRaises(subprocess.CalledProcessError) as caught:
+                    with build.timed_phase("cli-smoke"):
+                        raise failure
+                self.assertIs(caught.exception, failure)
+
+    def test_stage_errors_of_sink_error_types_are_never_suppressed(self):
+        for failure in (
+            ValueError("stage failed"),
+            BrokenPipeError(errno.EPIPE, "stage failed"),
+            OSError(errno.EIO, "stage failed"),
+        ):
+            with self.subTest(error=type(failure).__name__):
+                with patch.object(build.time, "monotonic_ns", return_value=0), \
+                        redirect_stdout(io.StringIO()), self.assertRaises(type(failure)) as caught:
+                    with build.timed_phase("cli-smoke"):
+                        raise failure
+                self.assertIs(caught.exception, failure)
 
 
 if __name__ == "__main__":

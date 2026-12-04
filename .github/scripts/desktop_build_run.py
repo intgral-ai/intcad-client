@@ -66,9 +66,16 @@ class _TimedPhase:
     def __exit__(self, exc_type, exc, traceback):
         elapsed_ms = (time.monotonic_ns() - self.started_ns) // 1_000_000
         status = "failed" if exc_type is not None else "passed"
-        print(TIMING_PREFIX + json.dumps(
+        line = TIMING_PREFIX + json.dumps(
             {"phase": self.name, "elapsed_ms": elapsed_ms, "status": status}, sort_keys=True,
-        ), flush=True)
+        )
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            # A closed or broken output sink is telemetry-only: never abort a
+            # successful stage, replace a stage exception, or fall back to
+            # another logging channel.
+            pass
         # Preserve the stage's original exception and failure status.
         return False
 
