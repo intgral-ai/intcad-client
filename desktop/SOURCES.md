@@ -61,6 +61,14 @@ upstream heading, and the existing Assistant and WebView notices remain separate
 and unchanged. This wording adds no grant and does not close the notice-rights
 hold or claim a complete inventory.
 
+The About page's embedded navigation summary `ATTRIBUTION.md` has current
+working SHA-256 `dc9fe3a0fb7d2df2a70848a311d5ad5d71ea1ab9b0cdad4cb43d5f20a91e0945`.
+The two new About section labels use the Client-authored pending overlay
+`assets/locales/pending/int1501-about-notice-headings.json` (SHA-256
+`8e4caf79a6e2c3d6ad050d57262756cada304eed0c4a3f2dbb52d8ba3e163e22`) in `en`,
+`ar`, `he`, `ja`, `vi` and `zh`. No donor locale files are imported; `build.rs`
+folds the overlay before compiling the catalogs.
+
 ## Per-path allowlist and deliberate exclusions
 
 `SOURCES.tsv` records, for every imported path, the frozen source SHA-256, the working

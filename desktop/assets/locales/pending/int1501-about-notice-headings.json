@@ -1,0 +1,26 @@
+{
+  "en": {
+    "help.assistant_page_notices": "Assistant page notices",
+    "help.web_view_notices": "Web view notices"
+  },
+  "ar": {
+    "help.assistant_page_notices": "إشعارات صفحة المساعد",
+    "help.web_view_notices": "إشعارات عرض الويب"
+  },
+  "he": {
+    "help.assistant_page_notices": "הודעות דף העוזר",
+    "help.web_view_notices": "הודעות תצוגת האינטרנט"
+  },
+  "ja": {
+    "help.assistant_page_notices": "アシスタントページの通知",
+    "help.web_view_notices": "Webビューの通知"
+  },
+  "vi": {
+    "help.assistant_page_notices": "Thông báo trang Trợ lý",
+    "help.web_view_notices": "Thông báo chế độ xem web"
+  },
+  "zh": {
+    "help.assistant_page_notices": "助手页面通知",
+    "help.web_view_notices": "Web 视图通知"
+  }
+}

@@ -45,7 +45,8 @@ terms. See **Help → About → Licences** for the licence texts provided by thi
 ## Assistant and platform components
 
 The embedded Assistant frontend and the platform WebView have separate notices
-shown under **Help → About → Third party**. These notices do not cover distribution
+shown under **Help → About → Assistant page notices** and
+**Help → About → Web view notices**. These notices do not cover distribution
 of a standalone Mastra runtime.
 
 The window and accessibility components have a separate notice bundle covering

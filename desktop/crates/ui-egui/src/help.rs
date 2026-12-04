@@ -274,14 +274,14 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
                     });
                 });
                 if ASSISTANT_PAGE_NOTICES.is_some() {
-                    ui_kit::section(ui, "assistant_page_notices", crate::i18n::tr_label("Assistant page notices"), false, |ui| {
+                    ui_kit::section(ui, "assistant_page_notices", crate::i18n::tr("help.assistant_page_notices"), false, |ui| {
                         if let Some(notices) = ASSISTANT_PAGE_NOTICES {
                             ui_kit::text_lines(ui, "sc_assistant_page_notices", notices);
                         }
                     });
                 }
                 if WEB_VIEW_NOTICES.is_some() {
-                    ui_kit::section(ui, "web_view_notices", crate::i18n::tr_label("Web view notices"), false, |ui| {
+                    ui_kit::section(ui, "web_view_notices", crate::i18n::tr("help.web_view_notices"), false, |ui| {
                         if let Some(notices) = WEB_VIEW_NOTICES {
                             ui_kit::text_lines(ui, "sc_web_view_notices", notices);
                         }

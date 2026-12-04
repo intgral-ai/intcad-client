@@ -10,6 +10,7 @@ test where the workspace can be built.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unittest
 from pathlib import Path
@@ -23,8 +24,16 @@ NFPM = DESKTOP / "packaging/linux/nfpm.yaml"
 METAINFO = DESKTOP / "assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in"
 SOURCES_MD = DESKTOP / "SOURCES.md"
 SOURCES_TSV = DESKTOP / "SOURCES.tsv"
+ATTRIBUTION = DESKTOP / "ATTRIBUTION.md"
+PENDING_LOCALES = DESKTOP / "assets/locales/pending"
+LOCALE_OVERLAY = PENDING_LOCALES / "int1501-about-notice-headings.json"
 ASSISTANT_NOTICES = DESKTOP / "packages/assistant-web/THIRD-PARTY-NOTICES.txt"
 WEB_VIEW_NOTICES = DESKTOP / "packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt"
+REQUIRED_LOCALES = ("en", "ar", "he", "ja", "vi", "zh")
+HELP_IDS = {
+    "help.assistant_page_notices": "Assistant page notices",
+    "help.web_view_notices": "Web view notices",
+}
 
 STATEMENT = (
     "Intcad is an Intgral desktop CAD application and CLI derived from SolidCraft. "
@@ -54,6 +63,15 @@ def provenance_rows() -> dict[str, dict[str, str]]:
     lines = read(SOURCES_TSV).splitlines()
     header = lines[0].split("\t")
     return {line.split("\t")[0]: dict(zip(header, line.split("\t"))) for line in lines[1:] if line}
+
+
+def merged_pending_locale(locale: str, payload: dict[str, dict[str, str]]) -> dict[str, str]:
+    catalog = json.loads(read(DESKTOP / f"assets/locales/{locale}.json"))
+    for message_id, text in payload.get(locale, {}).items():
+        if message_id in catalog:
+            raise AssertionError(f"{message_id} is already in assets/locales/{locale}.json")
+        catalog[message_id] = text
+    return catalog
 
 
 def function_body(source: str, start: str, end: str) -> str:
@@ -246,11 +264,90 @@ class LinuxTemplateTests(unittest.TestCase):
             self.assertIn(token, source)
 
 
+class LocaleOverlayTests(unittest.TestCase):
+    def overlay(self) -> dict[str, dict[str, str]]:
+        self.assertTrue(LOCALE_OVERLAY.is_file(), f"missing {LOCALE_OVERLAY.relative_to(ROOT)}")
+        return json.loads(read(LOCALE_OVERLAY))
+
+    def test_pending_overlay_matches_the_build_merge_contract_and_exact_ids(self) -> None:
+        overlay = self.overlay()
+        self.assertEqual(set(REQUIRED_LOCALES), set(overlay))
+
+        for locale in REQUIRED_LOCALES:
+            self.assertEqual(set(HELP_IDS), set(overlay[locale]))
+            catalog = json.loads(read(DESKTOP / f"assets/locales/{locale}.json"))
+            for message_id in HELP_IDS:
+                self.assertNotIn(message_id, catalog, f"{message_id} is already in {locale}.json")
+
+        # build.rs folds every pending file in sorted order and rejects a duplicate id.
+        seen: set[tuple[str, str]] = set()
+        for file in sorted(PENDING_LOCALES.glob("*.json")):
+            payload = json.loads(read(file))
+            for locale, messages in payload.items():
+                self.assertTrue((DESKTOP / f"assets/locales/{locale}.json").is_file(), f"{file.name}: {locale} has no catalog")
+                for message_id in messages:
+                    self.assertNotIn((locale, message_id), seen, f"{file.name}: duplicate {locale}/{message_id}")
+                    seen.add((locale, message_id))
+
+    def test_overlay_registers_localized_labels_for_every_required_locale(self) -> None:
+        overlay = self.overlay()
+        scripts = {
+            "ar": ((0x0600, 0x06FF),),
+            "he": ((0x0590, 0x05FF),),
+            "ja": ((0x3040, 0x30FF), (0x4E00, 0x9FFF)),
+            "zh": ((0x4E00, 0x9FFF),),
+        }
+        for message_id, english in HELP_IDS.items():
+            self.assertEqual(english, overlay["en"][message_id])
+            for locale in REQUIRED_LOCALES[1:]:
+                text = overlay[locale][message_id]
+                self.assertTrue(text.strip(), f"{locale}/{message_id} is empty")
+                self.assertNotEqual(english, text, f"{locale}/{message_id} is still English")
+                self.assertNotIn("help.", text)
+                self.assertNotRegex(text, r"[{}]")
+                if locale == "vi":
+                    self.assertTrue(any(ord(char) > 127 for char in text), f"{locale}/{message_id} lacks Vietnamese diacritics")
+                else:
+                    ranges = scripts[locale]
+                    self.assertTrue(
+                        any(start <= ord(char) <= end for char in text for start, end in ranges),
+                        f"{locale}/{message_id} lacks its expected script: {text}",
+                    )
+
+    def test_help_calls_stable_ids_and_the_merged_catalog_reaches_them(self) -> None:
+        source = read(ABOUT)
+        about = function_body(source, "fn about(", "#[cfg(test)]")
+        overlay = self.overlay()
+        for message_id in HELP_IDS:
+            self.assertRegex(source, rf'crate::i18n::tr\(\s*"{re.escape(message_id)}"\s*\)')
+            self.assertNotIn(message_id, json.loads(read(DESKTOP / "assets/locales/en.json")))
+            self.assertIn(message_id, merged_pending_locale("en", overlay))
+        self.assertNotRegex(about, r'tr_label\(\s*"Assistant page notices"\s*\)')
+        self.assertNotRegex(about, r'tr_label\(\s*"Web view notices"\s*\)')
+
+        for section, message_id in (
+            ("assistant_page_notices", "help.assistant_page_notices"),
+            ("web_view_notices", "help.web_view_notices"),
+        ):
+            block = rust_block(about, f'ui_kit::section(ui, "{section}"')
+            self.assertIn(f'crate::i18n::tr("{message_id}")', block)
+            self.assertNotIn("tr_label", block)
+
+    def test_attribution_navigation_points_to_the_separate_sections(self) -> None:
+        text = words(read(ATTRIBUTION))
+        self.assertIn("The embedded Assistant frontend and the platform WebView have separate notices", text)
+        self.assertIn("Help → About → Assistant page notices", text)
+        self.assertIn("Help → About → Web view notices", text)
+        self.assertNotIn("Help → About → Third party", text)
+
+
 class ProvenanceTests(unittest.TestCase):
     def test_changed_paths_record_their_exact_current_digest(self) -> None:
         rows = provenance_rows()
         changed = {
             "PRODUCT-ATTRIBUTION.txt": "locally-authored",
+            "ATTRIBUTION.md": "locally-authored",
+            "assets/locales/pending/int1501-about-notice-headings.json": "locally-authored",
             "crates/ui-egui/src/help.rs": "derived",
             "apps/solidcraft-cli/src/main.rs": "derived",
             "packaging/linux/nfpm.yaml": "derived",
@@ -263,6 +360,8 @@ class ProvenanceTests(unittest.TestCase):
             self.assertIn("INT-1501", rows[path]["rights_basis"])
 
         self.assertEqual("-", rows["PRODUCT-ATTRIBUTION.txt"]["source_sha256_70e6855"])
+        self.assertEqual("-", rows["ATTRIBUTION.md"]["source_sha256_70e6855"])
+        self.assertEqual("-", rows["assets/locales/pending/int1501-about-notice-headings.json"]["source_sha256_70e6855"])
         self.assertIn("Client-authored attribution wording", rows["PRODUCT-ATTRIBUTION.txt"]["rights_basis"])
 
     def test_sources_md_names_the_client_text_and_its_digest(self) -> None:
@@ -270,6 +369,10 @@ class ProvenanceTests(unittest.TestCase):
         self.assertIn("PRODUCT-ATTRIBUTION.txt", source)
         self.assertIn("Client-authored attribution wording", source)
         self.assertIn(sha256(SHARED), source)
+        self.assertIn("ATTRIBUTION.md", source)
+        self.assertIn("assets/locales/pending/int1501-about-notice-headings.json", source)
+        self.assertIn(sha256(ATTRIBUTION), source)
+        self.assertIn(sha256(LOCALE_OVERLAY), source)
         for path in (
             "crates/ui-egui/src/help.rs",
             "apps/solidcraft-cli/src/main.rs",
