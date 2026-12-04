@@ -52,3 +52,22 @@ The window and accessibility components have a separate notice bundle covering
 winit, egui-winit, egui-wgpu, AccessKit for macOS, and their credited upstream
 material. This attribution summary is not a substitute for that bundle, the
 font licence texts, or platform-specific notices.
+
+## Linux packaging inputs
+
+- `packaging/env.sh` and `packaging/linux/{package.sh,nfpm.yaml,AppRun,postinst.sh}`
+  derive from the SolidCraft release packaging adapted from
+  [PhotoCraft](https://github.com/storytold/photocraft), Apache-2.0. The first two
+  producer files were changed for the private desktop's read-only preflight.
+- `assets/platforms/linux/ai.intgral.intcad.{desktop,mime.xml,metainfo.xml.in}`:
+  PhotoCraft / SolidCraft contributors, Apache-2.0; PhotoCraft templates adapted
+  for SolidCraft.
+- The eight `assets/icons/app/linux/exports/hicolor/*/apps/ai.intgral.intcad.png`
+  exports (16, 24, 32, 48, 64, 128, 256 and 512 px) are by SolidCraft
+  contributors, MIT OR Apache-2.0. They were generated from
+  `assets/icons/app/shared/source/app_icon.rs` with the original CLI/ICO
+  encoders.
+
+These records cover only the Linux intake paths in `SOURCES.tsv`. The existing
+Assistant and WebView notices remain separate and must accompany every Linux
+format, including AppImage. This is not a redistribution approval.
