@@ -2382,6 +2382,32 @@ fn handle_request(app: &mut SolveApp, ctx: &egui::Context, req: &ControlRequest,
     if guarded { crate::execution_guard::stamp_outcome(app, out) } else { out }
 }
 
+/// Only reached after native request admission, live authority and document checks.
+fn scoped_ticket_create(app: &mut SolveApp, req: &ControlRequest, id: &str, params: &Value) -> Outcome {
+    use intcad_project::command::TicketTargetError;
+
+    let refuse = |code: &str, message: &str| {
+        req.local_no_effect.store(true, Ordering::Relaxed);
+        Outcome::Done(json!({"ok":false,"error":message,"errorDetails":{"code":code,"message":message,"retry":"never","details":{}}}))
+    };
+    let Some(target) = req.guarded.as_ref().and_then(|guard| guard.ticket_target.as_ref()) else {
+        return refuse("INVALID_REQUEST", "A ticket write needs an admitted document and project.");
+    };
+    let Some(scope) = vfs::current_scope() else {
+        return refuse("FILE_SCOPE_DENIED", "The request's file scope does not permit the ticket store.");
+    };
+    crate::tickets::pass_host(app);
+    match target.create_ticket(&mut app.session, &app.tickets.host, &scope, id, params) {
+        Ok(result) => wrap(result.map_err(|err| err.to_string())),
+        Err(TicketTargetError::DocumentChanged) => refuse("STALE_DOCUMENT", "The document changed before this write could apply."),
+        Err(TicketTargetError::ProjectChanged | TicketTargetError::ProjectUnavailable) => {
+            refuse("STALE_PROJECT", "The active project changed before this write could apply.")
+        }
+        Err(TicketTargetError::FileScope) => refuse("FILE_SCOPE_DENIED", "The request's file scope does not permit the ticket store."),
+        Err(TicketTargetError::Unsupported) => refuse("UNSUPPORTED_CAPABILITY", "This execution path does not support the command."),
+    }
+}
+
 fn dispatch_request(app: &mut SolveApp, ctx: &egui::Context, req: &ControlRequest, guarded: bool, admission: &Admission) -> Outcome {
     let level = match request_param_check(&req.method, &req.params) {
         Ok(level) => level,
@@ -2615,6 +2641,11 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
         }
         "engine.execute" | "command" => {
             let Some(id) = execute_command(p) else { return err("missing `command`") };
+            if let Some(spec) = intcad_project::command::find(id)
+                && matches!(spec.id, "ticket.create" | "ticket.draft")
+            {
+                return scoped_ticket_create(app, req, spec.id, p.get("params").unwrap_or(&Value::Null));
+            }
             wrap(execute(app, id, p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}))))
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -5784,6 +5815,39 @@ mod tests {
         assert!(req.local_no_effect.load(Ordering::Relaxed));
         assert!(tickets::list(made.project.root()).unwrap().is_empty());
         assert!(tickets::events(made.project.root(), None).unwrap().is_empty());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn native_ticket_creation_checks_file_scope_before_calling_the_real_handler() {
+        use intcad_project::project::{self, tickets};
+
+        let base = vfs::temp_dir().join(format!("intcad-native-ticket-scope-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let made = project::create(&base, "Bracket", "Bracket").unwrap();
+        let mut app = guard_app();
+        app.preferences.part_tickets = true;
+        app.tickets.host.account = Some(tickets::Person { account: "synthetic-account".into(), name: "Test User".into() });
+        app.session.path = Some(made.design.to_string_lossy().into_owned());
+        let expected = guard_stamp(&mut app);
+        for allowed in [false, true] {
+            let roots = if allowed { vec![made.project.root()] } else { Vec::new() };
+            let (mut req, _) = ControlRequest::trusted_gui(
+                "engine.execute",
+                json!({"command":"ticket.create","params":{"title":"Synthetic ticket"},"expectedDocument":expected,"allow_paths":roots}),
+            );
+            crate::execution_guard::admit(&mut app, &mut req).unwrap_or_else(|_| panic!("ticket request must pin its project"));
+            let Outcome::Done(reply) = handle(&mut app, &egui::Context::default(), &mut req) else { panic!("expected a finished request") };
+            if allowed {
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert_eq!(reply["result"]["ticket"]["state"], "confirmed");
+            } else {
+                assert_eq!(reply["errorDetails"]["code"], "FILE_SCOPE_DENIED", "{reply}");
+                assert!(req.local_no_effect.load(Ordering::Relaxed));
+            }
+            assert_eq!(tickets::list(made.project.root()).unwrap().len(), usize::from(allowed));
+            assert_eq!(tickets::events(made.project.root(), None).unwrap().len(), usize::from(allowed));
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 

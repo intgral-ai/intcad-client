@@ -168,6 +168,65 @@ fn policy_resolves_private_and_engine_ids_without_accepting_unknown_spellings() 
 }
 
 #[test]
+fn guarded_creation_requires_scope_before_writing_ticket_or_event() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let mut session = Session::default();
+    session.path = Some(made.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        ..Default::default()
+    };
+    let params = json!({"title":"Inspect bracket"});
+    let root = made.project.root();
+    let design_only = PathScope::default().with_design(session.path.as_deref());
+    assert!(target.create_ticket(&mut session, &host, &design_only, "ticket.create", &params).is_err());
+    assert!(tickets::list(root).unwrap().is_empty());
+    assert!(tickets::events(root, None).unwrap().is_empty());
+    let allowed = PathScope::new([root.to_path_buf()]);
+    let created = target.create_ticket(&mut session, &host, &allowed, " TICKET.CREATE ", &params).unwrap().unwrap();
+    assert_eq!(created["ticket"]["state"], "confirmed");
+    assert_eq!(tickets::list(root).unwrap().len(), 1);
+    assert_eq!(tickets::events(root, None).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn guarded_creation_does_not_partially_write_when_event_log_leaves_project() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let root = made.project.root();
+    let dir = tickets::folder(root);
+    std::fs::create_dir_all(&dir).unwrap();
+    let outside = scratch.0.join("unrelated.txt");
+    std::fs::write(&outside, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join(tickets::EVENTS)).unwrap();
+    let mut session = Session::default();
+    session.path = Some(made.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        ..Default::default()
+    };
+    // The external scope permits the parent; ticket storage must still stay in its own project.
+    let scope = PathScope::new([scratch.0.clone()]);
+    assert!(target.create_ticket(&mut session, &host, &scope, "ticket.create", &json!({"title":"No write"})).is_err());
+    assert!(tickets::list(root).unwrap().is_empty());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+}
+
+#[test]
 fn admitted_ticket_target_accepts_a_relative_design_in_the_working_directory() {
     use intcad_project::command::TicketTarget;
 

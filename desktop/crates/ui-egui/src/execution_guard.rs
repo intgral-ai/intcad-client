@@ -37,7 +37,7 @@ pub(crate) enum GuardRefusal {
 pub(crate) struct GuardedAdmission {
     pub(crate) expected: DocumentStamp,
     pub(crate) context: Arc<AtomicBool>,
-    ticket_target: Option<intcad_project::command::TicketTarget>,
+    pub(crate) ticket_target: Option<intcad_project::command::TicketTarget>,
 }
 
 fn invalid(field: &str, message: &str) -> GuardRefusal {
