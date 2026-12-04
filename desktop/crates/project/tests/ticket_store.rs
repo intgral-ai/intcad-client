@@ -6,6 +6,82 @@ use solidcraft_engine::{Session, schema::ParamCheck};
 use tickets::{Draft, Host, Person, State};
 
 #[test]
+fn guarded_ticket_quota_counts_host_projects_outside_the_requests_file_scope() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::{self, PathScope};
+
+    let scratch = Workspace::new();
+    let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let other = project::create(&scratch.0, "Plate", "Plate").unwrap();
+    let mut session = Session::default();
+    session.path = Some(active.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
+    };
+    let draft = || Draft { title: "Synthetic ticket".into(), ..Default::default() };
+    for _ in 1..tickets::FREE_TICKETS {
+        tickets::create(other.project.root(), draft(), &host.assistant(), &tickets::Limit::default()).unwrap();
+    }
+    let scope = PathScope::new([active.project.root().to_path_buf()]);
+    vfs::scoped(Some(scope.clone()), || {
+        let params = json!({"title":"Draft within quota"});
+        let made = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &params).unwrap().unwrap();
+        assert_eq!(made["ticket"]["state"], "draft");
+        assert!(vfs::check(other.design.to_str().unwrap()).is_err(), "quota must not widen the caller's VFS scope");
+        let error = target.create_ticket(&mut session, &host, &scope, "ticket.create", &params).unwrap().unwrap_err();
+        assert!(error.to_string().contains("free plan"), "{error}");
+        assert_eq!(tickets::list(active.project.root()).unwrap().len(), 1);
+        assert_eq!(tickets::events(active.project.root(), None).unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn ticket_store_itself_checks_active_scope_before_read_or_write() {
+    use solidcraft_io::vfs::{self, PathScope};
+
+    let scratch = Workspace::new();
+    let allowed = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let denied = project::create(&scratch.0, "Plate", "Plate").unwrap();
+    let who = tickets::Who::of(tickets::Actor::Person, Some(&Person { account: "synthetic-account".into(), name: "Test User".into() }));
+    vfs::scoped(Some(PathScope::new([allowed.project.root().to_path_buf()])), || {
+        let root = denied.project.root();
+        assert!(tickets::list(root).is_err());
+        assert!(tickets::events(root, None).is_err());
+        assert!(tickets::create(root, Draft { title: "No write".into(), ..Default::default() }, &who, &tickets::Limit::default()).is_err());
+    });
+    assert!(tickets::list(denied.project.root()).unwrap().is_empty());
+    assert!(tickets::events(denied.project.root(), None).unwrap().is_empty());
+}
+
+#[test]
+fn quota_read_failure_refuses_without_disclosing_another_projects_path() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let mut session = Session::default();
+    session.path = Some(active.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![scratch.0.join("private-quota-folder")] },
+    };
+    let scope = PathScope::new([active.project.root().to_path_buf()]);
+    let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &json!({"title":"No write"})).unwrap().unwrap_err().to_string();
+    assert!(error.contains("ticket quota"), "{error}");
+    assert!(!error.contains("private-quota-folder"), "{error}");
+    assert!(tickets::list(active.project.root()).unwrap().is_empty());
+    assert!(tickets::events(active.project.root(), None).unwrap().is_empty());
+}
+
+#[test]
 fn guarded_creation_does_not_schedule_a_later_unscoped_view_write() {
     use intcad_project::command::TicketTarget;
     use solidcraft_io::vfs::PathScope;

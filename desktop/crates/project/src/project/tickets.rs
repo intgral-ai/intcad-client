@@ -40,6 +40,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use solidcraft_io::vfs::{self, PathScope};
 
 /// The folder inside `.intcad/`.
 pub const DIR: &str = "tickets";
@@ -593,6 +594,31 @@ fn io(path: &Path, error: &std::io::Error) -> TicketError {
     TicketError::Io { path: path.display().to_string(), message: error.to_string() }
 }
 
+fn check_store_path(root: &Path, path: &Path, regular_file: bool) -> Result<(), TicketError> {
+    let Some(scope) = vfs::current_scope() else { return Ok(()) };
+    let denied = || TicketError::Refused("the request's file scope does not permit the ticket store".into());
+    let base = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+    let own = PathScope::new([base.to_path_buf()]);
+    let text = path.to_str().ok_or_else(denied)?;
+    scope.check(text).and_then(|_| own.check(text)).map_err(|_| denied())?;
+    if regular_file {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Err(denied());
+                }
+                #[cfg(unix)]
+                if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                    return Err(denied());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io(path, &error)),
+        }
+    }
+    Ok(())
+}
+
 /// `<project>/.intcad/tickets`.
 pub fn folder(root: &Path) -> PathBuf {
     root.join(super::FOLDER).join(DIR)
@@ -655,6 +681,7 @@ fn now() -> String {
 /// Every ticket and goal file of the folder, as JSON, with the id that names it.
 fn files(root: &Path) -> Result<Vec<(String, PathBuf, Value)>, TicketError> {
     let dir = folder(root);
+    check_store_path(root, &dir, false)?;
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -668,6 +695,7 @@ fn files(root: &Path) -> Result<Vec<(String, PathBuf, Value)>, TicketError> {
             break;
         }
         let path = entry.path();
+        check_store_path(root, &path, true)?;
         let damaged = |message: String| TicketError::Damaged { file: path.display().to_string(), message };
         let meta = fs::metadata(&path).map_err(|error| io(&path, &error))?;
         if meta.len() > MAX_FILE_BYTES {
@@ -718,6 +746,10 @@ struct Folder {
 }
 
 fn read_all(root: &Path) -> Result<Folder, TicketError> {
+    read_folder(root, true)
+}
+
+fn read_folder(root: &Path, resolve_attachments: bool) -> Result<Folder, TicketError> {
     let files = files(root)?;
     let index = index(&files);
     let shown = |reference: &str| index.iter().find(|(uid, _)| uid == reference).map(|(_, id)| id.clone());
@@ -732,7 +764,9 @@ fn read_all(root: &Path) -> Result<Folder, TicketError> {
         }
         if value.get("id").and_then(Value::as_str).is_some_and(|id| goal_number(id).is_some()) {
             let mut goal: Goal = serde_json::from_value(value).map_err(|error| damaged(error.to_string()))?;
-            goal.missing = missing(root, &goal.attachments);
+            if resolve_attachments {
+                goal.missing = missing(root, &goal.attachments);
+            }
             goal.uid = uid;
             goal.schema_version = SCHEMA_VERSION;
             goals.push(goal);
@@ -756,7 +790,9 @@ fn read_all(root: &Path) -> Result<Folder, TicketError> {
                 ticket.worker = Some(Worker::Assistant);
             }
         }
-        ticket.missing = missing(root, &ticket.attachments);
+        if resolve_attachments {
+            ticket.missing = missing(root, &ticket.attachments);
+        }
         ticket.uid = uid;
         ticket.schema_version = SCHEMA_VERSION;
         tickets.push(ticket);
@@ -861,7 +897,12 @@ pub fn count_own(account: &str, roots: &[PathBuf]) -> usize {
 /// The record, oldest first: of one ticket or goal, or of all. A damaged line is skipped, never
 /// repaired.
 pub fn events(root: &Path, ticket: Option<&str>) -> Result<Vec<Event>, TicketError> {
-    let path = folder(root).join(EVENTS);
+    let dir = folder(root);
+    check_store_path(root, &dir, false)?;
+    if dir.is_dir() {
+        check_store_path(root, &dir.join(EVENTS), true)?;
+    }
+    let path = dir.join(EVENTS);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -888,16 +929,25 @@ fn write(root: &Path, uid: &str, record: &impl Serialize) -> Result<(), TicketEr
         fields.remove("missing");
     }
     let dir = folder(root);
+    check_store_path(root, &dir, false)?;
     fs::create_dir_all(&dir).map_err(|error| io(&dir, &error))?;
     let path = dir.join(format!("{uid}.json"));
+    check_store_path(root, &path, true)?;
     let bytes = serde_json::to_vec_pretty(&value).map_err(|error| TicketError::Invalid(error.to_string()))?;
-    solidcraft_io::safe_write::write_atomic(&path, &bytes, false).map_err(|error| io(&path, &error))
+    let result = if vfs::current_scope().is_some() {
+        solidcraft_io::safe_write::write_atomic_no_follow(&path, &bytes)
+    } else {
+        solidcraft_io::safe_write::write_atomic(&path, &bytes, false)
+    };
+    result.map_err(|error| io(&path, &error))
 }
 
 fn append(root: &Path, event: &Event) -> Result<(), TicketError> {
     let dir = folder(root);
+    check_store_path(root, &dir, false)?;
     fs::create_dir_all(&dir).map_err(|error| io(&dir, &error))?;
     let path = dir.join(EVENTS);
+    check_store_path(root, &path, true)?;
     let mut line = serde_json::to_string(event).map_err(|error| TicketError::Invalid(error.to_string()))?;
     line.push('\n');
     let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| io(&path, &error))?;
@@ -947,6 +997,7 @@ impl Line {
 
 /// Write the ticket, then its record line. The line names the revision the ticket now has.
 fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
+    check_event_destination(root)?;
     write(root, &ticket.uid, ticket)?;
     let mut event = line.event(&ticket.updated, &ticket.id, &ticket.uid, ticket.revision);
     event.from = from;
@@ -958,6 +1009,7 @@ fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Resu
 
 /// Write the goal, then its record line.
 fn commit_goal(root: &Path, goal: &Goal, from: Option<GoalState>, line: Line) -> Result<(), TicketError> {
+    check_event_destination(root)?;
     write(root, &goal.uid, goal)?;
     let mut event = line.event(&goal.updated, &goal.id, &goal.uid, goal.revision);
     event.goal_from = from;
@@ -965,6 +1017,15 @@ fn commit_goal(root: &Path, goal: &Goal, from: Option<GoalState>, line: Line) ->
     let appended = append(root, &event);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     appended
+}
+
+fn check_event_destination(root: &Path) -> Result<(), TicketError> {
+    let dir = folder(root);
+    check_store_path(root, &dir, false)?;
+    if dir.is_dir() {
+        check_store_path(root, &dir.join(EVENTS), true)?;
+    }
+    Ok(())
 }
 
 fn clean(text: &str, max: usize, what: &str) -> Result<String, TicketError> {
@@ -1072,6 +1133,9 @@ fn project_rule(root: &Path, path: &str, allow_apps: bool) -> Result<PathBuf, Ru
         return Err(Rule::Apps);
     }
     let full = names.iter().fold(root.to_path_buf(), |path, name| path.join(name));
+    if check_store_path(root, &full, false).is_err() {
+        return Err(Rule::Outside);
+    }
     if !full.is_file() {
         return Err(Rule::Absent);
     }
@@ -1234,6 +1298,7 @@ pub fn open_waits(ticket: &Ticket, all: &[Ticket]) -> Vec<String> {
 /// One more than the highest number of `prefix` (`T-` or `G-`) the project has ever given, in its
 /// files or its record.
 fn next_number(root: &Path, filed: Option<u32>, prefix: &str) -> Result<u32, TicketError> {
+    check_event_destination(root)?;
     let path = folder(root).join(EVENTS);
     let recorded = match fs::read_to_string(&path) {
         Ok(text) => {
@@ -1274,10 +1339,37 @@ fn room(root: &Path, account: &str, limit: &Limit, adding: usize) -> Result<(), 
     }
     let mut roots = limit.projects.clone();
     roots.push(root.to_path_buf());
-    if count_own(account, &roots).saturating_add(adding) > FREE_TICKETS {
+    let used = if vfs::current_scope().is_some() {
+        count_for_scoped_quota(account, &roots)
+            .map_err(|_| TicketError::Refused("the host could not verify the ticket quota".into()))?
+    } else {
+        count_own(account, &roots)
+    };
+    if used.saturating_add(adding) > FREE_TICKETS {
         return Err(full());
     }
     Ok(())
+}
+
+/// Only the host supplies `roots`. No attachment reads or record content leave
+/// this accounting path. The caller's file scope is restored before returning.
+fn count_for_scoped_quota(account: &str, roots: &[PathBuf]) -> Result<usize, TicketError> {
+    let mut seen = Vec::new();
+    let mut count = 0usize;
+    for root in roots {
+        let base = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+        let base = base.canonicalize().map_err(|error| io(base, &error))?;
+        if seen.contains(&base) {
+            continue;
+        }
+        let scope = PathScope::new([base.clone()]);
+        let records = vfs::scoped(Some(scope), || read_folder(&base, false))?;
+        count = count.saturating_add(records.tickets.iter().filter(|ticket| {
+            !ticket.deleted && ticket.state != State::Void && ticket.creator.as_ref().is_some_and(|creator| creator.account == account)
+        }).count());
+        seen.push(base);
+    }
+    Ok(count)
 }
 
 /// The parent a ticket `id` may have (`id` empty: a ticket being made): it exists, is not deleted,

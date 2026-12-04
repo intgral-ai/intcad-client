@@ -93,11 +93,6 @@ impl TicketTarget {
         }
         self.check(session)?;
         check_store(root, scope)?;
-        if host.limit.plan == tickets::Plan::Free {
-            for root in &host.limit.projects {
-                check_store(root, scope)?;
-            }
-        }
         // The store uses std::fs, so the scope's checks above are explicit.
         // Keep the caller's scope active for any VFS-aware handler operation as well.
         let result = vfs::scoped(Some(scope.clone()), || super::execute(session, host, spec.id, params));
