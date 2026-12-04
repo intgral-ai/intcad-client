@@ -17,7 +17,7 @@ have not been verified.
 | Item | Value |
 | --- | --- |
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
-| Platform Engine pin | Isolated PR #9 preflight: `https://github.com/intgral-ai/intcad-platform` rev `cc7a454b9aa710b27004547a5cf2a5b61cca5844` |
+| Platform Engine pin | PR #9 merged into Platform `main`: `https://github.com/intgral-ai/intcad-platform` rev `bf8988db47105666e33d29a5fad32d4d95d857db` (tree `deec47961f6b3a7411ac508d4926ddf6be096fa2`) |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
 | Workspace members | `apps/solidcraft`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/client-dfm`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.3, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
@@ -301,8 +301,11 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
 
 The default `bundled-render-library` feature selects the private Client adapter.
 The separate shipping candidate retains Platform `61361013`, which does not
-provide the `RenderProvider` seam. Only this isolated preflight uses the PR #9
-revision; it does not change the shipping candidate's pin or the root diagnostic.
+provide the `RenderProvider` seam. This isolated local successor pins the merged
+PR #9 commit in place of the disposable preflight revision `cc7a454b9aa710b27004547a5cf2a5b61cca5844`.
+It does not change the shipping candidate's pin or the root diagnostic, and is
+not Platform qualification. The render-resource and lifecycle notes describe
+earlier harnesses and do not specify this workspace's pin.
 
 ## Verification contract
 
@@ -312,11 +315,12 @@ From this directory:
 cargo check --offline --locked -p solidcraft --bin intcad
 ```
 
-After adding the private DFM worker, the default `intcad` check exits 0.
-This is a compile check, not a link, window launch, or DFM runtime result.
-The isolated lock contains one Engine at `cc7a454`.
-`cargo test --offline --locked -p intcad-agent-setup` passed 13 tests using
-temporary files. Neither result is a successful default build or window test.
+The isolated lock contains one Engine at the merged pin. The default `intcad`
+check passed on Linux with the merged pin. This is a compile check, not a link,
+window launch, or DFM runtime result.
+The earlier PR #9 preflight passed this check and
+`cargo test --offline --locked -p intcad-agent-setup` (13 tests using temporary
+files). Those historical results do not verify the merged pin.
 
 The private resource slice has its own offline checks that do not resolve this
 workspace:

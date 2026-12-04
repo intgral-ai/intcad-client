@@ -8,7 +8,7 @@
 # The workspace carries the real frozen `solidcraft` desktop package and a
 # per-path allowlist of first-party production source from
 # 70e6855475aa55906128f8b7fd022259fbf062a4. Platform crates are consumed as one
-# direct HTTPS pin (61361013f9461f6731cb732ecdc1af85fad4598d); no Platform source
+# direct HTTPS pin (see workspace dependencies below); no Platform source
 # is copied here. Withheld carriers and assets are recorded in SOURCES.md.
 [workspace]
 resolver = "3"
@@ -44,12 +44,12 @@ repository = "https://github.com/intgral-ai/intcad"
 robust = "1.2"
 # The one Platform Engine and the Platform crates this partial candidate needs.
 # No path copy of the Engine exists in this workspace.
-solidcraft-geom = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
-solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
-solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
-solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
-solidcraft-doc = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
-solidcraft-kernel = { git = "https://github.com/intgral-ai/intcad-platform", rev = "cc7a454b9aa710b27004547a5cf2a5b61cca5844" }
+solidcraft-geom = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-doc = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-kernel = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
 intcad-entitlement = { path = "crates/entitlement" }
 intcad-project = { path = "crates/project" }
 intcad-client-dfm = { path = "crates/client-dfm" }
