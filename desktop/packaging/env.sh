@@ -15,28 +15,58 @@
 #   SOLIDCRAFT_BUILD_DATE   UTC build date, YYYY-MM-DD
 #   CARGO_TARGET_DIR        cargo's target dir (default: $ROOT/target)
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# No cd or CDPATH lookup: resolve the helper and derive its desktop root.
+ENV_SOURCE="$(realpath -ms -- "${BASH_SOURCE[0]}")"
+if [[ "$ENV_SOURCE" != */desktop/packaging/env.sh ||
+      "$(realpath -m -- "${BASH_SOURCE[0]}")" != "$ENV_SOURCE" || -L "$ENV_SOURCE" ]]; then
+  echo "error: invalid desktop packaging helper path" >&2
+  exit 1
+fi
+ROOT="${ENV_SOURCE%/packaging/env.sh}"
 export ROOT
 
+# Check each path component before inspecting the next; do not follow symlink
+# parents even if their apparent path stays under the desktop root.
+desktop_input_path() {
+  local prefix="$ROOT" rest part
+  [[ "$1" == "$ROOT/"* ]] || return 1
+  rest="${1#"$ROOT/"}"
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"
+    [[ -n "$part" && "$part" != . && "$part" != .. ]] || return 1
+    prefix="$prefix/$part"
+    [[ ! -L "$prefix" ]] || return 1
+    [[ "$rest" == */* ]] || return 0
+    rest="${rest#*/}"
+  done
+  return 1
+}
+
 # The version lives in `[workspace.package]` in the desktop Cargo.toml.
+MANIFEST="$ROOT/Cargo.toml"
+if ! desktop_input_path "$MANIFEST" || [[ ! -f "$MANIFEST" || ! -r "$MANIFEST" || ! -s "$MANIFEST" ]]; then
+  echo "error: invalid desktop workspace manifest: $MANIFEST" >&2
+  exit 1
+fi
 workspace_version() {
   awk '
     /^\[/ { in_pkg = ($0 == "[workspace.package]") ; next }
     in_pkg && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }
-  ' "$ROOT/Cargo.toml"
+  ' "$MANIFEST"
 }
 
 VERSION="${SOLIDCRAFT_VERSION:-${SOLVECRAFT_VERSION:-$(workspace_version)}}"
 if [ -z "$VERSION" ]; then
-  echo "error: could not read [workspace.package] version from $ROOT/Cargo.toml" >&2
+  echo "error: could not read [workspace.package] version from $MANIFEST" >&2
   exit 1
 fi
 export VERSION
 
 desktop_path() {
+  # Normalize without following links; input checks reject them explicitly.
   case "$1" in
-    /*) realpath -m -- "$1" ;;
-    *) realpath -m -- "$ROOT/$1" ;;
+    /*) realpath -ms -- "$1" ;;
+    *) realpath -ms -- "$ROOT/$1" ;;
   esac
 }
 

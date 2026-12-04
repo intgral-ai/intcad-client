@@ -3,8 +3,21 @@
 # Private desktop adaptation: read-only input preflight. No build, hooks, download or packaging
 # is enabled in this source intake. See desktop/SOURCES.md for the frozen package contract.
 set -euo pipefail
+
+# Anchor the helper to the physical entry, not to an invocation alias.
+ENTRY="$(realpath -ms -- "${BASH_SOURCE[0]}")"
+if [[ "$ENTRY" != */desktop/packaging/linux/package.sh ||
+      "$(realpath -m -- "${BASH_SOURCE[0]}")" != "$ENTRY" || -L "$ENTRY" ]]; then
+  echo "error: invalid Linux preflight entry; run desktop/packaging/linux/package.sh without symlinks" >&2
+  exit 1
+fi
+HELPER="${ENTRY%/linux/package.sh}/env.sh"
+if [[ -L "$HELPER" || ! -f "$HELPER" || ! -r "$HELPER" ]]; then
+  echo "error: invalid Linux preflight helper: $HELPER" >&2
+  exit 1
+fi
 # shellcheck source=../env.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/../env.sh"
+. "$HELPER"
 
 usage() {
   cat <<'HELP'
@@ -52,25 +65,15 @@ if [ "${CROSS_TARGET:-$ARCH-unknown-linux-gnu}" != "$ARCH-unknown-linux-gnu" ]; 
 fi
 
 required_file() {
-  if [[ -L "$1" || ! -f "$1" || ! -r "$1" || ! -s "$1" ]]; then
+  if ! desktop_input_path "$1" || [[ ! -f "$1" || ! -r "$1" || ! -s "$1" ]]; then
     printf 'missing or invalid input: %s (%s)\n' "$1" "$2" >&2
   fi
 }
 
 required_executable() {
-  if [[ -L "$1" || ! -f "$1" || ! -r "$1" || ! -s "$1" || ! -x "$1" ]]; then
+  if ! desktop_input_path "$1" || [[ ! -f "$1" || ! -r "$1" || ! -s "$1" || ! -x "$1" ]]; then
     printf 'missing or invalid executable: %s (%s)\n' "$1" "$2" >&2
   fi
-}
-
-# Reject paths back into the enclosing diagnostic checkout, including symlink
-# aliases of its target directory, before inspecting candidate product inputs.
-CHECKOUT="${ROOT%/*}"
-DIAGNOSTIC_TARGET="$(desktop_path ../target)"
-is_diagnostic_path() {
-  [[ "$1" == "$DIAGNOSTIC_TARGET" || "$1" == "$DIAGNOSTIC_TARGET/"* ||
-     ( ( "$1" == "$CHECKOUT" || "$1" == "$CHECKOUT/"* ) &&
-       "$1" != "$ROOT" && "$1" != "$ROOT/"* ) ]]
 }
 
 echo "==> Preflight for intcad-$VERSION-linux-$ARCH ($FORMATS; no output to $DIST)"
@@ -78,8 +81,8 @@ required_file "$ROOT/Cargo.lock" "desktop workspace lock"
 required_file "$ROOT/apps/solidcraft/Cargo.toml" "native desktop"
 required_file "$ROOT/apps/solidcraft-cli/Cargo.toml" "native CLI"
 BIN="$(desktop_path "$CARGO_TARGET_DIR/${CROSS_TARGET:+$CROSS_TARGET/}release")"
-if is_diagnostic_path "$CARGO_TARGET_DIR" || is_diagnostic_path "$BIN"; then
-  echo "invalid desktop binary path: diagnostic target or checkout ($BIN)" >&2
+if ! desktop_input_path "$BIN"; then
+  echo "invalid desktop binary path: symlink or outside desktop root (no diagnostic target): $BIN" >&2
 else
   required_executable "$BIN/intcad" "native desktop"
   required_executable "$BIN/intcad-cli" "native CLI"
@@ -106,8 +109,8 @@ for path in agent/main.mjs agent-package/package-lock.json agent-package/adapted
 done
 if [ "$ARCH" = x86_64 ]; then
   AGENT="$(desktop_path "${SOLIDCRAFT_MASTRA_AGENT_DIR:-$CARGO_TARGET_DIR/mastra-agent/x86_64-unknown-linux-gnu}")"
-  if is_diagnostic_path "$AGENT"; then
-    echo "invalid bundled Agent path: diagnostic target or checkout ($AGENT)" >&2
+  if ! desktop_input_path "$AGENT"; then
+    echo "invalid bundled Agent path: symlink or outside desktop root: $AGENT" >&2
   else
     required_executable "$AGENT/node" "bundled Agent Node runtime"
     for path in agent.json agent/main.mjs licenses/THIRD-PARTY-LICENSES.txt licenses/NODE-LICENSE.txt; do
