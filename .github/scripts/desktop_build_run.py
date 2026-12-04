@@ -1,0 +1,299 @@
+"""Build and measure the admitted Desktop/CLI, using only trusted control code."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import desktop_build_policy as policy
+from desktop_build_fetch import dependency_proxy
+from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
+
+TARGET = "x86_64-unknown-linux-gnu"
+RUST = "1.99.1"
+GLIBC = "glibc 2.35"
+PRODUCT_VERSION = "0.1.3"
+INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
+APT_PACKAGES = (
+    "build-essential", "pkg-config", "ca-certificates", "git",
+    "libasound2-dev", "libudev-dev", "libxkbcommon-dev", "libxkbcommon-x11-dev",
+    "libgtk-3-dev", "libwebkit2gtk-4.1-dev", "libsoup-3.0-dev",
+    "libx11-dev", "libxcursor-dev", "libxi-dev", "libxrandr-dev", "libxrender-dev",
+    "libxext-dev", "libxcb1-dev", "libwayland-dev", "libegl1-mesa-dev", "libvulkan-dev",
+    "libdbus-1-dev", "libssl-dev", "cmake", "clang", "zlib1g-dev", "bubblewrap",
+)
+CARGO_ENV = {
+    "PATH": "/tools/bin:/usr/bin:/bin",
+    "CARGO_HOME": "/cargo", "CARGO_TARGET_DIR": "/target",
+    "CARGO_REGISTRIES_CRATES_IO_PROTOCOL": "sparse",
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
+}
+
+
+def output(*argv, **kwargs):
+    return subprocess.check_output(argv, text=True, **kwargs).strip()
+
+
+def runner_facts():
+    host = platform.freedesktop_os_release()
+    for key, value in {
+        "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "RUNNER_ENVIRONMENT": "github-hosted",
+    }.items():
+        policy.require(os.environ.get(key) == value, f"unexpected {key}")
+    policy.require(host.get("ID") == "ubuntu" and host.get("VERSION_ID") == "22.04", "expected Ubuntu 22.04")
+    policy.require(platform.machine() == "x86_64", "expected an x86_64 userland")
+    policy.require(output("getconf", "GNU_LIBC_VERSION") == GLIBC, "unexpected glibc")
+    policy.require(os.environ.get("ImageOS") and os.environ.get("ImageVersion"), "missing runner image identity")
+    return {
+        "label": "ubuntu-22.04", "environment": "github-hosted", "arch": "x86_64",
+        "image_os": os.environ["ImageOS"], "image_version": os.environ["ImageVersion"], "glibc": GLIBC,
+    }
+
+
+def install_native_dependencies(scratch):
+    sources = scratch / "jammy.list"
+    sources.write_text(
+        "deb https://archive.ubuntu.com/ubuntu jammy main universe\n"
+        "deb https://archive.ubuntu.com/ubuntu jammy-updates main universe\n"
+        "deb https://security.ubuntu.com/ubuntu jammy-security main universe\n",
+        encoding="utf-8",
+    )
+    apt = ["sudo", "-n", "apt-get", "-o", f"Dir::Etc::sourcelist={sources}",
+           "-o", "Dir::Etc::sourceparts=-", "-o", "Acquire::Retries=3"]
+    subprocess.run([*apt, "-o", "APT::Update::Error-Mode=any", "update"], check=True)
+    subprocess.run([*apt, "install", "-y", "--no-install-recommends", *APT_PACKAGES], check=True)
+    versions = {}
+    # Include libc and the actual C compiler/binutils as well as the requested dev packages.
+    for package in (*APT_PACKAGES, "libc6", "libc6-dev", "gcc", "g++", "binutils"):
+        record = output("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Version}", package)
+        status, version = record.split("\t", 1)
+        policy.require(status.strip() == "ii" and version, f"native dependency not installed: {package}")
+        versions[package] = version
+    policy.require(output("getconf", "GNU_LIBC_VERSION") == GLIBC, "install changed glibc baseline")
+    return versions
+
+
+def install_toolchain(scratch):
+    # This is trusted Rustup setup with no candidate input, checkout cwd, or
+    # Cargo config. Candidate phases get only a read-only toolchain directory.
+    home = scratch / "home"
+    home.mkdir()
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
+        "RUSTUP_HOME": str(scratch / "rustup"), "CARGO_HOME": str(scratch / "cargo"),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
+    }
+    rustup = shutil.which("rustup")
+    policy.require(rustup, "runner did not provide rustup")
+    subprocess.run([rustup, "toolchain", "install", RUST, "--profile", "minimal"],
+                   cwd=scratch, env=env, check=True)
+    cargo = output(rustup, "which", "--toolchain", RUST, "cargo", cwd=scratch, env=env)
+    env["PATH"] = f"{Path(cargo).parent}:{env['PATH']}"
+    rustc = output("rustc", "--version", "--verbose", cwd=scratch, env=env)
+    policy.require({f"release: {RUST}", f"host: {TARGET}"} <= set(rustc.splitlines()), "wrong Rust toolchain")
+    return env, Path(cargo).parent.parent, {
+        "rustc": rustc, "cargo": output("cargo", "--version", cwd=scratch, env=env), "target": TARGET,
+    }
+
+
+def verify_platform(desktop, env):
+    policy.require_qualification(policy.QUALIFICATION_PATH.read_bytes())
+    policy.require_qualification_artifact(policy.api_get(
+        f"/repos/{policy.PLATFORM}/actions/artifacts/{policy.QUALIFICATION_ARTIFACT}",
+    ))
+    verifier = Path(__file__).with_name("verify_qualification_ci.py").resolve()
+    result = output(
+        "/usr/bin/python3", "-B", verifier, policy.QUALIFICATION_PATH,
+        str(policy.QUALIFICATION_RUN), str(policy.QUALIFICATION_ATTEMPT),
+        cwd=desktop, env=env,
+    )
+    print(result, flush=True)
+    return {
+        "commit": policy.ENGINE_REV, "repository": policy.PLATFORM,
+        "run_id": policy.QUALIFICATION_RUN, "run_attempt": policy.QUALIFICATION_ATTEMPT,
+        "artifact_id": policy.QUALIFICATION_ARTIFACT, "record_sha256": policy.QUALIFICATION_SHA256,
+    }
+
+
+def binary_evidence(sandbox, tested, name):
+    binary = f"/tested/{name}"
+    view = {tested: "/tested"}
+    version = sandbox.run("binary version", [binary, "--version"], readonly=view, limit=1024).decode().strip()
+    policy.require(version == f"{name} {PRODUCT_VERSION}", f"wrong version: {name}")
+    program_headers = sandbox.run(
+        "ELF inspection", ["/usr/bin/readelf", "-lW", binary], readonly=view, limit=65536,
+    ).decode()
+    policy.require(f"[Requesting program interpreter: {INTERPRETER}]" in program_headers, "wrong ELF interpreter")
+    # ldd can report unresolved relocations and still exit successfully.
+    loader = sandbox.run(
+        "loader inspection", ["/bin/sh", "-c", 'exec /usr/bin/ldd -r "$1" 2>&1', "ldd", binary],
+        readonly=view, limit=65536,
+    ).decode().strip()
+    policy.require(loader and not re.search(r"not found|undefined symbol", loader), f"loader failed for {name}")
+    return {
+        "version": version, "interpreter": INTERPRETER,
+        "loader": [re.sub(r" \(0x[0-9a-f]+\)$", "", line.strip()) for line in loader.splitlines()],
+    }
+
+
+def writable_directory(path):
+    # The scratch parent is only traversable. Outputs must be created by the
+    # dedicated UID; the controller rejects unreadable/invalid results.
+    path.mkdir()
+    path.chmod(0o777)
+    return path
+
+
+def test_native_save(sandbox, tested, scratch):
+    fixture = scratch / "native-smoke"
+    fixture.mkdir()
+    work = writable_directory(scratch / "native-work")
+
+    def call(*args):
+        sandbox.run("native save/reopen", ["/tested/intcad-cli", *args], cwd="/work",
+                    readonly={tested: "/tested", fixture: "/fixture"}, writable={work: "/work"})
+
+    def measure(model, result, expected):
+        call("eval", model, "--json-out", result)
+        return policy.measured_volumes(json.loads(read_regular(work, result)), expected)
+
+    (fixture / "box.json").write_text(
+        '{"commands":[{"command":"solid.box","params":{"length":10,"width":20,"height":30}}]}',
+        encoding="utf-8",
+    )
+    (fixture / "update.json").write_text(
+        '{"commands":[{"command":"solid.box","params":{"length":2,"width":3,"height":4,"corner":[30,0,0]}},'
+        '{"command":"file.save","params":{"path":"part.solidcraft"}}]}',
+        encoding="utf-8",
+    )
+    call("run", "/fixture/box.json", "--save", "part.solidcraft", "--json-out", "first.json")
+    first = read_regular(work, "part.solidcraft")
+    reopened = measure("part.solidcraft", "reopened.json", [6000])
+    call("run", "/fixture/update.json", "--in", "part.solidcraft", "--json-out", "updated.json")
+    updated = measure("part.solidcraft", "after-write.json", [6000, 24])
+    after = read_regular(work, "part.solidcraft")
+    backup = read_regular(work, "part.solidcraft.bak")
+    policy.require(backup == first and after != first, "backup/updated bytes differ from contract")
+    with (work / "backup.solidcraft").open("xb") as file:
+        file.write(backup)
+    previous = measure("backup.solidcraft", "backup.json", [6000])
+    return [{"id": test_id, "status": "passed", "volumes_mm3": volumes, "sha256": hashlib.sha256(content).hexdigest()}
+            for test_id, volumes, content in (
+                ("cli-native-save-reopen", reopened, first),
+                ("cli-native-update-reopen", updated, after),
+                ("cli-native-backup-exact-reopen", previous, backup),
+            )]
+
+
+def binary_hashes(directory):
+    policy.require_artifact(directory, policy.BINARIES)
+    return {name: {"sha256": policy.sha256(directory / name), "bytes": (directory / name).stat().st_size}
+            for name in policy.BINARIES}
+
+
+def publish_binaries(tested, out, expected):
+    policy.require(binary_hashes(tested) == expected, "tested binaries changed")
+    out.mkdir(mode=0o700)
+    for name in policy.BINARIES:
+        copy_regular(tested, name, out / name)
+        (out / name).chmod(0o500)
+    policy.require(binary_hashes(out) == expected, "upload binaries differ from tested bytes")
+
+
+def build_and_test(sandbox, candidate, toolchain, scratch, out):
+    # Copy only source bytes into an explicit, read-only mount. The `.git`
+    # checkout (including configuration), runner home and control are absent.
+    source = scratch / "src"
+    shutil.copytree(candidate, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    source.chmod(0o755)
+    fetch_script = scratch / "fetch.py"
+    shutil.copyfile(Path(__file__).with_name("desktop_build_fetch.py"), fetch_script)
+    public = {source: "/src", toolchain: "/tools"}
+    cache = writable_directory(scratch / "cache")
+    target = writable_directory(scratch / "target")
+    proxy_socket = scratch / "fetch.sock"
+    with dependency_proxy(proxy_socket):
+        sandbox.run(
+            "dependency fetch", ["/usr/bin/python3", "-I", "-B", "/fetch.py"], cwd="/tmp/home", timeout=900,
+            readonly=public | {fetch_script: "/fetch.py", proxy_socket: "/fetch.sock"},
+            writable={cache: "/cargo"}, env=CARGO_ENV | {"CARGO_TARGET_DIR": "/tmp/target"},
+        )
+    offline = {"cwd": "/src/desktop", "readonly": public, "writable": {cache: "/cargo", target: "/target"},
+               "env": CARGO_ENV | {"CARGO_NET_OFFLINE": "true"}}
+    metadata = sandbox.run(
+        "cargo metadata", ["/tools/bin/cargo", "metadata", "--format-version", "1",
+                          "--filter-platform", TARGET, "--locked", "--offline"],
+        limit=32 * 1024 * 1024, timeout=180, **offline,
+    )
+    engine = policy.resolved_engine(json.loads(metadata))
+    sandbox.run(
+        "desktop build", ["/tools/bin/cargo", "build", "--release", "--target", TARGET, "--locked", "--offline",
+                          "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli"],
+        timeout=3900, **offline,
+    )
+
+    # The producer namespace is gone. Only the controller opens its output,
+    # copies regular bytes, and later publishes the independently tested copy.
+    tested = scratch / "tested"
+    tested.mkdir(mode=0o755)
+    for name in policy.BINARIES:
+        copy_regular(target, f"{TARGET}/release/{name}", tested / name)
+        (tested / name).chmod(0o555)
+    measured = binary_hashes(tested)
+    binaries = {name: facts | binary_evidence(sandbox, tested, name) for name, facts in measured.items()}
+    tests = test_native_save(sandbox, tested, scratch)
+    publish_binaries(tested, out, measured)
+    return engine, hashlib.sha256(metadata).hexdigest(), binaries, tests
+
+
+def main():
+    run = policy.run_facts()
+    candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
+    policy.verify_checkout(candidate)
+    runner = runner_facts()
+    private = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-control"
+    private.mkdir(mode=0o700)
+    native_dependencies = install_native_dependencies(private)
+    out = private.parent / "intcad-desktop-evidence"
+    # The runner has a private control directory. Only individually designated
+    # inputs are readable through this disposable parent by the separate UID.
+    # The different UID owns parts of the disposable target/cache; files the
+    # controller cannot unlink are reclaimed with the hosted VM, never reused.
+    with tempfile.TemporaryDirectory(prefix="intcad-desktop-", dir="/tmp", ignore_cleanup_errors=True) as temp:
+        scratch = Path(temp)
+        scratch.chmod(0o711)
+        seccomp = scratch / "sandbox.bpf"
+        write_seccomp(seccomp)
+        sandbox = Sandbox("/usr/bin/bwrap", seccomp, launcher=("/usr/bin/sudo", "-n", "-u", "nobody", "--"))
+        rust = scratch / "rust"
+        rust.mkdir()
+        env, toolchain_dir, toolchain = install_toolchain(rust)
+        qualification = verify_platform(candidate / "desktop", env)
+        engine, metadata_hash, binaries, tests = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
+    policy.verify_checkout(candidate)
+    inventory = {
+        "schema": "intcad-desktop-build/1", "run": run,
+        "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
+                      "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
+        "qualification": qualification,
+        "build": {"runner": runner, "toolchain": toolchain, "apt_packages": native_dependencies,
+                  "profile": "release", "features": "default", "engine_source": engine,
+                  "cargo_metadata_sha256": metadata_hash},
+        "binaries": binaries, "tests": tests,
+        "artifact": {"name": policy.ARTIFACT_NAME, "members": list(policy.MEMBERS)},
+    }
+    with (out / "inventory.json").open("x", encoding="utf-8") as file:
+        json.dump(inventory, file, indent=2, sort_keys=True)
+        file.write("\n")
+    policy.require_artifact(out)
+
+
+if __name__ == "__main__":
+    main()
