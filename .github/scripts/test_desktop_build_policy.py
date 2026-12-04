@@ -7,8 +7,8 @@ from pathlib import Path
 import desktop_build_policy as policy
 
 
-SOURCE = "6295d68970b36dfad1f4fd0b3addf9eb3c69e917"
-TREE = "b8b1eebab4c7dc98e49b4e0fc603e494c28ae583"
+SOURCE = "628ad5cf3336213f5859f098e184078a6e1da869"
+TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
 REF = "refs/heads/int1501/desktop-test-0.1.4"
 CONTROL = "a" * 40
 ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
