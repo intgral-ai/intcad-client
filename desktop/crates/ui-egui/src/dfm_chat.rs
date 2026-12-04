@@ -283,7 +283,20 @@ pub fn refresh_run(app: &mut SolveApp, run: Option<&str>) -> Card {
         Some(run) => json!({ "run": run }),
         None => json!({}),
     };
-    match app.run("inspect.dfm", params) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let result = {
+        if app.file_load.busy() || app.file_picker.is_some() || app.saving.is_some() {
+            return Card::error("a file operation is in progress".into());
+        }
+        // Only the host's report lookup reaches the private dispatcher. Submission
+        // still goes through the separate authorized Review entry.
+        intcad_client_dfm::dispatch::dispatch(&mut app.session, "inspect.dfm", &params)
+            .ok_or_else(|| "the private DFM report reader is unavailable".to_owned())
+            .and_then(|reply| reply.map_err(|error| error.to_string()))
+    };
+    #[cfg(target_arch = "wasm32")]
+    let result = app.run("inspect.dfm", params);
+    match result {
         Ok(reply) => Card::from_inspect(&reply),
         Err(error) => Card::error(error),
     }

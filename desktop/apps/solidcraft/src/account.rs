@@ -5379,7 +5379,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("intcad-review-wire-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir(&path).unwrap();
         let scratch = Scratch(path);
-        let project = solidcraft_engine::project::create(&scratch.0, "review-project", "part").unwrap();
+        let project = intcad_project::project::create(&scratch.0, "review-project", "part").unwrap();
         let journal = scratch.0.join("journal");
         let mut ledger = FileOperationStore::open(&journal).unwrap();
         let mut session = active_session();

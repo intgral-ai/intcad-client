@@ -1,6 +1,6 @@
 # Desktop-separated partial candidate (INT-1501)
 
-Status: **partial, source-only candidate. Not a runnable product and not desktop
+Status: **partial candidate with a local Linux development build; no desktop
 acceptance.** This directory is a second Cargo workspace that carries the real frozen
 `solidcraft` desktop package (`[[bin]] intcad`), the frozen first-party
 `solidcraft-ui-egui` production source, a per-path allowlist of first-party
@@ -9,8 +9,8 @@ and its headless engine ports, and a tested private render-resource data slice t
 a Client `RenderProvider` adapter and a source-level first-window startup attachment. The
 UI carrier type-checks with its native MCP dependency and private DFM worker.
 Private ticket control writes remain held. This does not
-replace the protected root diagnostic package, and it does not claim that the desktop
-can be built, run or exercised through its own UI here.
+replace the protected root diagnostic package. Window launch and interaction
+have not been verified.
 
 ## Identity
 
@@ -154,9 +154,11 @@ The owner-approved `intcad-client-dfm` slice carries 14 production source
 files from `db156a7d5568713a7de2cb06dd81e64ad93c5573`. It reuses the
 existing private project and DFM rules and the one Platform Engine. Native
 Review uses the private run store and `start_reserved` without changing
-its authorization or reservation payload. The existing Agent runtime uses
-the same worker for status and cancellation. This does not register private
-DFM command IDs with the generic Engine or prove the desktop command path.
+its authorization or reservation payload. Native report reads use the same
+store and do not substitute the latest report for an explicit run ID.
+The existing Agent runtime uses the same worker for status and cancellation.
+No private DFM command is registered with the generic Engine, and the
+worker and billing lifecycle have not passed desktop acceptance.
 
 ## Native MCP compile slice
 
