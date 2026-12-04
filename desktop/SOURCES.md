@@ -62,6 +62,54 @@ Excluded on purpose:
   fonts and every other referenced render payload: outside the confirmed 216 + 2
   disposition and not imported.
 
+## Linux packaging source intake
+
+Sixteen paths from `70e6855` were approved for private source intake only.
+`SOURCES.tsv` records each frozen blob and SHA-256 and the destination SHA-256;
+`ATTRIBUTION.md` carries only the relevant packaging/metadata and hicolor export
+credits. The 14 retained inputs are byte-exact. The two adapted scripts are
+`packaging/env.sh` and `packaging/linux/package.sh`.
+
+`packaging/linux/package.sh` is read-only preflight and **always refuses to
+package** (exit 1 for valid invocations, including `--skip-build`). The desktop
+root, not the enclosing diagnostic workspace, supplies its manifest and default
+target paths. It lists absent or invalid inputs but does not authenticate
+staged bytes. No file presence or environment flag lifts the hold; preflight
+does not build, stage, run hooks or product executables, download tools, or
+create `DIST`. The Agent payload, assembly and validation sources, legacy
+Mastra workflow, and release automation were not imported.
+
+Before enabling a producer, review and verify both real Rust executables,
+`intcad` and `intcad-cli`, from the same approved desktop revision on the
+historical Ubuntu 22.04 / glibc 2.35 baseline. Require a separately approved
+matching bundled Agent under `usr/lib/intcad/mastra-agent`, not an agent-less
+fallback. The historical Agent was only built for Linux x86_64. Require approved
+tool identities before any packaging, including nfpm (historical version
+`2.47.0`) and AppImage tooling; there is no trusted AppImage pin in this intake.
+Use a fresh, isolated stage per invocation; never remove shared target paths.
+
+The frozen contract remains:
+
+- Keep the `intcad` deb/rpm name and the `intcad` and `intcad-cli` installed
+  commands, `ai.intgral.intcad` desktop/MIME/AppStream/icon identity, and the
+  existing metadata, installation hooks and AppRun. Use the Linux hicolor
+  exports; no Windows `.ico` is required by Linux staging.
+- Preserve `intcad-<version>-linux-<arch>.{AppImage,deb,rpm,tar.gz}`, its
+  `.AppImage.zsync`, and the `solidcraft` and `solvecraft` legacy `.AppImage.zsync`
+  aliases pointing at the Intcad image. The AppImage update selector stays
+  `gh-releases-zsync|intgral-ai|intcad-releases|latest|intcad-*-linux-<arch>.AppImage.zsync`
+  on the public feed; never derive it from the source repository.
+- Keep `usr/share/doc/intcad` in **all** formats, including AppImage. Use the
+  existing Assistant and WebView notices as `ASSISTANT-THIRD-PARTY-NOTICES.txt`
+  and `WEB-VIEW-PLATFORM-NOTICES.txt`. Keep desktop attribution and vendor
+  notices, the approved product/dependency licence texts and notices, and the
+  Agent's `MASTRA-AGENT-THIRD-PARTY-LICENSES.txt` and
+  `MASTRA-AGENT-NODE-LICENSE.txt`. The existing vendor bundle does not replace
+  the product and dependency notices, which are not supplied by this intake.
+
+Packaged-byte notice readback, the open Linux UAPI attribution hold, and all
+distribution gates remain outstanding. This intake creates no artifacts.
+
 ## Frozen `solidcraft-ui-egui` production source
 
 `crates/ui-egui` is imported from `70e6855:crates/ui-egui` by an explicit 350-path
