@@ -39,8 +39,11 @@ Their bytes, modes, and existing `SOURCES.tsv` records remain unchanged.
 - `skills/solidcraft-modeling/SKILL.md`
 - `skills/solidcraft-modeling/reference.md`
 
-No producer is enabled. The files supply CAD checking source without changing
+At this intake no producer was enabled. The files supply CAD checking source without changing
 the frozen skill selection. The four entry-point holds in the
 [earlier Agent source intake](AGENT-SOURCE-INTAKE.md) remain in effect. The
 standalone lock, `.nvmrc`, policy, and desktop dispatch are unchanged. No
 checking script or test was run, and no Agent payload was built or approved.
+
+Subsequently INT-1510 admitted these exact skill inputs to the
+[private Linux controller](../../packages/mastra-runtime/private-linux/README.md).

@@ -78,7 +78,7 @@ staged bytes. No file presence or environment flag lifts the hold; preflight
 does not build, stage, run hooks or product executables, download tools, or
 create `DIST`. The Agent payload, legacy Mastra workflow, and release
 automation were not imported. The separately approved Agent assembly and
-validation sources described below remain held.
+validation entry points described below remain held for direct invocation.
 
 Before enabling a producer, review and verify both real Rust executables,
 `intcad` and `intcad-cli`, from the same approved desktop revision on the
@@ -89,7 +89,7 @@ tool identities before any packaging, including nfpm (historical version
 `2.47.0`) and AppImage tooling; there is no trusted AppImage pin in this intake.
 Use a fresh, isolated stage per invocation; never remove shared target paths.
 
-### Held Agent, MSI and DMG sources
+### Private Agent construction and held packaging entry points
 
 `SOURCES.tsv` indexes all 48 separately approved private source inputs.
 The scoped provenance records retain the exact frozen and destination
@@ -100,14 +100,17 @@ identities, credit and hold details:
   points are held. Desktop dispatch is unchanged.
 - [Agent checking skills (8 inputs)](packaging/mastra/AGENT-SKILLS-INTAKE.md):
   Eight checking files are now present. The seven existing MCP Markdown files
-  are eligible only as inputs to a future Agent bundle; they were not copied.
+  are reused in place by the private construction controller.
 - [Windows x64 MSI (6 inputs)](packaging/windows/SOURCE-INTAKE.md):
   installer identity and source inputs; the package entry point is held.
 - [macOS ARM64 DMG (10 inputs)](packaging/macos/PROVENANCE.md):
   app identity and disk image inputs; the package entry point is held.
 
-None of these intakes lifts a hold. Packaging, redistribution, and building
-or running a bundled Agent require separate approval.
+The subsequent INT-1510 construction decision admits one
+[offline Linux x64 controller](packages/mastra-runtime/private-linux/README.md).
+It reconstructs two pinned donor scripts in a disposable snapshot. The direct
+entry points, installer and distribution holds remain. Construction is not
+approval for staging, installed execution, or redistribution.
 
 The frozen contract remains:
 

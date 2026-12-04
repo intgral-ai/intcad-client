@@ -19,6 +19,10 @@ neither it nor the legacy workflow source records are an Agent authorization.
 
 ## Entry-point hold
 
+These are the direct entry points. The later [private Linux x64 construction
+decision](../../packages/mastra-runtime/private-linux/README.md) uses the
+recorded donor digests without changing these files.
+
 - `stage-agent.sh` exits silently with status 78 before inspecting arguments,
   reading paths or invoking a command. The donor body is unchanged after the
   inserted hold; removing the hold and its separator after the shebang
