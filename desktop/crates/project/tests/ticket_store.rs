@@ -6,6 +6,43 @@ use solidcraft_engine::{Session, schema::ParamCheck};
 use tickets::{Draft, Host, Person, State};
 
 #[test]
+fn guarded_quota_refuses_a_truncated_project_count_before_writing() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let other = project::create(&scratch.0, "Plate", "Plate").unwrap();
+    let other_author = tickets::Who::of(tickets::Actor::Person, Some(&Person { account: "another-account".into(), name: "Other User".into() }));
+    let saved = tickets::create(
+        other.project.root(), Draft { title: "Synthetic ticket".into(), ..Default::default() }, &other_author, &tickets::Limit::default(),
+    ).unwrap();
+    let dir = tickets::folder(other.project.root());
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{}.json", saved.uid))).unwrap()).unwrap();
+    for i in 2..=tickets::MAX_TICKETS + 1 {
+        let id = format!("T-{i}");
+        record["id"] = json!(&id);
+        record["uid"] = json!(&id);
+        std::fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let mut session = Session::default();
+    session.path = Some(active.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
+    };
+    let root = active.project.root();
+    let scope = PathScope::new([root.to_path_buf()]);
+    let err = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &json!({"title":"Must not write"})).unwrap().unwrap_err();
+    assert!(err.to_string().contains("could not verify the ticket quota"));
+    assert!(tickets::list(root).unwrap().is_empty());
+    assert!(tickets::events(root, None).unwrap().is_empty());
+}
+
+#[test]
 fn guarded_ticket_quota_counts_host_projects_outside_the_requests_file_scope() {
     use intcad_project::command::TicketTarget;
     use solidcraft_io::vfs::{self, PathScope};

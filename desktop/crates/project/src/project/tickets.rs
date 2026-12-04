@@ -688,10 +688,19 @@ fn files(root: &Path) -> Result<Vec<(String, PathBuf, Value)>, TicketError> {
         Err(error) => return Err(io(&dir, &error)),
     };
     let mut found = Vec::new();
-    for entry in entries.flatten() {
+    let scoped = vfs::current_scope().is_some();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if scoped => return Err(io(&dir, &error)),
+            Err(_) => continue,
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(uid) = name.strip_suffix(".json").filter(|uid| uid_ok(uid)) else { continue };
         if found.len() >= MAX_TICKETS {
+            if scoped {
+                return Err(TicketError::Refused("the ticket store contains more records than can be verified".into()));
+            }
             break;
         }
         let path = entry.path();
