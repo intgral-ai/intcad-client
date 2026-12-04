@@ -9,6 +9,11 @@ from unittest.mock import patch
 import importlib.util
 import hashlib
 import shutil
+import base64
+import io
+import json
+import tarfile
+from contextlib import ExitStack
 
 ENTRY = Path(__file__).with_name("admit.py")
 
@@ -130,6 +135,170 @@ class Admission(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (78, b"", b""))
         stage = module.DESKTOP / "packaging/mastra/stage-agent.sh"
         self.assertEqual(subprocess.run(["sh", stage]).returncode, 78)
+
+
+class BuildHandoff(unittest.TestCase):
+    """Only this in-process harness supplies inert inputs; never mount a donor producer."""
+
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.out = self.root / "result"
+        self.module = controller()
+        self.transcript = ""
+
+    def build(self, witness="good", fail_npm=False, alter_witness_after_gate=False):
+        m = self.module
+
+        def fixture(args, inputs):
+            for name, folder in [("node", args.node_dir), ("npm.tgz", args.npm_dir)]:
+                m.copy_checked(folder / name, inputs / name, m.PINS[name])
+            (inputs / "node").chmod(0o755)
+            for name, digest in m.WORKER.items():
+                m.copy_checked(ENTRY.parent / name, inputs / name, digest)
+            rt = Path("packages/mastra-runtime")
+            lock = rt / "agent-package/package-lock.json"
+            entry = json.loads((m.DESKTOP / lock).read_text())["packages"]["node_modules/ms"]
+            h = base64.b64decode(entry["integrity"][7:]).hex()
+            content = Path("_cacache/content-v2/sha512")
+            archive = (args.cache_dir / content / h[:2] / h[2:4] / h[4:]).read_bytes()
+            if witness != "good":
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                    files = {"package.json": b'{"name":"ms","version":"2.1.3"}'}
+                    if witness == "wrong":
+                        files["index.js"] = b"wrong witness"
+                    for name, data in files.items():
+                        member = tarfile.TarInfo("package/" + name)
+                        member.size = len(data)
+                        tar.addfile(member, io.BytesIO(data))
+                archive = buf.getvalue()
+                digest = hashlib.sha512(archive).digest()
+                h = digest.hex()
+                entry["integrity"] = "sha512-" + base64.b64encode(digest).decode()
+            destination = inputs / "cache" / content / h[:2] / h[2:4] / h[4:]
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(archive)
+            (inputs / "src" / lock).parent.mkdir(parents=True)
+            (inputs / "src" / lock).write_text(json.dumps({"packages": {"node_modules/ms": entry}}))
+            program = inputs / "src" / rt / "scripts/agent-package.mjs"
+            program.parent.mkdir()
+            program.write_text('''
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {spawnSync} from "node:child_process";
+console.log("INERT_HANDOFF");
+const out = "/spool/mastra-agent";
+assert.deepEqual(process.argv, ["/inputs/node", "/inputs/src/packages/mastra-runtime/scripts/agent-package.mjs",
+  "build", "--target", "x86_64-unknown-linux-gnu", "--out", out, "--node", "/inputs/node"]);
+fs.mkdirSync(out);
+fs.copyFileSync("/tmp/fixture/package.json", `${out}/package.json`);
+if (COPY_LOCK) fs.copyFileSync("/tmp/fixture/package-lock.json", `${out}/package-lock.json`);
+const child = spawnSync("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund",
+  "--os=linux", "--cpu=x64", "--libc=glibc"], {cwd:out, stdio:"inherit"});
+console.log(`NPM_EXIT=${child.status}`);
+if (child.status !== 0) process.exit(child.status ?? 70);
+fs.renameSync(`${out}/node_modules/ms/index.js`, `${out}/inert-witness`);
+fs.rmSync(`${out}/node_modules`, {recursive:true});
+fs.unlinkSync(`${out}/package.json`);
+fs.unlinkSync(`${out}/package-lock.json`);
+'''.replace("COPY_LOCK", "false" if fail_npm else "true") +
+                ('fs.writeFileSync("/spool/probe-ms.js", "changed");' if alter_witness_after_gate else ""))
+
+        # Capture both the worker exit code and its marker even when the controller
+        # subsequently rejects the independent host witness or publication fails.
+        real_run = subprocess.run
+
+        def observed(cmd, **kwargs):
+            if "run" not in cmd:
+                return real_run(cmd, **kwargs)
+            kwargs.pop("check")
+            result = real_run(cmd, capture_output=True, text=True, **kwargs)
+            self.transcript = result.stdout + result.stderr
+            result.check_returncode()
+            return result
+
+        argv = [str(ENTRY), "build", "--target", m.TARGET, "--output", str(self.out),
+                "--retained-index", "unused-by-harness", "--node-dir", os.environ["NODE_DIR"],
+                "--npm-dir", os.environ["NPM_DIR"], "--cache-dir", os.environ["CACHE_DIR"]]
+        with (patch.object(m, "snapshot", fixture), patch.object(sys, "argv", argv),
+              patch.object(m, "expected_files", return_value={"inert-witness": None}),
+              patch.object(subprocess, "run", observed)):
+            m.main()
+
+    def test_fixed_build_handoff_and_npm_in_output(self):
+        self.build()
+        self.assertIn("NPM_EXIT=0", self.transcript)
+        data = (self.out / "mastra-agent/inert-witness").read_bytes()
+        receipt = json.loads((self.out / "private-readback.json").read_bytes())
+        self.assertEqual(receipt["inert-witness"]["sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_npm_failure_propagates_without_publication(self):
+        with self.assertRaises(subprocess.CalledProcessError) as err:
+            self.build(fail_npm=True)
+        self.assertGreater(err.exception.returncode, 0)
+        self.assertIn(f"NPM_EXIT={err.exception.returncode}", self.transcript)
+        self.assertFalse(self.out.exists())
+
+    def test_host_rechecks_witness_after_handoff(self):
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.build(alter_witness_after_gate=True)
+        self.assertIn("NPM_EXIT=0", self.transcript)
+        self.assertFalse(self.out.exists())
+
+    def test_bad_or_missing_witness_never_dispatches(self):
+        for kind in ["wrong", "missing"]:
+            with self.subTest(kind=kind):
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    self.build(kind)
+                self.assertNotIn("INERT_HANDOFF", self.transcript)
+                self.assertFalse(self.out.exists())
+
+    def test_receipt_write_failure_is_private(self):
+        write = Path.write_text
+
+        def fault(path, text, **kwargs):
+            if path.name == "private-readback.json":
+                write(path, text[:2], **kwargs)
+                raise OSError("receipt write fault")
+            return write(path, text, **kwargs)
+
+        with patch.object(Path, "write_text", fault), self.assertRaisesRegex(OSError, "receipt write fault"):
+            self.build()
+        self.assertFalse(self.out.exists())
+
+    def test_silent_receipt_truncation_is_private(self):
+        write = Path.write_text
+
+        def truncate(path, text, **kwargs):
+            return write(path, text[:1] if path.name == "private-readback.json" else text, **kwargs)
+
+        with patch.object(Path, "write_text", truncate), self.assertRaisesRegex(ValueError, "incomplete"):
+            self.build()
+        self.assertFalse(self.out.exists())
+
+    def test_unsupported_atomic_rename_has_no_fallback(self):
+        with (patch.object(self.module.ctypes, "CDLL", return_value=object()),
+              self.assertRaisesRegex(OSError, "no-replace rename unavailable")):
+            self.build()
+        self.assertFalse(self.out.exists())
+
+    def test_late_empty_destination_wins(self):
+        write = Path.write_text
+        inode = []
+
+        def race(path, text, **kwargs):
+            size = write(path, text, **kwargs)
+            if path.name == "private-readback.json":
+                self.out.mkdir()
+                inode.append(self.out.stat().st_ino)
+            return size
+
+        with patch.object(Path, "write_text", race), self.assertRaises(FileExistsError):
+            self.build()
+        self.assertEqual(inode, [self.out.stat().st_ino])
+        self.assertEqual(list(self.out.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """Private Linux construction. Run with python3 -I; see README.md."""
 import argparse
 import base64
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -19,7 +21,7 @@ if hashlib.sha256(manifest).hexdigest() != "c58e783ab77369dee7fc93efd2e2229d2e97
     raise SystemExit("input manifest drift")
 PINS = json.loads(manifest)
 WORKER = {
-    "worker.sh": "4978a55adec93e444a3aa105962db6122979eb459dcaafebb867181225056d77",
+    "worker.sh": "06ff1279d3170e88e94775d1fc4c7ce1b1806365951689eae3cdf1610f48f965",
     "gate.mjs": "bb30b7d7497865bca0d6290e2f1ea1d702f107372f1310a5cad64e240eaa9fc5",
 }
 STANDIN = "node_modules/@mastra/core/dist/ee-iTj2bRDt-By_B9ngH.js"
@@ -128,6 +130,20 @@ def readback(root, expected):
     return receipt
 
 
+def publish(staged, destination):
+    """A single Linux directory rename. Never replace even an empty directory."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "atomic no-replace rename unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(destination), rename_noreplace) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(destination))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["probe", "build"])
@@ -179,9 +195,14 @@ def main():
                     "unexpected producer output")
             evidence = readback(spool / "mastra-agent", expected)
             # Neither the index nor receipt nor requested path was mounted into the container.
-            out.mkdir(mode=0o700)
-            (spool / "mastra-agent").rename(out / "mastra-agent")
-            (out / "private-readback.json").write_text(json.dumps(evidence, sort_keys=True) + "\n")
+            staged = scratch / "quarantine"
+            staged.mkdir(mode=0o700)
+            (spool / "mastra-agent").rename(staged / "mastra-agent")
+            receipt = staged / "private-readback.json"
+            serialized = json.dumps(evidence, sort_keys=True) + "\n"
+            receipt.write_text(serialized, encoding="utf-8")
+            require(receipt.read_bytes() == serialized.encode("utf-8"), "incomplete quarantine receipt")
+            publish(staged, out)
             print("Quarantined for independent readback:", out)
 
 

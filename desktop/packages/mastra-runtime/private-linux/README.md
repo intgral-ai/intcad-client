@@ -23,8 +23,10 @@ python3 -I admit.py probe "${args[@]}"
 
 Both commands assemble the same allowlisted snapshot and run the same gate
 inside the container. `probe` installs only the inert `ms` fixture; its
-postinstall would fail if executed. The controller checks the copied JS
-witness after Podman exits. `build` additionally runs the historical producer
+postinstall would fail if executed. Before either command can pass the gate,
+the worker hashes the installed JS witness and compares it with its pinned
+SHA-256. The controller independently checks it again after Podman exits.
+`build` additionally runs the historical producer
 and its built-in check. The caller cannot supply its flags or output path
 inside the namespace. Use a new name under an owned mode-0700 directory:
 
@@ -43,9 +45,17 @@ the directory private and quiescent for independent review. The desktop's
 `agent/main.mjs` via `roots_named`, not through host `PATH`. Later installed
 validation must exercise `usr/lib/intcad/mastra-agent` in the product layout;
 a successful `probe` or a developer Agent override cannot prove discovery.
-Existing output
-is never replaced. To run all fixture tests, export the three input directory
-variables and run `python3 -B test_admission.py` here.
+The controller assembles the payload and receipt privately under the requested
+destination's parent and reads back the serialized receipt byte for byte.
+It publishes both together with Linux `renameat2(RENAME_NOREPLACE)`. If the
+receipt fails, another process claims the name first, or the filesystem or
+libc lacks no-replace rename support, nothing is published at that name.
+
+To run all fixture tests, export the three input directory variables and run
+`python3 -B test_admission.py` here. The handoff tests mount an inert program
+at the fixed producer path in a test-only snapshot. It checks the full argv
+and spawns the pinned npm in the output directory. That substitution is not
+available through either controller command.
 
 ## Derivation and limits
 

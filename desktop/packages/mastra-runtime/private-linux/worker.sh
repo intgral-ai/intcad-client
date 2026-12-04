@@ -19,6 +19,7 @@ fs.writeFileSync("package-lock.json", JSON.stringify({lockfileVersion:3, package
 JS
 npm ci --offline --ignore-scripts --omit=dev --no-audit --no-fund --os=linux --cpu=x64 --libc=glibc
 cp node_modules/ms/index.js /spool/probe-ms.js
+printf '%s  %s\n' e5f0b6a946a9b2b356a28557728410717df54ea2f599edb619f9839df6b7b0e9 /spool/probe-ms.js | sha256sum --check --status
 echo 'isolated offline fixture passed'
 case "$2" in
   probe) exit 0 ;;
