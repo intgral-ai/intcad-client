@@ -256,26 +256,37 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
                     ui_kit::text(ui, crate::i18n::tr("help.font_details"), ui_kit::Text::Report("fonts", false));
                 });
                 ui_kit::section(ui, "licences", crate::i18n::tr("help.licences"), false, |ui| {
-                    for (id, title, text) in
-                        [("notice", "help.notice", NOTICE), ("mit", "help.mit", LICENSE_MIT), ("apache", "help.apache", LICENSE_APACHE)]
-                    {
+                    ui_kit::section(ui, "notice", crate::i18n::tr("help.notice"), false, |ui| {
+                        ui_kit::text(ui, UPSTREAM_NOTICES_HEADING, ui_kit::Text::Note("historical_notice"));
+                        ui_kit::text(ui, NOTICE, ui_kit::Text::Report("notice", false));
+                    });
+                    for (id, title, text) in [("mit", "help.mit", LICENSE_MIT), ("apache", "help.apache", LICENSE_APACHE)] {
                         ui_kit::section(ui, id, crate::i18n::tr(title), false, |ui| {
                             ui_kit::text(ui, text, ui_kit::Text::Report(id, false));
                         });
                     }
                     ui_kit::section(ui, "third_party", crate::i18n::tr("help.third_party"), false, |ui| {
+                        ui_kit::text(ui, UPSTREAM_NOTICES_HEADING, ui_kit::Text::Note("historical_third_party"));
                         if ui_kit::button(ui, crate::i18n::tr_label("Copy all licences"), ui_kit::Button::Normal).clicked() {
                             ctx.copy_text(all_licences());
                         }
                         ui_kit::text_lines(ui, "sc_third_party", THIRD_PARTY);
+                    });
+                });
+                if ASSISTANT_PAGE_NOTICES.is_some() {
+                    ui_kit::section(ui, "assistant_page_notices", crate::i18n::tr_label("Assistant page notices"), false, |ui| {
                         if let Some(notices) = ASSISTANT_PAGE_NOTICES {
                             ui_kit::text_lines(ui, "sc_assistant_page_notices", notices);
                         }
+                    });
+                }
+                if WEB_VIEW_NOTICES.is_some() {
+                    ui_kit::section(ui, "web_view_notices", crate::i18n::tr_label("Web view notices"), false, |ui| {
                         if let Some(notices) = WEB_VIEW_NOTICES {
                             ui_kit::text_lines(ui, "sc_web_view_notices", notices);
                         }
                     });
-                });
+                }
             });
         });
     if closed || action == ui_kit::Action::Cancel {

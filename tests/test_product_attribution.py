@@ -61,6 +61,36 @@ def function_body(source: str, start: str, end: str) -> str:
     return source[begin : source.index(end, begin)]
 
 
+def rust_block(source: str, marker: str) -> str:
+    """The first brace-balanced block after marker, with ordinary Rust strings skipped."""
+    try:
+        start = source.index(marker)
+    except ValueError:
+        raise AssertionError(f"missing visible block {marker!r}") from None
+    brace = source.index("{", start)
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(brace, len(source)):
+        char = source[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : index + 1]
+    raise AssertionError(f"unbalanced block after {marker!r}")
+
+
 class SharedStatementTests(unittest.TestCase):
     def test_the_shared_file_contains_only_the_approved_statement(self) -> None:
         self.assertTrue(SHARED.is_file(), f"missing {SHARED.relative_to(ROOT)}")
@@ -73,14 +103,48 @@ class SharedStatementTests(unittest.TestCase):
         about = function_body(source, "fn about(", "#[cfg(test)]")
         self.assertRegex(about, r"ui_kit::text\(\s*ui,\s*PRODUCT_ATTRIBUTION,")
         self.assertNotIn(OLD_ABOUT_LABEL, about)
+        self.assertIn("ctx.copy_text(all_licences())", about)
 
         licences = function_body(source, "fn all_licences(", "#[derive(Default)]")
         self.assertLess(licences.index("PRODUCT_ATTRIBUTION"), licences.index("solidcraft_engine::licences::all()"))
         self.assertIn("solidcraft_engine::licences::all()", licences)
+
+        heading = function_body(source, "const UPSTREAM_NOTICES_HEADING", "use solidcraft_engine::licences")
+        self.assertIn("HISTORICAL", heading)
+        self.assertIn("not a current exhaustive inventory", heading)
+
+        notice = rust_block(about, 'ui_kit::section(ui, "notice"')
+        third_party = rust_block(about, 'ui_kit::section(ui, "third_party"')
+        for block, body in (
+            (notice, "ui_kit::text(ui, NOTICE,"),
+            (third_party, 'ui_kit::text_lines(ui, "sc_third_party", THIRD_PARTY)'),
+        ):
+            self.assertIn("UPSTREAM_NOTICES_HEADING", block)
+            self.assertLess(block.index("UPSTREAM_NOTICES_HEADING"), block.index(body))
+        self.assertIn("ctx.copy_text(all_licences())", third_party)
+
         for engine_notice in ("NOTICE", "LICENSE_MIT", "LICENSE_APACHE", "THIRD_PARTY"):
             self.assertIn(engine_notice, about, f"About no longer shows Engine {engine_notice}")
-        self.assertIn("UPSTREAM", source)
-        self.assertIn("not a current exhaustive inventory", source)
+
+    def test_about_keeps_assistant_and_web_view_notices_outside_the_upstream_label(self) -> None:
+        source = read(ABOUT)
+        about = function_body(source, "fn about(", "#[cfg(test)]")
+        third_party = rust_block(about, 'ui_kit::section(ui, "third_party"')
+        assistant = rust_block(about, 'ui_kit::section(ui, "assistant_page_notices"')
+        web_view = rust_block(about, 'ui_kit::section(ui, "web_view_notices"')
+
+        self.assertNotIn("ASSISTANT_PAGE_NOTICES", third_party)
+        self.assertNotIn("WEB_VIEW_NOTICES", third_party)
+        for block, constant in ((assistant, "ASSISTANT_PAGE_NOTICES"), (web_view, "WEB_VIEW_NOTICES")):
+            self.assertIn(constant, block)
+            self.assertNotIn("UPSTREAM_NOTICES_HEADING", block)
+            self.assertNotIn('ui_kit::section(ui, "notice"', block)
+            self.assertNotIn('ui_kit::section(ui, "third_party"', block)
+
+        assistant_at = about.index('ui_kit::section(ui, "assistant_page_notices"')
+        web_view_at = about.index('ui_kit::section(ui, "web_view_notices"')
+        self.assertLess(about.index('ui_kit::section(ui, "third_party"'), assistant_at)
+        self.assertLess(assistant_at, web_view_at)
 
     def test_existing_assistant_and_web_view_notices_stay_separate_and_byte_exact(self) -> None:
         source = read(ABOUT)
