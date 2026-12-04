@@ -70,12 +70,13 @@ builds and verifies the packaged diagnostic on Ubuntu 24.04. It does not
 qualify a desktop build or installer.
 
 **Desktop development (pinned candidate).** The reviewed `main` checkout has
-no `desktop/` workspace. Use a separate worktree at the exact Client revision
-approved for the task. For the protected build baseline, resolve the
-maintainer-approved ref and full SHA from
-[the checkout policy on `main`](.github/scripts/desktop_build_policy.py);
-confirm the ref matches the SHA. If the pin does not match or
-`desktop/Cargo.toml` is absent, report the gap and get the correct baseline.
+no `desktop/` workspace. Before entering the candidate worktree, read the
+[Client root instructions on `main`][client-root] and resolve the approved ref
+and full SHA from the [checkout policy on `main`][checkout-policy]. The frozen
+candidate does not contain either file. Use a separate worktree at the exact
+revision approved for the task and confirm the ref matches that SHA. If the
+pin does not match or `desktop/Cargo.toml` is absent, report the gap and get
+the correct baseline.
 Keep the candidate ref and the locked dependencies unchanged for baseline
 checks. The root Cargo commands still select the diagnostic at the candidate
 revision. The legacy `intgral-ai/intcad` checkout has its own development
@@ -83,8 +84,8 @@ commands and validation policy.
 
 Use [Desktop contributor setup][setup] ([Wiki setup guide][setup-wiki]) for
 the native build dependencies and Linux environment. Use the checked-out Rust
-toolchain and locked dependencies; a graphical session is required for the
-sample launch. From `desktop/` on Linux, with the default Cargo target directory:
+toolchain and locked dependencies. From `desktop/` on Linux, with the default
+Cargo target directory:
 
 ```sh
 cargo metadata --locked --no-deps --format-version 1
@@ -92,14 +93,18 @@ cargo build --release --locked -p solidcraft -p solidcraft-cli --bin intcad --bi
 cargo test --locked -p solidcraft-suspend-clock --lib
 ./target/release/intcad --version
 ./target/release/intcad-cli --version
-./target/release/intcad --sample
 ```
 
 Metadata lists packages without compiling. Look for `solidcraft` and
 `solidcraft-cli`; if you see only the diagnostic, check your working directory.
 The test command is a focused clock-test example; choose tests for the code
-you change. Version checks do not open a window. The manual
-[protected desktop build](.github/workflows/desktop-build.yml)
+you change. Version checks do not open a window.
+
+For a GUI smoke check, run `./target/release/intcad --sample` from `desktop/`
+in a disposable graphical environment with no real account state or
+credentials. Pass this check only if the sample is visible in the window.
+
+The manual [protected desktop build on `main`][desktop-build]
 uses the trusted workflow from protected `main` and checks out the pinned
 candidate separately. Its Ubuntu 22.04 x86-64 build checks the staged
 executables and CLI save/reopen, file update, and backup. It does not check
@@ -134,6 +139,9 @@ against the named baselines; product builds, tests, and launches do not apply.
   ([Wiki workflow guide][workflow-wiki]) for the shared handoff format.
 
 [wiki]: https://intcad-doc-wiki-staging.up.railway.app/
+[client-root]: https://github.com/intgral-ai/intcad-client/blob/main/AGENTS.md
+[checkout-policy]: https://github.com/intgral-ai/intcad-client/blob/main/.github/scripts/desktop_build_policy.py
+[desktop-build]: https://github.com/intgral-ai/intcad-client/blob/main/.github/workflows/desktop-build.yml
 [wiki-design]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/proposals/documentation-wiki-v1-design.md
 [setup]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/desktop-contributor-setup.md#build-the-split-desktop-client
 [setup-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/desktop-contributor-setup/#build-the-split-desktop-client
