@@ -17,6 +17,7 @@ from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
 from desktop_cache_proof_sessions import private_session_policy
 from desktop_cache_qualification import SealedBuildSeed
 from desktop_cache_rehearsal_processes import RehearsalProcesses
+from desktop_cache_rehearsal_reasons import strict_trace_reason
 from desktop_cache_release_launch import (
     COLLECTOR_COMPLETION, launch_traced_release, pinned_release_inputs, verify_collector_completion,
     verify_release_sandbox,
@@ -176,7 +177,12 @@ def rehearse(context, reader):
             content = read_regular(cache, f"{key[0]}/{key[1]}/{key}", limit=MAX_OBJECT)
             require(len(content) == SEED_BYTES and sha256(content) == SEED_SHA256, "sealed seed changed")
             result["stage"] = "strict-trace"
-            verify_trace_outcomes(captured)
+            try:
+                verify_trace_outcomes(captured)
+            except Exception as error:
+                # Record the verifier refusal before seed-volume cleanup can raise.
+                result["strict_trace_reason"] = strict_trace_reason(error)
+                raise
             result["stage"] = "seed-volume-cleanup"
         result["strict_trace_verified"] = True
         result["stage"] = "offline-build-completed"

@@ -242,16 +242,33 @@ class ReadonlyRehearsalTests(unittest.TestCase):
 
     def test_successful_build_still_requires_strict_trace_and_unchanged_seed(self):
         rehearsal = self.module()
-        from contextlib import nullcontext
+        from contextlib import contextmanager
 
-        for case in ("exact", "invalid-trace", "changed-seed"):
+        @contextmanager
+        def volume(scratch, cleanup_fails):
+            try:
+                yield scratch / "volume"
+            finally:
+                if cleanup_fails:
+                    raise RuntimeError("private path or payload in cleanup")
+
+        errors = {
+            "incomplete-trace": TransferError("controller trace ended inside a syscall"),
+            "verify-and-cleanup": TransferError("controller trace ended inside a syscall"),
+            "unknown-trace": TransferError("private path or payload must not be copied"),
+            "file-policy": rehearsal.PolicyError("cannot open private path or payload"),
+        }
+        for case, reason_code in (("exact", None), ("incomplete-trace", "unfinished-syscall"),
+                                  ("verify-and-cleanup", "unfinished-syscall"), ("unknown-trace", "unknown"),
+                                  ("file-policy", "evidence-file-policy"), ("changed-seed", None)):
             with self.subTest(case=case), TemporaryDirectory() as root:
                 scratch = Path(root)
                 context = SimpleNamespace(scratch=scratch, candidate=scratch / "src", toolchain=scratch / "tools",
                                           sandbox=object(), sccache=Path("/unused"))
                 with (patch.object(rehearsal, "verify_release_sandbox"),
                       patch.object(rehearsal.build.policy, "verify_checkout"),
-                      patch.object(rehearsal, "seed_volume", return_value=nullcontext(scratch / "volume")),
+                      patch.object(rehearsal, "seed_volume",
+                                   return_value=volume(scratch, case == "verify-and-cleanup")),
                       patch.object(rehearsal, "import_seed", return_value=scratch / "volume/seed"),
                       patch.object(rehearsal, "protect_seed", return_value={}),
                       patch.object(rehearsal.build, "build_and_test", side_effect=lambda *a, release_runner:
@@ -262,11 +279,13 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                       patch.object(rehearsal, "read_regular",
                                    return_value=b"oops" if case == "changed-seed" else b"seed"),
                       patch.object(rehearsal, "verify_trace_outcomes",
-                                   side_effect=TransferError("missing exact trace") if case == "invalid-trace" else None)
+                                    side_effect=errors.get(case))
                       as verify):
                     result = rehearsal.rehearse(context, lambda: object())
                 self.assertEqual(result["status"], "diagnostic-only" if case == "exact" else "failed")
                 self.assertEqual(result["strict_trace_verified"], case == "exact")
+                self.assertEqual(result.get("strict_trace_reason"), reason_code)
+                self.assertNotIn("private path or payload", json.dumps(result))
                 if case != "changed-seed":
                     verify.assert_called_once()
 
