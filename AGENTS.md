@@ -2,8 +2,9 @@
 
 ## Shared: Scope and context
 
-- Read the [engineering workflow][workflow] for task intake, Fast Path, and
-  acceptance. Use GitHub Issues and PRs for engineering work and evidence,
+- Read the [engineering workflow][workflow]. Use Fast Path for clear,
+  low-risk work; use Spec-driven Path when a separate design is needed.
+  Use GitHub Issues and PRs for engineering work and evidence,
   Linear for product coordination, and Docs for maintained PRDs, Specs, and
   Plans. Confirm scope, the applicable design baseline, and blockers. Choose
   tools that meet the Client build and verification constraints below.
