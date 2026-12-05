@@ -33,6 +33,11 @@ BINARIES = ("intcad", "intcad-cli")
 MEMBERS = (*BINARIES, "inventory.json")
 PRODUCT_VERSION = "0.1.4"
 INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
+DESKTOP_TARGET = "x86_64-unknown-linux-gnu"
+DESKTOP_RELEASE_ARGV = (
+    "/tools/bin/cargo", "build", "--release", "--target", DESKTOP_TARGET, "--locked", "--offline",
+    "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli",
+)
 CLI_VOLUMES = {
     "cli-native-save-reopen": (6000,),
     "cli-native-update-reopen": (6000, 24),
