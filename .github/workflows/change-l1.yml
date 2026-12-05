@@ -1,0 +1,31 @@
+name: Client change checks
+
+on:
+  pull_request:
+    branches: [develop, 'release-fix/[0-9]+.[0-9]+.[0-9]+']
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-change-l1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  l1:
+    name: Client change L1
+    if: >-
+      github.event.pull_request.user.login != 'mergify[bot]' ||
+      !startsWith(github.head_ref, 'mergify/merge-queue/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check desktop attribution and package-source notices
+        run: python3 -B tests/test_product_attribution.py
+      - name: Test diagnostic handoff and queue workflow contracts
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
