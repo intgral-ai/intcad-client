@@ -14,6 +14,7 @@ from desktop_build_run import CARGO_ENV, RUST
 from desktop_cache_live_trace import TRACE_LIMIT, TraceLane
 import desktop_cache_release_pins as pins
 from desktop_cache_release_worker import WRAPPER
+from desktop_cache_seed_volume import seed_volume_parent
 from desktop_cache_trace_probe import pid_option, tracer_launcher
 from desktop_cache_transfer import MAX_OBJECT, require, sha256
 
@@ -115,7 +116,7 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
     hit, novel = inputs.hit, inputs.novel
     mounts = release_mounts(offline, seed, hit.key)
     require(trace.parent.resolve() == trace.parent and trace.parent.stat().st_mode & 0o077 == 0
-            and seed.cache.parent == scratch and trace.parent != scratch,
+            and seed.cache.parent == seed_volume_parent(scratch) and trace.parent != scratch,
             "unsafe qualification paths")
     controls = _fresh_directory(scratch / "release-controls", 0o755)
     _fresh_directory(novel_cache, 0o777)

@@ -9,6 +9,7 @@ import desktop_build_run as build
 from desktop_cache_capture_result import TracedDesktop, bind_traced_desktop
 from desktop_cache_qualification import qualify_and_export
 from desktop_cache_release_launch import launch_traced_release, pinned_release_inputs, verify_release_sandbox
+from desktop_cache_seed_volume import seed_volume_parent
 from desktop_cache_transfer import _private_rows, require
 
 
@@ -28,7 +29,7 @@ class DesktopBuildContext:
 
 def qualify_traced_desktop(*, make_reader, make_writer, ledger, ledger_sha256, run, prefix, cache_parent, context):
     """Use only controller-generated trace from the invocation whose outputs were checked."""
-    require(cache_parent == context.scratch and context.run_facts.get("run_id") == run
+    require(cache_parent == seed_volume_parent(context.scratch) and context.run_facts.get("run_id") == run
             and context.run_facts.get("run_attempt") == 1, "wrong qualification context or run")
     verify_release_sandbox(context.sandbox, context.scratch)
     inputs = pinned_release_inputs(context.sccache)

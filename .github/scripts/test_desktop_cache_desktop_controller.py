@@ -27,6 +27,8 @@ class DesktopControllerTests(TestCase):
         events = []
         scratch = copy.parent / "scratch"
         scratch.mkdir()
+        cache_parent = scratch / "volume" / "seeds"
+        cache_parent.mkdir(parents=True)
         candidate = copy.parent / "candidate"
         candidate.mkdir()
         trace = trace_fixtures.LiveTraceTests()
@@ -116,7 +118,8 @@ class DesktopControllerTests(TestCase):
             def run():
                 return controller.qualify_traced_desktop(
                     make_reader=copy.reader, make_writer=writer, ledger=copy.ledger, ledger_sha256=sha256(copy.ledger),
-                    run=42, prefix=PRIVATE, cache_parent=scratch, context=context,
+                    run=42, prefix=PRIVATE, cache_parent=scratch if case == "wrong-volume" else cache_parent,
+                    context=context,
                 )
 
             if case:
@@ -124,7 +127,7 @@ class DesktopControllerTests(TestCase):
                     run()
                 self.assertEqual(copy.writers, [])
                 self.assertFalse(any(op == "put" for op, _ in copy.store.calls))
-                if case in ("system", "filter", "seed-key"):
+                if case in ("system", "filter", "seed-key", "wrong-volume"):
                     self.assertEqual((events, copy.readers), ([], []))
                 if case == "overflow":
                     self.assertEqual(events[-3:], ["elf:intcad", "elf:intcad-cli", "cli"])
@@ -146,6 +149,6 @@ class DesktopControllerTests(TestCase):
 
     def test_controller_never_requests_writer_on_failure(self):
         for case in ("launch", "trace", "cache", "run", "elf", "cli", "stale", "killed", "no-exit",
-                     "system", "filter", "recipe", "overflow", "seed-key"):
+                     "system", "filter", "recipe", "overflow", "seed-key", "wrong-volume"):
             with self.subTest(case=case):
                 self.run_case(case)

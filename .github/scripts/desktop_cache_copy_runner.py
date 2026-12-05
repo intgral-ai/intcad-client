@@ -144,11 +144,15 @@ def require_aws_destination(service, request, **_kwargs):
 
 
 def _client_store(env, run, shared, private, suffix):
+    return _store_with_policy(env, run, "copy", client_policy(shared, private, suffix, run))
+
+
+def _store_with_policy(env, run, phase, policy):
     from botocore import UNSIGNED
     from botocore.config import Config
     from botocore.session import Session
 
-    policy = client_policy(shared, private, suffix, run)
+    require(phase in ("copy", "seed-read", "novel-write"), "unexpected Client cache session phase")
     token = _oidc_token(env, run)  # Unverified local checks only; STS verifies signature.
     session = Session()
     settings = {"region_name": "eu-west-2", "retries": {"mode": "standard", "total_max_attempts": 1},
@@ -157,7 +161,7 @@ def _client_store(env, run, shared, private, suffix):
     sts = session.create_client("sts", endpoint_url=f"https://{AWS_ENDPOINTS['sts']}", verify=SYSTEM_CA,
                                 config=Config(signature_version=UNSIGNED, **settings))
     sts.meta.events.register_first("before-send.sts", partial(require_aws_destination, "sts"))
-    credentials = sts.assume_role_with_web_identity(RoleArn=ROLE, RoleSessionName=f"int1452-{run}-copy",
+    credentials = sts.assume_role_with_web_identity(RoleArn=ROLE, RoleSessionName=f"int1452-{run}-{phase}",
         WebIdentityToken=token, DurationSeconds=900, Policy=policy).get("Credentials")
     require(isinstance(credentials, dict) and all(isinstance(credentials.get(field), str) and credentials[field]
                 for field in ("AccessKeyId", "SecretAccessKey", "SessionToken")), "missing explicit Client session")
@@ -170,7 +174,7 @@ def _client_store(env, run, shared, private, suffix):
 
     def one_put(**_kwargs):
         nonlocal attempted
-        require(not attempted, "a second private cache PUT is forbidden")
+        require(phase != "seed-read" and not attempted, "private cache PUT is forbidden in this session")
         attempted = True
 
     store.meta.events.register_first("before-send.s3", partial(require_aws_destination, "s3"))

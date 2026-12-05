@@ -13,6 +13,10 @@ HOST_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 SUDO = ("/usr/bin/sudo", "-n", "--")
 
 
+def seed_volume_parent(scratch):
+    return scratch / "volume" / "seeds"
+
+
 def _run(*argv, timeout=30):
     return subprocess.run(argv, env=HOST_ENV, check=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=timeout).stdout
@@ -60,7 +64,7 @@ def seed_volume(scratch):
         require(mount.get("fstype") == "ext4"
                 and {"rw", "nodev", "nosuid", "noexec"} <= set(mount.get("options", "").split(",")),
                 "wrong seed volume filesystem or flags")
-        seeds = path / "seeds"
+        seeds = seed_volume_parent(scratch)
         _run(*SUDO, "/usr/bin/install", "-d", "-m", "0711", "-o", str(os.getuid()), "-g", str(os.getgid()),
              str(seeds), timeout=None)
         yield seeds

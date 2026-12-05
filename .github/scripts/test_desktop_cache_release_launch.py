@@ -128,7 +128,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                 root = Path(directory)
                 inputs = launch.pinned_release_inputs(root / "stock")
                 key = inputs.hit.key
-                seed = root / "seed"
+                seed = root / "volume" / "seeds" / "seed"
                 leaf = seed / key[0] / key[1] / key
                 leaf.parent.mkdir(parents=True)
                 leaf.write_bytes(b"sealed fixture")
