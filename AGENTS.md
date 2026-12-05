@@ -2,6 +2,12 @@
 
 ## Shared: Scope and context
 
+- Read the [engineering workflow][workflow]. Use Fast Path for clear,
+  low-risk work; use Spec-driven Path when a separate design is needed.
+  Use GitHub Issues and PRs for engineering work and evidence,
+  Linear for product coordination, and Docs for maintained PRDs, Specs, and
+  Plans. Confirm scope, the applicable design baseline, and blockers. Choose
+  tools that meet the Client build and verification constraints below.
 - Work in the assigned `intgral-ai/intcad-client` checkout or worktree. Before
   editing, verify the repository, branch, full commit SHA, and working-tree
   status. Read any nested `AGENTS.md` that applies to your changes. Reference
@@ -21,8 +27,8 @@
 
 ## Shared: Language and writing
 
-Use English for maintained documentation and Wiki navigation, and Chinese for
-Linear and routine coordination. Label historical material; it can retain its
+Use English for maintained documentation, `AGENTS.md`, and Wiki navigation.
+Linear and routine coordination can use Chinese. Label historical material; it can retain its
 original language. Keep established terms and identifiers.
 
 Before writing or reviewing maintained technical documentation, read the
