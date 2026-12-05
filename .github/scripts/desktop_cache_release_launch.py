@@ -9,9 +9,10 @@ import stat
 import subprocess
 
 from desktop_build_isolation import SYSTEM_MOUNTS, Sandbox, read_regular, regular_file, seccomp_bytes
-from desktop_build_policy import DESKTOP_RELEASE_ARGV
-from desktop_build_run import CARGO_ENV
+import desktop_build_policy as policy
+from desktop_build_run import CARGO_ENV, RUST
 from desktop_cache_live_trace import TRACE_LIMIT, TraceLane
+import desktop_cache_release_pins as pins
 from desktop_cache_release_worker import WRAPPER
 from desktop_cache_trace_probe import pid_option, tracer_launcher
 from desktop_cache_transfer import MAX_OBJECT, require, sha256
@@ -28,6 +29,19 @@ class ReleaseInputs:
     sccache: Path
     hit: TraceLane
     novel: TraceLane
+
+
+def pinned_release_inputs(sccache):
+    require((policy.SOURCE_COMMIT, policy.SOURCE_TREE, policy.LOCK_SHA256, RUST)
+            == (pins.CANDIDATE, pins.CANDIDATE_TREE, pins.CANDIDATE_LOCK, pins.RUST_RELEASE),
+            "cache recipes do not match the pinned desktop candidate and toolchain")
+    return ReleaseInputs(
+        sccache,
+        TraceLane("solidcraft_geom", pins.SEED_KEY, pins.SEED_ARGV, "/tmp/cache.sock",
+                  "/evidence/seed.log", "/cache", "cache hit"),
+        TraceLane("profiling", pins.NOVEL_KEY, pins.NOVEL_ARGV, "/tmp/novel.sock",
+                  "/evidence/novel.log", "/cache-new", "cache miss", pins.NOVEL_CODEGEN_ARGV),
+    )
 
 
 def release_mounts(offline, seed, key):
@@ -93,17 +107,12 @@ def verify_release_sandbox(sandbox, scratch):
 
 
 def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_cache):
-    require(argv == DESKTOP_RELEASE_ARGV, "unapproved desktop release argv")
+    require(argv == policy.DESKTOP_RELEASE_ARGV, "unapproved desktop release argv")
+    require(isinstance(inputs, ReleaseInputs) and inputs == pinned_release_inputs(inputs.sccache),
+            "release inputs differ from the pinned stock cache recipes")
     scratch = novel_cache.parent
     verify_release_sandbox(sandbox, scratch)
     hit, novel = inputs.hit, inputs.novel
-    require(isinstance(hit, TraceLane) and isinstance(novel, TraceLane)
-            and (hit.outcome, novel.outcome) == ("cache hit", "cache miss")
-            and (hit.cache_directory, novel.cache_directory) == ("/cache", "/cache-new")
-            and all(re.fullmatch(r"[0-9a-f]{64}", lane.key) for lane in (hit, novel))
-            and all(len({getattr(hit, field), getattr(novel, field)}) == 2
-                    for field in ("key", "crate", "socket", "daemon_log", "rustc_argv")),
-            "wrong pinned release lanes")
     mounts = release_mounts(offline, seed, hit.key)
     require(trace.parent.resolve() == trace.parent and trace.parent.stat().st_mode & 0o077 == 0
             and seed.cache.parent == scratch and trace.parent != scratch,
