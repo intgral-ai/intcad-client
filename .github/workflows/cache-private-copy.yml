@@ -6,7 +6,7 @@ on:
       producer_receipts_zip_b64:
         description: Base64 of the exact approved Platform ZIP containing only the two typed receipts
         type: string
-        required: true
+        required: false
 
 permissions: {}
 
@@ -15,12 +15,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  qualify:
+    if: >-
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED != 'true' &&
+      vars.CACHE_COPY_QUALIFY_ENABLED == 'true' && inputs.producer_receipts_zip_b64 == '' &&
+      github.sha == vars.CACHE_COPY_QUALIFY_SHA &&
+      github.actor_id == vars.CACHE_COPY_QUALIFY_ACTOR_ID
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 6
+    steps:
+      - name: Check no-cloud host probe approval before checkout
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ vars.CACHE_COPY_QUALIFY_SHA }}
+          APPROVED_ACTOR: ${{ vars.CACHE_COPY_QUALIFY_ACTOR_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_ACTOR" =~ ^[1-9][0-9]{0,19}$ &&
+             "$GITHUB_SHA" == "$APPROVED_SHA" && "$GITHUB_WORKFLOW_SHA" == "$APPROVED_SHA" &&
+             "$GITHUB_ACTOR_ID" == "$APPROVED_ACTOR" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify host PID translation, fs-verity and the two cache sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends strace bubblewrap
+          python3 -EB .github/scripts/desktop_cache_trace_probe.py
+
   copy:
     if: >-
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.run_attempt == 1 && vars.CACHE_COPY_ENABLED == 'true' &&
+      vars.CACHE_COPY_QUALIFY_ENABLED != 'true' && inputs.producer_receipts_zip_b64 != '' &&
       vars.CACHE_COPY_HOST_OIDC_BOUNDARY == 'trusted-setup-v1' &&
       github.sha == vars.CACHE_COPY_APPROVED_SHA &&
       github.actor_id == vars.CACHE_COPY_APPROVED_ACTOR_ID

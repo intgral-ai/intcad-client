@@ -84,7 +84,7 @@ class CopyRunnerTests(unittest.TestCase):
         pin, run = runner.authorize(approved)
         self.assertEqual((pin.artifact_id, pin.run_id, run), (77, 41, 42))
         workflow = Path(runner.__file__).resolve().parents[1] / "workflows/cache-private-copy.yml"
-        content = workflow.read_text()
+        content = workflow.read_text().split("\n  copy:\n", 1)[1]
         self.assertNotIn("\n    environment:", content)
         first, checkout, *_ = content.split("\n    steps:\n", 1)[1].split("\n      - ")
         self.assertTrue(first.startswith("      - name: Check authority and producer pins before checkout\n"))
