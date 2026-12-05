@@ -11,7 +11,7 @@ import stat
 from desktop_build_isolation import regular_file
 from desktop_build_policy import PolicyError
 import desktop_build_run as build
-from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_with_policy
+from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_with_policy, write_private_receipt
 from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
 from desktop_cache_proof_sessions import private_session_policy
 from desktop_cache_qualification import SealedBuildSeed
@@ -30,6 +30,7 @@ BINDING = sha256(f"{PREVIOUS_SHA}\n{PRODUCER_ARCHIVE}\n".encode())
 PREFIX = f"client-private/d2/sccache/int1501/{BINDING}/run-{PREVIOUS_RUN}-1/"
 DECIMAL = r"[1-9][0-9]{0,19}"
 WRAPPER_CALL = re.compile(rb'^\d+\s+execve\("/inputs/wrapper", (\[.*\]), 0x.*(?:= 0|<unfinished \.\.\.>)$')
+WRAPPER_RESUME = re.compile(rb"^(\d+)\s+<\.\.\. execve resumed>(.*)$")
 LIMIT_SIGNAL = re.compile(rb"^\d+\s+(?:--- SIGXFSZ |[+][+][+] killed by SIGXFSZ )")
 RELEASE_EXIT = re.compile(r"(?:traced desktop release|sealed release seed mount check): isolated command exited (-?[0-9]{1,3})")
 
@@ -66,6 +67,7 @@ def trace_summary(trace, lanes):
     if info.st_size == 0 or info.st_size > TRACE_LIMIT:
         summary["trace_incomplete"] = True
         return summary
+    pending = {}
     with regular_file(trace.parent, trace.name, TRACE_LIMIT) as stream:
         for line in iter(lambda: stream.readline(LINE_LIMIT + 1), b""):
             if len(line) > LINE_LIMIT or not line.endswith(b"\n"):
@@ -73,19 +75,37 @@ def trace_summary(trace, lanes):
                 break
             if LIMIT_SIGNAL.match(line):
                 summary["file_limit_signal"] = True
-            if not (match := WRAPPER_CALL.fullmatch(line.rstrip(b"\n"))):
-                continue
+            text = line.rstrip(b"\n")
+            if resumed := WRAPPER_RESUME.fullmatch(text):
+                args = pending.pop(resumed[1], None)
+                if args is None or not resumed[2].endswith(b") = 0"):
+                    continue
+            else:
+                match = WRAPPER_CALL.fullmatch(text)
+                if not match:
+                    continue
+                args = match[1]
+                if text.endswith(b"<unfinished ...>"):
+                    pid = text.split(None, 1)[0]
+                    if len(pending) >= 64 or pid in pending:
+                        summary["trace_incomplete"] = True
+                        break
+                    pending[pid] = args
+                    continue
             try:
-                argv = tuple(ast.literal_eval(match[1].decode("utf-8"))[1:])
+                argv = tuple(ast.literal_eval(args.decode("utf-8"))[1:])
             except (ValueError, SyntaxError, UnicodeError, TypeError):
                 continue
-            if "--crate-name" not in argv:
+            if not all(isinstance(flag, str) for flag in argv):
                 continue
-            crate = argv[argv.index("--crate-name") + 1:][:1]
+            crates = {value for flag, value in zip(argv, argv[1:]) if flag == "--crate-name"}
+            crates.update(flag.partition("=")[2] for flag in argv if flag.startswith("--crate-name="))
             for lane, observed in zip(lanes, summary["lane_requests"]):
-                if crate == (lane.crate,):
+                if lane.crate in crates:
                     label = "exact" if argv == lane.rustc_argv else "different"
                     observed[label] += 1
+    if pending:
+        summary["trace_incomplete"] = True
     return summary
 
 
@@ -134,6 +154,7 @@ def rehearse(context, reader):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-admission", action="store_true")
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     stage = "admission"
     try:
@@ -148,7 +169,10 @@ def main():
         result = rehearse(context, lambda: _store_with_policy(os.environ, run, "seed-read", policy))
     except Exception:
         result = {"schema": 1, "status": "failed", "stage": stage}
-    print("INTCAD_CACHE_REHEARSAL " + json.dumps(result, sort_keys=True), flush=True)
+    if args.report is not None:
+        write_private_receipt(args.report, result)
+    else:
+        print("INTCAD_CACHE_REHEARSAL " + json.dumps(result, sort_keys=True), flush=True)
     if result["status"] == "failed":
         raise SystemExit(1)
 

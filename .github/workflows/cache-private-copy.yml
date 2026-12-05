@@ -181,6 +181,7 @@ jobs:
       CACHE_COPY_QUALIFY_ENABLED: ${{ vars.CACHE_COPY_QUALIFY_ENABLED }}
     steps:
       - name: Check read-only rehearsal authority before checkout
+        id: diag_authority
         run: |
           set -euo pipefail
           [[ "$CACHE_COPY_DIAG_ENABLED" == true && "$CACHE_COPY_ENABLED" != true &&
@@ -188,11 +189,15 @@ jobs:
              "$CACHE_COPY_DIAG_ACTOR_ID" =~ ^[1-9][0-9]{0,19}$ && "$GITHUB_SHA" == "$CACHE_COPY_DIAG_SHA" &&
              "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_ACTOR_ID" == "$CACHE_COPY_DIAG_ACTOR_ID" ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        id: diag_control
         with:
           persist-credentials: false
       - name: Verify reviewed code and install the pinned rehearsal dependencies
+        id: diag_setup
         run: |
           set -euo pipefail
+          umask 077
+          exec >"$RUNNER_TEMP/cache-diag-setup.log" 2>&1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -EB .github/scripts/desktop_cache_readonly_rehearsal.py --check-admission
           sudo apt-get update -qq
@@ -204,12 +209,14 @@ jobs:
             install --no-cache-dir --index-url https://pypi.org/simple --require-hashes \
             --only-binary=:all: -r .github/scripts/cache-copy-requirements.txt
       - name: Check out the pinned desktop candidate for rehearsal
+        id: diag_candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 628ad5cf3336213f5859f098e184078a6e1da869
           path: candidate
           persist-credentials: false
       - name: Rehearse offline Desktop using only read access to the original private seed
+        id: diag_run
         run: |
           set -euo pipefail
           umask 022
@@ -224,4 +231,26 @@ jobs:
             CACHE_COPY_ENABLED CACHE_COPY_QUALIFY_ENABLED ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
             clean+=("$name=${!name}")
           done
-          "${clean[@]}" "$RUNNER_TEMP/cache-diag-sdk/bin/python" -EB .github/scripts/desktop_cache_readonly_rehearsal.py
+          rc=0
+          "${clean[@]}" "$RUNNER_TEMP/cache-diag-sdk/bin/python" -EB .github/scripts/desktop_cache_readonly_rehearsal.py \
+            --report "$RUNNER_TEMP/cache-diag-report.json" >"$RUNNER_TEMP/cache-diag-run.log" 2>&1 || rc=$?
+          if [[ -f "$RUNNER_TEMP/cache-diag-report.json" ]]; then
+            printf 'INTCAD_CACHE_REHEARSAL '
+            cat "$RUNNER_TEMP/cache-diag-report.json"
+          fi
+          exit "$rc"
+      - name: Record fixed workflow failure stage
+        if: ${{ failure() }}
+        env:
+          DIAG_AUTHORITY: ${{ steps.diag_authority.outcome }}
+          DIAG_CONTROL: ${{ steps.diag_control.outcome }}
+          DIAG_SETUP: ${{ steps.diag_setup.outcome }}
+          DIAG_CANDIDATE: ${{ steps.diag_candidate.outcome }}
+        run: |
+          failed=invocation
+          if [[ "$DIAG_AUTHORITY" == failure ]]; then failed=authority
+          elif [[ "$DIAG_CONTROL" == failure ]]; then failed=control-checkout
+          elif [[ "$DIAG_SETUP" == failure ]]; then failed=setup
+          elif [[ "$DIAG_CANDIDATE" == failure ]]; then failed=candidate-checkout
+          fi
+          printf 'INTCAD_CACHE_REHEARSAL_WORKFLOW {"failed_step":"%s"}\n' "$failed"

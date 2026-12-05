@@ -25,9 +25,14 @@ class ReadonlyRehearsalTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             path = Path(root) / "trace"
             hit = json.dumps(["/inputs/wrapper", *pins.hit.rustc_argv])
-            altered = json.dumps(["/inputs/wrapper", *pins.novel.rustc_argv, "--sensitive-value"])
+            altered = json.dumps(["/inputs/wrapper", "/tools/bin/rustc", "--crate-name=profiling",
+                                  "--sensitive-value"])
             path.write_text(f'1 execve("/inputs/wrapper", {hit}, 0x1) = 0\n'
-                            f'2 execve("/inputs/wrapper", {altered}, 0x1) = 0\n'
+                            f'2 execve("/inputs/wrapper", {altered}, 0x1 <unfinished ...>\n'
+                            '2 <... execve resumed>) = 0\n'
+                            f'5 execve("/inputs/wrapper", {hit}, 0x1 <unfinished ...>\n'
+                            '5 <... execve resumed>) = -1 ENOENT (No such file or directory)\n'
+                            f'6 execve("/inputs/wrapper", {hit}, 0x1 <unfinished ...>\n'
                             '3 --- SIGXFSZ {si_signo=SIGXFSZ, si_code=SI_USER} ---\n'
                             '4 write(2, "+++ killed by SIGXFSZ +++", 27) = 27\n')
             expected = rehearsal.trace_summary(path, (pins.hit, pins.novel))
@@ -109,3 +114,6 @@ class ReadonlyRehearsalTests(unittest.TestCase):
         self.assertIn("vars.CACHE_COPY_ENABLED != 'true'", diag)
         self.assertIn("vars.CACHE_COPY_QUALIFY_ENABLED != 'true'", diag)
         self.assertIn("inputs.producer_receipts_zip_b64 == ''", diag)
+        self.assertIn("INTCAD_CACHE_REHEARSAL_WORKFLOW", diag)
+        self.assertIn("if: ${{ failure() }}", diag)
+        self.assertIn("--report \"$RUNNER_TEMP/cache-diag-report.json\"", diag)
