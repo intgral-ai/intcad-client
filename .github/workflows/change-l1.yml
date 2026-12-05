@@ -15,9 +15,7 @@ concurrency:
 jobs:
   l1:
     name: Client change L1
-    if: >-
-      github.event.pull_request.user.login != 'mergify[bot]' ||
-      !startsWith(github.head_ref, 'mergify/merge-queue/')
+    # Required branch checks must also report a real result on queue drafts.
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

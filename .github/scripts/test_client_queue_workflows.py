@@ -40,12 +40,10 @@ class ClientQueueWorkflowTests(unittest.TestCase):
             workflow,
         )
         self.assertIn("    name: Client change L1\n", workflow)
-        self.assertIn(
-            "    if: >-\n"
-            "      github.event.pull_request.user.login != 'mergify[bot]' ||\n"
-            "      !startsWith(github.head_ref, 'mergify/merge-queue/')\n",
-            workflow,
-        )
+
+    def test_required_l1_runs_on_regular_and_mergify_pull_requests(self) -> None:
+        workflow = self.workflow("change-l1.yml")
+        self.assertNotRegex(workflow, r"(?m)^    if:", "required L1 must not be skipped on a queue draft")
 
     def test_l1_checks_the_pr_test_merge_without_a_native_build(self) -> None:
         workflow = self.workflow("change-l1.yml")
