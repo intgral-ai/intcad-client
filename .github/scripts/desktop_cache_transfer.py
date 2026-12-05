@@ -74,7 +74,7 @@ def _load_admitted(raw, digest):
     return value
 
 
-def _receipt(raw, digest, workflow_sha, producer_run):
+def _receipt(raw, digest, workflow_sha, producer_run, *, canonical=False):
     receipt = _load_admitted(raw, digest)
     require(isinstance(workflow_sha, str) and re.fullmatch(r"[0-9a-f]{40}", workflow_sha),
             "missing admitted workflow SHA")
@@ -82,6 +82,11 @@ def _receipt(raw, digest, workflow_sha, producer_run):
             and (receipt["schema"], receipt["repository_id"], receipt["attempt"], receipt["run_id"])
                 == (1, 1472230006, 1, producer_run)
             and receipt.get("workflow_sha") == workflow_sha, "producer identity mismatch")
+    if canonical:
+        require(set(receipt) == {"schema", "repository_id", "attempt", "run_id", "workflow_sha",
+                                "platform_revision", "lock_sha256", "compile", "objects", "rust", "sccache"}
+                and receipt["rust"] == "1.99.1" and receipt["sccache"] == "0.18.0",
+                "publication prewarm receipt is not canonical or uses unexpected toolchain versions")
     return _build_context(receipt), _object_rows(receipt.get("objects"))
 
 
@@ -147,6 +152,13 @@ def _create(store, key, row, content):
                      ServerSideEncryption="AES256")
 
 
+def validate_run_prefix(prefix, scope, run):
+    require(type(run) is int and 0 < run < 10**20, "invalid run ID")
+    require(scope in ("shared", "client-private") and isinstance(prefix, str)
+            and re.fullmatch(rf"{scope}/d2/sccache/int1501/[0-9a-f]{{64}}/run-{run}-1/", prefix),
+            "unexpected prefix")
+
+
 def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, client_run,
               shared_prefix, private_prefix):
     """Copy and read back all objects. Never overwrite, delete, or write shared.
@@ -155,12 +167,9 @@ def copy_seed(store, raw_receipt, receipt_sha256, workflow_sha, producer_run, cl
     producer prefix. Listings and conditional object operations are not
     a cross-key atomic snapshot or a substitute for those controls.
     """
-    require(all(type(n) is int and 0 < n < 10**20 for n in (producer_run, client_run)),
-            "invalid run ID")
     for prefix, scope, run in ((shared_prefix, "shared", producer_run),
-                               (private_prefix, "client-private", client_run)):
-        require(isinstance(prefix, str) and re.fullmatch(
-            rf"{scope}/d2/sccache/int1501/[0-9a-f]{{64}}/run-{run}-1/", prefix), "unexpected prefix")
+                                (private_prefix, "client-private", client_run)):
+        validate_run_prefix(prefix, scope, run)
     context, rows = _receipt(raw_receipt, receipt_sha256, workflow_sha, producer_run)
     require(shared_prefix == f"shared/d2/sccache/int1501/{context}/run-{producer_run}-1/",
             "shared prefix does not bind the admitted build context")
