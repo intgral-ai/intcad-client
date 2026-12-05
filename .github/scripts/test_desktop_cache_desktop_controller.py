@@ -8,7 +8,7 @@ import desktop_build_run as build
 from desktop_build_isolation import Sandbox, write_seccomp
 import desktop_cache_qualification as gate
 from desktop_cache_live_trace import TraceLane
-from desktop_cache_release_launch import ReleaseInputs
+from desktop_cache_release_launch import ReleaseInputs, pinned_release_inputs
 from desktop_cache_transfer import TransferError, sha256
 import test_desktop_cache_live_trace as trace_fixtures
 import test_desktop_cache_qualification as fixtures
@@ -100,10 +100,12 @@ class DesktopControllerTests(TestCase):
 
         run_facts = {"run_id": 43 if case == "run" else 42, "run_attempt": 1}
         context = controller.DesktopBuildContext(candidate, copy.parent / "tools", sandbox, scratch,
-                                                 run_facts, {}, {}, {}, {}, inputs)
+                                                 run_facts, {}, {}, {}, {}, inputs.sccache)
         if case == "stale":
             (scratch / "qualification-control").mkdir()
         with (patch.object(controller, "launch_traced_release", side_effect=launch),
+              patch.object(controller, "pinned_release_inputs",
+                           side_effect=pinned_release_inputs if case == "seed-key" else lambda _: inputs),
               patch.object(Sandbox, "run", autospec=True, side_effect=sandbox_run),
               patch.object(gate, "protect_seed", side_effect=lambda cache, _: {cache: "/cache"}),
               patch.object(build, "dependency_proxy", return_value=nullcontext()),
@@ -122,7 +124,7 @@ class DesktopControllerTests(TestCase):
                     run()
                 self.assertEqual(copy.writers, [])
                 self.assertFalse(any(op == "put" for op, _ in copy.store.calls))
-                if case in ("system", "filter"):
+                if case in ("system", "filter", "seed-key"):
                     self.assertEqual((events, copy.readers), ([], []))
                 if case == "overflow":
                     self.assertEqual(events[-3:], ["elf:intcad", "elf:intcad-cli", "cli"])
@@ -144,6 +146,6 @@ class DesktopControllerTests(TestCase):
 
     def test_controller_never_requests_writer_on_failure(self):
         for case in ("launch", "trace", "cache", "run", "elf", "cli", "stale", "killed", "no-exit",
-                     "system", "filter", "recipe", "overflow"):
+                     "system", "filter", "recipe", "overflow", "seed-key"):
             with self.subTest(case=case):
                 self.run_case(case)

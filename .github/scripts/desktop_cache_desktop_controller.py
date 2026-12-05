@@ -8,8 +8,8 @@ from desktop_build_isolation import Sandbox
 import desktop_build_run as build
 from desktop_cache_capture_result import TracedDesktop, bind_traced_desktop
 from desktop_cache_qualification import qualify_and_export
-from desktop_cache_release_launch import ReleaseInputs, launch_traced_release, verify_release_sandbox
-from desktop_cache_transfer import require
+from desktop_cache_release_launch import launch_traced_release, pinned_release_inputs, verify_release_sandbox
+from desktop_cache_transfer import _private_rows, require
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class DesktopBuildContext:
     toolchain_facts: dict
     apt_packages: dict
     platform_facts: dict
-    inputs: ReleaseInputs
+    sccache: Path
 
 
 def qualify_traced_desktop(*, make_reader, make_writer, ledger, ledger_sha256, run, prefix, cache_parent, context):
@@ -31,6 +31,11 @@ def qualify_traced_desktop(*, make_reader, make_writer, ledger, ledger_sha256, r
     require(cache_parent == context.scratch and context.run_facts.get("run_id") == run
             and context.run_facts.get("run_attempt") == 1, "wrong qualification context or run")
     verify_release_sandbox(context.sandbox, context.scratch)
+    inputs = pinned_release_inputs(context.sccache)
+    key = inputs.hit.key
+    suffix = f"{key[0]}/{key[1]}/{key[2]}/{key}"
+    require(set(_private_rows(ledger, ledger_sha256, run, prefix)) == {suffix},
+            "copy ledger does not contain exactly the pinned Platform seed key")
     control = context.scratch / "qualification-control"
     control.mkdir(mode=0o700)
     trace = control / "desktop.trace"
@@ -43,9 +48,9 @@ def qualify_traced_desktop(*, make_reader, make_writer, ledger, ledger_sha256, r
         def release(sandbox, argv, options):
             nonlocal captured
             require(captured is None, "release captured more than once")
-            launch_traced_release(sandbox, argv, options, seed=seed, inputs=context.inputs,
+            launch_traced_release(sandbox, argv, options, seed=seed, inputs=inputs,
                                   trace=trace, novel_cache=novel_cache)
-            captured = TracedDesktop(trace, argv, context.inputs.hit, context.inputs.novel, novel_cache)
+            captured = TracedDesktop(trace, argv, inputs.hit, inputs.novel, novel_cache)
 
         tested = build.build_and_test(context.sandbox, context.candidate, context.toolchain,
                                       context.scratch, None, release_runner=release)

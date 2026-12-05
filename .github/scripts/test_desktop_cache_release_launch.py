@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+from dataclasses import replace
+import hashlib
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,7 +10,6 @@ from unittest.mock import patch
 import desktop_build_run as build
 from desktop_build_isolation import Sandbox, write_seccomp
 from desktop_build_policy import DESKTOP_RELEASE_ARGV
-from desktop_cache_live_trace import TraceLane
 from desktop_cache_qualification import SealedBuildSeed
 import desktop_cache_release_launch as launch
 
@@ -76,6 +77,18 @@ class ReleaseWorkerTests(unittest.TestCase):
             worker.supervise(DESKTOP_RELEASE_ARGV, LANES, {"CARGO_NET_OFFLINE": "true"},
                              run=lambda argv, **_: subprocess.CompletedProcess(argv, 0))
 
+    def test_release_inputs_match_independently_observed_keys_and_exact_argv(self):
+        self.assertTrue(hasattr(launch, "pinned_release_inputs"), "missing trusted offline recipe pins")
+        inputs = launch.pinned_release_inputs(Path("/unused/stock"))
+        digest = lambda argv: hashlib.sha256(json.dumps(argv, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(inputs.hit.key, "32dad12969aa44dd19be21d397d58b4c37d0db0cb93a9b5bfcac5e90ce0691b1")
+        self.assertEqual(inputs.novel.key, "42c7ea95b043777659864e919b89d95f8506e00a71bd8072ed627fda59762f8d")
+        self.assertEqual(digest(inputs.hit.rustc_argv), "6dc41b2190a652b852de65eb6af45858a52391acc5282a53295ac29bc9fa1b70")
+        self.assertEqual(digest(inputs.novel.rustc_argv), "57c724b5507d24eaa0357293fd7ddf266664300b91a93ec0a225667ee34dc9e4")
+        self.assertEqual(digest(inputs.novel.codegen_argv), "83d50abe2b5aa0daf16ca0ca524388a8eabad4f9795e70cb73463ef8e03e9e82")
+        with patch.object(build.policy, "SOURCE_COMMIT", "f" * 40), self.assertRaisesRegex(ValueError, "candidate"):
+            launch.pinned_release_inputs(Path("/unused/stock"))
+
     def test_traced_release_mounts_only_approved_inputs(self):
         try:
             from desktop_cache_release_launch import release_mounts
@@ -110,17 +123,17 @@ class ReleaseWorkerTests(unittest.TestCase):
                 release_mounts(offline, SealedBuildSeed(seed, mounts), key)
 
     def test_final_sandbox_command_and_failed_probe(self):
-        for guard_passes in (True, False):
-            with self.subTest(guard_passes=guard_passes), TemporaryDirectory() as directory:
+        for case in ("success", "guard", "recipe"):
+            with self.subTest(case=case), TemporaryDirectory() as directory:
                 root = Path(directory)
-                key = "ab" + "0" * 62
-                novel = "bc" + "1" * 62
+                inputs = launch.pinned_release_inputs(root / "stock")
+                key = inputs.hit.key
                 seed = root / "seed"
-                leaf = seed / "a" / "b" / key
+                leaf = seed / key[0] / key[1] / key
                 leaf.parent.mkdir(parents=True)
                 leaf.write_bytes(b"sealed fixture")
-                mounts = ((seed, "/cache"), (seed / "a", "/cache/a"), (leaf.parent, "/cache/a/b"),
-                          (leaf, f"/cache/a/b/{key}"))
+                mounts = ((seed, "/cache"), (seed / key[0], f"/cache/{key[0]}"),
+                          (leaf.parent, f"/cache/{key[0]}/{key[1]}"), (leaf, f"/cache/{key[0]}/{key[1]}/{key}"))
                 safe = root / "control"
                 safe.mkdir(mode=0o700)
                 trace = safe / "trace"
@@ -132,12 +145,8 @@ class ReleaseWorkerTests(unittest.TestCase):
                     "readonly": {root / "src": "/src", root / "tools": "/tools"},
                     "writable": {root / "cargo": "/cargo", root / "target": "/target"},
                 }
-                inputs = launch.ReleaseInputs(
-                    root / "stock",
-                    TraceLane("solidcraft_geom", key, HIT, "/tmp/seed.sock", "/evidence/seed", "/cache", "cache hit"),
-                    TraceLane("memchr", novel, NOVEL, "/tmp/novel.sock", "/evidence/novel", "/cache-new",
-                              "cache miss", NOVEL),
-                )
+                if case == "recipe":
+                    inputs = replace(inputs, novel=replace(inputs.novel, codegen_argv=NOVEL))
                 commands = []
 
                 def run(argv, **kwargs):
@@ -145,7 +154,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                     commands.append(argv)
                     if "/inputs/seed-probe.py" in argv and "--supervise" not in argv:
                         report = {"seed": "unchanged", "positive_controls": 3,
-                                  "negative_controls": 5 if guard_passes else 4}
+                                  "negative_controls": 4 if case == "guard" else 5}
                         kwargs["stdout"].write(json.dumps(report).encode())
                     if "--supervise" in argv:
                         trace.write_text("synthetic trace\n")
@@ -157,10 +166,10 @@ class ReleaseWorkerTests(unittest.TestCase):
                                                   trace=trace, novel_cache=root / "novel")
 
                 with patch.object(launch, "_stock"), patch.object(launch.subprocess, "run", side_effect=run):
-                    if guard_passes:
+                    if case == "success":
                         invoke()
                     else:
-                        with self.assertRaisesRegex(ValueError, "effective seed mounts"):
+                        with self.assertRaisesRegex(ValueError, "effective seed mounts" if case == "guard" else "pinned"):
                             invoke()
                         self.assertFalse(trace.exists())
                         self.assertFalse(any("--supervise" in cmd for cmd in commands))
