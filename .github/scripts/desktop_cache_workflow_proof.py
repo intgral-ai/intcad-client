@@ -1,5 +1,6 @@
 """Bridge the Client copy ledger to the offline proof without creating early write authority."""
 
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -20,15 +21,21 @@ _ASSET_LIMIT = 32 * 1024 * 1024
 
 
 def stage_stock_sccache(control):
-    archive = control / "stock.tar.gz"
     url = f"https://github.com/mozilla/sccache/releases/download/v0.18.0/{_STOCK_ASSET}.tar.gz"
-    subprocess.run(["/usr/bin/curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-                    "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
-                    "--max-time", "60", "--max-filesize", str(_ASSET_LIMIT), "--output", str(archive), url],
-                   env={"PATH": "/usr/bin:/bin", "HOME": str(control)}, check=True, timeout=70)
-    require(0 < archive.stat().st_size <= _ASSET_LIMIT and sha256(archive.read_bytes()) == _ARCHIVE_SHA256,
-            "wrong stock sccache archive digest")
-    with tarfile.open(archive, "r:gz") as bundle:
+    command = ["/usr/bin/curl", "--disable", "--fail", "--silent", "--location",
+               "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4", "--max-time", "60",
+               "--max-filesize", str(_ASSET_LIMIT), url]
+    with subprocess.Popen(command, env={"PATH": "/usr/bin:/bin", "HOME": str(control)},
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as download:
+        # Jammy curl may not enforce --max-filesize on a response with no
+        # advertised length. Consume at most one byte past our own limit.
+        archive = download.stdout.read(_ASSET_LIMIT + 1)
+        if len(archive) > _ASSET_LIMIT:
+            download.kill()
+            require(False, "stock sccache archive exceeds the download budget")
+        require(download.wait(timeout=70) == 0, "stock sccache download failed")
+    require(archive and sha256(archive) == _ARCHIVE_SHA256, "wrong stock sccache archive digest")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
         member = bundle.getmember(f"{_STOCK_ASSET}/sccache")
         require(member.isreg() and 0 < member.size <= _ASSET_LIMIT, "invalid stock sccache member")
         with bundle.extractfile(member) as source:

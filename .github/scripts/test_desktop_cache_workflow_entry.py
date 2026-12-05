@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -89,3 +90,17 @@ class WorkflowEntryTests(unittest.TestCase):
                     self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
                 else:
                     self.assertFalse(receipt.exists())
+
+    def test_stock_download_stops_at_limit_without_content_length(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            # No HTTP metadata reaches this consumer, only curl's byte stream.
+            with (patch.object(workflow, "_ASSET_LIMIT", 8),
+                  patch.object(workflow.subprocess, "Popen") as popen):
+                child = popen.return_value.__enter__.return_value
+                child.stdout = io.BytesIO(b"0123456789" * 100)
+                with self.assertRaisesRegex(TransferError, "exceeds"):
+                    workflow.stage_stock_sccache(root)
+                self.assertEqual(child.stdout.tell(), 9)
+                child.kill.assert_called_once_with()
+            self.assertEqual(list(root.iterdir()), [])
