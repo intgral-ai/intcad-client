@@ -214,16 +214,20 @@ def measure_set(folder, expected, label, *, zip_members=None):
     return sizes
 
 
-def verify(args):
+def load_expectations(args):
     release = expected_release(pinned_json(args.expected, args.expected_sha256, "expectation"))
     require((release.run_id, release.run_attempt) == (args.run_id, args.run_attempt),
             "expected run/attempt mismatch")
+    return release
+
+
+def verify_release(args, release, receipts):
+    """Verify bytes with receipts supplied by an already trusted input channel."""
     contract = load_contract(metadata(args.contract, "contract"))
     check_inventory(contract, metadata(args.inventory, "inventory"), release)
 
     packages = {row.name: row.sha256 for row in release.assets}
     transports = {row.archive_name: row.archive_sha256 for row in release.assets}
-    receipts = pinned_json(args.upload_receipts, args.upload_receipts_sha256, "upload receipts")
     downloads = pinned_json(args.downloads, args.downloads_sha256, "downloads")
     check_receipts(receipts, downloads, transports, repository_id=args.repository_id,
                    run_id=args.run_id, attempt=args.run_attempt)
@@ -233,6 +237,12 @@ def verify(args):
         members[row.archive_name][row.name] = (row.sha256, sizes[row.name])
     measure_set(args.transports, transports, "transport", zip_members=members)
     return len(packages), len(transports)
+
+
+def verify(args):
+    release = load_expectations(args)
+    receipts = pinned_json(args.upload_receipts, args.upload_receipts_sha256, "upload receipts")
+    return verify_release(args, release, receipts)
 
 
 def main():

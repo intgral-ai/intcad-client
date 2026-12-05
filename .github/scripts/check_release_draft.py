@@ -71,6 +71,7 @@ def check(raw, run, attempt):
         same_scope(outputs, run, attempt, job)
         require(outputs.get("binding_sha256") == binding, f"{job} binding_sha256 mismatch")
         require(matching_digest(outputs.get("evidence_sha256")), f"{job} evidence SHA-256 is missing or invalid")
+    return needs
 
 
 def main():

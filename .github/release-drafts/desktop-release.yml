@@ -61,6 +61,7 @@ jobs:
       run_attempt: ${{ steps.held.outputs.run_attempt }}
       binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
       evidence_sha256: ${{ steps.held.outputs.evidence_sha256 }}
+      upload_receipt: ${{ steps.held.outputs.upload_receipt }}
     steps: [*hold]
 
   macos_dmg:
@@ -140,7 +141,7 @@ jobs:
     steps: [*hold]
 
   aggregate:
-    name: Check the exact eight-format status set (not a release gate)
+    name: Check exact-eight receipts and bytes (held draft)
     needs: [admit, windows_msi, macos_dmg, linux_deb, linux_rpm, linux_appimage, linux_tar, linux_arch, linux_flatpak]
     # Evaluate failed and skipped predecessors rather than skipping the check.
     if: ${{ !cancelled() }}
@@ -152,9 +153,14 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Check statuses and output bindings only
+      - name: Check qualified outputs and independently pinned bytes
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
+          RELEASE_REPOSITORY_ID: ${{ github.repository_id }}
           RELEASE_RUN_ID: ${{ github.run_id }}
           RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: python3 -B .github/scripts/check_release_draft.py
+          # No source of trusted controller pins is admitted in this draft.
+          RELEASE_BINDING_SHA256: ''
+          RELEASE_EXPECTED_SHA256: ''
+          RELEASE_DOWNLOADS_SHA256: ''
+        run: python3 -B .github/release-drafts/aggregate_release_draft.py --stage "$RUNNER_TEMP/intcad-release-readback"
