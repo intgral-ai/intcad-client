@@ -17,6 +17,7 @@ import posixpath
 import re
 
 from desktop_build_isolation import regular_file
+from desktop_cache_release_worker import WRAPPER
 from desktop_cache_store_snapshot import MAX_ESCAPED_WRITE_LINE, MAX_TRACED_OBJECT, StoreSnapshot
 from desktop_cache_transfer import TransferError, require, sha256
 
@@ -26,7 +27,6 @@ MAX_RECORDS = 250_000
 CARGO = "/tools/bin/cargo"
 RUSTC = "/tools/bin/rustc"
 SCCACHE = "/inputs/sccache"
-WRAPPER = "/inputs/wrapper"
 FORK = re.compile(r"(?:clone3?|fork|vfork)\(.*=\s+(\d+)(?: /\* (\d+) in strace's PID NS \*/)?$")
 EXEC = re.compile(r'execve\("(/tools/bin/(?:cargo|rustc)|/inputs/sccache)", (\[.*\]), 0x.*\)\s+= 0$')
 EXEC_PATH = re.compile(r'^execve\(("(?:[^"\\]|\\.)*"), ')
@@ -230,7 +230,7 @@ def _exit(pid, exits, children, notices):
 
 
 def _connections(rows, execs, parents, cargo_pid, cargo_end, client_at, client_pid, daemon_at, starter, owners):
-    controls = set()
+    controls = {}
     for at, pid, socket, success in rows:
         if at == client_at and pid == client_pid:
             require(success, "cache client connection failed")
@@ -248,10 +248,12 @@ def _connections(rows, execs, parents, cargo_pid, cargo_end, client_at, client_p
                 and len(parents.get(cargo_pid, ())) == 1 and parents.get(pid) == parents[cargo_pid]
                 and command[0][3][1] not in controls, "unattributed or cross-lane cache socket connection")
         require(owners.setdefault(pid, socket) == socket, "one controller process connected to multiple cache lanes")
-        controls.add(command[0][3][1])
+        controls[command[0][3][1]] = (at, pid)
+    return controls
 
 
-def attribute_trace(trace_path, expected_cargo_argv, lanes, *, legacy_undecoded_exit=False):
+def attribute_trace(trace_path, expected_cargo_argv, lanes, *, legacy_undecoded_exit=False,
+                    require_daemon_shutdown=False):
     """Return one trace-bound record per selected full-build lane or fail closed.
 
     Novel export bytes come from successful daemon syscalls in this capture.
@@ -259,7 +261,9 @@ def attribute_trace(trace_path, expected_cargo_argv, lanes, *, legacy_undecoded_
     For a hit the caller independently validates the sealed seed bytes.
     `legacy_undecoded_exit` is only for readback of archived local strace
     captures with undecoded, non-observer exits, not for live qualification.
+    Full desktop export requires direct daemon and supervisor exits after stop.
     """
+    require(not (legacy_undecoded_exit and require_daemon_shutdown), "live shutdown requires direct trace exits")
     require(1 <= len(lanes) <= 2 and all(isinstance(lane, TraceLane)
             and re.fullmatch(r"[A-Za-z0-9_]{1,128}", lane.crate)
             and re.fullmatch(r"[0-9a-f]{64}", lane.key)
@@ -316,7 +320,16 @@ def attribute_trace(trace_path, expected_cargo_argv, lanes, *, legacy_undecoded_
         s_at, _, _, _ = _one([row for row in lane_connections if row[1] == i_pid and row[3]],
                               "ambiguous daemon socket connection")
         i_end = _exit(i_pid, exits, children, notices)
-        _connections(lane_connections, execs, parents, c_pid, c_end, s_at, i_pid, d_at, starter, control_owners)
+        controls = _connections(lane_connections, execs, parents, c_pid, c_end, s_at, i_pid, d_at,
+                                starter, control_owners)
+        if require_daemon_shutdown:
+            require("--stop-server" in controls, "missing traced daemon stop")
+            stop_at, stop_pid = controls["--stop-server"]
+            supervisor, = parents[c_pid]
+            supervisor_end = _exit(supervisor, exits, {}, {})
+            require(stop_at < _exit(d_pid, exits, {}, {}) < supervisor_end
+                    and stop_at < _exit(stop_pid, exits, {}, {}) < supervisor_end,
+                    "daemon or stop client outlived its supervisor")
         require(d_at < c_at < i_at < s_at < l_at < t_at < i_end < c_end
                 and all(_in_lineage(pid, d_pid, threads) for pid in (l_pid, t_pid)),
                 "cache daemon or request lineage/order mismatch")

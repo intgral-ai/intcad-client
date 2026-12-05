@@ -49,7 +49,8 @@ def bind_traced_desktop(capture, inventory, ledger, ledger_sha256, run, prefix):
     require(seed["suffix"].rsplit("/", 1)[-1] == capture.hit.key
             and capture.novel.key != capture.hit.key, "trace lanes do not match the private seed ledger")
     inventory_sha = _build_identity(inventory, run)
-    hit, store = attribute_trace(capture.trace, DESKTOP_RELEASE_ARGV, (capture.hit, capture.novel))
+    hit, store = attribute_trace(capture.trace, DESKTOP_RELEASE_ARGV, (capture.hit, capture.novel),
+                                 require_daemon_shutdown=True)
     content = store.get("detached_bytes")
     require(hit["key"] == capture.hit.key and hit["terminal"] == "cache hit" and hit["compiler_runs"] == 0
             and store["key"] == capture.novel.key and store["outcome"] == "stored"

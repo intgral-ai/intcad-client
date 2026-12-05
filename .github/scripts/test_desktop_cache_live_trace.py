@@ -68,6 +68,30 @@ def interleaved_store(lines, novel, payload):
     ], argv
 
 
+def launcher_rows(lines, novel_argv, *, daemon_failure=None):
+    """Use the same process relationships and paths as the release launcher."""
+    wrapper = live.WRAPPER
+    rows = [event(1, "clone(child_stack=NULL) = 20")]
+    for line in lines:
+        for pid, argv in ((21, RUSTC), (22, novel_argv)):
+            if line == execve(pid, "/inputs/sccache", ["/inputs/sccache", *argv]):
+                rows.append(execve(pid, wrapper, [wrapper, *argv]))
+        rows.append(line)
+    for client, daemon_pid, socket in ((55, 51, "/tmp/other.sock"), (56, 11, "/tmp/cache.sock")):
+        rows.extend((
+            event(1, f"clone(child_stack=NULL) = {client}"),
+            execve(client, "/inputs/sccache", ["/inputs/sccache", "--stop-server"]),
+            event(client, f'connect(8, {{sa_family=AF_UNIX, sun_path="{socket}"}}, 20) = 0'),
+            event(client, "+++ exited with 0 +++"),
+        ))
+        if daemon_failure == "killed" and daemon_pid == 51:
+            rows.append(event(daemon_pid, "+++ killed by SIGKILL +++"))
+        elif daemon_failure != "no-exit" or daemon_pid != 51:
+            rows.append(event(daemon_pid, "+++ exited with 0 +++"))
+    rows.append(event(1, "+++ exited with 0 +++"))
+    return rows
+
+
 class LiveTraceTests(unittest.TestCase):
     def setUp(self):
         self.lines = [
