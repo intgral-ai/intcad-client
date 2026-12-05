@@ -46,7 +46,8 @@ class CaptureResultTests(unittest.TestCase):
         traced, ledger, inventory, observations = self.fixture()
         with patch.object(capture, "attribute_trace", return_value=observations) as read_trace:
             result = capture.bind_traced_desktop(traced, inventory, ledger, sha256(ledger), 42, PRIVATE)
-        read_trace.assert_called_once_with(traced.trace, traced.cargo_argv, (traced.hit, traced.novel))
+        read_trace.assert_called_once_with(traced.trace, traced.cargo_argv, (traced.hit, traced.novel),
+                                           require_daemon_shutdown=True)
         record = json.loads(result.attribution)
         self.assertEqual((record["build_sha256"], record["ledger_sha256"]), (sha256(inventory), sha256(ledger)))
         self.assertEqual((record["hits"][0]["suffix"], record["hits"][0]["sha256"]), (SUFFIX, SHA))
@@ -76,7 +77,7 @@ class CaptureResultTests(unittest.TestCase):
         lines, argv = trace_fixtures.interleaved_store(trace.lines, NEW_KEY, NEW)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "controller.trace"
-            fixture = "".join(lines).replace(trace_fixtures.KEY, KEY).replace("/cache/3/2/",
+            fixture = "".join(trace_fixtures.launcher_rows(lines, argv)).replace(trace_fixtures.KEY, KEY).replace("/cache/3/2/",
                                                                             f"/cache/{KEY[0]}/{KEY[1]}/")
             path.write_text(fixture.replace(json.dumps(trace_fixtures.CARGO), json.dumps(policy.DESKTOP_RELEASE_ARGV)))
             traced = capture.TracedDesktop(
