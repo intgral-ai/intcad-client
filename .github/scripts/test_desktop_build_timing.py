@@ -131,6 +131,45 @@ class BuildTimingTests(unittest.TestCase):
             self.assertTrue(all(type(event["elapsed_ms"]) is int for event in phases))
             self.assertEqual(sandbox.phases, ["dependency fetch", "cargo metadata", "desktop build"])
 
+    def test_trusted_release_runner_retains_cargo_argv_and_native_checks(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate = root / "candidate"
+            candidate.mkdir()
+            scratch = root / "scratch"
+            scratch.mkdir()
+            out = root / "out"
+            sandbox = Mock()
+            sandbox.run.return_value = b"{}"
+            invoked = []
+
+            def release_runner(actual_sandbox, argv, offline):
+                self.assertIs(actual_sandbox, sandbox)
+                self.assertEqual(offline["env"]["CARGO_NET_OFFLINE"], "true")
+                self.assertEqual(offline["cwd"], "/src/desktop")
+                self.assertNotIn("/fetch.sock", offline["readonly"].values())
+                self.assertEqual(argv, ("/tools/bin/cargo", "build", "--release", "--target", build.TARGET,
+                                        "--locked", "--offline", "-p", "solidcraft", "-p", "solidcraft-cli",
+                                        "--bin", "intcad", "--bin", "intcad-cli"))
+                release = scratch / f"target/{build.TARGET}/release"
+                release.mkdir(parents=True)
+                for name in build.policy.BINARIES:
+                    (release / name).write_bytes(b"controller-tested fixture")
+                invoked.append("release")
+
+            with (real_stdout(), patch.object(build.policy, "resolved_engine", return_value="test-engine"),
+                  patch.object(build, "dependency_proxy", return_value=nullcontext()),
+                  patch.object(build, "binary_evidence", return_value={}) as binary,
+                  patch.object(build, "test_native_save", return_value=[]) as cli):
+                build.build_and_test(sandbox, candidate, root / "toolchain", scratch, out,
+                                     release_runner=release_runner)
+            self.assertEqual(invoked, ["release"])
+            self.assertEqual(binary.call_count, 2)
+            cli.assert_called_once()
+            self.assertEqual({path.name for path in out.iterdir()}, set(build.policy.BINARIES))
+
 
 class TimingOutputSinkTests(unittest.TestCase):
     def test_stream_without_fileno_gets_no_buffered_fallback(self):
