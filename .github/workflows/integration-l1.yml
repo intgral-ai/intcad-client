@@ -1,0 +1,28 @@
+name: Client integration checks
+
+on:
+  pull_request:
+    branches: [integration/desktop-ci]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-integration-l1-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  l1:
+    name: Client integration L1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check desktop attribution and package-source notices
+        run: python3 -B tests/test_product_attribution.py
+      - name: Test diagnostic handoff validation
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
