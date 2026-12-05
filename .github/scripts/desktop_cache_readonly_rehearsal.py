@@ -1,0 +1,157 @@
+"""One-shot, read-only rehearsal of the existing private cache seed."""
+
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from desktop_build_isolation import regular_file
+from desktop_build_policy import PolicyError
+import desktop_build_run as build
+from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_with_policy
+from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
+from desktop_cache_proof_sessions import private_session_policy
+from desktop_cache_qualification import SealedBuildSeed
+from desktop_cache_release_launch import launch_traced_release, pinned_release_inputs, verify_release_sandbox
+from desktop_cache_seed_guard import protect_seed
+from desktop_cache_seed_volume import seed_volume
+from desktop_cache_transfer import import_seed, require, sha256
+from desktop_cache_workflow_proof import prepare_desktop_context
+
+PREVIOUS_RUN = 47512873154
+PREVIOUS_SHA = "4829ab76c1d87e42ed7053f345d0343d3edfe022"
+PRODUCER_ARCHIVE = "f6a5ca9a51091b2ce9158f1b0898205d47cbff11d001f19020dd722af7157508"
+SEED_SHA256 = "5fa1052530c4c3b3b221cdfe488a0233abee3310583342298e8e7f1ebb336a22"
+SEED_BYTES = 5036853
+BINDING = sha256(f"{PREVIOUS_SHA}\n{PRODUCER_ARCHIVE}\n".encode())
+PREFIX = f"client-private/d2/sccache/int1501/{BINDING}/run-{PREVIOUS_RUN}-1/"
+DECIMAL = r"[1-9][0-9]{0,19}"
+WRAPPER_CALL = re.compile(rb'^\d+\s+execve\("/inputs/wrapper", (\[.*\]), 0x.*(?:= 0|<unfinished \.\.\.>)$')
+LIMIT_SIGNAL = re.compile(rb"^\d+\s+(?:--- SIGXFSZ |[+][+][+] killed by SIGXFSZ )")
+RELEASE_EXIT = re.compile(r"(?:traced desktop release|sealed release seed mount check): isolated command exited (-?[0-9]{1,3})")
+
+
+def authorize_rehearsal(env):
+    sha, actor, run = (env.get(name, "") for name in
+                       ("CACHE_COPY_DIAG_SHA", "CACHE_COPY_DIAG_ACTOR_ID", "GITHUB_RUN_ID"))
+    require(re.fullmatch(r"[0-9a-f]{40}", sha) and re.fullmatch(DECIMAL, actor) and re.fullmatch(DECIMAL, run),
+            "invalid rehearsal pins")
+    require(env.get("CACHE_COPY_DIAG_ENABLED") == "true"
+            and all(env.get(key) != "true" for key in ("CACHE_COPY_ENABLED", "CACHE_COPY_QUALIFY_ENABLED")),
+            "rehearsal is disabled or other cache modes are armed")
+    expected = {
+        "GITHUB_REPOSITORY": "intgral-ai/intcad-client", "GITHUB_REPOSITORY_ID": "1472230509",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_WORKFLOW_REF": WORKFLOW_REF, "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha, "GITHUB_ACTOR_ID": actor,
+    }
+    require(all(env.get(key) == value for key, value in expected.items()), "unapproved rehearsal run")
+    return int(run)
+
+
+def trace_summary(trace, lanes):
+    summary = {"trace_bytes": 0, "file_limit_signal": False, "trace_limit_reached": False,
+               "trace_incomplete": False, "lane_requests": [{"exact": 0, "different": 0} for _ in lanes]}
+    try:
+        info = trace.lstat()
+    except FileNotFoundError:
+        summary["trace_incomplete"] = True
+        return summary
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid rehearsal trace file")
+    summary["trace_bytes"] = min(info.st_size, TRACE_LIMIT)
+    summary["trace_limit_reached"] = info.st_size >= TRACE_LIMIT
+    if info.st_size == 0 or info.st_size > TRACE_LIMIT:
+        summary["trace_incomplete"] = True
+        return summary
+    with regular_file(trace.parent, trace.name, TRACE_LIMIT) as stream:
+        for line in iter(lambda: stream.readline(LINE_LIMIT + 1), b""):
+            if len(line) > LINE_LIMIT or not line.endswith(b"\n"):
+                summary["trace_incomplete"] = True
+                break
+            if LIMIT_SIGNAL.match(line):
+                summary["file_limit_signal"] = True
+            if not (match := WRAPPER_CALL.fullmatch(line.rstrip(b"\n"))):
+                continue
+            try:
+                argv = tuple(ast.literal_eval(match[1].decode("utf-8"))[1:])
+            except (ValueError, SyntaxError, UnicodeError, TypeError):
+                continue
+            if "--crate-name" not in argv:
+                continue
+            crate = argv[argv.index("--crate-name") + 1:][:1]
+            for lane, observed in zip(lanes, summary["lane_requests"]):
+                if crate == (lane.crate,):
+                    label = "exact" if argv == lane.rustc_argv else "different"
+                    observed[label] += 1
+    return summary
+
+
+def rehearse(context, reader):
+    """Read and independently seal the old seed; never accept a writer factory."""
+    result = {"schema": 1, "status": "failed", "stage": "setup", "isolated_exit": None}
+    trace = context.scratch / "rehearsal-control" / "desktop.trace"
+    lanes = ()
+    try:
+        pins = pinned_release_inputs(context.sccache)
+        lanes = (pins.hit, pins.novel)
+        verify_release_sandbox(context.sandbox, context.scratch)
+        build.policy.verify_checkout(context.candidate)
+        trace.parent.mkdir(mode=0o700)
+        ledger = json.dumps({"schema": 1, "client_run": PREVIOUS_RUN, "private_prefix": PREFIX,
+                             "objects": [{"suffix": QUALIFIED_SUFFIX, "bytes": SEED_BYTES,
+                                          "sha256": SEED_SHA256}]}, sort_keys=True).encode()
+        result["stage"] = "seed-volume"
+        with seed_volume(context.scratch) as parent:
+            result["stage"] = "seed-read"
+            cache = import_seed(reader(), ledger, sha256(ledger), PREVIOUS_RUN, PREFIX, parent)
+            result["stage"] = "seed-seal"
+            mounts = protect_seed(cache, {pins.hit.key: SEED_SHA256})
+            def release(sandbox, argv, offline):
+                result["stage"] = "release"
+                launch_traced_release(sandbox, argv, offline, seed=SealedBuildSeed(cache, tuple(mounts.items())),
+                                      inputs=pins, trace=trace, novel_cache=context.scratch / "cache-new")
+                result["stage"] = "native-checks"
+
+            result["stage"] = "cargo-preparation"
+            build.build_and_test(context.sandbox, context.candidate, context.toolchain,
+                                 context.scratch, None, release_runner=release)
+            result["stage"] = "seed-volume-cleanup"
+        result["stage"] = "offline-build-completed"
+        result["status"] = "diagnostic-only"
+    except Exception as error:
+        if isinstance(error, PolicyError) and (match := RELEASE_EXIT.fullmatch(str(error))):
+            result["isolated_exit"] = int(match[1])
+    try:
+        result.update(trace_summary(trace, lanes))
+    except Exception:
+        result["trace_incomplete"] = True
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check-admission", action="store_true")
+    args = parser.parse_args()
+    stage = "admission"
+    try:
+        run = authorize_rehearsal(os.environ)
+        if args.check_admission:
+            return
+        stage = "trusted-preparation"
+        context = prepare_desktop_context(Path(os.environ["GITHUB_WORKSPACE"]) / "candidate", {
+            "run_id": run, "run_attempt": 1, "workflow_ref": WORKFLOW_REF, "workflow_sha": os.environ["GITHUB_SHA"],
+        })
+        policy = private_session_policy(PREFIX, (QUALIFIED_SUFFIX,), (), PREVIOUS_RUN)
+        result = rehearse(context, lambda: _store_with_policy(os.environ, run, "seed-read", policy))
+    except Exception:
+        result = {"schema": 1, "status": "failed", "stage": stage}
+    print("INTCAD_CACHE_REHEARSAL " + json.dumps(result, sort_keys=True), flush=True)
+    if result["status"] == "failed":
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

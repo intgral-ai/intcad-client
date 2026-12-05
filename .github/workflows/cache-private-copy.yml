@@ -20,7 +20,7 @@ jobs:
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED != 'true' &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED != 'true' && vars.CACHE_COPY_DIAG_ENABLED != 'true' &&
       vars.CACHE_COPY_QUALIFY_ENABLED == 'true' && inputs.producer_receipts_zip_b64 == '' &&
       github.sha == vars.CACHE_COPY_QUALIFY_SHA &&
       github.actor_id == vars.CACHE_COPY_QUALIFY_ACTOR_ID
@@ -57,7 +57,7 @@ jobs:
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED == 'true' &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED == 'true' && vars.CACHE_COPY_DIAG_ENABLED != 'true' &&
       vars.CACHE_COPY_QUALIFY_ENABLED != 'true' && inputs.producer_receipts_zip_b64 != '' &&
       vars.CACHE_COPY_HOST_OIDC_BOUNDARY == 'trusted-desktop-v2' &&
       github.sha == vars.CACHE_COPY_APPROVED_SHA &&
@@ -158,3 +158,70 @@ jobs:
             ${{ runner.temp }}/cache-copy-evidence/desktop-proof.json
           if-no-files-found: error
           retention-days: 7
+
+  diagnose:
+    if: >-
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED != 'true' &&
+      vars.CACHE_COPY_QUALIFY_ENABLED != 'true' && vars.CACHE_COPY_DIAG_ENABLED == 'true' &&
+      inputs.producer_receipts_zip_b64 == '' && github.sha == vars.CACHE_COPY_DIAG_SHA &&
+      github.actor_id == vars.CACHE_COPY_DIAG_ACTOR_ID
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 95
+    env:
+      CACHE_COPY_DIAG_ENABLED: ${{ vars.CACHE_COPY_DIAG_ENABLED }}
+      CACHE_COPY_DIAG_SHA: ${{ vars.CACHE_COPY_DIAG_SHA }}
+      CACHE_COPY_DIAG_ACTOR_ID: ${{ vars.CACHE_COPY_DIAG_ACTOR_ID }}
+      CACHE_COPY_ENABLED: ${{ vars.CACHE_COPY_ENABLED }}
+      CACHE_COPY_QUALIFY_ENABLED: ${{ vars.CACHE_COPY_QUALIFY_ENABLED }}
+    steps:
+      - name: Check read-only rehearsal authority before checkout
+        run: |
+          set -euo pipefail
+          [[ "$CACHE_COPY_DIAG_ENABLED" == true && "$CACHE_COPY_ENABLED" != true &&
+             "$CACHE_COPY_QUALIFY_ENABLED" != true && "$CACHE_COPY_DIAG_SHA" =~ ^[a-f0-9]{40}$ &&
+             "$CACHE_COPY_DIAG_ACTOR_ID" =~ ^[1-9][0-9]{0,19}$ && "$GITHUB_SHA" == "$CACHE_COPY_DIAG_SHA" &&
+             "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_ACTOR_ID" == "$CACHE_COPY_DIAG_ACTOR_ID" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify reviewed code and install the pinned rehearsal dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -EB .github/scripts/desktop_cache_readonly_rehearsal.py --check-admission
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3.10-venv curl strace e2fsprogs util-linux acl
+          mkdir -m 700 "$RUNNER_TEMP/cache-diag-sdk-home" "$RUNNER_TEMP/cache-diag-aws-home"
+          python3 -m venv "$RUNNER_TEMP/cache-diag-sdk"
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/cache-diag-sdk-home" \
+            "$RUNNER_TEMP/cache-diag-sdk/bin/python" -Im pip --isolated --disable-pip-version-check \
+            install --no-cache-dir --index-url https://pypi.org/simple --require-hashes \
+            --only-binary=:all: -r .github/scripts/cache-copy-requirements.txt
+      - name: Check out the pinned desktop candidate for rehearsal
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 628ad5cf3336213f5859f098e184078a6e1da869
+          path: candidate
+          persist-credentials: false
+      - name: Rehearse offline Desktop using only read access to the original private seed
+        run: |
+          set -euo pipefail
+          umask 022
+          test -x /home/runner/.cargo/bin/rustup
+          clean=(env -i PATH=/usr/bin:/bin:/home/runner/.cargo/bin "HOME=$RUNNER_TEMP/cache-diag-aws-home"
+            AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null
+            AWS_EC2_METADATA_DISABLED=true)
+          for name in GITHUB_REPOSITORY GITHUB_REPOSITORY_ID GITHUB_EVENT_NAME GITHUB_REF \
+            GITHUB_REF_PROTECTED GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_WORKFLOW_SHA \
+            GITHUB_ACTOR_ID GITHUB_WORKFLOW_REF GITHUB_WORKSPACE RUNNER_OS RUNNER_ARCH RUNNER_ENVIRONMENT \
+            ImageOS ImageVersion CACHE_COPY_DIAG_ENABLED CACHE_COPY_DIAG_SHA CACHE_COPY_DIAG_ACTOR_ID \
+            CACHE_COPY_ENABLED CACHE_COPY_QUALIFY_ENABLED ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            clean+=("$name=${!name}")
+          done
+          "${clean[@]}" "$RUNNER_TEMP/cache-diag-sdk/bin/python" -EB .github/scripts/desktop_cache_readonly_rehearsal.py
