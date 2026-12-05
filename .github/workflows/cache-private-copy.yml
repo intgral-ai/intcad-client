@@ -1,0 +1,147 @@
+name: Protected Platform cache private copy
+
+on:
+  workflow_dispatch:
+    inputs:
+      producer_receipts_zip_b64:
+        description: Base64 of the exact approved Platform ZIP containing only the two typed receipts
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: int1452-client-private-copy
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED != 'true' &&
+      vars.CACHE_COPY_QUALIFY_ENABLED == 'true' && inputs.producer_receipts_zip_b64 == '' &&
+      github.sha == vars.CACHE_COPY_QUALIFY_SHA &&
+      github.actor_id == vars.CACHE_COPY_QUALIFY_ACTOR_ID
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 6
+    steps:
+      - name: Check no-cloud host probe approval before checkout
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ vars.CACHE_COPY_QUALIFY_SHA }}
+          APPROVED_ACTOR: ${{ vars.CACHE_COPY_QUALIFY_ACTOR_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_ACTOR" =~ ^[1-9][0-9]{0,19}$ &&
+             "$GITHUB_SHA" == "$APPROVED_SHA" && "$GITHUB_WORKFLOW_SHA" == "$APPROVED_SHA" &&
+             "$GITHUB_ACTOR_ID" == "$APPROVED_ACTOR" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify host PID translation, fs-verity and the two cache sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends strace bubblewrap
+          python3 -EB .github/scripts/desktop_cache_trace_probe.py
+
+  copy:
+    if: >-
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == 1 && vars.CACHE_COPY_ENABLED == 'true' &&
+      vars.CACHE_COPY_QUALIFY_ENABLED != 'true' && inputs.producer_receipts_zip_b64 != '' &&
+      vars.CACHE_COPY_HOST_OIDC_BOUNDARY == 'trusted-setup-v1' &&
+      github.sha == vars.CACHE_COPY_APPROVED_SHA &&
+      github.actor_id == vars.CACHE_COPY_APPROVED_ACTOR_ID
+    # The existing IAM role trusts main's immutable ref subject, not an
+    # environment subject. OIDC is available to this entire trusted host job.
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 6
+    env:
+      CACHE_COPY_ENABLED: ${{ vars.CACHE_COPY_ENABLED }}
+      CACHE_COPY_HOST_OIDC_BOUNDARY: ${{ vars.CACHE_COPY_HOST_OIDC_BOUNDARY }}
+      CACHE_COPY_APPROVED_SHA: ${{ vars.CACHE_COPY_APPROVED_SHA }}
+      CACHE_COPY_APPROVED_ACTOR_ID: ${{ vars.CACHE_COPY_APPROVED_ACTOR_ID }}
+      CACHE_COPY_AUTHORITY_DIGEST: ${{ vars.CACHE_COPY_AUTHORITY_DIGEST }}
+      CACHE_COPY_PLATFORM_SHA: ${{ vars.CACHE_COPY_PLATFORM_SHA }}
+      CACHE_COPY_PLATFORM_RUN: ${{ vars.CACHE_COPY_PLATFORM_RUN }}
+      CACHE_COPY_PLATFORM_ACTOR: ${{ vars.CACHE_COPY_PLATFORM_ACTOR }}
+      CACHE_COPY_ARTIFACT_ID: ${{ vars.CACHE_COPY_ARTIFACT_ID }}
+      CACHE_COPY_ARCHIVE_SHA256: ${{ vars.CACHE_COPY_ARCHIVE_SHA256 }}
+    steps:
+      - name: Check authority and producer pins before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          decimal='^[1-9][0-9]{0,19}$'
+          [[ "$CACHE_COPY_ENABLED" == true && "$CACHE_COPY_HOST_OIDC_BOUNDARY" == trusted-setup-v1 &&
+             "$CACHE_COPY_APPROVED_SHA" =~ ^[a-f0-9]{40}$ &&
+             "$CACHE_COPY_APPROVED_ACTOR_ID" =~ $decimal &&
+             "$GITHUB_SHA" == "$CACHE_COPY_APPROVED_SHA" &&
+             "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" &&
+             "$GITHUB_ACTOR_ID" == "$CACHE_COPY_APPROVED_ACTOR_ID" &&
+             "$CACHE_COPY_PLATFORM_SHA" =~ ^[a-f0-9]{40}$ &&
+             "$CACHE_COPY_PLATFORM_RUN" =~ $decimal && "$CACHE_COPY_PLATFORM_ACTOR" =~ $decimal &&
+             "$CACHE_COPY_ARTIFACT_ID" =~ $decimal && "$CACHE_COPY_ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          binding=$(printf '%s\n' "$CACHE_COPY_HOST_OIDC_BOUNDARY" "$GITHUB_SHA" "$GITHUB_ACTOR_ID" \
+            'arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache' "$CACHE_COPY_PLATFORM_SHA" \
+            "$CACHE_COPY_PLATFORM_RUN" "$CACHE_COPY_PLATFORM_ACTOR" "$CACHE_COPY_ARTIFACT_ID" \
+            "$CACHE_COPY_ARCHIVE_SHA256" | sha256sum)
+          [[ "${binding%% *}" == "$CACHE_COPY_AUTHORITY_DIGEST" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify reviewed code and install the pinned SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -EB .github/scripts/desktop_cache_copy_runner.py --check-admission
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3.10-venv
+          mkdir -m 700 "$RUNNER_TEMP/cache-copy-evidence" "$RUNNER_TEMP/cache-copy-sdk-home" \
+            "$RUNNER_TEMP/cache-copy-aws-home"
+          python3 -m venv "$RUNNER_TEMP/cache-copy-sdk"
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/cache-copy-sdk-home" \
+            "$RUNNER_TEMP/cache-copy-sdk/bin/python" -Im pip --isolated --disable-pip-version-check \
+            install --no-cache-dir --index-url https://pypi.org/simple --require-hashes \
+            --only-binary=:all: -r .github/scripts/cache-copy-requirements.txt
+      - name: Verify GitHub evidence and shared bytes, then conditionally copy
+        env:
+          CACHE_COPY_RECEIPTS_ZIP_B64: ${{ inputs.producer_receipts_zip_b64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          clean=(env -i PATH=/usr/bin:/bin "HOME=$RUNNER_TEMP/cache-copy-aws-home"
+            AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null
+            AWS_EC2_METADATA_DISABLED=true)
+          for name in GITHUB_REPOSITORY GITHUB_REPOSITORY_ID GITHUB_EVENT_NAME GITHUB_REF \
+            GITHUB_REF_PROTECTED GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_WORKFLOW_SHA \
+            GITHUB_ACTOR_ID GITHUB_WORKFLOW_REF CACHE_COPY_ENABLED CACHE_COPY_HOST_OIDC_BOUNDARY \
+            CACHE_COPY_APPROVED_SHA CACHE_COPY_APPROVED_ACTOR_ID CACHE_COPY_AUTHORITY_DIGEST \
+            CACHE_COPY_PLATFORM_SHA CACHE_COPY_PLATFORM_RUN CACHE_COPY_PLATFORM_ACTOR \
+            CACHE_COPY_ARTIFACT_ID CACHE_COPY_ARCHIVE_SHA256 CACHE_COPY_RECEIPTS_ZIP_B64 \
+            ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            clean+=("$name=${!name}")
+          done
+          "${clean[@]}" "$RUNNER_TEMP/cache-copy-sdk/bin/python" -EB .github/scripts/desktop_cache_copy_runner.py \
+            --ledger "$RUNNER_TEMP/cache-copy-evidence/copy-ledger.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: private-cache-copy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cache-copy-evidence/copy-ledger.json
+          if-no-files-found: error
+          retention-days: 7

@@ -31,6 +31,13 @@ QUALIFICATION_PATH = Path(__file__).with_name("desktop_build_qualification.json"
 ARTIFACT_NAME = "intcad-desktop-build-jammy-x86_64"
 BINARIES = ("intcad", "intcad-cli")
 MEMBERS = (*BINARIES, "inventory.json")
+PRODUCT_VERSION = "0.1.4"
+INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
+CLI_VOLUMES = {
+    "cli-native-save-reopen": (6000,),
+    "cli-native-update-reopen": (6000, 24),
+    "cli-native-backup-exact-reopen": (6000,),
+}
 
 
 class PolicyError(ValueError):

@@ -20,8 +20,8 @@ from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_s
 TARGET = "x86_64-unknown-linux-gnu"
 RUST = "1.99.1"
 GLIBC = "glibc 2.35"
-PRODUCT_VERSION = "0.1.4"
-INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
+PRODUCT_VERSION = policy.PRODUCT_VERSION
+INTERPRETER = policy.INTERPRETER
 APT_PACKAGES = (
     "build-essential", "pkg-config", "ca-certificates", "git",
     "libasound2-dev", "libudev-dev", "libxkbcommon-dev", "libxkbcommon-x11-dev",
@@ -229,15 +229,15 @@ def test_native_save(sandbox, tested, scratch):
     )
     call("run", "/fixture/box.json", "--save", "part.solidcraft", "--json-out", "first.json")
     first = read_regular(work, "part.solidcraft")
-    reopened = measure("part.solidcraft", "reopened.json", [6000])
+    reopened = measure("part.solidcraft", "reopened.json", policy.CLI_VOLUMES["cli-native-save-reopen"])
     call("run", "/fixture/update.json", "--in", "part.solidcraft", "--json-out", "updated.json")
-    updated = measure("part.solidcraft", "after-write.json", [6000, 24])
+    updated = measure("part.solidcraft", "after-write.json", policy.CLI_VOLUMES["cli-native-update-reopen"])
     after = read_regular(work, "part.solidcraft")
     backup = read_regular(work, "part.solidcraft.bak")
     policy.require(backup == first and after != first, "backup/updated bytes differ from contract")
     with (work / "backup.solidcraft").open("xb") as file:
         file.write(backup)
-    previous = measure("backup.solidcraft", "backup.json", [6000])
+    previous = measure("backup.solidcraft", "backup.json", policy.CLI_VOLUMES["cli-native-backup-exact-reopen"])
     return [{"id": test_id, "status": "passed", "volumes_mm3": volumes, "sha256": hashlib.sha256(content).hexdigest()}
             for test_id, volumes, content in (
                 ("cli-native-save-reopen", reopened, first),
