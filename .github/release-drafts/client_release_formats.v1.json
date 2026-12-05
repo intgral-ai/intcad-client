@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "kind": "intcad-client-release-formats",
+  "formats": [
+    {
+      "target": "x86_64-pc-windows-msvc",
+      "format": "msi",
+      "asset": "intcad-{version}-windows-x64.msi",
+      "supplemental": []
+    },
+    {
+      "target": "aarch64-apple-darwin",
+      "format": "dmg",
+      "asset": "intcad-{version}-macos-aarch64.dmg",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "deb",
+      "asset": "intcad-{version}-linux-x86_64.deb",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "rpm",
+      "asset": "intcad-{version}-linux-x86_64.rpm",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "arch",
+      "asset": "intcad-{version}-linux-x86_64.pkg.tar.zst",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "flatpak",
+      "asset": "intcad-{version}-linux-x86_64.flatpak",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "appimage",
+      "asset": "intcad-{version}-linux-x86_64.AppImage",
+      "supplemental": []
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "format": "tar.gz",
+      "asset": "intcad-{version}-linux-x86_64.tar.gz",
+      "supplemental": []
+    }
+  ]
+}
