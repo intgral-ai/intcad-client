@@ -17,7 +17,7 @@ import desktop_build_policy as policy
 from desktop_build_fetch import dependency_proxy
 from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
 
-TARGET = "x86_64-unknown-linux-gnu"
+TARGET = policy.DESKTOP_TARGET
 RUST = "1.99.1"
 GLIBC = "glibc 2.35"
 PRODUCT_VERSION = policy.PRODUCT_VERSION
@@ -261,7 +261,7 @@ def publish_binaries(tested, out, expected):
     policy.require(binary_hashes(out) == expected, "upload binaries differ from tested bytes")
 
 
-def build_and_test(sandbox, candidate, toolchain, scratch, out):
+def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None):
     # Copy only source bytes into an explicit, read-only mount. The `.git`
     # checkout (including configuration), runner home and control are absent.
     source = scratch / "src"
@@ -290,11 +290,13 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out):
         )
     engine = policy.resolved_engine(json.loads(metadata))
     with timed_phase("cargo-release-build"):
-        sandbox.run(
-            "desktop build", ["/tools/bin/cargo", "build", "--release", "--target", TARGET, "--locked", "--offline",
-                              "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli"],
-            timeout=3900, **offline,
-        )
+        argv = policy.DESKTOP_RELEASE_ARGV
+        if release_runner is None:
+            sandbox.run("desktop build", argv, timeout=3900, **offline)
+        else:
+            # Controller-only seam: this is not a candidate setting. The
+            # native binary and CLI checks below still run for traced builds.
+            release_runner(sandbox, argv, offline)
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.

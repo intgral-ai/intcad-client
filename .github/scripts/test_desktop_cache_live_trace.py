@@ -26,6 +26,36 @@ def daemon(pid, text):
     return event(pid, f'write(2</evidence/daemon.log>, "[date DEBUG {text}\\n", {size}) = {size}')
 
 
+def interleaved_store(lines, novel, size):
+    argv = ["/tools/bin/rustc", "--crate-name", "other", "/src/other.rs"]
+
+    def other(pid, text):
+        return daemon(pid, text).replace("/evidence/daemon.log", "/evidence/other.log")
+
+    return lines[:4] + [
+        execve(50, "/inputs/sccache", ["/inputs/sccache", "--start-server"]),
+        event(50, "clone(child_stack=NULL) = 51"),
+        other(51, "sccache::server] start_server: /tmp/other.sock"),
+        event(51, "clone(flags=CLONE_THREAD|CLONE_VM) = 52"),
+    ] + lines[4:8] + [
+        event(20, "clone(child_stack=NULL) = 22"),
+        execve(22, "/inputs/sccache", ["/inputs/sccache", *argv]),
+        event(22, 'connect(8, {sa_family=AF_UNIX, sun_path="/tmp/other.sock"}, 20) = 0'),
+        other(52, f"sccache::cache::disk] DiskCache::get({novel})"),
+    ] + lines[8:-1] + [
+        event(52, "clone(child_stack=NULL) = 53"),
+        execve(53, "/tools/bin/rustc", argv),
+        event(53, "+++ exited with 0 +++"),
+        other(52, "sccache::server] [other]: compile result: cache miss"),
+        other(52, f"sccache::cache::disk] DiskCache::put({novel})"),
+        other(52, f"sccache::cache::disk] DiskCache::put_raw({novel}, {size} bytes)"),
+        other(52, "sccache::compiler::compiler] [other]: Stored in cache successfully!"),
+        other(52, "sccache::server] [other]: Cache write finished in 0.000 s"),
+        event(22, "+++ exited with 0 +++"),
+        event(20, "+++ exited with 0 +++"),
+    ], argv
+
+
 class LiveTraceTests(unittest.TestCase):
     def setUp(self):
         self.lines = [
@@ -154,33 +184,7 @@ class LiveTraceTests(unittest.TestCase):
 
     def test_two_interleaved_lanes_never_allow_a_cross_lane_connection(self):
         novel = "bcd" + "0" * 61
-        argv = ["/tools/bin/rustc", "--crate-name", "other", "/src/other.rs"]
-
-        def other(pid, text):
-            return daemon(pid, text).replace("/evidence/daemon.log", "/evidence/other.log")
-
-        self.lines = self.lines[:4] + [
-            execve(50, "/inputs/sccache", ["/inputs/sccache", "--start-server"]),
-            event(50, "clone(child_stack=NULL) = 51"),
-            other(51, "sccache::server] start_server: /tmp/other.sock"),
-            event(51, "clone(flags=CLONE_THREAD|CLONE_VM) = 52"),
-        ] + self.lines[4:8] + [
-            event(20, "clone(child_stack=NULL) = 22"),
-            execve(22, "/inputs/sccache", ["/inputs/sccache", *argv]),
-            event(22, 'connect(8, {sa_family=AF_UNIX, sun_path="/tmp/other.sock"}, 20) = 0'),
-            other(52, f"sccache::cache::disk] DiskCache::get({novel})"),
-        ] + self.lines[8:-1] + [
-            event(52, "clone(child_stack=NULL) = 53"),
-            execve(53, "/tools/bin/rustc", argv),
-            event(53, "+++ exited with 0 +++"),
-            other(52, "sccache::server] [other]: compile result: cache miss"),
-            other(52, f"sccache::cache::disk] DiskCache::put({novel})"),
-            other(52, f"sccache::cache::disk] DiskCache::put_raw({novel}, 5 bytes)"),
-            other(52, "sccache::compiler::compiler] [other]: Stored in cache successfully!"),
-            other(52, "sccache::server] [other]: Cache write finished in 0.000 s"),
-            event(22, "+++ exited with 0 +++"),
-            event(20, "+++ exited with 0 +++"),
-        ]
+        self.lines, argv = interleaved_store(self.lines, novel, 5)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "two-lane.trace"
             path.write_text("".join(self.lines))
