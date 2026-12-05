@@ -27,6 +27,11 @@ class ReleaseFixBatchTests(unittest.TestCase):
         parts = re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", self.source.split("\njobs:\n", 1)[1])
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
 
+    def test_required_l1_does_not_skip_mergify_drafts(self) -> None:
+        l1 = (WORKFLOWS / "change-l1.yml").read_text(encoding="utf-8")
+        self.assertIn("    name: Client change L1\n", l1)
+        self.assertNotRegex(l1, r"(?m)^    if:", "required L1 must not be skipped on a queue draft")
+
     def test_only_release_fix_pull_requests_and_trusted_bot_drafts_are_eligible(self) -> None:
         trigger = self.source.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(
