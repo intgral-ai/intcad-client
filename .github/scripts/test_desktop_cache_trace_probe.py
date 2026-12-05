@@ -1,7 +1,10 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import desktop_cache_trace_probe as probe
+from desktop_cache_live_trace import LINE_LIMIT
+from desktop_cache_store_snapshot import MAX_ESCAPED_WRITE_LINE, MAX_TRACED_OBJECT
 from desktop_cache_transfer import TransferError
 
 
@@ -45,3 +48,12 @@ class CapabilityProbeTests(unittest.TestCase):
         self.assertNotIn("upload-artifact@", qualify)
         self.assertIn("vars.CACHE_COPY_QUALIFY_ENABLED != 'true'", copy)
         self.assertIn("inputs.producer_receipts_zip_b64 != ''", copy)
+
+    def test_store_tracer_and_parser_share_the_bounded_payload_budget(self):
+        with TemporaryDirectory() as directory:
+            trace = Path(directory) / "desktop.trace"
+            argv = probe.tracer_launcher("/usr/bin/strace", "--decode-pids=pidns", trace, record_store=True)
+        self.assertEqual(argv[argv.index("-s") + 1], str(MAX_TRACED_OBJECT))
+        self.assertIn("renameat", argv[argv.index("-e") + 1].split(","))
+        self.assertIn("close", argv[argv.index("-e") + 1].split(","))
+        self.assertGreaterEqual(LINE_LIMIT, MAX_ESCAPED_WRITE_LINE)

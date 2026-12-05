@@ -11,6 +11,7 @@ import tempfile
 from desktop_build_isolation import Sandbox, regular_file, write_seccomp
 from desktop_cache_seed_guard import protect_seed
 from desktop_cache_seed_volume import seed_volume
+from desktop_cache_store_snapshot import MAX_TRACED_OBJECT
 from desktop_cache_transfer import require, sha256
 
 TRACE_LIMIT = 8 * 1024 * 1024
@@ -68,7 +69,7 @@ def verify_pid_sockets(lines, inner_pids):
                 "tracer did not record a successful direct client exit after connect")
 
 
-def tracer_launcher(strace, option, trace):
+def tracer_launcher(strace, option, trace, *, record_store=False):
     """Root-owned capture around a launcher that drops the worker to nobody."""
     require(strace == "/usr/bin/strace" and option in ("--decode-pids=pidns", "--pidns-translation"),
             "unapproved host tracer")
@@ -79,8 +80,10 @@ def tracer_launcher(strace, option, trace):
     trace.chmod(0o600)
     # Keeping strace outside bwrap prevents workers from opening the capture.
     # Do not use -qq: full qualification needs direct task exit records.
-    return ("/usr/bin/sudo", "-n", "--", strace, "-f", "-yy", option, "-s", "4096",
-            "-e", f"trace={SYSCALLS}", "-o", str(trace), "/usr/bin/sudo", "-n", "-u", "nobody", "--")
+    syscalls = SYSCALLS + (",writev,pwrite64,rename,renameat,renameat2,close" if record_store else "")
+    string_limit = MAX_TRACED_OBJECT if record_store else 4096
+    return ("/usr/bin/sudo", "-n", "--", strace, "-f", "-yy", option, "-s", str(string_limit),
+            "-e", f"trace={syscalls}", "-o", str(trace), "/usr/bin/sudo", "-n", "-u", "nobody", "--")
 
 
 def probe_runtime():
