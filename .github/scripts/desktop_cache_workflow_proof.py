@@ -1,11 +1,63 @@
 """Bridge the Client copy ledger to the offline proof without creating early write authority."""
 
 import json
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
 
-from desktop_cache_desktop_controller import qualify_traced_desktop
+from desktop_build_isolation import Sandbox, write_seccomp
+import desktop_build_run as build
+from desktop_cache_desktop_controller import DesktopBuildContext, qualify_traced_desktop
 from desktop_cache_proof_sessions import proof_session_factories
+from desktop_cache_release_launch import HOST_LAUNCHER, STOCK_SHA256
 from desktop_cache_seed_volume import seed_volume
-from desktop_cache_transfer import sha256
+from desktop_cache_transfer import require, sha256
+
+_STOCK_ASSET = "sccache-v0.18.0-x86_64-unknown-linux-musl"
+_ARCHIVE_SHA256 = "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89"
+_ASSET_LIMIT = 32 * 1024 * 1024
+
+
+def stage_stock_sccache(control):
+    archive = control / "stock.tar.gz"
+    url = f"https://github.com/mozilla/sccache/releases/download/v0.18.0/{_STOCK_ASSET}.tar.gz"
+    subprocess.run(["/usr/bin/curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                    "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
+                    "--max-time", "60", "--max-filesize", str(_ASSET_LIMIT), "--output", str(archive), url],
+                   env={"PATH": "/usr/bin:/bin", "HOME": str(control)}, check=True, timeout=70)
+    require(0 < archive.stat().st_size <= _ASSET_LIMIT and sha256(archive.read_bytes()) == _ARCHIVE_SHA256,
+            "wrong stock sccache archive digest")
+    with tarfile.open(archive, "r:gz") as bundle:
+        member = bundle.getmember(f"{_STOCK_ASSET}/sccache")
+        require(member.isreg() and 0 < member.size <= _ASSET_LIMIT, "invalid stock sccache member")
+        with bundle.extractfile(member) as source:
+            data = source.read(_ASSET_LIMIT + 1)
+    require(len(data) == member.size and sha256(data) == STOCK_SHA256, "wrong stock sccache payload")
+    binary = control / "stock-sccache"
+    with binary.open("xb") as stream:
+        stream.write(data)
+    binary.chmod(0o500)
+    return binary
+
+
+def prepare_desktop_context(candidate, run_facts):
+    build.policy.verify_checkout(candidate)
+    runner = build.runner_facts()
+    scratch = Path(tempfile.mkdtemp(prefix="int1452-desktop-", dir="/tmp"))
+    scratch.chmod(0o711)
+    private = scratch / "preparation"
+    private.mkdir(mode=0o700)
+    native = build.install_native_dependencies(private)
+    rust = scratch / "rust"
+    rust.mkdir(mode=0o755)
+    env, toolchain, facts = build.install_toolchain(rust)
+    platform = build.verify_platform(candidate / "desktop", env)
+    sccache = stage_stock_sccache(private)
+    seccomp = scratch / "sandbox.bpf"
+    write_seccomp(seccomp)
+    return DesktopBuildContext(candidate, toolchain, Sandbox("/usr/bin/bwrap", seccomp, launcher=HOST_LAUNCHER),
+                               scratch, run_facts, runner, facts, native, platform, sccache)
 
 
 def run_desktop_proof(ledger, *, run, private, context, mint):

@@ -19,6 +19,7 @@ WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/cache-private-copy.ym
 QUALIFIED_SUFFIX = "3/2/d/32dad12969aa44dd19be21d397d58b4c37d0db0cb93a9b5bfcac5e90ce0691b1"
 PLATFORM_WORKFLOW_ID = 441586717
 HOST_BOUNDARY = "trusted-setup-v1"
+DESKTOP_HOST_BOUNDARY = "trusted-desktop-v2"
 API = "https://api.github.com/repos/intgral-ai/intcad-platform/actions"
 BUCKET_ARN = f"arn:aws:s3:::{BUCKET}"
 MAX_API_BODY = 256 * 1024
@@ -26,7 +27,7 @@ AWS_ENDPOINTS = {"sts": "sts.eu-west-2.amazonaws.com", "s3": "s3.eu-west-2.amazo
 SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
 
 
-def authorize(env):
+def authorize(env, *, proof=False):
     require(env.get("CACHE_COPY_ENABLED") == "true", "private cache copy is disabled")
     sha, actor = env.get("CACHE_COPY_APPROVED_SHA", ""), env.get("CACHE_COPY_APPROVED_ACTOR_ID", "")
     p_sha, p_run, p_actor, artifact, archive = (env.get(f"CACHE_COPY_{field}", "") for field in
@@ -36,13 +37,14 @@ def authorize(env):
                 for value in (actor, p_run, p_actor, artifact, run))
             and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in (sha, p_sha))
             and isinstance(archive, str) and re.fullmatch(r"[0-9a-f]{64}", archive), "invalid approved copy pins")
+    host = DESKTOP_HOST_BOUNDARY if proof else HOST_BOUNDARY
     expected = {"GITHUB_REPOSITORY": "intgral-ai/intcad-client", "GITHUB_REPOSITORY_ID": "1472230509",
                 "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                 "GITHUB_REF_PROTECTED": "true", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": sha,
                 "GITHUB_WORKFLOW_SHA": sha, "GITHUB_ACTOR_ID": actor, "GITHUB_WORKFLOW_REF": WORKFLOW_REF,
-                "CACHE_COPY_HOST_OIDC_BOUNDARY": HOST_BOUNDARY}
+                "CACHE_COPY_HOST_OIDC_BOUNDARY": host}
     require(all(env.get(field) == value for field, value in expected.items()), "unapproved Client run")
-    manifest = "\n".join((HOST_BOUNDARY, sha, actor, ROLE, p_sha, p_run, p_actor, artifact, archive, ""))
+    manifest = "\n".join((host, sha, actor, ROLE, p_sha, p_run, p_actor, artifact, archive, ""))
     require(env.get("CACHE_COPY_AUTHORITY_DIGEST") == sha256(manifest.encode()), "copy authority digest mismatch")
     return ProducerPin(PLATFORM_WORKFLOW_ID, p_sha, int(p_run), int(p_actor), int(artifact), archive,
                        QUALIFIED_SUFFIX), int(run)
@@ -177,28 +179,50 @@ def _store_with_policy(env, run, phase, policy):
         require(phase != "seed-read" and not attempted, "private cache PUT is forbidden in this session")
         attempted = True
 
-    store.meta.events.register_first("before-send.s3", partial(require_aws_destination, "s3"))
+    def check_store_destination(request, **kwargs):
+        if phase == "seed-read":
+            require(request.method in ("GET", "HEAD"), "read-only cache session forbids mutating HTTP methods")
+        require_aws_destination("s3", request, **kwargs)
+
+    store.meta.events.register_first("before-send.s3", check_store_destination)
     store.meta.events.register_first("before-send.s3.PutObject", one_put)
     return store
 
 
+def write_private_receipt(path, receipt):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), "w", encoding="utf-8") as stream:
+        print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), file=stream)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Protected private copy of one Platform cache object")
+    parser = argparse.ArgumentParser(description="Protected private copy and optional traced desktop proof")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-admission", action="store_true")
     mode.add_argument("--ledger", type=Path)
+    parser.add_argument("--desktop-proof", action="store_true")
     args = parser.parse_args()
     try:
-        pin, run = authorize(os.environ)
+        pin, run = authorize(os.environ, proof=args.desktop_proof)
         if args.check_admission:
             print("Copy admission passed; no provider operations.")
             return
         context = sha256(f"{os.environ['GITHUB_SHA']}\n{pin.archive_sha256}\n".encode())
         private = f"client-private/d2/sccache/int1501/{context}/run-{run}-1/"
+        if args.desktop_proof:
+            from desktop_cache_workflow_proof import prepare_desktop_context, run_desktop_proof
+
+            proof_context = prepare_desktop_context(Path(os.environ["GITHUB_WORKSPACE"]) / "candidate", {
+                "run_id": run, "run_attempt": 1, "workflow_sha": os.environ["GITHUB_SHA"],
+                "workflow_ref": WORKFLOW_REF, "actor_id": int(os.environ["GITHUB_ACTOR_ID"]),
+            })
         ledger = copy_from_github(pin, lambda p: fetch_github(p, os.environ.get("CACHE_COPY_RECEIPTS_ZIP_B64")),
                                  lambda *scope: _client_store(os.environ, run, *scope), run, private)
-        with args.ledger.open("x", encoding="utf-8") as stream:
-            print(json.dumps(ledger, sort_keys=True, separators=(",", ":")), file=stream)
+        write_private_receipt(args.ledger, ledger)
+        if args.desktop_proof:
+            proof = run_desktop_proof(ledger, run=run, private=private, context=proof_context,
+                                      mint=lambda phase, policy: _store_with_policy(os.environ, run, phase, policy))
+            write_private_receipt(args.ledger.with_name("desktop-proof.json"), proof)
+            print("Desktop qualification and novel private readback verified.")
         print("Shared bytes independently verified and private copy read back.")
     except Exception:
         # Provider exceptions and signed redirect URLs must not reach job logs.

@@ -90,9 +90,14 @@ class CopyRunnerTests(unittest.TestCase):
         self.assertTrue(first.startswith("      - name: Check authority and producer pins before checkout\n"))
         self.assertTrue(checkout.startswith("uses: actions/checkout@"))
         command = [which("bash"), "-ec", first.split("\n        run: |\n", 1)[1]]
-        self.assertEqual(subprocess.run(command, env=approved | {"PATH": os.environ["PATH"]},
+        v2 = approved | {"CACHE_COPY_HOST_OIDC_BOUNDARY": "trusted-desktop-v2",
+                         "CACHE_COPY_AUTHORITY_DIGEST": hashlib.sha256(
+                             manifest.replace("trusted-setup-v1", "trusted-desktop-v2").encode()).hexdigest()}
+        self.assertNotEqual(subprocess.run(command, env=approved | {"PATH": os.environ["PATH"]},
+                                           capture_output=True, timeout=5).returncode, 0)
+        self.assertEqual(subprocess.run(command, env=v2 | {"PATH": os.environ["PATH"]},
                                         capture_output=True, timeout=5).returncode, 0)
-        self.assertNotEqual(subprocess.run(command, env=approved | {"PATH": os.environ["PATH"],
+        self.assertNotEqual(subprocess.run(command, env=v2 | {"PATH": os.environ["PATH"],
                                                                   "CACHE_COPY_ARTIFACT_ID": "78"},
                                            capture_output=True, timeout=5).returncode, 0)
 
@@ -141,6 +146,30 @@ class CopyRunnerTests(unittest.TestCase):
         self.assertEqual(captured["sts"]["endpoint_url"], "https://sts.eu-west-2.amazonaws.com")
         self.assertEqual(captured["sts"]["config"].proxies, {})
         captured["send"].assert_not_called()
+
+    @unittest.skipIf(Session is None, "requires pinned SDK for HTTP loopback")
+    def test_seed_reader_rejects_non_object_put_before_http_sender(self):
+        sts = Mock()
+        sts.assume_role_with_web_identity.return_value = {"Credentials": {
+            "AccessKeyId": "fake", "SecretAccessKey": "fake", "SessionToken": "fake",
+        }}
+        sdk = Session()
+        create = sdk.create_client
+        sender = Mock(side_effect=AssertionError("seed reader sent a mutating HTTP request"))
+
+        def client(service, **kwargs):
+            if service == "sts":
+                return sts
+            s3 = create(service, **kwargs)
+            s3._endpoint.http_session.send = sender
+            return s3
+
+        with (patch.object(runner, "_oidc_token", return_value="token"),
+              patch("botocore.session.Session", return_value=sdk), patch.object(sdk, "create_client", client)):
+            store = runner._store_with_policy({}, 42, "seed-read", "{}")
+            with self.assertRaisesRegex(TransferError, "read-only cache session"):
+                store.put_bucket_tagging(Bucket=runner.BUCKET, Tagging={"TagSet": [{"Key": "k", "Value": "v"}]})
+        sender.assert_not_called()
 
     @unittest.skipIf(Session is None, "requires pinned SDK for HTTP loopback")
     def test_private_writer_blocks_regional_redirect_before_second_http_put(self):

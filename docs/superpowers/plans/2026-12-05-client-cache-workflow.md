@@ -38,7 +38,7 @@
 
 **Files:** `.github/workflows/cache-private-copy.yml`, `.github/scripts/desktop_cache_copy_runner.py` and existing protected desktop preparation helpers.
 
-**Interfaces:** `--proof-receipt PATH` runs only after successful versioned admission and exact safe checkout, reusing the original copy and desktop controllers. Use a fresh controller-owned scratch directory, pinned source checkout with no persisted credentials, bounded official stock binary acquisition and artifact allowlist.
+**Interfaces:** `--desktop-proof --ledger PATH` runs only after successful versioned admission and exact safe checkout, reusing the original copy and desktop controllers. It produces the private ledger at `PATH` and `desktop-proof.json` alongside it on success. Use a fresh controller-owned scratch directory, pinned source checkout with no persisted credentials, bounded official stock binary acquisition and artifact allowlist.
 
 - [ ] Add RED checks for the V2 authority digest, immutable actor/SHA and artifact pins, unchanged no-OIDC job, candidate checkout ordering, and upload allowlist with only structured private receipts.
 - [ ] Implement entry workflow and trusted preparation with no candidate shell execution outside the existing sandbox; preserve empty input as the no-OIDC condition. Do not arm either live lane.
