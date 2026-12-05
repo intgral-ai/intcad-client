@@ -77,6 +77,27 @@ class ReleaseWorkerTests(unittest.TestCase):
             worker.supervise(DESKTOP_RELEASE_ARGV, LANES, {"CARGO_NET_OFFLINE": "true"},
                              run=lambda argv, **_: subprocess.CompletedProcess(argv, 0))
 
+    def test_supervisor_pins_idle_policy_to_both_local_lanes(self):
+        worker = self.worker()
+        events = []
+        env = {"CARGO_NET_OFFLINE": "true", "SCCACHE_IDLE_TIMEOUT": "1"}
+
+        def command(argv, *, env, **_):
+            events.append((argv[1], env.get("SCCACHE_SERVER_UDS"), env.get("SCCACHE_IDLE_TIMEOUT")))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(worker.os, "waitpid", side_effect=ChildProcessError):
+            worker.supervise(DESKTOP_RELEASE_ARGV, LANES, env, run=command)
+        self.assertEqual(events, [
+            ("--start-server", "/tmp/seed.sock", "0"),
+            ("--start-server", "/tmp/novel.sock", "0"),
+            (DESKTOP_RELEASE_ARGV[1], None, None),
+            ("--stop-server", "/tmp/novel.sock", "0"),
+            ("--stop-server", "/tmp/seed.sock", "0"),
+        ])
+        unrelated = ("/tools/bin/rustc", "--crate-name", "ordinary", "/src/ordinary.rs")
+        self.assertNotIn("SCCACHE_IDLE_TIMEOUT", worker.compiler_command(unrelated, LANES, env)[1])
+
     def test_release_inputs_match_independently_observed_keys_and_exact_argv(self):
         self.assertTrue(hasattr(launch, "pinned_release_inputs"), "missing trusted offline recipe pins")
         inputs = launch.pinned_release_inputs(Path("/unused/stock"))

@@ -26,6 +26,8 @@ def _lane_env(env, lane):
         "SCCACHE_ERROR_LOG": lane["daemon_log"],
         "SCCACHE_LOG": "trace",
         "SCCACHE_CACHE_SIZE": "32M",
+        # The bounded supervisor, not an idle timer, owns these daemons' shutdown.
+        "SCCACHE_IDLE_TIMEOUT": "0",
     }
 
 
