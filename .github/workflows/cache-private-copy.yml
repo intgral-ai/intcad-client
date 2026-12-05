@@ -49,7 +49,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends strace bubblewrap
+          sudo apt-get install -y --no-install-recommends strace bubblewrap e2fsprogs util-linux
           python3 -EB .github/scripts/desktop_cache_trace_probe.py
 
   copy:

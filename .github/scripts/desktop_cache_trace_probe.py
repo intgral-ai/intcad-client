@@ -10,6 +10,7 @@ import tempfile
 
 from desktop_build_isolation import Sandbox, regular_file, write_seccomp
 from desktop_cache_seed_guard import protect_seed
+from desktop_cache_seed_volume import seed_volume
 from desktop_cache_transfer import require, sha256
 
 TRACE_LIMIT = 8 * 1024 * 1024
@@ -95,13 +96,18 @@ def probe_runtime():
                              text=True, timeout=10).stdout.splitlines()[0]
     require(re.fullmatch(r"strace -- version [0-9A-Za-z.+~-]+", version), "unexpected strace version output")
     option = pid_option(help_text)
-    # Use the same /tmp filesystem and execution account as the desktop
-    # sandbox. Never fall back to an unsealed seed or a different filesystem.
+    # The runner's default /tmp backing may lack fs-verity. Qualify the
+    # dedicated seed volume, not the enclosing scratch filesystem.
     scratch = Path(tempfile.mkdtemp(prefix="int1452-probe-", dir="/tmp"))
     scratch.chmod(0o711)
+    with seed_volume(scratch) as seed_parent:
+        return probe_volume(scratch, seed_parent, env, strace, version, option)
+
+
+def probe_volume(scratch, seed_parent, env, strace, version, option):
     controller = scratch / "controller"
     controller.mkdir(mode=0o700)
-    cache = scratch / "cache"
+    cache = seed_parent / "cache"
     seed = cache / "3" / "2" / PROBE_KEY
     seed.parent.mkdir(parents=True)
     cache.chmod(0o777)
@@ -130,6 +136,7 @@ def probe_runtime():
         verify_pid_sockets((line.decode("utf-8") for line in stream), tuple(result["socket_child_pids"]))
     require(seed.read_bytes() == SEED, "host seed changed after the probe")
     return {"strace": version, "pid_translation": "passed", "fs_verity_nested_mount": "passed",
+            "seed_volume": "ext4-verity-loop",
             "two_socket_lanes": "passed", "cloud_access": "not requested"}
 
 
