@@ -42,6 +42,159 @@ class ReadonlyRehearsalTests(unittest.TestCase):
             self.assertTrue(expected["file_limit_signal"])
             self.assertNotIn("sensitive", json.dumps(expected))
 
+    def test_reports_component_exits_and_only_verified_collector_completion(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            cargo = json.dumps(list(DESKTOP_RELEASE_ARGV))
+            supervisor = json.dumps(["/inputs/wrapper", "--supervise", *DESKTOP_RELEASE_ARGV])
+            rows = [f'20 execve("/inputs/wrapper", {supervisor}, 0x1) = 0\n',
+                    '20 clone(child_stack=NULL) = 21\n',
+                    f'21 execve("/tools/bin/cargo", {cargo}, 0x1 <unfinished ...>\n',
+                    '21 <... execve resumed>)            = 0\n', '21 +++ exited with 101 +++\n']
+            for n, lane in enumerate((pins.hit, pins.novel)):
+                starter, daemon, stop = (30 + n * 10, 31 + n * 10, 32 + n * 10)
+                rows += [
+                    f'{starter} execve("/inputs/sccache", ["/inputs/sccache", "--start-server"], 0x1) = 0\n',
+                    f'{starter} clone(child_stack=NULL) = 3 /* {daemon} in strace\'s PID NS */\n',
+                    f'{daemon} write(2<{lane.daemon_log}>, "sccache::server] start_server: {lane.socket}\\n", 99) = 99\n',
+                    f'20 clone(child_stack=NULL) = {stop}\n',
+                    f'{stop} execve("/inputs/sccache", ["/inputs/sccache", "--stop-server"], 0x1) = 0\n',
+                    f'{stop} connect(7, {{sa_family=AF_UNIX, sun_path="{lane.socket}"}}, 32) = 0\n',
+                    f'{stop} +++ exited with {n} +++\n',
+                ]
+                if n == 0:
+                    rows.append(f'{daemon} +++ killed by SIGTERM +++\n')
+            trace.write_text("".join(rows))
+            receipt = trace.with_name("collector-complete.json")
+            lanes = (pins.hit, pins.novel)
+            self.assertEqual(rehearsal.trace_summary(trace, lanes)["collector"], "missing")
+            receipt.write_text(json.dumps({"observed_bytes": 999999, "retained_bytes": 1}))
+            self.assertEqual(rehearsal.trace_summary(trace, lanes)["collector"], "invalid")
+            receipt.write_text(json.dumps({"observed_bytes": 999999, "retained_bytes": trace.stat().st_size}))
+            receipt.chmod(0o600)
+            trace.chmod(0o600)
+            summary = rehearsal.trace_summary(trace, lanes)
+            self.assertEqual(summary["collector"], "complete")
+            self.assertEqual(summary["cargo_exit"], 101)
+            self.assertEqual(summary["lane_exits"], [
+                {"daemon_exit": -15, "stop_exit": 0}, {"daemon_exit": None, "stop_exit": 1},
+            ])
+            self.assertNotIn("/evidence", json.dumps(summary))
+            self.assertNotIn("/tools/bin", json.dumps(summary))
+
+    def test_cargo_exit_requires_one_ordered_unchanged_process(self):
+        rehearsal = self.module()
+        argv = json.dumps(list(DESKTOP_RELEASE_ARGV))
+        start = f'21 execve("/tools/bin/cargo", {argv}, 0x1) = 0\n'
+        end = '21 +++ exited with 0 +++\n'
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            for case, rows in {
+                "before exec": end + start,
+                "re-exec": start + '21 execve("/usr/bin/other", ["other"], 0x1) = 0\n' + end,
+                "unfinished exec": start + start.replace(') = 0', ' <unfinished ...>') + end,
+                "unfinished second PID": start + end + start.replace('21 execve', '22 execve')
+                .replace(') = 0', ' <unfinished ...>'),
+                "truncated tail": start + end + '22 partial',
+            }.items():
+                with self.subTest(case=case):
+                    trace.write_text(rows)
+                    self.assertIsNone(rehearsal.trace_summary(trace, ())["cargo_exit"])
+
+    def test_stop_exit_requires_supervisor_ownership_and_order(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        lanes = (pins.hit, pins.novel)
+        argv = json.dumps(list(DESKTOP_RELEASE_ARGV))
+        supervisor = json.dumps(["/inputs/wrapper", "--supervise", *DESKTOP_RELEASE_ARGV])
+        setup = (f'20 execve("/inputs/wrapper", {supervisor}, 0x1) = 0\n'
+                 '20 clone(child_stack=NULL) = 21\n'
+                 f'21 execve("/tools/bin/cargo", {argv}, 0x1) = 0\n')
+        cargo_exit = '21 +++ exited with 0 +++\n'
+
+        def stop(parent, pid, sockets):
+            return (f'{parent} clone(child_stack=NULL) = {pid}\n'
+                    f'{pid} execve("/inputs/sccache", ["/inputs/sccache", "--stop-server"], 0x1) = 0\n'
+                    + "".join(f'{pid} connect(7, {{sa_family=AF_UNIX, sun_path="{lane.socket}"}}, 32) = 0\n'
+                              for lane in sockets)
+                    + f'{pid} +++ exited with 0 +++\n')
+
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            for case, rows in {
+                "Cargo child": stop(21, 22, lanes[:1]) + cargo_exit,
+                "before Cargo exit": stop(20, 22, lanes[:1]) + cargo_exit,
+                "additional cross-lane stop": cargo_exit + stop(20, 22, lanes[:1]) + stop(20, 23, lanes),
+            }.items():
+                with self.subTest(case=case):
+                    trace.write_text(setup + rows)
+                    self.assertIsNone(rehearsal.trace_summary(trace, lanes)["lane_exits"][0]["stop_exit"])
+
+    def test_only_stock_sccache_reexec_preserves_daemon_lineage(self):
+        rehearsal = self.module()
+        lane = pinned_release_inputs(Path("/unused")).hit
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            for path, expected in (("/inputs/sccache", 0), ("/bin/sh", None)):
+                with self.subTest(path=path):
+                    trace.write_text('21 execve("/inputs/sccache", ["/inputs/sccache", "--start-server"], 0x1) = 0\n'
+                                     '21 clone(child_stack=NULL) = 22\n'
+                                     f'22 execve("{path}", ["{path}"], 0x1) = 0\n'
+                                     '22 clone(child_stack=NULL) = 23\n'
+                                     f'23 write(2<{lane.daemon_log}>, "sccache::server] start_server: {lane.socket}\\n", 99)'
+                                     ' = 99\n'
+                                     '23 +++ exited with 0 +++\n')
+                    self.assertEqual(rehearsal.trace_summary(trace, (lane,))["lane_exits"][0]["daemon_exit"], expected)
+
+    def test_stop_client_touching_two_lane_sockets_is_ambiguous(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        lanes = (pins.hit, pins.novel)
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            trace.write_text('21 execve("/inputs/sccache", ["/inputs/sccache", "--stop-server"], 0x1) = 0\n'
+                             + "".join(f'21 connect(7, {{sa_family=AF_UNIX, sun_path="{lane.socket}"}}, 32) = 0\n'
+                                       for lane in lanes) + '21 +++ exited with 0 +++\n')
+            self.assertEqual([lane["stop_exit"] for lane in rehearsal.trace_summary(trace, lanes)["lane_exits"]],
+                             [None, None])
+
+    def test_failed_startup_write_does_not_identify_daemon(self):
+        rehearsal = self.module()
+        lane = pinned_release_inputs(Path("/unused")).hit
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            trace.write_text('21 execve("/inputs/sccache", ["/inputs/sccache", "--start-server"], 0x1) = 0\n'
+                             '21 clone(child_stack=NULL) = 22\n'
+                             f'22 write(2<{lane.daemon_log}>, "sccache::server] start_server: {lane.socket}\\n", 99)'
+                             ' = -1 EIO (Input/output error)\n'
+                             '22 +++ exited with 0 +++\n')
+            self.assertIsNone(rehearsal.trace_summary(trace, (lane,))["lane_exits"][0]["daemon_exit"])
+
+    def test_collector_rejects_unsafe_receipt_or_truncated_trace(self):
+        rehearsal = self.module()
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            receipt = trace.with_name("collector-complete.json")
+            for case, contents, mode in [
+                ("open permissions", b"1 +++ exited with 0 +++\n", 0o644),
+                ("hard link", b"1 +++ exited with 0 +++\n", 0o600),
+                ("truncated", b"1 +++ exited with 0 +++", 0o600),
+            ]:
+                with self.subTest(case=case):
+                    trace.write_bytes(contents)
+                    trace.chmod(0o600)
+                    receipt.write_text(json.dumps({"observed_bytes": len(contents), "retained_bytes": len(contents)}))
+                    receipt.chmod(mode)
+                    linked = receipt.with_name("linked")
+                    if case == "hard link":
+                        linked.hardlink_to(receipt)
+                    try:
+                        self.assertEqual(rehearsal.trace_summary(trace, ())["collector"], "invalid")
+                    finally:
+                        linked.unlink(missing_ok=True)
+
     def test_rehearsal_uses_only_old_seed_and_reports_safe_failure(self):
         rehearsal = self.module()
         from contextlib import nullcontext

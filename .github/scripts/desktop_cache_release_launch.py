@@ -23,6 +23,20 @@ STOCK_SHA256 = "973cb15f6a986d84ca334bbed3bbe2eb8f1ee8fd81bf9e115b8539a293bf8d59
 HOST_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 HOST_LAUNCHER = ("/usr/bin/sudo", "-n", "-u", "nobody", "--")
 BUILD_DISK_RESERVE = 4 * 1024**3
+COLLECTOR_COMPLETION = "collector-complete.json"
+
+
+def verify_collector_completion(trace, retained_bytes):
+    completion = trace.with_name(COLLECTOR_COMPLETION)
+    with regular_file(completion.parent, completion.name, 256) as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
+                "unsafe trace collector completion")
+        collected = json.loads(stream.read(257))
+    require(type(collected) is dict and set(collected) == {"observed_bytes", "retained_bytes"}
+            and type(collected["retained_bytes"]) is int and type(collected["observed_bytes"]) is int
+            and 0 < retained_bytes == collected["retained_bytes"] <= collected["observed_bytes"],
+            "unverified trace collector completion")
 
 
 @dataclass(frozen=True)
@@ -162,7 +176,7 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
     with collector_script.open("xb") as stream:
         stream.write(Path(__file__).with_name("desktop_cache_trace_filter.py").read_bytes())
     collector_script.chmod(0o400)
-    completion = trace.parent / "collector-complete.json"
+    completion = trace.with_name(COLLECTOR_COMPLETION)
     with completion.open("xb"):
         pass
     completion.chmod(0o600)
@@ -183,8 +197,4 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
         info = os.fstat(captured.fileno())
         require(info.st_size < TRACE_LIMIT and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
                 "overflow or invalid private release trace")
-    collected = json.loads(read_regular(completion.parent, completion.name, limit=256))
-    require(type(collected) is dict and set(collected) == {"observed_bytes", "retained_bytes"}
-            and type(collected["retained_bytes"]) is int and type(collected["observed_bytes"]) is int
-            and 0 < info.st_size == collected["retained_bytes"] <= collected["observed_bytes"],
-            "unverified trace collector completion")
+    verify_collector_completion(trace, info.st_size)

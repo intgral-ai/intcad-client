@@ -16,7 +16,11 @@ from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_wit
 from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
 from desktop_cache_proof_sessions import private_session_policy
 from desktop_cache_qualification import SealedBuildSeed
-from desktop_cache_release_launch import launch_traced_release, pinned_release_inputs, verify_release_sandbox
+from desktop_cache_rehearsal_processes import RehearsalProcesses
+from desktop_cache_release_launch import (
+    COLLECTOR_COMPLETION, launch_traced_release, pinned_release_inputs, verify_collector_completion,
+    verify_release_sandbox,
+)
 from desktop_cache_seed_guard import protect_seed
 from desktop_cache_seed_volume import seed_volume
 from desktop_cache_transfer import MAX_OBJECT, import_seed, require, sha256
@@ -55,8 +59,10 @@ def authorize_rehearsal(env):
 
 
 def trace_summary(trace, lanes):
+    processes = RehearsalProcesses(lanes)
     summary = {"trace_bytes": 0, "file_limit_signal": False, "trace_limit_reached": False,
-               "trace_incomplete": False, "lane_requests": [{"exact": 0, "different": 0} for _ in lanes]}
+               "trace_incomplete": False, "collector": "missing",
+               "lane_requests": [{"exact": 0, "different": 0} for _ in lanes], **processes.summary()}
     try:
         info = trace.lstat()
     except FileNotFoundError:
@@ -65,7 +71,16 @@ def trace_summary(trace, lanes):
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid rehearsal trace file")
     summary["trace_bytes"] = min(info.st_size, TRACE_LIMIT)
     summary["trace_limit_reached"] = info.st_size >= TRACE_LIMIT
-    if info.st_size == 0 or info.st_size > TRACE_LIMIT:
+    completion = trace.with_name(COLLECTOR_COMPLETION)
+    if completion.exists() or completion.is_symlink():
+        summary["collector"] = "invalid"
+        try:
+            if info.st_size < TRACE_LIMIT and stat.S_IMODE(info.st_mode) == 0o600:
+                verify_collector_completion(trace, info.st_size)
+                summary["collector"] = "complete"
+        except (OSError, ValueError):
+            pass
+    if info.st_size == 0 or info.st_size >= TRACE_LIMIT:
         summary["trace_incomplete"] = True
         return summary
     pending = {}
@@ -73,9 +88,18 @@ def trace_summary(trace, lanes):
         for line in iter(lambda: stream.readline(LINE_LIMIT + 1), b""):
             if len(line) > LINE_LIMIT or not line.endswith(b"\n"):
                 summary["trace_incomplete"] = True
+                if summary["collector"] == "complete":
+                    summary["collector"] = "invalid"
+                processes = None
                 break
             if LIMIT_SIGNAL.match(line):
                 summary["file_limit_signal"] = True
+            if processes is not None:
+                try:
+                    processes.observe(line)
+                except ValueError:
+                    processes = None
+                    summary["trace_incomplete"] = True
             text = line.rstrip(b"\n")
             if resumed := WRAPPER_RESUME.fullmatch(text):
                 args = pending.pop(resumed[1], None)
@@ -107,6 +131,8 @@ def trace_summary(trace, lanes):
                     observed[label] += 1
     if pending:
         summary["trace_incomplete"] = True
+    if processes is not None:
+        summary.update(processes.summary())
     return summary
 
 
