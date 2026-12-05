@@ -6,7 +6,8 @@ and isolated, immutable --packages and --transports directories. Each
 directory contains only the expected flat file set. The --contract must
 match the independent contract pin. The offered --inventory is untrusted.
 Each transport is a ZIP containing exactly its assigned regular package
-members at the root, without sidecars. The verifier measures their bytes
+members at the root, without sidecars or ZIP64. Streamed entries use a data
+descriptor with the ZIP signature marker. The verifier measures member bytes
 without extracting them and checks them against the independent package
 digests and the sizes of the verified loose copies.
 
@@ -48,7 +49,8 @@ from client_release_contract import (
 MAX_METADATA = 256 * 1024
 BLOCK = 1024 * 1024
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
-LOCAL_ZIP_HEADER = struct.Struct("<4sHHH16xHH")
+LOCAL_ZIP_HEADER = struct.Struct("<4s5H3I2H")
+ZIP_DESCRIPTOR = struct.Struct("<4s3I")
 
 
 class Blocked(ValueError):
@@ -153,6 +155,25 @@ def measure_payload(stream, compressed_size, method, expected_size):
     return "sha256:" + digest.hexdigest(), crc
 
 
+def read_local_header(stream, row):
+    """Check local metadata against the central record and seek to its payload."""
+    stream.seek(row.header_offset)
+    header = stream.read(LOCAL_ZIP_HEADER.size)
+    require(len(header) == LOCAL_ZIP_HEADER.size, "incomplete transport ZIP header")
+    signature, version, flags, method, _, _, crc, compressed, size, names, extra = LOCAL_ZIP_HEADER.unpack(header)
+    require((signature, flags, method) == (b"PK\x03\x04", row.flag_bits, row.compress_type),
+            "inconsistent transport ZIP header")
+    require(max(version, row.extract_version) < 45
+            and max(row.compress_size, row.file_size) < 0xFFFFFFFF, "unsupported ZIP64 transport member")
+    has_descriptor = bool(flags & 8)
+    local = (crc, compressed, size)
+    central = (row.CRC, row.compress_size, row.file_size)
+    require(local == central or (has_descriptor and local == (0, 0, 0)),
+            "inconsistent transport ZIP header")
+    stream.seek(names + extra, os.SEEK_CUR)
+    return has_descriptor
+
+
 def check_zip_members(stream, expected):
     try:
         with ZipFile(stream) as archive:
@@ -172,14 +193,11 @@ def check_zip_members(stream, expected):
                 # not to measure bytes: ZipExtFile stops at a header's size.
                 with archive.open(row):
                     pass
-                stream.seek(row.header_offset)
-                header = stream.read(LOCAL_ZIP_HEADER.size)
-                require(len(header) == LOCAL_ZIP_HEADER.size, "incomplete transport ZIP header")
-                signature, _, flags, method, name_size, extra_size = LOCAL_ZIP_HEADER.unpack(header)
-                require((signature, flags, method) == (b"PK\x03\x04", row.flag_bits, row.compress_type),
-                        "inconsistent transport ZIP header")
-                stream.seek(name_size + extra_size, os.SEEK_CUR)
-                actual, crc = measure_payload(stream, row.compress_size, method, size)
+                has_descriptor = read_local_header(stream, row)
+                actual, crc = measure_payload(stream, row.compress_size, row.compress_type, size)
+                if has_descriptor:
+                    descriptor = ZIP_DESCRIPTOR.pack(b"PK\x07\x08", row.CRC, row.compress_size, row.file_size)
+                    require(stream.read(len(descriptor)) == descriptor, "inconsistent transport ZIP descriptor")
                 require(crc == row.CRC, f"transport member CRC mismatch: {name}")
                 require(actual == digest, f"transport member digest mismatch: {name}")
     except (BadZipFile, EOFError, RuntimeError, zlib.error):

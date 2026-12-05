@@ -1,5 +1,6 @@
 """CLI readback tests using only synthetic bytes and provenance."""
 
+from copy import copy
 import hashlib
 import io
 import json
@@ -24,8 +25,13 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def fixture_zip(members, compression=ZIP_DEFLATED):
-    stream = io.BytesIO()
+class StreamingBuffer(io.BytesIO):
+    def seek(self, *args):
+        raise OSError("fixture upload is not seekable")
+
+
+def fixture_zip(members, compression=ZIP_DEFLATED, *, streaming=False):
+    stream = StreamingBuffer() if streaming else io.BytesIO()
     with ZipFile(stream, "w", compression=compression) as archive:
         for name, content in members:
             info = ZipInfo(name) if isinstance(name, str) else name
@@ -127,6 +133,12 @@ class ReleaseByteTests(unittest.TestCase):
         self.assertIn("8 packages and 3 transports", result.stdout)
         self.assertIn("run 9101/2", result.stdout)
         self.assertIn("no release authorization", result.stdout)
+
+    def test_streamed_zip_with_data_descriptor(self):
+        self.replace_download_and_pins(fixture_zip(self.uploads[self.transport.name], streaming=True))
+        result = self.readback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("8 packages and 3 transports", result.stdout)
 
     def test_missing_or_extra_file_in_either_directory(self):
         for path, label in ((self.package, "package"), (self.transport, "transport")):
@@ -254,6 +266,19 @@ class ReleaseByteTests(unittest.TestCase):
 
 
 class PayloadReadbackTests(unittest.TestCase):
+    def test_local_header_requires_agreement_with_the_member_metadata(self):
+        self.assertTrue(hasattr(verifier, "read_local_header"), "local metadata check not implemented")
+        raw = fixture_zip([("package", b"plain synthetic text")])
+        with ZipFile(io.BytesIO(raw)) as archive:
+            entry = archive.infolist()[0]
+        self.assertFalse(verifier.read_local_header(io.BytesIO(raw), entry))
+        for field in ("CRC", "compress_size", "file_size"):
+            with self.subTest(field=field):
+                different = copy(entry)
+                setattr(different, field, getattr(entry, field) + 1)
+                with self.assertRaisesRegex(verifier.Blocked, "inconsistent transport ZIP header"):
+                    verifier.read_local_header(io.BytesIO(raw), different)
+
     def test_deflate_measurement_requires_a_complete_bounded_stream(self):
         self.assertTrue(hasattr(verifier, "measure_payload"), "bounded payload measurement not implemented")
         content = b"plain synthetic text" * 70_000
