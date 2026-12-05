@@ -249,17 +249,8 @@ def import_seed(store, raw_ledger, ledger_sha256, client_run, private_prefix, ca
     return cache
 
 
-def export_new(store, raw_ledger, ledger_sha256, raw_attribution, attribution_sha256,
-               client_run, private_prefix, build_sha256, objects):
-    """Export only independently observed successful stores to the private run prefix.
-
-    The caller authenticates the controller's attribution record independently
-    of candidate output and binds it to the completed build and copy ledger.
-    Pinning bytes is not a substitute for that authentication. Submit detached
-    bytes from the controller's snapshot, never candidate-provided paths.
-    The private write session and exclusive prefix are caller preconditions.
-    Failed or partial exports return no receipt and leave objects to expire.
-    """
+def _prepare_export(raw_ledger, ledger_sha256, raw_attribution, attribution_sha256,
+                    client_run, private_prefix, build_sha256, objects):
     seeds = _private_rows(raw_ledger, ledger_sha256, client_run, private_prefix)
     receipt = _load_admitted(raw_attribution, attribution_sha256)
     require(isinstance(build_sha256, str) and re.fullmatch(r"[a-f0-9]{64}", build_sha256)
@@ -294,6 +285,25 @@ def export_new(store, raw_ledger, ledger_sha256, raw_attribution, attribution_sh
         require(type(content) is bytes and len(content) == row["bytes"] and sha256(content) == row["sha256"],
                 "attributed object bytes changed")
         validated[suffix] = content
+    return seeds, novel, stores, validated
+
+
+def export_new(store, raw_ledger, ledger_sha256, raw_attribution, attribution_sha256,
+               client_run, private_prefix, build_sha256, objects):
+    """Export only independently observed successful stores to the private run prefix.
+
+    The caller authenticates the controller's attribution record independently
+    of candidate output and binds it to the completed build and copy ledger.
+    Pinning bytes is not a substitute for that authentication. Submit detached
+    bytes from the controller's snapshot, never candidate-provided paths.
+    The private write session and exclusive prefix are caller preconditions.
+    Failed or partial exports return no receipt and leave objects to expire.
+    """
+    seeds, novel, stores, validated = _prepare_export(
+        raw_ledger, ledger_sha256, raw_attribution, attribution_sha256,
+        client_run, private_prefix, build_sha256, objects,
+    )
+    expected = seeds | novel
 
     before = _list(store, private_prefix)
     require(set(before) == {private_prefix + suffix for suffix in seeds}, "private seed set mismatch")
