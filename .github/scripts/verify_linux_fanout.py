@@ -81,7 +81,8 @@ def _read_json(path, label):
         raise IntakeError(f"invalid {label} JSON") from None
 
 
-def _check_binding(value, label):
+def check_binding(value, label):
+    """Validate the existing release binding shape without granting authority."""
     _require(_exact_fields(value, _BINDING_FIELDS), f"invalid {label} binding fields")
     for key in _POSITIVE_FIELDS:
         _require(type(value[key]) is int and value[key] > 0, f"invalid {label} binding field: {key}")
@@ -92,7 +93,7 @@ def _check_binding(value, label):
 def _verify_inputs(binding_path, expected_sha256, handoff_path, tarball_path):
     _require(_matches(_SHA256, expected_sha256), "invalid expected tarball SHA-256")
     expected = _read_json(binding_path, "expected binding")
-    _check_binding(expected, "expected")
+    check_binding(expected, "expected")
     offered = _read_json(handoff_path, "handoff")
     _require(
         _exact_fields(offered, ("schemaVersion", "kind", "binding", "tarball"))
@@ -101,7 +102,7 @@ def _verify_inputs(binding_path, expected_sha256, handoff_path, tarball_path):
         "invalid Linux tarball handoff schema",
     )
     binding = offered["binding"]
-    _check_binding(binding, "handoff")
+    check_binding(binding, "handoff")
     for key in _BINDING_FIELDS:
         _require(binding[key] == expected[key], f"binding mismatch: {key}")
 
