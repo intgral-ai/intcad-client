@@ -15,6 +15,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_BZIP2, ZIP_DEFLATED
 import zlib
 
 from test_client_release_contract import EXPECTED, expected, inventory_rows
+from test_release_upload_receipts import emit, emitter_env
 import verify_release_bytes as verifier
 
 
@@ -50,13 +51,16 @@ class ReleaseByteTests(unittest.TestCase):
         self.transports.mkdir()
         self.independent = root / "expected.json"
         self.offer = root / "inventory.json"
-        self.receipts = root / "origins.json"
+        self.receipts = root / "upload-receipts.json"
+        self.observations = root / "downloads.json"
 
         release = expected(run_attempt=2)
         self.current = release.run_id, release.run_attempt
+        self.repository_id = 8765
         # Shared Linux transports and distinct Windows/macOS transports.
         rows = []
-        self.origins = {}
+        self.upload_receipts = {}
+        self.downloads = {}
         self.uploads = {}
         for target, format_, name, digest, _, _, source in EXPECTED:
             content = f"package:{target}:{format_}".encode()
@@ -68,10 +72,10 @@ class ReleaseByteTests(unittest.TestCase):
                 "target": target, "format": format_, "name": name, "sha256": digest,
                 "archive_name": transport_name, "source_binary_sha256": source,
             })
-        for name, members in self.uploads.items():
-            self.fetch_fixture(name, fixture_zip(members), *self.current)
+        for artifact_id, (name, members) in enumerate(self.uploads.items(), start=8001):
+            self.fetch_fixture(name, fixture_zip(members), artifact_id, *self.current)
         for row in rows:
-            row["archive_sha256"] = self.origins[row["archive_name"]]["sha256"]
+            row["archive_sha256"] = self.downloads[row["archive_name"]]["metadata"]["digest"]
         self.expected = vars(release) | {"assets": rows}
         offered_rows = inventory_rows(release)
         for offered, pinned in zip(offered_rows, rows):
@@ -86,36 +90,54 @@ class ReleaseByteTests(unittest.TestCase):
         self.transport = self.transports / rows[0]["archive_name"]
         self.save()
 
-    def fetch_fixture(self, name, archive_bytes, run, attempt):
-        # The simulated provider's original run and attempt travel with the
-        # downloaded bytes, rather than being inferred from the controller.
+    def fixture_receipt(self, name, artifact_id, digest, run, attempt):
+        result = emit(emitter_env(name, artifact_id, digest.removeprefix("sha256:"),
+                                  self.repository_id, run, attempt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def fetch_fixture(self, name, archive_bytes, artifact_id, run, attempt):
+        digest = sha(archive_bytes)
+        self.upload_receipts[name] = self.fixture_receipt(name, artifact_id, digest, run, attempt)
         (self.transports / name).write_bytes(archive_bytes)
-        self.origins[name] = {"runId": run, "runAttempt": attempt, "sha256": sha(archive_bytes)}
+        # The independent fetch side only sees the by-ID REST metadata; it
+        # deliberately has no attempt field and does not synthesize one.
+        self.downloads[name] = {
+            "requestedArtifactId": artifact_id,
+            "metadata": {"id": artifact_id, "name": f"intcad-r{run}-a{attempt}-{name}",
+                         "digest": digest, "expired": False,
+                         "workflow_run": {"id": run, "repository_id": self.repository_id,
+                                          "head_repository_id": self.repository_id}},
+        }
 
     def replace_download_and_pins(self, archive_bytes):
         # Keep raw transport identity valid to exercise member validation alone.
         name = self.transport.name
-        self.fetch_fixture(name, archive_bytes, *self.current)
+        artifact_id = self.downloads[name]["requestedArtifactId"]
+        self.fetch_fixture(name, archive_bytes, artifact_id, *self.current)
         for row, offered in zip(self.expected["assets"], self.inventory["rows"]):
             if row["archive_name"] == name:
-                row["archive_sha256"] = self.origins[name]["sha256"]
+                row["archive_sha256"] = self.downloads[name]["metadata"]["digest"]
                 offered["transportArchive"]["sha256"] = row["archive_sha256"]
         self.save()
 
     def save(self):
         for path, value in ((self.independent, self.expected), (self.offer, self.inventory),
-                            (self.receipts, self.origins)):
+                            (self.receipts, list(self.upload_receipts.values())),
+                            (self.observations, self.downloads)):
             path.write_text(json.dumps(value), encoding="utf-8")
         self.expectation_pin = sha(self.independent.read_bytes())
-        self.origin_pin = sha(self.receipts.read_bytes())
+        self.receipt_pin = sha(self.receipts.read_bytes())
+        self.download_pin = sha(self.observations.read_bytes())
 
     def readback(self, *, attempt=None, contract=None):
         return subprocess.run(
             [sys.executable, "-B", str(HERE / "verify_release_bytes.py"),
              "--contract", str(contract or HERE / "client_release_formats.v1.json"),
              "--expected", str(self.independent), "--expected-sha256", self.expectation_pin,
-             "--inventory", str(self.offer), "--origins", str(self.receipts),
-             "--origins-sha256", self.origin_pin,
+             "--inventory", str(self.offer), "--upload-receipts", str(self.receipts),
+             "--upload-receipts-sha256", self.receipt_pin, "--downloads", str(self.observations),
+             "--downloads-sha256", self.download_pin, "--repository-id", str(self.repository_id),
              "--run-id", str(self.current[0]), "--run-attempt", str(attempt or self.current[1]),
              "--packages", str(self.packages), "--transports", str(self.transports)],
             capture_output=True, text=True, timeout=5,
@@ -160,13 +182,24 @@ class ReleaseByteTests(unittest.TestCase):
                 self.refuses(f"{label} digest mismatch")
                 path.write_bytes(content)
 
-    def test_previous_attempt_download_refused_with_identical_zip_bytes(self):
+    def test_reused_upload_output_fails_even_with_matching_rest_metadata_and_zip(self):
         name = self.transport.name
-        earlier_zip = fixture_zip(self.uploads[name])
-        self.assertEqual(earlier_zip, self.transport.read_bytes())
-        self.fetch_fixture(name, earlier_zip, self.current[0], self.current[1] - 1)
+        downloaded = self.downloads[name]
+        digest = downloaded["metadata"]["digest"]
+        self.assertEqual(digest, sha(self.transport.read_bytes()))
+        self.upload_receipts[name] = self.fixture_receipt(
+            name, downloaded["requestedArtifactId"], digest, self.current[0], 1,
+        )
         self.save()
-        self.refuses("transport origin run/attempt mismatch")
+        self.refuses("upload receipt run/attempt mismatch")
+
+    def test_old_artifact_id_cannot_be_restamped_by_an_emitter_in_current_attempt(self):
+        name = self.transport.name
+        # The protected verifier sees a new receipt for old action outputs,
+        # but the by-ID observation still names the original attempt.
+        self.downloads[name]["metadata"]["name"] = f"intcad-r9101-a1-{name}"
+        self.save()
+        self.refuses("download artifact name mismatch")
 
     def test_loose_package_cannot_substitute_for_wrong_bytes_inside_zip(self):
         name, content = self.uploads[self.transport.name][0]
@@ -211,15 +244,58 @@ class ReleaseByteTests(unittest.TestCase):
         self.replace_download_and_pins(fixture_zip(self.uploads[self.transport.name], ZIP_BZIP2))
         self.refuses("unsupported transport ZIP member")
 
-    def test_receipt_must_bind_the_measured_transport_digest(self):
-        self.origins[self.transport.name]["sha256"] = sha(b"different transport")
+    def test_upload_receipt_digest_must_match_independent_transport_pin(self):
+        self.upload_receipts[self.transport.name]["sha256"] = sha(b"different transport")
         self.save()
-        self.refuses("transport origin digest mismatch")
+        self.refuses("upload receipt digest mismatch")
 
-    def test_missing_origin_receipt(self):
-        self.origins.pop(self.transport.name)
+    def test_missing_upload_receipt(self):
+        self.upload_receipts.pop(self.transport.name)
         self.save()
-        self.refuses("transport origin set mismatch")
+        self.refuses("upload receipt set mismatch")
+
+    def test_duplicate_artifact_ids_are_refused(self):
+        first, second, *_ = self.upload_receipts.values()
+        second["artifactId"] = first["artifactId"]
+        self.save()
+        self.refuses("duplicate upload artifact ID")
+
+    def test_downloads_must_cover_exact_transport_set(self):
+        self.downloads.pop(self.transport.name)
+        self.save()
+        self.refuses("download observation set mismatch")
+
+    def test_download_request_and_api_id_both_match_upload_receipt(self):
+        item = self.downloads[self.transport.name]
+        for record, key in ((item, "requestedArtifactId"), (item["metadata"], "id")):
+            with self.subTest(key=key):
+                original = record[key]
+                record[key] = original + 100
+                self.save()
+                self.refuses("download artifact ID mismatch")
+                record[key] = original
+
+    def test_download_metadata_is_independently_bound_to_the_upload(self):
+        metadata = self.downloads[self.transport.name]["metadata"]
+        for record, key, change, reason in (
+            (metadata, "digest", sha(b"wrong archive"), "download digest mismatch"),
+            (metadata, "name", "other.zip", "download artifact name mismatch"),
+            (metadata, "expired", True, "download artifact is expired"),
+            (metadata["workflow_run"], "id", self.current[0] + 1, "download run/repository mismatch"),
+            (metadata["workflow_run"], "repository_id", self.repository_id + 1,
+             "download run/repository mismatch"),
+        ):
+            with self.subTest(key=key):
+                original = record[key]
+                record[key] = change
+                self.save()
+                self.refuses(reason)
+                record[key] = original
+
+    def test_wrong_upload_repository_is_refused(self):
+        self.upload_receipts[self.transport.name]["repositoryId"] += 1
+        self.save()
+        self.refuses("upload receipt repository mismatch")
 
     def test_inventory_and_expectations_cannot_be_a_coherent_old_attempt(self):
         self.refuses("expected run/attempt mismatch", attempt=3)
@@ -236,11 +312,12 @@ class ReleaseByteTests(unittest.TestCase):
         self.refuses("exactly eight rows")
 
     def test_pins_are_independent_of_offered_metadata(self):
-        self.independent.write_bytes(self.independent.read_bytes() + b"\n")
-        self.refuses("expectation digest mismatch")
-        self.save()
-        self.receipts.write_bytes(self.receipts.read_bytes() + b"\n")
-        self.refuses("origin digest mismatch")
+        for path, label in ((self.independent, "expectation"), (self.receipts, "upload receipts"),
+                            (self.observations, "downloads")):
+            with self.subTest(label=label):
+                path.write_bytes(path.read_bytes() + b"\n")
+                self.refuses(f"{label} digest mismatch")
+                self.save()
 
     def test_contract_bytes_must_match_the_independent_pin(self):
         other = self.offer.parent / "changed-contract.json"

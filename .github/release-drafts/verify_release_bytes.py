@@ -1,10 +1,11 @@
 """Read back the exact eight Client packages and their transport archives.
 
-The protected caller supplies the current --run-id/--run-attempt, trusted
---expected and --origins metadata with their independent --*-sha256 pins,
-and isolated, immutable --packages and --transports directories. Each
-directory contains only the expected flat file set. The --contract must
-match the independent contract pin. The offered --inventory is untrusted.
+The protected caller supplies the current --repository-id, --run-id and
+--run-attempt, and separate --expected, --upload-receipts and --downloads
+metadata with independent SHA-256 pins. Use isolated, immutable --packages
+and --transports directories containing only the expected flat file sets.
+The --contract must match the independent contract pin. The offered
+--inventory is untrusted.
 Each transport is a ZIP containing exactly its assigned regular package
 members at the root, without sidecars or ZIP64. Streamed entries use a data
 descriptor with the ZIP signature marker. The verifier measures member bytes
@@ -13,10 +14,12 @@ digests and the sizes of the verified loose copies.
 
 --expected is JSON with the version, source_sha, run_id, run_attempt,
 contract_sha256, qualification_sha256, and assets fields of ExpectedRelease.
-Each asset uses the ExpectedAsset field names. --origins maps each transport
-basename to its authenticated download runId, runAttempt, and transport
-sha256. Obtain the origins and their pin from the trusted fetch boundary,
-not from an artifact or by restamping old downloads with the current attempt.
+Each asset uses the ExpectedAsset field names. --upload-receipts is a JSON
+array of versioned receipts emitted in the protected upload jobs. --downloads
+maps each transport basename to `requestedArtifactId` (the actual ID requested
+by the independent download step) and `metadata` (the by-ID REST response).
+Get the observations and their pin from the trusted fetch boundary, not from
+the artifact. REST metadata does not supply the upload attempt.
 
 Use client_release_formats.v1.json and client_release_contract.py from the
 same trusted draft revision (imported unchanged from contract candidate
@@ -44,6 +47,7 @@ from client_release_contract import (
     check_inventory,
     load_contract,
 )
+from release_upload_receipts import ReceiptError, check_receipts
 
 
 MAX_METADATA = 256 * 1024
@@ -105,17 +109,6 @@ def expected_release(raw):
         return ExpectedRelease(**(raw | {"assets": tuple(ExpectedAsset(**row) for row in raw["assets"])}))
     except TypeError:
         raise Blocked("invalid independent expectation fields") from None
-
-
-def check_origins(origins, archives, run_id, attempt):
-    require(type(origins) is dict and origins.keys() == archives.keys(), "transport origin set mismatch")
-    for name, receipt in origins.items():
-        require(type(receipt) is dict and receipt.keys() == {"runId", "runAttempt", "sha256"},
-                "invalid transport origin fields")
-        require(type(receipt["runId"]) is int and type(receipt["runAttempt"]) is int
-                and (receipt["runId"], receipt["runAttempt"]) == (run_id, attempt),
-                "transport origin run/attempt mismatch")
-        require(receipt["sha256"] == archives[name], "transport origin digest mismatch")
 
 
 def measure(stream):
@@ -230,8 +223,10 @@ def verify(args):
 
     packages = {row.name: row.sha256 for row in release.assets}
     transports = {row.archive_name: row.archive_sha256 for row in release.assets}
-    origins = pinned_json(args.origins, args.origins_sha256, "origin")
-    check_origins(origins, transports, args.run_id, args.run_attempt)
+    receipts = pinned_json(args.upload_receipts, args.upload_receipts_sha256, "upload receipts")
+    downloads = pinned_json(args.downloads, args.downloads_sha256, "downloads")
+    check_receipts(receipts, downloads, transports, repository_id=args.repository_id,
+                   run_id=args.run_id, attempt=args.run_attempt)
     sizes = measure_set(args.packages, packages, "package")
     members = {name: {} for name in transports}
     for row in release.assets:
@@ -242,16 +237,16 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("contract", "expected", "inventory", "origins", "packages", "transports"):
+    for name in ("contract", "expected", "inventory", "upload-receipts", "downloads", "packages", "transports"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    for name in ("expected-sha256", "origins-sha256"):
+    for name in ("expected-sha256", "upload-receipts-sha256", "downloads-sha256"):
         parser.add_argument(f"--{name}", required=True)
-    for name in ("run-id", "run-attempt"):
+    for name in ("repository-id", "run-id", "run-attempt"):
         parser.add_argument(f"--{name}", type=int, required=True)
     args = parser.parse_args()
     try:
         packages, transports = verify(args)
-    except (Blocked, ReleaseContractError) as exc:
+    except (Blocked, ReceiptError, ReleaseContractError) as exc:
         parser.exit(1, f"Release byte readback blocked: {exc}\n")
     except OSError:
         parser.exit(1, "Release byte readback blocked: cannot read local inputs\n")
