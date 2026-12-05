@@ -17,15 +17,16 @@ import posixpath
 import re
 
 from desktop_build_isolation import regular_file
-from desktop_cache_transfer import MAX_OBJECT, TransferError, require, sha256
+from desktop_cache_release_worker import WRAPPER
+from desktop_cache_store_snapshot import MAX_ESCAPED_WRITE_LINE, MAX_TRACED_OBJECT, StoreSnapshot
+from desktop_cache_transfer import TransferError, require, sha256
 
 TRACE_LIMIT = 512 * 1024 * 1024
-LINE_LIMIT = 1024 * 1024
+LINE_LIMIT = max(1024 * 1024, MAX_ESCAPED_WRITE_LINE)
 MAX_RECORDS = 250_000
 CARGO = "/tools/bin/cargo"
 RUSTC = "/tools/bin/rustc"
 SCCACHE = "/inputs/sccache"
-WRAPPER = "/inputs/wrapper"
 FORK = re.compile(r"(?:clone3?|fork|vfork)\(.*=\s+(\d+)(?: /\* (\d+) in strace's PID NS \*/)?$")
 EXEC = re.compile(r'execve\("(/tools/bin/(?:cargo|rustc)|/inputs/sccache)", (\[.*\]), 0x.*\)\s+= 0$')
 EXEC_PATH = re.compile(r'^execve\(("(?:[^"\\]|\\.)*"), ')
@@ -121,6 +122,8 @@ def _events(path, lanes, legacy):
     parents, threads, pending = defaultdict(list), defaultdict(list), {}
     execs, connections, touches, logs = [], [], [], defaultdict(list)
     exits, namespace_children, notices = defaultdict(list), defaultdict(list), defaultdict(list)
+    store_witnesses = {lane.key: StoreSnapshot(lane.cache_directory, lane.key)
+                       for lane in lanes if lane.outcome == "cache miss"}
     tracked_logs = {lane.daemon_log for lane in lanes}
     seed_paths = {f"{lane.cache_directory}/{lane.key[0]}/{lane.key[1]}/{lane.key}" for lane in lanes}
     sockets = {lane.socket for lane in lanes}
@@ -144,14 +147,16 @@ def _events(path, lanes, legacy):
             if not stamp:
                 continue
             pid, text = int(stamp[1]), stamp[2]
-            if "<unfinished ...>" in text:
+            if text.endswith(" <unfinished ...>"):
                 require(pid not in pending, "ambiguous unfinished trace syscall")
                 reserve()
-                pending[pid] = text.split("<unfinished ...>", 1)[0]
+                pending[pid] = text.removesuffix("<unfinished ...>")
                 continue
             if text.startswith("<... ") and " resumed>" in text:
                 require(pid in pending, "unpaired resumed trace syscall")
                 text = pending.pop(pid) + text.split(" resumed>", 1)[1]
+            for witness in store_witnesses.values():
+                witness.observe(sequence, pid, text)
             fork = FORK.match(text)
             if fork:
                 child = int(fork[2] or fork[1])
@@ -207,7 +212,7 @@ def _events(path, lanes, legacy):
                          ("start_server:", "DiskCache::get(", "DiskCache::put", "compile result:",
                           "Stored in cache successfully", "Cache write finished")):
                     raise TransferError("incomplete daemon cache event")
-    return parents, threads, execs, connections, touches, logs, exits, pending, namespace_children, notices
+    return parents, threads, execs, connections, touches, logs, exits, pending, namespace_children, notices, store_witnesses
 
 
 def _exit(pid, exits, children, notices):
@@ -225,7 +230,7 @@ def _exit(pid, exits, children, notices):
 
 
 def _connections(rows, execs, parents, cargo_pid, cargo_end, client_at, client_pid, daemon_at, starter, owners):
-    controls = set()
+    controls = {}
     for at, pid, socket, success in rows:
         if at == client_at and pid == client_pid:
             require(success, "cache client connection failed")
@@ -243,17 +248,22 @@ def _connections(rows, execs, parents, cargo_pid, cargo_end, client_at, client_p
                 and len(parents.get(cargo_pid, ())) == 1 and parents.get(pid) == parents[cargo_pid]
                 and command[0][3][1] not in controls, "unattributed or cross-lane cache socket connection")
         require(owners.setdefault(pid, socket) == socket, "one controller process connected to multiple cache lanes")
-        controls.add(command[0][3][1])
+        controls[command[0][3][1]] = (at, pid)
+    return controls
 
 
-def attribute_trace(trace_path, expected_cargo_argv, lanes, *, snapshot=None, legacy_undecoded_exit=False):
+def attribute_trace(trace_path, expected_cargo_argv, lanes, *, legacy_undecoded_exit=False,
+                    require_daemon_shutdown=False):
     """Return one trace-bound record per selected full-build lane or fail closed.
 
-    `snapshot` maps novel keys to detached controller-read bytes after exit.
+    Novel export bytes come from successful daemon syscalls in this capture.
+    A separate cache read is allowed only to check equality after the build.
     For a hit the caller independently validates the sealed seed bytes.
     `legacy_undecoded_exit` is only for readback of archived local strace
     captures with undecoded, non-observer exits, not for live qualification.
+    Full desktop export requires direct daemon and supervisor exits after stop.
     """
+    require(not (legacy_undecoded_exit and require_daemon_shutdown), "live shutdown requires direct trace exits")
     require(1 <= len(lanes) <= 2 and all(isinstance(lane, TraceLane)
             and re.fullmatch(r"[A-Za-z0-9_]{1,128}", lane.crate)
             and re.fullmatch(r"[0-9a-f]{64}", lane.key)
@@ -266,9 +276,7 @@ def attribute_trace(trace_path, expected_cargo_argv, lanes, *, snapshot=None, le
             for lane in lanes), "invalid traced cache lane")
     for field in ("crate", "key", "socket", "daemon_log", "cache_directory"):
         require(len({getattr(lane, field) for lane in lanes}) == len(lanes), "cache lanes overlap")
-    require({lane.key for lane in lanes if lane.outcome == "cache miss"} == set(snapshot or ()),
-            "missing or extra novel snapshot bytes")
-    parents, threads, execs, connections, touches, logs, exits, pending, children, notices = _events(
+    parents, threads, execs, connections, touches, logs, exits, pending, children, notices, witnesses = _events(
         Path(trace_path), lanes, legacy_undecoded_exit,
     )
     require(not pending or (legacy_undecoded_exit and all(text.strip() == "???(" for text in pending.values())),
@@ -312,7 +320,16 @@ def attribute_trace(trace_path, expected_cargo_argv, lanes, *, snapshot=None, le
         s_at, _, _, _ = _one([row for row in lane_connections if row[1] == i_pid and row[3]],
                               "ambiguous daemon socket connection")
         i_end = _exit(i_pid, exits, children, notices)
-        _connections(lane_connections, execs, parents, c_pid, c_end, s_at, i_pid, d_at, starter, control_owners)
+        controls = _connections(lane_connections, execs, parents, c_pid, c_end, s_at, i_pid, d_at,
+                                starter, control_owners)
+        if require_daemon_shutdown:
+            require("--stop-server" in controls, "missing traced daemon stop")
+            stop_at, stop_pid = controls["--stop-server"]
+            supervisor, = parents[c_pid]
+            supervisor_end = _exit(supervisor, exits, {}, {})
+            require(stop_at < _exit(d_pid, exits, {}, {}) < supervisor_end
+                    and stop_at < _exit(stop_pid, exits, {}, {}) < supervisor_end,
+                    "daemon or stop client outlived its supervisor")
         require(d_at < c_at < i_at < s_at < l_at < t_at < i_end < c_end
                 and all(_in_lineage(pid, d_pid, threads) for pid in (l_pid, t_pid)),
                 "cache daemon or request lineage/order mismatch")
@@ -337,17 +354,22 @@ def attribute_trace(trace_path, expected_cargo_argv, lanes, *, snapshot=None, le
             exit_at = _exit(code_pid, exits, children, notices)
             require(actual == lane.codegen_argv and _in_lineage(code_pid, d_pid, parents)
                     and l_at < code_at < exit_at < t_at, "compiler execution does not match the admitted cache miss")
-            content = snapshot[lane.key]
-            require(type(content) is bytes and 0 < len(content) <= MAX_OBJECT, "invalid detached novel bytes")
+            require(len(writes) == 4, "missing or conflicting daemon store completion")
+            put = re.search(rf"DiskCache::put_raw\({lane.key}, ([1-9][0-9]{{0,7}}) bytes\)$", writes[1][2])
+            require(put is not None and int(put[1]) <= MAX_TRACED_OBJECT, "daemon store exceeds trace capture limit")
+            size = int(put[1])
             expected = (
-                f"DiskCache::put({lane.key})", f"DiskCache::put_raw({lane.key}, {len(content)} bytes)",
+                f"DiskCache::put({lane.key})", f"DiskCache::put_raw({lane.key}, {size} bytes)",
                 f"[{lane.crate}]: Stored in cache successfully!", f"[{lane.crate}]: Cache write finished in ",
             )
             require(len(writes) == len(expected)
                     and t_at < writes[0][0] < writes[1][0] < writes[2][0] < writes[3][0] < c_end
                     and all(marker in row[2] and _in_lineage(row[1], d_pid, threads)
                             for row, marker in zip(writes, expected)), "missing or conflicting daemon store completion")
-            result.update(outcome="stored", bytes=len(content), sha256=sha256(content))
+            content = witnesses[lane.key].detach(expected_bytes=size, opened_after=writes[1][0],
+                                                 sealed_before=writes[2][0],
+                                                 is_daemon_thread=lambda pid: _in_lineage(pid, d_pid, threads))
+            result.update(outcome="stored", bytes=len(content), sha256=sha256(content), detached_bytes=content)
         evidence.append(result)
         require(all(pid not in (c_pid, i_pid) and not _in_lineage(pid, d_pid, parents)
                     and not _in_lineage(d_pid, pid, parents) for pid in pending),

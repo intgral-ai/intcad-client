@@ -21,7 +21,7 @@ SYSTEM_MOUNTS = tuple((path, path) for path in (
 PATH = "/usr/bin:/bin"
 
 
-def write_seccomp(path):
+def seccomp_bytes():
     """Linux x86-64 cBPF program accepted by Jammy's bubblewrap 0.6.1."""
     # Opcodes from linux/filter.h, offsets from struct seccomp_data. Refuse
     # non-native ABIs (including x32) so the syscall table below stays exact.
@@ -44,9 +44,12 @@ def write_seccomp(path):
     for family in families:
         table.extend(((equal, 0, 1, family), (ret, 0, 0, allow)))
     table.extend(((ret, 0, 0, error | errno.EAFNOSUPPORT), (ret, 0, 0, allow)))
+    return b"".join(struct.pack("<HBBI", *instruction) for instruction in table)
+
+
+def write_seccomp(path):
     with path.open("xb") as file:
-        for instruction in table:
-            file.write(struct.pack("<HBBI", *instruction))
+        file.write(seccomp_bytes())
     path.chmod(0o444)
 
 
