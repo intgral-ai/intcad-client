@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
+from test_release_controller import emit_controller
 import test_verify_release_bytes as fixtures
 
 
@@ -24,10 +26,33 @@ class DraftAggregateTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         fixture = self.fixture
-        self.binding = fixtures.sha(b"synthetic admission binding")
+        out_of_stage = tempfile.TemporaryDirectory()
+        self.addCleanup(out_of_stage.cleanup)
+        self.trusted = Path(out_of_stage.name)
+        self.stage = fixture.independent.parent
+        self.controller = self.trusted / "controller.json"
+        self.workflow = "b" * 40
+        self.admission = {
+            "repositoryId": fixture.repository_id, "runId": fixture.current[0], "runAttempt": fixture.current[1],
+            "workflowSha": self.workflow, "version": fixture.expected["version"], "sourceRef": "refs/heads/fixture",
+            "sourceRevision": fixture.expected["source_sha"], "sourceTree": "c" * 40,
+            "lockSha256": fixtures.sha(b"synthetic lock"), "qualificationSha256": fixture.expected["qualification_sha256"],
+            "contractSha256": fixture.expected["contract_sha256"],
+        }
+        # The approved control copies and offered stage copies are separate.
+        trusted_expected = self.trusted / "approved-expected.json"
+        trusted_expected.write_bytes(fixture.independent.read_bytes())
+        trusted_downloads = self.trusted / "observed-downloads.json"
+        trusted_downloads.write_bytes(fixture.observations.read_bytes())
+        self.approved = {
+            "RELEASE_EXPECTED_SHA256": fixtures.sha(trusted_expected.read_bytes()),
+            "RELEASE_DOWNLOADS_SHA256": fixtures.sha(trusted_downloads.read_bytes()),
+        }
+        self.needs = {}
+        self.admit_fixture(self.admission)
         common = {
             "run_id": str(fixture.current[0]), "run_attempt": str(fixture.current[1]),
-            "binding_sha256": self.binding,
+            "binding_sha256": self.approved["RELEASE_BINDING_SHA256"],
         }
         assets = {row["format"]: row for row in fixture.expected["assets"]}
         self.needs = {"admit": {"result": "success", "outputs": common | {"approved": "true"}}}
@@ -41,18 +66,40 @@ class DraftAggregateTests(unittest.TestCase):
                 },
             }
 
-    def readback(self, **override):
+    def admit_fixture(self, binding):
+        data = json.dumps(binding, sort_keys=True).encode()
+        approved_binding = self.trusted / "approved-binding.json"
+        approved_binding.write_bytes(data)
+        (self.stage / "binding.json").write_bytes(data)
+        digest = fixtures.sha(approved_binding.read_bytes())
+        self.approved["RELEASE_BINDING_SHA256"] = digest
+        for needed in self.needs.values():
+            needed["outputs"]["binding_sha256"] = digest
+        self.issue_controller()
+
+    def issue_controller(self, **override):
+        fixture = self.fixture
+        result = emit_controller(self.approved | {
+            "GITHUB_REPOSITORY_ID": str(fixture.repository_id),
+            "GITHUB_RUN_ID": str(fixture.current[0]), "GITHUB_RUN_ATTEMPT": str(fixture.current[1]),
+            "GITHUB_WORKFLOW_SHA": self.workflow,
+        } | override)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.controller.write_bytes(result.stdout.encode())
+        self.controller_pin = fixtures.sha(self.controller.read_bytes())
+
+    def readback(self, *, controller_path=None, **override):
         fixture = self.fixture
         return subprocess.run(
-            [sys.executable, "-B", str(AGGREGATE), "--stage", str(fixture.independent.parent)],
+            [sys.executable, "-B", str(AGGREGATE), "--stage", str(self.stage),
+             "--controller", str(controller_path or self.controller)],
             env={
                 "RELEASE_NEEDS": json.dumps(self.needs),
                 "RELEASE_REPOSITORY_ID": str(fixture.repository_id),
                 "RELEASE_RUN_ID": str(fixture.current[0]),
                 "RELEASE_RUN_ATTEMPT": str(fixture.current[1]),
-                "RELEASE_BINDING_SHA256": self.binding,
-                "RELEASE_EXPECTED_SHA256": fixture.expectation_pin,
-                "RELEASE_DOWNLOADS_SHA256": fixture.download_pin,
+                "RELEASE_WORKFLOW_SHA": self.workflow,
+                "RELEASE_CONTROLLER_SHA256": self.controller_pin,
             } | override,
             capture_output=True, text=True, timeout=5,
         )
@@ -121,11 +168,57 @@ class DraftAggregateTests(unittest.TestCase):
         outputs["upload_receipt"] = '{"runAttempt":2,"runAttempt":1}'
         self.blocked("linux_tar invalid upload receipt")
 
-    def test_admission_and_download_pins_remain_independent(self):
-        self.blocked("admit binding does not match independent pin", RELEASE_BINDING_SHA256="")
-        self.blocked("admit binding does not match independent pin",
-                     RELEASE_BINDING_SHA256=fixtures.sha(b"different admission"))
-        self.blocked("invalid downloads digest pin", RELEASE_DOWNLOADS_SHA256="")
+    def test_controller_pin_is_required_and_legacy_pins_are_not_a_fallback(self):
+        self.blocked("invalid controller digest pin", RELEASE_CONTROLLER_SHA256="", **self.approved)
+        self.blocked("controller digest mismatch", RELEASE_CONTROLLER_SHA256=fixtures.sha(b"wrong controller"))
+        self.controller.write_bytes(self.controller.read_bytes() + b"\n")
+        self.blocked("controller digest mismatch")
+
+    def test_controller_must_exist_outside_offered_stage(self):
+        nested = self.stage / "controller.json"
+        nested.write_bytes(self.controller.read_bytes())
+        self.blocked("controller record must be outside the offered stage", controller_path=nested)
+        self.controller.unlink()
+        self.blocked("cannot open controller file")
+
+    def test_independent_record_must_actually_carry_all_three_pins(self):
+        record = json.loads(self.controller.read_bytes())
+        for key in ("bindingSha256", "expectedSha256", "downloadsSha256"):
+            with self.subTest(pin=key):
+                incomplete = dict(record)
+                incomplete.pop(key)
+                self.controller.write_text(json.dumps(incomplete))
+                self.controller_pin = fixtures.sha(self.controller.read_bytes())
+                self.blocked("invalid controller record fields")
+
+    def test_each_pinned_stage_record_is_required_and_byte_exact(self):
+        for filename, label in (("binding.json", "admission binding"), ("expected.json", "expectation"),
+                                ("downloads.json", "downloads")):
+            with self.subTest(record=filename):
+                file = self.stage / filename
+                good = file.read_bytes()
+                file.unlink()
+                self.blocked(f"cannot open {label} file")
+                file.write_bytes(good + b"\n")
+                self.blocked(f"{label} digest mismatch")
+                file.write_bytes(good)
+
+    def test_admission_outputs_must_match_the_approved_binding(self):
+        for needed in self.needs.values():
+            needed["outputs"]["binding_sha256"] = fixtures.sha(b"another admission")
+        self.blocked("admit binding does not match independent pin")
+
+    def test_stale_controller_or_wrong_workflow_is_refused_even_with_correct_root_pin(self):
+        for env in ({"GITHUB_RUN_ATTEMPT": "1"}, {"GITHUB_WORKFLOW_SHA": "e" * 40}):
+            with self.subTest(context=env):
+                self.issue_controller(**env)
+                self.blocked("controller context mismatch")
+
+    def test_valid_pins_cannot_admit_a_different_binding_context_or_release(self):
+        self.admit_fixture(self.admission | {"runAttempt": 1})
+        self.blocked("admission binding context mismatch")
+        self.admit_fixture(self.admission | {"sourceRevision": "f" * 40})
+        self.blocked("release expectations disagree with admission binding")
 
     def test_changed_zip_bytes_block_even_with_all_receipts(self):
         self.fixture.transport.write_bytes(b"changed bytes")

@@ -159,8 +159,10 @@ jobs:
           RELEASE_REPOSITORY_ID: ${{ github.repository_id }}
           RELEASE_RUN_ID: ${{ github.run_id }}
           RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
-          # No source of trusted controller pins is admitted in this draft.
-          RELEASE_BINDING_SHA256: ''
-          RELEASE_EXPECTED_SHA256: ''
-          RELEASE_DOWNLOADS_SHA256: ''
-        run: python3 -B .github/release-drafts/aggregate_release_draft.py --stage "$RUNNER_TEMP/intcad-release-readback"
+          RELEASE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          # No source of an independent controller pin is admitted here.
+          RELEASE_CONTROLLER_SHA256: ''
+        run: >-
+          python3 -B .github/release-drafts/aggregate_release_draft.py
+          --controller "$RUNNER_TEMP/intcad-release-control/controller.json"
+          --stage "$RUNNER_TEMP/intcad-release-readback"
