@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import stat
 
-from desktop_build_isolation import regular_file
+from desktop_build_isolation import read_regular, regular_file
 from desktop_build_policy import PolicyError
 import desktop_build_run as build
+from desktop_cache_capture_result import TracedDesktop, verify_trace_outcomes
 from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_with_policy, write_private_receipt
 from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
 from desktop_cache_proof_sessions import private_session_policy
@@ -18,7 +19,7 @@ from desktop_cache_qualification import SealedBuildSeed
 from desktop_cache_release_launch import launch_traced_release, pinned_release_inputs, verify_release_sandbox
 from desktop_cache_seed_guard import protect_seed
 from desktop_cache_seed_volume import seed_volume
-from desktop_cache_transfer import import_seed, require, sha256
+from desktop_cache_transfer import MAX_OBJECT, import_seed, require, sha256
 from desktop_cache_workflow_proof import prepare_desktop_context
 
 PREVIOUS_RUN = 47512873154
@@ -111,7 +112,8 @@ def trace_summary(trace, lanes):
 
 def rehearse(context, reader):
     """Read and independently seal the old seed; never accept a writer factory."""
-    result = {"schema": 1, "status": "failed", "stage": "setup", "isolated_exit": None}
+    result = {"schema": 1, "status": "failed", "stage": "setup", "isolated_exit": None,
+              "strict_trace_verified": False}
     trace = context.scratch / "rehearsal-control" / "desktop.trace"
     lanes = ()
     try:
@@ -129,16 +131,28 @@ def rehearse(context, reader):
             cache = import_seed(reader(), ledger, sha256(ledger), PREVIOUS_RUN, PREFIX, parent)
             result["stage"] = "seed-seal"
             mounts = protect_seed(cache, {pins.hit.key: SEED_SHA256})
+            captured = None
+            novel_cache = context.scratch / "cache-new"
+
             def release(sandbox, argv, offline):
+                nonlocal captured
                 result["stage"] = "release"
                 launch_traced_release(sandbox, argv, offline, seed=SealedBuildSeed(cache, tuple(mounts.items())),
-                                      inputs=pins, trace=trace, novel_cache=context.scratch / "cache-new")
+                                      inputs=pins, trace=trace, novel_cache=novel_cache)
+                captured = TracedDesktop(trace, argv, pins.hit, pins.novel, novel_cache)
                 result["stage"] = "native-checks"
 
             result["stage"] = "cargo-preparation"
             build.build_and_test(context.sandbox, context.candidate, context.toolchain,
                                  context.scratch, None, release_runner=release)
+            result["stage"] = "seed-readback"
+            key = pins.hit.key
+            content = read_regular(cache, f"{key[0]}/{key[1]}/{key}", limit=MAX_OBJECT)
+            require(len(content) == SEED_BYTES and sha256(content) == SEED_SHA256, "sealed seed changed")
+            result["stage"] = "strict-trace"
+            verify_trace_outcomes(captured)
             result["stage"] = "seed-volume-cleanup"
+        result["strict_trace_verified"] = True
         result["stage"] = "offline-build-completed"
         result["status"] = "diagnostic-only"
     except Exception as error:

@@ -35,20 +35,18 @@ def _suffix(key):
     return f"{key[0]}/{key[1]}/{key[2]}/{key}"
 
 
-def bind_traced_desktop(capture, inventory, ledger, ledger_sha256, run, prefix):
-    """Join strict live trace observations to the seed and tested binaries."""
+def _require_traced_desktop(capture):
     require(isinstance(capture, TracedDesktop) and isinstance(capture.trace, Path)
             and isinstance(capture.finished_novel_cache, Path)
             and isinstance(capture.hit, TraceLane) and isinstance(capture.novel, TraceLane)
             and capture.hit.outcome == "cache hit" and capture.novel.outcome == "cache miss",
             "missing trusted full desktop trace")
     require(capture.cargo_argv == DESKTOP_RELEASE_ARGV, "trace does not use the pinned offline release command")
-    seeds = _private_rows(ledger, ledger_sha256, run, prefix)
-    require(len(seeds) == 1, "expected one copied Platform seed")
-    seed, = seeds.values()
-    require(seed["suffix"].rsplit("/", 1)[-1] == capture.hit.key
-            and capture.novel.key != capture.hit.key, "trace lanes do not match the private seed ledger")
-    inventory_sha = _build_identity(inventory, run)
+
+
+def verify_trace_outcomes(capture):
+    """Verify strict cache outcomes and disk bytes without issuing any storage session."""
+    _require_traced_desktop(capture)
     hit, store = attribute_trace(capture.trace, DESKTOP_RELEASE_ARGV, (capture.hit, capture.novel),
                                  require_daemon_shutdown=True)
     content = store.get("detached_bytes")
@@ -64,6 +62,20 @@ def bind_traced_desktop(capture, inventory, ledger, ledger_sha256, run, prefix):
         require(os.fstat(file.fileno()).st_nlink == 1
                 and file.read(MAX_TRACED_OBJECT + 1) == content,
                 "post-build novel cache bytes disagree with the daemon write witness")
+    return hit, store, content
+
+
+def bind_traced_desktop(capture, inventory, ledger, ledger_sha256, run, prefix):
+    """Join strict live trace observations to the seed and tested binaries."""
+    _require_traced_desktop(capture)
+    seeds = _private_rows(ledger, ledger_sha256, run, prefix)
+    require(len(seeds) == 1, "expected one copied Platform seed")
+    seed, = seeds.values()
+    require(seed["suffix"].rsplit("/", 1)[-1] == capture.hit.key
+            and capture.novel.key != capture.hit.key, "trace lanes do not match the private seed ledger")
+    inventory_sha = _build_identity(inventory, run)
+    hit, store, content = verify_trace_outcomes(capture)
+    stored_suffix = _suffix(store["key"])
     attribution = {
         "schema": 1, "scope": "full-desktop-build", "client_run": run, "private_prefix": prefix,
         "ledger_sha256": ledger_sha256, "build_sha256": inventory_sha,

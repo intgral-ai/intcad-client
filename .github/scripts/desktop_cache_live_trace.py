@@ -21,7 +21,7 @@ from desktop_cache_release_worker import WRAPPER
 from desktop_cache_store_snapshot import MAX_ESCAPED_WRITE_LINE, MAX_TRACED_OBJECT, StoreSnapshot
 from desktop_cache_transfer import TransferError, require, sha256
 
-TRACE_LIMIT = 512 * 1024 * 1024
+TRACE_LIMIT = 2 * 1024**3
 LINE_LIMIT = max(1024 * 1024, MAX_ESCAPED_WRITE_LINE)
 MAX_RECORDS = 250_000
 CARGO = "/tools/bin/cargo"
