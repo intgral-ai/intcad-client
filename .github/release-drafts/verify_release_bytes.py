@@ -5,6 +5,10 @@ The protected caller supplies the current --run-id/--run-attempt, trusted
 and isolated, immutable --packages and --transports directories. Each
 directory contains only the expected flat file set. The --contract must
 match the independent contract pin. The offered --inventory is untrusted.
+Each transport is a ZIP containing exactly its assigned regular package
+members at the root, without sidecars. The verifier measures their bytes
+without extracting them and checks them against the independent package
+digests and the sizes of the verified loose copies.
 
 --expected is JSON with the version, source_sha, run_id, run_attempt,
 contract_sha256, qualification_sha256, and assets fields of ExpectedRelease.
@@ -16,8 +20,8 @@ not from an artifact or by restamping old downloads with the current attempt.
 Use client_release_formats.v1.json and client_release_contract.py from the
 same trusted draft revision (imported unchanged from contract candidate
 21cbc73e06a6e99863f79d31efca1e6ea97e9018). This tool only measures local data.
-It does not fetch or authenticate provenance, inspect archive members, validate
-lifecycle execution, sign, publish, or grant release authorization.
+It does not fetch or authenticate provenance, validate lifecycle execution,
+sign, publish, or grant release authorization.
 """
 
 import argparse
@@ -28,6 +32,8 @@ import os
 from pathlib import Path
 import re
 import stat
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
+import zlib
 
 from client_release_contract import (
     ExpectedAsset,
@@ -108,18 +114,53 @@ def check_origins(origins, archives, run_id, attempt):
         require(receipt["sha256"] == archives[name], "transport origin digest mismatch")
 
 
-def measure_set(folder, expected, label):
+def measure(stream):
+    digest = hashlib.sha256()
+    size = 0
+    for block in iter(lambda: stream.read(BLOCK), b""):
+        size += len(block)
+        digest.update(block)
+    return "sha256:" + digest.hexdigest(), size
+
+
+def check_zip_members(stream, expected):
+    try:
+        with ZipFile(stream) as archive:
+            entries = archive.infolist()
+            require(len(entries) == len(expected) and {row.filename for row in entries} == expected.keys(),
+                    "transport member set mismatch")
+            for row in entries:
+                name = row.filename
+                require(row.orig_filename == name and not row.is_dir()
+                        and stat.S_IFMT(row.external_attr >> 16) in (0, stat.S_IFREG),
+                        "transport member must be a regular file")
+                require(row.compress_type in (ZIP_STORED, ZIP_DEFLATED) and not row.flag_bits & 1,
+                        "unsupported transport ZIP member")
+                digest, size = expected[name]
+                require(row.file_size == size, f"transport member size mismatch: {name}")
+                with archive.open(row) as member:
+                    actual, observed_size = measure(member)
+                require(observed_size == size, f"transport member size mismatch: {name}")
+                require(actual == digest, f"transport member digest mismatch: {name}")
+    except (BadZipFile, EOFError, RuntimeError, zlib.error):
+        raise Blocked("invalid transport ZIP") from None
+
+
+def measure_set(folder, expected, label, *, zip_members=None):
+    sizes = {}
     directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         require(set(os.listdir(directory)) == expected.keys(), f"{label} file set mismatch")
         for name, digest in expected.items():
             with regular(name, label, dir_fd=directory) as stream:
-                actual = hashlib.sha256()
-                for block in iter(lambda: stream.read(BLOCK), b""):
-                    actual.update(block)
-            require("sha256:" + actual.hexdigest() == digest, f"{label} digest mismatch: {name}")
+                actual, sizes[name] = measure(stream)
+                require(actual == digest, f"{label} digest mismatch: {name}")
+                if zip_members is not None:
+                    stream.seek(0)
+                    check_zip_members(stream, zip_members[name])
     finally:
         os.close(directory)
+    return sizes
 
 
 def verify(args):
@@ -133,8 +174,11 @@ def verify(args):
     transports = {row.archive_name: row.archive_sha256 for row in release.assets}
     origins = pinned_json(args.origins, args.origins_sha256, "origin")
     check_origins(origins, transports, args.run_id, args.run_attempt)
-    measure_set(args.packages, packages, "package")
-    measure_set(args.transports, transports, "transport")
+    sizes = measure_set(args.packages, packages, "package")
+    members = {name: {} for name in transports}
+    for row in release.assets:
+        members[row.archive_name][row.name] = (row.sha256, sizes[row.name])
+    measure_set(args.transports, transports, "transport", zip_members=members)
     return len(packages), len(transports)
 
 
