@@ -1,0 +1,32 @@
+commands_restrictions:
+  queue:
+    conditions:
+      - base=integration/desktop-ci
+      - sender=Huaiyuan-Jing
+      - sender-permission>=write
+      - -from-fork
+  requeue:
+    conditions:
+      - base=integration/desktop-ci
+      - sender=Huaiyuan-Jing
+      - sender-permission>=write
+      - -from-fork
+
+merge_queue:
+  max_parallel_checks: 2
+
+queue_rules:
+  - name: client-desktop-integration
+    batch_size: {min: 1, max: 3}
+    batch_max_wait_time: 60 seconds
+    checks_timeout: 10 minutes
+    batch_max_failure_resolution_attempts: 1
+    max_checks_retries: 0
+    merge_method: squash
+    queue_conditions:
+      - base=integration/desktop-ci
+      - -draft
+      - -from-fork
+      - check-success=@github-actions/Client integration L1
+    merge_conditions:
+      - check-success=@github-actions/Client integration batch
