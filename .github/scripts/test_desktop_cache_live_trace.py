@@ -26,7 +26,18 @@ def daemon(pid, text):
     return event(pid, f'write(2</evidence/daemon.log>, "[date DEBUG {text}\\n", {size}) = {size}')
 
 
-def interleaved_store(lines, novel, size):
+def disk_commit(pid, root, key, payload):
+    temporary = f"{root}/.sccachetmpProbe"
+    final = f"{root}/{key[0]}/{key[1]}/{key}"
+    encoded = "".join(f"\\x{byte:02x}" for byte in payload)
+    return [
+        event(pid, f'write(14<{temporary}>, "{encoded}", {len(payload)}) = {len(payload)}'),
+        event(pid, f'renameat(AT_FDCWD</>, "{temporary}", AT_FDCWD</>, "{final}") = 0'),
+        event(pid, f'close(14<{final}>) = 0'),
+    ]
+
+
+def interleaved_store(lines, novel, payload):
     argv = ["/tools/bin/rustc", "--crate-name", "other", "/src/other.rs"]
 
     def other(pid, text):
@@ -48,7 +59,8 @@ def interleaved_store(lines, novel, size):
         event(53, "+++ exited with 0 +++"),
         other(52, "sccache::server] [other]: compile result: cache miss"),
         other(52, f"sccache::cache::disk] DiskCache::put({novel})"),
-        other(52, f"sccache::cache::disk] DiskCache::put_raw({novel}, {size} bytes)"),
+        other(52, f"sccache::cache::disk] DiskCache::put_raw({novel}, {len(payload)} bytes)"),
+        *disk_commit(52, "/cache-other", novel, payload),
         other(52, "sccache::compiler::compiler] [other]: Stored in cache successfully!"),
         other(52, "sccache::server] [other]: Cache write finished in 0.000 s"),
         event(22, "+++ exited with 0 +++"),
@@ -74,13 +86,13 @@ class LiveTraceTests(unittest.TestCase):
             event(20, "+++ exited with 0 +++"),
         ]
 
-    def observe(self, *, outcome="cache hit", snapshot=None, legacy_undecoded_exit=False):
+    def observe(self, *, outcome="cache hit", legacy_undecoded_exit=False):
         with TemporaryDirectory() as directory:
             trace = Path(directory) / "host.trace"
             trace.write_text("".join(self.lines))
             lane = live.TraceLane("solidcraft_geom", KEY, tuple(RUSTC), "/tmp/cache.sock", "/evidence/daemon.log",
                                   "/cache", outcome, codegen_argv=tuple(RUSTC) if outcome == "cache miss" else ())
-            return live.attribute_trace(trace, tuple(CARGO), (lane,), snapshot=snapshot,
+            return live.attribute_trace(trace, tuple(CARGO), (lane,),
                                         legacy_undecoded_exit=legacy_undecoded_exit)[0]
 
     def test_consumed_hit_is_traced_to_daemon_and_cargo_not_stdout(self):
@@ -156,22 +168,28 @@ class LiveTraceTests(unittest.TestCase):
             daemon(12, "sccache::server] [solidcraft_geom]: compile result: cache miss"),
             daemon(12, f"sccache::cache::disk] DiskCache::put({KEY})"),
             daemon(12, f"sccache::cache::disk] DiskCache::put_raw({KEY}, 4 bytes)"),
+            *disk_commit(12, "/cache", KEY, b"seed"),
             daemon(12, "sccache::compiler::compiler] [solidcraft_geom]: Stored in cache successfully!"),
             daemon(12, "sccache::server] [solidcraft_geom]: Cache write finished in 0.000 s"),
             event(21, "+++ exited with 0 +++"),
             event(20, "+++ exited with 0 +++"),
         ]
-        record = self.observe(outcome="cache miss", snapshot={KEY: b"seed"})
+        record = self.observe(outcome="cache miss")
         self.assertEqual((record["outcome"], record["compiler_runs"], record["bytes"]), ("stored", 1, 4))
+        self.assertEqual(record["detached_bytes"], b"seed")
+        write, = [i for i, text in enumerate(self.lines) if "write(14</cache/.sccachetmpProbe>" in text]
+        original = self.lines[write]
+        self.lines[write] = original.replace(" = 4", " = 3")
         with self.assertRaises(TransferError):
-            self.observe(outcome="cache miss", snapshot={KEY: b"extra"})
+            self.observe(outcome="cache miss")
+        self.lines[write] = original
         self.lines[10] = execve(30, "/tools/bin/rustc", [*RUSTC[:-1], "/different/lib.rs"])
         with self.assertRaises(TransferError):
-            self.observe(outcome="cache miss", snapshot={KEY: b"seed"})
+            self.observe(outcome="cache miss")
         self.lines[10] = execve(30, "/tools/bin/rustc", RUSTC)
         del self.lines[-3]
         with self.assertRaises(TransferError):
-            self.observe(outcome="cache miss", snapshot={KEY: b"seed"})
+            self.observe(outcome="cache miss")
 
     def test_only_legacy_readback_allows_unknown_exit_of_untracked_task(self):
         self.lines.append(event(99, "???( <unfinished ...>"))
@@ -184,7 +202,7 @@ class LiveTraceTests(unittest.TestCase):
 
     def test_two_interleaved_lanes_never_allow_a_cross_lane_connection(self):
         novel = "bcd" + "0" * 61
-        self.lines, argv = interleaved_store(self.lines, novel, 5)
+        self.lines, argv = interleaved_store(self.lines, novel, b"novel")
         with TemporaryDirectory() as directory:
             path = Path(directory) / "two-lane.trace"
             path.write_text("".join(self.lines))
@@ -192,20 +210,35 @@ class LiveTraceTests(unittest.TestCase):
                                  "/evidence/daemon.log", "/cache", "cache hit")
             miss = live.TraceLane("other", novel, tuple(argv), "/tmp/other.sock",
                                   "/evidence/other.log", "/cache-other", "cache miss", codegen_argv=tuple(argv))
-            rows = live.attribute_trace(path, tuple(CARGO), (hit, miss), snapshot={novel: b"novel"})
+            rows = live.attribute_trace(path, tuple(CARGO), (hit, miss))
             self.assertEqual([row["terminal"] for row in rows], ["cache hit", "cache miss"])
             original = self.lines[:]
             self.lines.insert(-2, event(22, 'connect(9, {sa_family=AF_UNIX, sun_path="/tmp/cache.sock"}, 20) = 0'))
             path.write_text("".join(self.lines))
             with self.assertRaises(TransferError):
-                live.attribute_trace(path, tuple(CARGO), (hit, miss), snapshot={novel: b"novel"})
+                live.attribute_trace(path, tuple(CARGO), (hit, miss))
             self.lines = [event(1, "clone(child_stack=NULL) = 20"), *original,
                           event(1, "clone(child_stack=NULL) = 55"),
                           execve(55, "/inputs/sccache", ["/inputs/sccache", "--show-stats"]),
                           event(55, 'connect(8, {sa_family=AF_UNIX, sun_path="/tmp/cache.sock"}, 20) = 0')]
             path.write_text("".join(self.lines))
-            self.assertEqual(len(live.attribute_trace(path, tuple(CARGO), (hit, miss), snapshot={novel: b"novel"})), 2)
+            self.assertEqual(len(live.attribute_trace(path, tuple(CARGO), (hit, miss))), 2)
             self.lines.append(event(55, 'connect(9, {sa_family=AF_UNIX, sun_path="/tmp/other.sock"}, 20) = 0'))
             path.write_text("".join(self.lines))
             with self.assertRaises(TransferError):
-                live.attribute_trace(path, tuple(CARGO), (hit, miss), snapshot={novel: b"novel"})
+                live.attribute_trace(path, tuple(CARGO), (hit, miss))
+
+    def test_quoted_unfinished_marker_is_not_a_syscall_boundary(self):
+        novel = "bcd" + "0" * 61
+        payload = b"<unfinished ...>"
+        lines, argv = interleaved_store(self.lines, novel, payload)
+        escaped = "".join(f"\\x{byte:02x}" for byte in payload)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "two-lane.trace"
+            path.write_text("".join(lines).replace(escaped, payload.decode()))
+            hit = live.TraceLane("solidcraft_geom", KEY, tuple(RUSTC), "/tmp/cache.sock",
+                                 "/evidence/daemon.log", "/cache", "cache hit")
+            miss = live.TraceLane("other", novel, tuple(argv), "/tmp/other.sock",
+                                  "/evidence/other.log", "/cache-other", "cache miss", codegen_argv=tuple(argv))
+            _, store = live.attribute_trace(path, tuple(CARGO), (hit, miss))
+            self.assertEqual(store["detached_bytes"], payload)
