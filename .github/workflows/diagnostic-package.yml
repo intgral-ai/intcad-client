@@ -2,14 +2,6 @@ name: Client diagnostic package
 
 on:
   workflow_dispatch:
-    inputs:
-      build_runner:
-        description: Diagnostic build backend (Blacksmith requires explicit pilot approval)
-        type: choice
-        default: github
-        options:
-          - github
-          - blacksmith
 
 permissions:
   contents: read
@@ -19,49 +11,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  authorize_blacksmith:
-    name: Authorize the Blacksmith pilot before runner selection
-    if: ${{ inputs.build_runner != 'github' }}
+  select_runner:
+    name: Check the fixed diagnostic runner policy
+    if: >-
+      ${{
+        github.repository_id == '1472230509' &&
+        github.event_name == 'workflow_dispatch' &&
+        github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/diagnostic-package.yml@refs/heads/main' &&
+        github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.sha == github.workflow_sha && github.run_attempt == '1' &&
+        vars.INTCAD_BLACKSMITH_ROUTINE_WINDOW != '' &&
+        vars.INTCAD_BLACKSMITH_ROUTINE_WINDOW != 'disabled'
+      }}
     runs-on: ubuntu-24.04
-    permissions: {}
+    permissions:
+      contents: read
     timeout-minutes: 3
     outputs:
-      approved: ${{ steps.admit.outputs.approved }}
+      backend: ${{ steps.route.outputs.backend }}
     steps:
-      - id: admit
-        name: Check protected workflow, actor, and approved commit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: route
+        name: Select a backend before allocating the build runner
         shell: bash
         env:
-          REQUESTED_BUILD_RUNNER: ${{ inputs.build_runner }}
-          # An administrator sets this to <actor-id>:<reviewed-controller-sha>.
-          BLACKSMITH_DISPATCH_APPROVAL: ${{ vars.INTCAD_BLACKSMITH_DIAGNOSTIC_APPROVAL }}
+          # Reserve at most eight workflow run numbers as YYYY-MM:first:last.
+          ROUTINE_WINDOW: ${{ vars.INTCAD_BLACKSMITH_ROUTINE_WINDOW }}
         run: |
-          if [[ "$REQUESTED_BUILD_RUNNER" == blacksmith &&
-                "$GITHUB_EVENT_NAME" == workflow_dispatch &&
-                "$GITHUB_REPOSITORY_ID" == 1472230509 &&
-                "$GITHUB_WORKFLOW_REF" == 'intgral-ai/intcad-client/.github/workflows/diagnostic-package.yml@refs/heads/main' &&
-                "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true &&
-                "$GITHUB_RUN_ATTEMPT" == 1 &&
-                "$GITHUB_ACTOR_ID" =~ ^[1-9][0-9]*$ &&
-                "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ &&
-                "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" &&
-                "$BLACKSMITH_DISPATCH_APPROVAL" == "$GITHUB_ACTOR_ID:$GITHUB_WORKFLOW_SHA" ]]; then
-            printf 'approved=true\n' >> "$GITHUB_OUTPUT"
-          else
-            echo '::error::Blacksmith is not authorized for this diagnostic dispatch.'
-            exit 1
-          fi
+          backend="$(python3 -I .github/scripts/diagnostic_runner_route.py)"
+          printf 'backend=%s\n' "$backend" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: authorize_blacksmith
+    needs: select_runner
     # Rerunning only failed jobs can reuse the successful admission output.
     if: >-
-      ${{ !cancelled() && (inputs.build_runner == 'github' ||
-      (inputs.build_runner == 'blacksmith' && github.run_attempt == '1' &&
-      needs.authorize_blacksmith.result == 'success' && needs.authorize_blacksmith.outputs.approved == 'true')) }}
+      ${{ !cancelled() && (needs.select_runner.result == 'skipped' || needs.select_runner.result == 'success') }}
     runs-on: >-
-      ${{ inputs.build_runner == 'blacksmith' && github.run_attempt == '1' &&
-      needs.authorize_blacksmith.result == 'success' && needs.authorize_blacksmith.outputs.approved == 'true'
+      ${{ github.run_attempt == '1' &&
+      needs.select_runner.result == 'success' && needs.select_runner.outputs.backend == 'blacksmith'
       && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
