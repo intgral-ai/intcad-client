@@ -78,7 +78,7 @@ def trace_summary(trace, lanes):
             text = line.rstrip(b"\n")
             if resumed := WRAPPER_RESUME.fullmatch(text):
                 args = pending.pop(resumed[1], None)
-                if args is None or not resumed[2].endswith(b") = 0"):
+                if args is None or not re.search(rb"\)\s*=\s*0$", resumed[2]):
                     continue
             else:
                 match = WRAPPER_CALL.fullmatch(text)

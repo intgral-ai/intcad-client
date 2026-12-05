@@ -29,7 +29,7 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                                   "--sensitive-value"])
             path.write_text(f'1 execve("/inputs/wrapper", {hit}, 0x1) = 0\n'
                             f'2 execve("/inputs/wrapper", {altered}, 0x1 <unfinished ...>\n'
-                            '2 <... execve resumed>) = 0\n'
+                            '2 <... execve resumed>)            = 0\n'
                             f'5 execve("/inputs/wrapper", {hit}, 0x1 <unfinished ...>\n'
                             '5 <... execve resumed>) = -1 ENOENT (No such file or directory)\n'
                             f'6 execve("/inputs/wrapper", {hit}, 0x1 <unfinished ...>\n'
