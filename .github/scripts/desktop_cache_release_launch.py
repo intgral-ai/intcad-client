@@ -87,9 +87,9 @@ def _allow_worker(seed):
     # of DAC. Give only the actual worker access, not other host users.
     paths = [str(path) for path, _ in seed.mounts]
     subprocess.run(["/usr/bin/setfacl", "-m", "u:65534:rwx", "--", *paths[:-1]],
-                   env=HOST_ENV, check=True, timeout=10)
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
     subprocess.run(["/usr/bin/setfacl", "-m", "u:65534:rw-", "--", paths[-1]],
-                   env=HOST_ENV, check=True, timeout=10)
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
 
 
 def verify_release_sandbox(sandbox, scratch):
