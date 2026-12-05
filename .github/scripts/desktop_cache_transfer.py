@@ -36,6 +36,14 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def strict_json(raw):
+    def reject_duplicates(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), "duplicate evidence field")
+        return fields
+    return json.loads(raw, object_pairs_hook=reject_duplicates)
+
+
 def _build_context(receipt):
     compile = receipt.get("compile")
     lock = receipt.get("lock_sha256")
@@ -59,8 +67,8 @@ def _load_admitted(raw, digest):
     require(isinstance(raw, bytes) and 0 < len(raw) <= 64 * 1024 and sha256(raw) == digest,
             "input bytes are not the admitted bytes")
     try:
-        value = json.loads(raw)
-    except (ValueError, UnicodeError) as exc:
+        value = strict_json(raw)
+    except (json.JSONDecodeError, UnicodeError) as exc:
         raise TransferError("malformed admitted input") from exc
     require(isinstance(value, dict), "expected an admitted record")
     return value
