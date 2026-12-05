@@ -35,7 +35,14 @@ class TraceFilterTests(unittest.TestCase):
     def test_paired_filter_fails_closed_on_ambiguous_or_unbounded_input(self):
         filtering = self.module()
         part = b'9 write(1</target/noise>, "bulk", 4 <unfinished ...>\n'
+        watched = b'9 connect(4, {sa_family=AF_UNIX, sun_path="/tmp/novel.sock"}, 20 <unfinished ...>\n'
         for data, limit in ((part, 200), (part + b'9 <... pwrite64 resumed>) = 4\n', 200),
+                            (b'9 write(1</target/noise>,\n7 +++ exited with 0 +++\n', 200),
+                            (part + b'9 <... write resumed>\n7 +++ exited with 0 +++\n', 200),
+                            (part + b'9 <... write resumed>"/cache-new/.sccachetmp"), 4) = 4\n'
+                                    b'7 +++ exited with 0 +++\n', 4096),
+                            (part + watched + b'9 <... write resumed>) = 4\n9 <... connect resumed>) = 0\n', 4096),
+                            (watched + part + b'9 <... write resumed>) = 4\n9 <... connect resumed>) = 0\n', 4096),
                             (b'6 +++ exited with 0 +++\n', 4), (b'6 +++ exited with 0 +++', 200)):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 filtering.collect(BytesIO(data), BytesIO(), line_limit=4096, file_limit=limit)
