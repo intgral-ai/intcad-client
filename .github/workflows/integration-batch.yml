@@ -1,0 +1,35 @@
+name: Client integration batches
+
+on:
+  pull_request:
+    branches: [integration/desktop-ci]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    name: Client integration batch
+    if: >-
+      ${{
+        github.repository_id == '1472230509' &&
+        github.event.pull_request.draft &&
+        startsWith(github.head_ref, 'mergify/merge-queue/') &&
+        github.event.pull_request.user.login == 'mergify[bot]' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify vendor notice provenance
+        run: python3 -B desktop/tools/verify_vendor_notices.py --check
+      - name: Check both product packages in the locked desktop workspace
+        shell: bash
+        run: |
+          cargo metadata --locked --offline --no-deps --format-version 1 --manifest-path desktop/Cargo.toml |
+            jq -e '([.packages[].name | select(. == "solidcraft" or . == "solidcraft-cli")] | sort) == ["solidcraft", "solidcraft-cli"]'
