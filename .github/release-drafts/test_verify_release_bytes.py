@@ -11,8 +11,10 @@ import sys
 import tempfile
 import unittest
 from zipfile import ZipFile, ZipInfo, ZIP_BZIP2, ZIP_DEFLATED
+import zlib
 
 from test_client_release_contract import EXPECTED, expected, inventory_rows
+import verify_release_bytes as verifier
 
 
 HERE = Path(__file__).resolve().parent
@@ -183,6 +185,14 @@ class ReleaseByteTests(unittest.TestCase):
         self.replace_download_and_pins(fixture_zip([(entry, content)]))
         self.refuses("transport member must be a regular file")
 
+    def test_zip_directory_marker_cannot_pass_as_a_regular_package(self):
+        name, content = self.uploads[self.transport.name][0]
+        entry = ZipInfo(name)
+        entry.create_system = 0  # MS-DOS file attributes
+        entry.external_attr = 0x10  # directory
+        self.replace_download_and_pins(fixture_zip([(entry, content)]))
+        self.refuses("transport member must be a regular file")
+
     def test_non_zip_or_unsupported_compression_is_refused(self):
         self.replace_download_and_pins(b"not a zip")
         self.refuses("invalid transport ZIP")
@@ -241,3 +251,22 @@ class ReleaseByteTests(unittest.TestCase):
         self.package.unlink()
         self.package.mkdir()
         self.refuses("package must be a regular file with exactly one link")
+
+
+class PayloadReadbackTests(unittest.TestCase):
+    def test_deflate_measurement_requires_a_complete_bounded_stream(self):
+        self.assertTrue(hasattr(verifier, "measure_payload"), "bounded payload measurement not implemented")
+        content = b"plain synthetic text" * 70_000
+        encoder = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        raw = encoder.compress(content) + encoder.flush()
+        read = verifier.measure_payload
+        self.assertEqual(
+            read(io.BytesIO(raw), len(raw), ZIP_DEFLATED, len(content)),
+            (sha(content), zlib.crc32(content)),
+        )
+        with self.assertRaisesRegex(verifier.Blocked, "size mismatch"):
+            read(io.BytesIO(raw), len(raw), ZIP_DEFLATED, len(content) - 1)
+        with self.assertRaisesRegex(verifier.Blocked, "incomplete transport ZIP stream"):
+            read(io.BytesIO(raw[:-1]), len(raw) - 1, ZIP_DEFLATED, len(content))
+        with self.assertRaisesRegex(verifier.Blocked, "trailing transport ZIP stream data"):
+            read(io.BytesIO(raw + b"more"), len(raw) + 4, ZIP_DEFLATED, len(content))

@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 import zlib
 
@@ -47,6 +48,7 @@ from client_release_contract import (
 MAX_METADATA = 256 * 1024
 BLOCK = 1024 * 1024
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+LOCAL_ZIP_HEADER = struct.Struct("<4sHHH16xHH")
 
 
 class Blocked(ValueError):
@@ -123,6 +125,34 @@ def measure(stream):
     return "sha256:" + digest.hexdigest(), size
 
 
+def measure_payload(stream, compressed_size, method, expected_size):
+    """Measure a bounded ZIP member stream, including its real end."""
+    require(method in (ZIP_STORED, ZIP_DEFLATED), "unsupported transport ZIP member")
+    decoder = zlib.decompressobj(-zlib.MAX_WBITS) if method == ZIP_DEFLATED else None
+    digest, crc, size = hashlib.sha256(), 0, 0
+    remaining, pending = compressed_size, b""
+    while remaining or pending or (decoder is not None and not decoder.eof):
+        if not pending and remaining:
+            count = min(remaining, BLOCK)
+            pending = stream.read(count)
+            require(len(pending) == count, "incomplete transport ZIP stream")
+            remaining -= count
+        if decoder is None:
+            data, pending = pending, b""
+        else:
+            data = decoder.decompress(pending, min(BLOCK, expected_size - size + 1))
+            require(pending or data or decoder.eof, "incomplete transport ZIP stream")
+            pending = decoder.unconsumed_tail
+            require(not (decoder.unused_data or (decoder.eof and (remaining or pending))),
+                    "trailing transport ZIP stream data")
+        size += len(data)
+        require(size <= expected_size, "transport member size mismatch")
+        digest.update(data)
+        crc = zlib.crc32(data, crc)
+    require(size == expected_size, "transport member size mismatch")
+    return "sha256:" + digest.hexdigest(), crc
+
+
 def check_zip_members(stream, expected):
     try:
         with ZipFile(stream) as archive:
@@ -131,16 +161,26 @@ def check_zip_members(stream, expected):
                     "transport member set mismatch")
             for row in entries:
                 name = row.filename
-                require(row.orig_filename == name and not row.is_dir()
+                require(row.orig_filename == name and not row.is_dir() and not (row.external_attr & 0x18)
                         and stat.S_IFMT(row.external_attr >> 16) in (0, stat.S_IFREG),
                         "transport member must be a regular file")
                 require(row.compress_type in (ZIP_STORED, ZIP_DEFLATED) and not row.flag_bits & 1,
                         "unsupported transport ZIP member")
                 digest, size = expected[name]
                 require(row.file_size == size, f"transport member size mismatch: {name}")
-                with archive.open(row) as member:
-                    actual, observed_size = measure(member)
-                require(observed_size == size, f"transport member size mismatch: {name}")
+                # Use zipfile to validate the local name and entry bounds, but
+                # not to measure bytes: ZipExtFile stops at a header's size.
+                with archive.open(row):
+                    pass
+                stream.seek(row.header_offset)
+                header = stream.read(LOCAL_ZIP_HEADER.size)
+                require(len(header) == LOCAL_ZIP_HEADER.size, "incomplete transport ZIP header")
+                signature, _, flags, method, name_size, extra_size = LOCAL_ZIP_HEADER.unpack(header)
+                require((signature, flags, method) == (b"PK\x03\x04", row.flag_bits, row.compress_type),
+                        "inconsistent transport ZIP header")
+                stream.seek(name_size + extra_size, os.SEEK_CUR)
+                actual, crc = measure_payload(stream, row.compress_size, method, size)
+                require(crc == row.CRC, f"transport member CRC mismatch: {name}")
                 require(actual == digest, f"transport member digest mismatch: {name}")
     except (BadZipFile, EOFError, RuntimeError, zlib.error):
         raise Blocked("invalid transport ZIP") from None
