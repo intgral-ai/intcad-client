@@ -73,7 +73,7 @@ class DesktopControllerTests(TestCase):
                 raise TransferError("launcher failed")
             if case == "overflow":
                 with trace.open("wb") as stream:
-                    stream.truncate(512 * 1024 * 1024 + 1)
+                    stream.truncate(2 * 1024**3 + 1)
             else:
                 trace.write_text(raw[:-1] if case == "trace" else raw)
             release = scratch / "target" / build.TARGET / "release"

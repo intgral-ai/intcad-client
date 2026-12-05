@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 
@@ -21,6 +22,7 @@ from desktop_cache_transfer import MAX_OBJECT, require, sha256
 STOCK_SHA256 = "973cb15f6a986d84ca334bbed3bbe2eb8f1ee8fd81bf9e115b8539a293bf8d59"
 HOST_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 HOST_LAUNCHER = ("/usr/bin/sudo", "-n", "-u", "nobody", "--")
+BUILD_DISK_RESERVE = 4 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -115,9 +117,14 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
     verify_release_sandbox(sandbox, scratch)
     hit, novel = inputs.hit, inputs.novel
     mounts = release_mounts(offline, seed, hit.key)
-    require(trace.parent.resolve() == trace.parent and trace.parent.stat().st_mode & 0o077 == 0
-            and seed.cache.parent == seed_volume_parent(scratch) and trace.parent != scratch,
+    trace_parent_info = trace.parent.stat()
+    require(trace.parent.parent == scratch and trace.parent.resolve() == trace.parent
+            and trace_parent_info.st_mode & 0o077 == 0 and trace_parent_info.st_uid == os.getuid()
+            and trace_parent_info.st_dev == scratch.stat().st_dev
+            and seed.cache.parent == seed_volume_parent(scratch),
             "unsafe qualification paths")
+    _, _, available = shutil.disk_usage(trace.parent)
+    require(available >= TRACE_LIMIT + BUILD_DISK_RESERVE, "insufficient disk headroom for traced desktop release")
     controls = _fresh_directory(scratch / "release-controls", 0o755)
     _fresh_directory(novel_cache, 0o777)
     logdir = _fresh_directory(scratch / "release-daemon-logs", 0o777)

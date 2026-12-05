@@ -123,7 +123,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                 release_mounts(offline, SealedBuildSeed(seed, mounts), key)
 
     def test_final_sandbox_command_and_failed_probe(self):
-        for case in ("success", "guard", "recipe"):
+        for case in ("success", "guard", "recipe", "disk", "other-trace-root"):
             with self.subTest(case=case), TemporaryDirectory() as directory:
                 root = Path(directory)
                 inputs = launch.pinned_release_inputs(root / "stock")
@@ -134,7 +134,9 @@ class ReleaseWorkerTests(unittest.TestCase):
                 leaf.write_bytes(b"sealed fixture")
                 mounts = ((seed, "/cache"), (seed / key[0], f"/cache/{key[0]}"),
                           (leaf.parent, f"/cache/{key[0]}/{key[1]}"), (leaf, f"/cache/{key[0]}/{key[1]}/{key}"))
-                safe = root / "control"
+                safe = root / "control" if case != "other-trace-root" else root.parent / ("other-" + root.name)
+                if case == "other-trace-root":
+                    self.addCleanup(safe.rmdir)
                 safe.mkdir(mode=0o700)
                 trace = safe / "trace"
                 filter_path = root / "sandbox.bpf"
@@ -165,11 +167,15 @@ class ReleaseWorkerTests(unittest.TestCase):
                                                   seed=SealedBuildSeed(seed, mounts), inputs=inputs,
                                                   trace=trace, novel_cache=root / "novel")
 
-                with patch.object(launch, "_stock"), patch.object(launch.subprocess, "run", side_effect=run):
+                free = 5 * 1024**3 if case == "disk" else 6 * 1024**3
+                with (patch.object(launch, "_stock"), patch.object(launch.subprocess, "run", side_effect=run),
+                      patch("shutil.disk_usage", return_value=(10 * 1024**3, 10 * 1024**3 - free, free))):
                     if case == "success":
                         invoke()
                     else:
-                        with self.assertRaisesRegex(ValueError, "effective seed mounts" if case == "guard" else "pinned"):
+                        reason = {"guard": "effective seed mounts", "recipe": "pinned",
+                                  "disk": "disk headroom", "other-trace-root": "qualification paths"}[case]
+                        with self.assertRaisesRegex(ValueError, reason):
                             invoke()
                         self.assertFalse(trace.exists())
                         self.assertFalse(any("--supervise" in cmd for cmd in commands))
@@ -178,7 +184,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                 self.assertIn("--unshare-all", final)
                 self.assertIn("--clearenv", final)
                 self.assertIn("--seccomp", final)
-                self.assertIn("--fsize=536870912:536870912", final)
+                self.assertIn("--fsize=2147483648:2147483648", final)
                 self.assertNotIn("/fetch.sock", final)
                 self.assertEqual(final[-len(DESKTOP_RELEASE_ARGV) - 2:], ("/inputs/wrapper", "--supervise", *DESKTOP_RELEASE_ARGV))
                 bound = [(final[i + 1], final[i + 2]) for i, arg in enumerate(final) if arg == "--bind"]
