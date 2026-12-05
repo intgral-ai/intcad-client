@@ -18,19 +18,24 @@ def _run(*argv):
                           stderr=subprocess.PIPE, timeout=30).stdout
 
 
-def _verify_mount(path, image):
-    mounts = json.loads(_run("/usr/bin/findmnt", "--json", "--mountpoint", str(path),
-                             "--output", "TARGET,SOURCE,FSTYPE,OPTIONS")).get("filesystems")
+def _owned_mount(path, image, *, allow_absent=False):
+    try:
+        raw = _run("/usr/bin/findmnt", "--json", "--mountpoint", str(path),
+                   "--output", "TARGET,SOURCE,FSTYPE,OPTIONS")
+    except subprocess.CalledProcessError as error:
+        if allow_absent and error.returncode == 1 and not error.stdout and not error.stderr:
+            return None
+        raise
+    mounts = json.loads(raw).get("filesystems")
     require(isinstance(mounts, list) and len(mounts) == 1, "missing unique seed mount")
     mount, = mounts
     source = mount.get("source", "")
-    require(mount.get("target") == str(path) and mount.get("fstype") == "ext4"
-            and re.fullmatch(r"/dev/loop[0-9]+", source)
-            and {"rw", "nodev", "nosuid", "noexec"} <= set(mount.get("options", "").split(",")),
-            "wrong seed volume mount or flags")
+    require(mount.get("target") == str(path) and re.fullmatch(r"/dev/loop[0-9]+", source),
+            "wrong seed volume mount")
     loop = json.loads(_run(*SUDO, "/usr/sbin/losetup", "--list", "--json", "--output",
                            "NAME,BACK-FILE", source)).get("loopdevices")
     require(loop == [{"name": source, "back-file": str(image)}], "wrong seed volume backing file")
+    return mount
 
 
 @contextmanager
@@ -44,17 +49,21 @@ def seed_volume(scratch):
     with image.open("xb") as stream:
         os.fchmod(stream.fileno(), 0o600)
         stream.truncate(VOLUME_BYTES)
-    _run("/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", "-O", "verity", str(image))
-    _run(*SUDO, "/usr/bin/mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec", str(image), str(path))
     try:
-        _verify_mount(path, image)
+        _run("/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", "-O", "verity", str(image))
+        _run(*SUDO, "/usr/bin/mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec", str(image), str(path))
+        mount = _owned_mount(path, image)
+        require(mount.get("fstype") == "ext4"
+                and {"rw", "nodev", "nosuid", "noexec"} <= set(mount.get("options", "").split(",")),
+                "wrong seed volume filesystem or flags")
         seeds = path / "seeds"
         _run(*SUDO, "/usr/bin/install", "-d", "-m", "0711", "-o", str(os.getuid()), "-g", str(os.getgid()),
              str(seeds))
         yield seeds
     finally:
-        # A fresh private directory was mounted by this process. Never detach
-        # it lazily or force removal; leave the owned image on cleanup failure.
-        _run(*SUDO, "/usr/bin/umount", "--", str(path))
+        # A failed or timed-out mount utility can still have mounted the
+        # image. Re-check identity rather than inferring it from exit status.
+        if _owned_mount(path, image, allow_absent=True) is not None:
+            _run(*SUDO, "/usr/bin/umount", "--", str(path))
         image.unlink()
         path.rmdir()
