@@ -13,9 +13,9 @@ HOST_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 SUDO = ("/usr/bin/sudo", "-n", "--")
 
 
-def _run(*argv):
+def _run(*argv, timeout=30):
     return subprocess.run(argv, env=HOST_ENV, check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, timeout=30).stdout
+                          stderr=subprocess.PIPE, timeout=timeout).stdout
 
 
 def _owned_mount(path, image, *, allow_absent=False):
@@ -51,19 +51,23 @@ def seed_volume(scratch):
         stream.truncate(VOLUME_BYTES)
     try:
         _run("/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", "-O", "verity", str(image))
-        _run(*SUDO, "/usr/bin/mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec", str(image), str(path))
+        # Wait for the privileged mount command itself. A Python timeout
+        # would kill only sudo and could let its child mount after cleanup.
+        # The disposable workflow job provides the outer time limit.
+        _run(*SUDO, "/usr/bin/mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noexec", str(image), str(path),
+             timeout=None)
         mount = _owned_mount(path, image)
         require(mount.get("fstype") == "ext4"
                 and {"rw", "nodev", "nosuid", "noexec"} <= set(mount.get("options", "").split(",")),
                 "wrong seed volume filesystem or flags")
         seeds = path / "seeds"
         _run(*SUDO, "/usr/bin/install", "-d", "-m", "0711", "-o", str(os.getuid()), "-g", str(os.getgid()),
-             str(seeds))
+             str(seeds), timeout=None)
         yield seeds
     finally:
-        # A failed or timed-out mount utility can still have mounted the
+        # A finished mount utility can fail after mounting the
         # image. Re-check identity rather than inferring it from exit status.
         if _owned_mount(path, image, allow_absent=True) is not None:
-            _run(*SUDO, "/usr/bin/umount", "--", str(path))
+            _run(*SUDO, "/usr/bin/umount", "--", str(path), timeout=None)
         image.unlink()
         path.rmdir()

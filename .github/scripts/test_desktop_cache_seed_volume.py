@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from subprocess import CompletedProcess, CalledProcessError, TimeoutExpired
+from subprocess import CompletedProcess, CalledProcessError
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -19,9 +19,11 @@ class SeedVolumeTests(unittest.TestCase):
                 seen = []
                 mounted = False
 
-                def run(argv, **_):
+                def run(argv, **kwargs):
                     nonlocal mounted
                     seen.append(tuple(argv))
+                    if any(tool in argv for tool in ("/usr/bin/mount", "/usr/bin/install", "/usr/bin/umount")):
+                        self.assertIsNone(kwargs["timeout"], "sudo must not be killed ahead of its mutating child")
                     if argv[0] == "/usr/sbin/mkfs.ext4":
                         image = Path(argv[-1])
                         self.assertEqual(image.stat().st_size, 64 * 1024 * 1024)
@@ -31,7 +33,7 @@ class SeedVolumeTests(unittest.TestCase):
                             raise CalledProcessError(32, argv)
                         mounted = True
                         if case in ("mount-ambiguous", "ambiguous-foreign"):
-                            raise TimeoutExpired(argv, 30)
+                            raise CalledProcessError(32, argv)
                     elif argv[0] == "/usr/bin/findmnt":
                         if not mounted:
                             raise CalledProcessError(1, argv, output=b"", stderr=b"")
@@ -61,7 +63,7 @@ class SeedVolumeTests(unittest.TestCase):
                     if case == "success":
                         use()
                     else:
-                        with self.assertRaises((ValueError, CalledProcessError, TimeoutExpired)):
+                        with self.assertRaises((ValueError, CalledProcessError)):
                             use()
                 unmount = [argv for argv in seen if "/usr/bin/umount" in argv]
                 foreign = case in ("wrong-file", "ambiguous-foreign")
