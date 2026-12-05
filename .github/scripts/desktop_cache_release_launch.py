@@ -12,7 +12,7 @@ import subprocess
 from desktop_build_isolation import SYSTEM_MOUNTS, Sandbox, read_regular, regular_file, seccomp_bytes
 import desktop_build_policy as policy
 from desktop_build_run import CARGO_ENV, RUST
-from desktop_cache_live_trace import TRACE_LIMIT, TraceLane
+from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT, TraceLane
 import desktop_cache_release_pins as pins
 from desktop_cache_release_worker import WRAPPER
 from desktop_cache_seed_volume import seed_volume_parent
@@ -158,7 +158,17 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
     strace = "/usr/bin/strace"
     option = pid_option(subprocess.run([strace, "--help"], env=HOST_ENV, check=True, capture_output=True,
                                        text=True, timeout=10).stdout)
-    launcher = tracer_launcher(strace, option, trace, record_store=True)
+    collector_script = trace.parent / "collector.py"
+    with collector_script.open("xb") as stream:
+        stream.write(Path(__file__).with_name("desktop_cache_trace_filter.py").read_bytes())
+    collector_script.chmod(0o400)
+    completion = trace.parent / "collector-complete.json"
+    with completion.open("xb"):
+        pass
+    completion.chmod(0o600)
+    collector = ("/usr/bin/python3", "-IB", str(collector_script), str(trace), str(completion),
+                 str(LINE_LIMIT), str(TRACE_LIMIT))
+    launcher = tracer_launcher(strace, option, trace, record_store=True, collector=collector)
     # The tracer inherits the hard file limit, even if the controller stops.
     # The traced build inherits it too and fails closed on oversized output.
     launcher = (*launcher[:3], "/usr/bin/prlimit", f"--fsize={TRACE_LIMIT}:{TRACE_LIMIT}", "--", *launcher[3:])
@@ -173,3 +183,8 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
         info = os.fstat(captured.fileno())
         require(info.st_size < TRACE_LIMIT and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
                 "overflow or invalid private release trace")
+    collected = json.loads(read_regular(completion.parent, completion.name, limit=256))
+    require(type(collected) is dict and set(collected) == {"observed_bytes", "retained_bytes"}
+            and type(collected["retained_bytes"]) is int and type(collected["observed_bytes"]) is int
+            and 0 < info.st_size == collected["retained_bytes"] <= collected["observed_bytes"],
+            "unverified trace collector completion")

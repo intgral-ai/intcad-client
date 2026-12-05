@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 
@@ -69,12 +70,13 @@ def verify_pid_sockets(lines, inner_pids):
                 "tracer did not record a successful direct client exit after connect")
 
 
-def tracer_launcher(strace, option, trace, *, record_store=False):
+def tracer_launcher(strace, option, trace, *, record_store=False, collector=()):
     """Root-owned capture around a launcher that drops the worker to nobody."""
     require(strace == "/usr/bin/strace" and option in ("--decode-pids=pidns", "--pidns-translation"),
             "unapproved host tracer")
     require(trace.parent.is_dir() and not trace.parent.is_symlink()
             and trace.parent.stat().st_mode & 0o077 == 0, "trace directory is not private")
+    require(not collector or record_store, "collector applies only to the full host trace")
     with trace.open("xb"):
         pass
     trace.chmod(0o600)
@@ -82,8 +84,9 @@ def tracer_launcher(strace, option, trace, *, record_store=False):
     # Do not use -qq: full qualification needs direct task exit records.
     syscalls = SYSCALLS + (",writev,pwrite64,rename,renameat,renameat2,close" if record_store else "")
     string_limit = MAX_TRACED_OBJECT if record_store else 4096
+    destination = "|" + shlex.join(collector) if collector else str(trace)
     return ("/usr/bin/sudo", "-n", "--", strace, "-f", "-yy", option, "-s", str(string_limit),
-            "-e", f"trace={syscalls}", "-o", str(trace), "/usr/bin/sudo", "-n", "-u", "nobody", "--")
+            "-e", f"trace={syscalls}", "-o", destination, "/usr/bin/sudo", "-n", "-u", "nobody", "--")
 
 
 def probe_runtime():
