@@ -123,7 +123,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                 release_mounts(offline, SealedBuildSeed(seed, mounts), key)
 
     def test_final_sandbox_command_and_failed_probe(self):
-        for case in ("success", "guard", "recipe", "disk", "other-trace-root"):
+        for case in ("success", "guard", "recipe", "disk", "other-trace-root", "no-collector"):
             with self.subTest(case=case), TemporaryDirectory() as directory:
                 root = Path(directory)
                 inputs = launch.pinned_release_inputs(root / "stock")
@@ -160,6 +160,10 @@ class ReleaseWorkerTests(unittest.TestCase):
                         kwargs["stdout"].write(json.dumps(report).encode())
                     if "--supervise" in argv:
                         trace.write_text("synthetic trace\n")
+                        if case != "no-collector":
+                            trace.with_name("collector-complete.json").write_text(json.dumps({
+                                "observed_bytes": 300, "retained_bytes": trace.stat().st_size,
+                            }))
                     return subprocess.CompletedProcess(argv, 0, stdout="--decode-pids=pidns")
 
                 def invoke():
@@ -174,17 +178,22 @@ class ReleaseWorkerTests(unittest.TestCase):
                         invoke()
                     else:
                         reason = {"guard": "effective seed mounts", "recipe": "pinned",
-                                  "disk": "disk headroom", "other-trace-root": "qualification paths"}[case]
+                                  "disk": "disk headroom", "other-trace-root": "qualification paths",
+                                  "no-collector": "collector-complete"}[case]
                         with self.assertRaisesRegex(ValueError, reason):
                             invoke()
-                        self.assertFalse(trace.exists())
-                        self.assertFalse(any("--supervise" in cmd for cmd in commands))
+                        if case != "no-collector":
+                            self.assertFalse(trace.exists())
+                            self.assertFalse(any("--supervise" in cmd for cmd in commands))
                         continue
                 final, = [cmd for cmd in commands if "--supervise" in cmd]
                 self.assertIn("--unshare-all", final)
                 self.assertIn("--clearenv", final)
                 self.assertIn("--seccomp", final)
                 self.assertIn("--fsize=2147483648:2147483648", final)
+                output = final[final.index("-o") + 1]
+                self.assertTrue(output.startswith("|/usr/bin/python3 -IB "))
+                self.assertIn(str(trace), output)
                 self.assertNotIn("/fetch.sock", final)
                 self.assertEqual(final[-len(DESKTOP_RELEASE_ARGV) - 2:], ("/inputs/wrapper", "--supervise", *DESKTOP_RELEASE_ARGV))
                 bound = [(final[i + 1], final[i + 2]) for i, arg in enumerate(final) if arg == "--bind"]
