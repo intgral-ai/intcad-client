@@ -1,8 +1,12 @@
 //! The Bill of Materials window: `assembly.bom`'s rows (flat or top level, grouped by part
 //! number or by definition, a part's sub-parts in its row or not), with Export CSV… and Export
-//! JSON…. Picking a row edits its part
-//! number, description and revision (`metadata::BOM_KEYS`) through one `component.metadata.set`
-//! per definition. The toolbar's Bill of Materials (`ui.start` of `assembly.bom`) opens it.
+//! JSON…. Picking a row edits its part number, description, revision, process and finish
+//! (`metadata::BOM_KEYS`) through one `component.metadata.set` per definition, or
+//! `document.metadata.set` for the design's own bodies' row. Rows whose part number other parts
+//! use too (`assembly.bom`'s `conflicts`) are marked, and a line above the list names those
+//! numbers. The toolbar's Bill of Materials (`ui.start` of `assembly.bom`) opens it.
+
+use std::collections::BTreeMap;
 
 use egui::RichText;
 use serde_json::{Map, Value, json};
@@ -75,9 +79,33 @@ const COLUMN_KEYS: [&str; 6] = ["item", "part_number", "description", "revision"
 /// The column that takes the space the others leave, truncating its text.
 const DESCRIPTION: usize = 2;
 const COLUMN_SPACING: f32 = 14.0;
+/// What follows the part number of a row that shares it with other parts.
+const CONFLICT_MARK: &str = "!";
+
+/// The rows (by item) whose part number other parts use too, each with what its mark's hover
+/// says: the other rows and what differs (`assembly.bom`'s `conflicts`).
+fn conflict_marks(bom: &Value) -> BTreeMap<String, String> {
+    let mut marks = BTreeMap::new();
+    for c in bom["conflicts"].as_array().into_iter().flatten() {
+        let rows: Vec<String> = c["rows"].as_array().into_iter().flatten().map(Value::to_string).collect();
+        let differs: Vec<&str> = c["differs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        for row in &rows {
+            let others: Vec<&str> = rows.iter().filter(|r| *r != row).map(String::as_str).collect();
+            let hover = crate::i18n::format("bom.conflict_row", &[("rows", &others.join(", ")), ("differs", &differs.join(", "))]);
+            marks.insert(row.clone(), hover);
+        }
+    }
+    marks
+}
+
+/// A cell's text: the row's value, and the conflict mark after a shared part number.
+fn shown(row: &Value, key: &str, marks: &BTreeMap<String, String>) -> String {
+    let value = text(row, key);
+    if key == "part_number" && marks.contains_key(&text(row, "item")) { format!("{value} {CONFLICT_MARK}") } else { value }
+}
 
 /// Each column's width: every column fits its widest cell, Description takes what is left.
-fn column_widths(ui: &egui::Ui, rows: &[Value]) -> [f32; 6] {
+fn column_widths(ui: &egui::Ui, rows: &[Value], marks: &BTreeMap<String, String>) -> [f32; 6] {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x.ceil();
     // The item cell is a picker button, padded on both sides.
@@ -85,7 +113,7 @@ fn column_widths(ui: &egui::Ui, rows: &[Value]) -> [f32; 6] {
     let mut widths = HEADERS.map(width);
     for row in rows.iter().flat_map(|r| std::iter::once(r).chain(r["children"].as_array().into_iter().flatten())) {
         for (i, key) in COLUMN_KEYS.iter().enumerate() {
-            let w = width(&text(row, key)) + if i == 0 { padding } else { 0.0 };
+            let w = width(&shown(row, key, marks)) + if i == 0 { padding } else { 0.0 };
             widths[i] = widths[i].max(w);
         }
     }
@@ -109,12 +137,18 @@ fn field_label(key: &str) -> &str {
     metadata::key(key).map_or(key, |k| crate::i18n::tr(k.label))
 }
 
-/// Apply the picked row's fields to each of its definitions (one undo step each).
+/// Apply the picked row's fields to each of its definitions (one undo step each): a component's
+/// part properties, or the design's own for the row of its own bodies (component 0).
 fn apply(app: &mut SolveApp, d: &mut BomPanel, row: &Value) {
-    let mut params: Map<String, Value> = BOM_KEYS.iter().zip(&d.fields).map(|(k, v)| (k.to_string(), json!(v))).collect();
+    let values: Map<String, Value> = BOM_KEYS.iter().zip(&d.fields).map(|(k, v)| (k.to_string(), json!(v))).collect();
     for c in row["components"].as_array().into_iter().flatten() {
-        params.insert("component".into(), c.clone());
-        let r = app.run("component.metadata.set", Value::Object(params.clone()));
+        let r = if c.as_u64() == Some(0) {
+            app.run("document.metadata.set", json!({ "values": values }))
+        } else {
+            let mut params = values.clone();
+            params.insert("component".into(), c.clone());
+            app.run("component.metadata.set", Value::Object(params))
+        };
         if let Err(e) = r {
             d.error = Some(e);
             return;
@@ -129,6 +163,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let t = Tokens::get();
     let bom = d.rows(app);
     let rows: Vec<Value> = bom["rows"].as_array().cloned().unwrap_or_default();
+    let marks = conflict_marks(&bom);
     let (mut export, mut apply_row) = (None, None);
     let closed =
         crate::ui_kit::Window::new(egui::Id::new("sc_bom"), "bom", crate::i18n::tr_label("Bill of Materials")).cards(3.0).show_body(ctx, |ui| {
@@ -138,7 +173,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 let levels_width =
                     crate::ui_kit::ContentWidth::button(ui, "Parts only").max(crate::ui_kit::ContentWidth::button(ui, "Top level")) * 2.0;
                 ui.allocate_ui(egui::vec2(levels_width, crate::ui_kit::row_height()), |ui| {
-                    crate::ui_kit::segmented(ui, &mut levels, &["Parts only", "Top level"], Default::default());
+                    ui.push_id("bom_levels", |ui| {
+                        crate::ui_kit::segmented(ui, &mut levels, &["Parts only", "Top level"], Default::default());
+                    });
                 });
                 d.top = levels == 1;
                 ui.separator();
@@ -146,7 +183,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 let grouping_width =
                     crate::ui_kit::ContentWidth::button(ui, "By part number").max(crate::ui_kit::ContentWidth::button(ui, "By definition")) * 2.0;
                 ui.allocate_ui(egui::vec2(grouping_width, crate::ui_kit::row_height()), |ui| {
-                    crate::ui_kit::segmented(ui, &mut grouping, &["By part number", "By definition"], Default::default());
+                    ui.push_id("bom_grouping", |ui| {
+                        crate::ui_kit::segmented(ui, &mut grouping, &["By part number", "By definition"], Default::default());
+                    });
                 });
                 d.by_definition = grouping == 1;
                 ui.separator();
@@ -156,14 +195,22 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 }
             });
             ui.separator();
+            // One line naming the part numbers different parts share; their rows are marked.
+            let shared: Vec<&str> = bom["conflicts"].as_array().into_iter().flatten().filter_map(|c| c["part_number"].as_str()).collect();
+            if !shared.is_empty() {
+                ui.label(RichText::new(crate::i18n::format("bom.conflict_notice", &[("numbers", &shared.join(", "))])).color(t.warning));
+            }
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                let widths = column_widths(ui, &rows);
+                let widths = column_widths(ui, &rows, &marks);
                 // The item cell (a picker for a row, dim text for a sub-part) is drawn by the caller.
                 let rest = |ui: &mut egui::Ui, row: &Value| {
+                    let mark = marks.get(&text(row, "item"));
                     for (i, key) in COLUMN_KEYS.iter().enumerate().skip(1) {
-                        let dim = *key == "definition";
-                        cell(ui, widths[i], |ui| {
-                            ui.label(if dim { RichText::new(text(row, key)).color(t.text_dim) } else { RichText::new(text(row, key)) })
+                        let value = RichText::new(shown(row, key, &marks));
+                        cell(ui, widths[i], |ui| match (*key, mark) {
+                            ("definition", _) => ui.label(value.color(t.text_dim)),
+                            ("part_number", Some(hover)) => ui.label(value.color(t.warning)).on_hover_text(hover.as_str()),
+                            _ => ui.label(value),
                         });
                     }
                     ui.end_row();
@@ -280,13 +327,58 @@ mod tests {
         h.frames(2);
         assert!(h.widget("Revision").is_some());
         let d = h.app.bom.as_mut().unwrap();
-        assert_eq!(d.fields, ["PL-100", "", "A"], "the row's fields, in the bill of materials' order");
+        assert_eq!(d.fields, ["PL-100", "", "A", "", ""], "the row's fields, in the bill of materials' order");
         d.fields[1] = "Plate, 3 mm".into();
         d.fields[2] = "B".into();
+        d.fields[3] = "CNC milling".into();
+        d.fields[4] = "anodised".into();
         h.frames(2);
+        for label in ["Process", "Finish"] {
+            assert!(h.widget(label).is_some(), "BM-2: the window edits {label}");
+        }
         h.step(&json!({"widget": "Apply"})).unwrap();
         let m = h.app.session.execute("component.metadata", &json!({"component": "Plate"})).unwrap();
         assert_eq!((&m["part_number"], &m["description"], &m["revision"]), (&json!("PL-100"), &json!("Plate, 3 mm"), &json!("B")), "{m}");
+        assert_eq!((&m["process"], &m["finish"]), (&json!("CNC milling"), &json!("anodised")), "{m}");
+    }
+
+    /// BM-1: rows whose part number another part uses too are marked, and a line above the list
+    /// names the number.
+    #[test]
+    fn rows_sharing_a_part_number_with_another_part_are_marked() {
+        let mut h = Harness::new();
+        for (name, height) in [("Plate", 3), ("Bracket", 10)] {
+            h.app.run("component.create", json!({"name": name})).unwrap();
+            h.app.run("solid.box", json!({"length": 40, "width": 20, "height": height})).unwrap();
+            h.app.run("component.activate", json!({"component": 0})).unwrap();
+            h.app.run("component.metadata.set", json!({"component": name, "part_number": "PL-100"})).unwrap();
+        }
+        h.app.preferences.language = "en".into();
+        h.step(&json!({"start": "assembly.bom"})).unwrap();
+        h.frames(2);
+        assert!(h.widget("2 rows, 2 placed").is_some(), "two parts, two rows");
+        assert!(h.widget("Part numbers used by different parts: PL-100. Each part has a row of its own.").is_some());
+        assert!(h.widget("PL-100 !").is_some(), "the conflicting rows are marked");
+        assert!(h.widget("PL-100").is_none(), "no row is left unmarked");
+    }
+
+    /// BM-2: the row of the design's own bodies edits the design's properties.
+    #[test]
+    fn the_designs_own_row_edits_the_designs_properties() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"length": 60, "width": 30, "height": 4})).unwrap();
+        h.step(&json!({"start": "assembly.bom"})).unwrap();
+        h.frames(2);
+        assert!(h.widget("1 rows, 1 placed").is_some(), "a design that is one part is one row");
+        h.step(&json!({"widget": "1"})).unwrap();
+        let d = h.app.bom.as_mut().unwrap();
+        d.fields[0] = "BR-001".into();
+        d.fields[4] = "zinc plated".into();
+        h.frames(2);
+        h.step(&json!({"widget": "Apply"})).unwrap();
+        let m = &h.app.session.doc.metadata;
+        assert_eq!((m.part_number(), m.text("finish")), (Some("BR-001"), Some("zinc plated")));
+        assert!(h.app.bom.as_ref().is_some_and(|d| d.error.is_none()), "{:?}", h.app.bom.as_ref().map(|d| &d.error));
     }
 
     /// `column_widths` for `rows` in a grid `width` wide, and the measured width of each text.
@@ -300,7 +392,7 @@ mod tests {
                 ui.set_max_width(width);
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let measure = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
-                out = (super::column_widths(ui, rows), texts.iter().map(|s| measure(s)).collect());
+                out = (super::column_widths(ui, rows, &Default::default()), texts.iter().map(|s| measure(s)).collect());
             });
         })
         .textures_delta

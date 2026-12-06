@@ -1,6 +1,7 @@
 //! The Design Properties window (#1015): the design's project, part number, revision, author,
-//! organization, description and licence, and a read-only list of the data other tools keep in
-//! the design. OK applies the edited fields through one `document.metadata.set` (one undo step);
+//! organization, description, process, finish and licence, and a read-only list of the data other
+//! tools keep in the design. OK applies the edited fields through one `document.metadata.set` (one
+//! undo step);
 //! Cancel and the close button change nothing. File → Design Properties…, the Browser's
 //! Document Settings, the root component's menu and `ui.start` of `document.metadata` or
 //! `document.metadata.set` open it. [`show_object`] draws the Properties card (mass, volume, area,
@@ -386,16 +387,23 @@ pub fn show_object(app: &mut SolveApp, ctx: &egui::Context) {
     let total = &v["total"];
     let bodies = v["bodies"].as_array().cloned().unwrap_or_default();
     let skipped = total["open_bodies_skipped"].as_u64().unwrap_or(0);
+    // A body without a material has no density or mass to show, and neither has a total that
+    // includes it: Unknown, not NaN. Weighed at the default density instead (the old behaviour,
+    // `unassigned_material_mass`), the mass says it is assumed.
+    let unknown = app.tr("ui.properties.unknown").to_string();
+    let assumed =
+        |text: String, x: &Value| if x["mass_status"] == "assumed" { format!("{text} ({})", app.tr("ui.properties.assumed")) } else { text };
     if let [b] = bodies.as_slice()
         && b["closed"] == true
     {
-        rows.push(("Material", b["material"].as_str().unwrap_or_default().to_string()));
-        rows.push(("Density", format!("{:.3} g/cm³", number(b, "density_g_cm3"))));
+        let material = b["material"].as_str().filter(|_| b["mass_status"] != "assumed");
+        rows.push(("Material", material.map_or_else(|| app.tr("ui.properties.no_material").to_string(), str::to_string)));
+        rows.push(("Density", b["density_g_cm3"].as_f64().map_or_else(|| unknown.clone(), |d| format!("{d:.3} g/cm³"))));
     }
     if !bodies.is_empty() && skipped == bodies.len() as u64 {
         rows.push(("", crate::i18n::tr_label("Open surface — no volume").to_string()));
     } else {
-        rows.push(("Mass", format!("{:.3} g", number(total, "mass_g"))));
+        rows.push(("Mass", total["mass_g"].as_f64().map_or_else(|| unknown.clone(), |m| assumed(format!("{m:.3} g"), total))));
         rows.push(("Volume", crate::prefs::show_mm(app, number(total, "volume_mm3"), 3)));
     }
     if skipped > 0 && skipped < bodies.len() as u64 {
@@ -476,6 +484,21 @@ pub fn show_object(app: &mut SolveApp, ctx: &egui::Context) {
     if closed || action == ui_kit::Action::Cancel {
         close_object(app);
     }
+}
+
+/// The first time a design opens here with bodies whose mass is unknown because they have no
+/// material, what the status line adds: that, and what to do (assign a material, or weigh them
+/// at the default density again under Preferences › Design). Once per installation; `None`
+/// after that, under the old behaviour, or when every closed body has a material.
+pub(crate) fn unknown_mass_hint(app: &mut SolveApp) -> Option<String> {
+    use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
+    if app.preferences.unknown_mass_hint_seen || app.preferences.unassigned_material_mass != UnassignedMaterialMass::Unknown {
+        return None;
+    }
+    let bodies = app.session.bodies_without_material();
+    let first = bodies.first()?;
+    app.preferences.unknown_mass_hint_seen = true;
+    Some(crate::i18n::format("ui.properties.unknown_mass_hint", &[("count", &bodies.len().to_string()), ("body", first)]))
 }
 
 #[cfg(test)]
@@ -569,7 +592,7 @@ mod tests {
         h.step(&json!({"start": "document.metadata"})).unwrap();
         h.frames(2);
         let labels: Vec<&str> = keys(Owner::Design).map(|k| english.text(k.label)).collect();
-        assert_eq!(labels, ["Project", "Part number", "Revision", "Author", "Organization", "Description", "License"]);
+        assert_eq!(labels, ["Project", "Part number", "Revision", "Author", "Organization", "Description", "Process", "Finish", "License"]);
         for label in &labels {
             assert!(h.widget(label).is_some(), "{label}");
         }
@@ -585,6 +608,9 @@ mod tests {
     fn the_measure_panels_properties_button_opens_the_window_with_the_moment_of_inertia() {
         use solidcore_record::Vec3;
         let mut h = Harness::new();
+        // The bodies have no material: weighed as before, at the default density, they have a
+        // moment of inertia (unknown by default).
+        h.app.preferences.unassigned_material_mass = solidcraft_engine::schema::mass_properties::UnassignedMaterialMass::DefaultDensity;
         h.app.run("solid.box", json!({"length": 10, "width": 20, "height": 30, "body_name": "Block"})).unwrap();
         h.step(&json!({"start": "component.properties"})).unwrap();
         h.frames(2);
@@ -643,6 +669,8 @@ mod tests {
     #[test]
     fn properties_measure_beside_the_window_and_show_when_done() {
         let mut h = Harness::new();
+        // The block has no material: weighed as before, it has a moment of inertia to show.
+        h.app.preferences.unassigned_material_mass = solidcraft_engine::schema::mass_properties::UnassignedMaterialMass::DefaultDensity;
         h.app.run("solid.box", json!({"length": 10, "width": 20, "height": 30, "body_name": "Block"})).unwrap();
         let here = h.app.session.execute("component.properties", &json!({})).unwrap();
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
@@ -681,6 +709,40 @@ mod tests {
         h.step(&json!({"widget": "Close"})).unwrap();
         assert!(h.app.menu.props_measuring.is_none() && h.app.menu.props.is_none(), "Close drops the measurement");
         assert!(progress.is_cancelled(), "Close stops the worker");
+    }
+
+    /// A body without a material: the window shows its density and mass as Unknown and its
+    /// material as No material, not NaN and not Default. Under the old behaviour
+    /// (`unassigned_material_mass` at `default_density`) the mass is the default density's,
+    /// marked assumed, and the material still reads No material. A material shows by name.
+    #[test]
+    fn a_body_without_a_material_shows_unknown_mass_and_no_material() {
+        use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"length": 10, "width": 20, "height": 30, "body_name": "Block"})).unwrap();
+        let show = |h: &mut Harness| {
+            let measured = h.app.run("inspect.measure", json!({"bodies": ["Block"]})).unwrap();
+            h.app.menu.props = Some(("Block".into(), measured));
+            h.frames(2);
+        };
+        show(&mut h);
+        assert!(h.widget_near("No material", "Material").is_some());
+        assert!(h.widget_near("Unknown", "Density").is_some() && h.widget_near("Unknown", "Mass").is_some());
+        for text in ["Default", "NaN g", "NaN g/cm³"] {
+            assert!(h.widget(text).is_none(), "{text}");
+        }
+        h.app.preferences.unassigned_material_mass = UnassignedMaterialMass::DefaultDensity;
+        show(&mut h);
+        assert!(h.widget_near("No material", "Material").is_some());
+        assert!(h.widget_near("1.290 g/cm³", "Density").is_some());
+        assert!(h.widget_near(&format!("{:.3} g (assumed)", 6000.0 * 1.29 / 1000.0), "Mass").is_some());
+        assert!(h.widget("Default").is_none());
+        h.app.run("material.assign", json!({"bodies": ["Block"], "material": "Steel"})).unwrap();
+        show(&mut h);
+        let steel = h.app.session.doc.density("Block");
+        assert!(h.widget_near("Steel", "Material").is_some());
+        assert!(h.widget_near(&format!("{:.3} g", 6000.0 * steel / 1000.0), "Mass").is_some());
+        assert!(h.widget("No material").is_none() && h.widget("Unknown").is_none());
     }
 
     /// #8706: Properties of an assembly from the Browser's menu returns at once with the card
