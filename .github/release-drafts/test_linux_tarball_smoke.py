@@ -504,10 +504,13 @@ class SmokeOutputTests(SmokeFixture):
         runner = self.make_runner()
         control, raw = self.write_control(runner)
         environment = self.smoke_environment(intake, control, raw)
-        with patch.object(
-                consumer, "_write_output",
-                side_effect=consumer.Refused("synthetic output failure"),
-        ):
+        def partial_write(environ, _values):
+            Path(environ["INTCAD_LINUX_TAR_OUTPUT"]).write_text(
+                "smoke_verified=true\n", encoding="utf-8",
+            )
+            raise OSError("synthetic failure after writing")
+
+        with patch.object(consumer, "_write_output", side_effect=partial_write):
             status, _, text = self.smoke(environment)
         self.assertEqual(status, 1, text)
         self.assertFalse(Path(environment["INTCAD_LINUX_TAR_OUTPUT"]).exists())

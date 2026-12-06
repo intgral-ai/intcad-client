@@ -79,6 +79,7 @@ import select
 import signal
 import stat
 import subprocess
+import tempfile
 import sys
 import tarfile
 import time
@@ -2079,6 +2080,8 @@ def _bounded_runner(runner, install_root, work, binary, arguments, limit):
     The runner must execute ``RELATIVE_BINARY`` (relative to the install root)
     inside its own isolated Linux boundary with the install prefix read-only,
     the work directory writable, no network and no inherited credentials. It
+    must stop all sandbox descendants before returning, including on success,
+    so subsequent checks can rely on the work outputs no longer changing. It
     must create its work outputs readable by this controller with a normal
     umask. This controller verifies the runner bytes, passes only the fixed
     protocol arguments and a credential-free minimal environment, and bounds
@@ -2235,7 +2238,11 @@ def _cli_save_reopen(runner, install_root, work):
 
 
 def smoke_from_environment(environ=None, *, consumer_name=None):
-    """Token-free: install exact tar bytes and run the bounded installed smoke."""
+    """Run the token-free local smoke against the exact tar bytes.
+
+    The output is a new local file, not the pre-created GitHub command file.
+    A future workflow adapter must use a separate path for this result.
+    """
     environ = os.environ if environ is None else environ
     try:
         context = _current_context(environ)
@@ -2243,7 +2250,7 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
         _require(consumer_name == "tar",
                  "installed smoke is defined only for the tar consumer")
         _refuse_remote_credentials(environ)
-        _smoke_output_path(environ)
+        output_path = _smoke_output_path(environ)
         control_digest, control, runner_path, runner_raw = _load_smoke_control(
             environ,
         )
@@ -2352,7 +2359,17 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
             "installed_bytes": str(installed["bytes"]),
         }
         try:
-            _write_output(environ, values)
+            with tempfile.TemporaryDirectory(
+                dir=output_path.parent, ignore_cleanup_errors=True,
+            ) as staged:
+                staged_output = Path(staged) / "result"
+                staged_output.touch(mode=0o600, exist_ok=False)
+                _write_output(
+                    {**environ, "INTCAD_LINUX_TAR_OUTPUT": str(staged_output)},
+                    values,
+                )
+                # Publish the complete file without replacing any existing result.
+                os.link(staged_output, output_path)
         except BaseException:
             try:
                 evidence_path.unlink()
