@@ -67,17 +67,21 @@ or approval and does not grant signing or publication authority.
 """
 
 import argparse
+import contextlib
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
+import time
 import zipfile
 
 import linux_build_payload as payload
@@ -140,6 +144,7 @@ MAX_SMOKE_RUNNER_BYTES = 64 * 1024 * 1024
 MAX_INSTALL_MEMBERS = 50_000
 MAX_INSTALL_BYTES = payload.MAX_ARCHIVE_BYTES
 MAX_INSTALL_FILE_BYTES = payload.MAX_ARCHIVE_BYTES
+MAX_INSTALL_STREAM_BYTES = MAX_INSTALL_BYTES + 64 * 1024 * 1024
 MAX_INSTALL_PATH = 1024
 MAX_INSTALL_DEPTH = 32
 MAX_VERSION_OUTPUT = 1024
@@ -149,7 +154,7 @@ MAX_CLI_MODEL_BYTES = 64 * 1024 * 1024
 SMOKE_TIMEOUT = 60
 SMOKE_RUNNER_PROTOCOL = 1
 INSTALL_NAME = "intcad-linux-tar-install"
-SMOKE_NAME = "smoke"
+SMOKE_NAME = "intcad-linux-tar-smoke"
 SMOKE_EVIDENCE_NAME = "smoke-evidence.json"
 
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
@@ -1636,38 +1641,61 @@ def _load_smoke_control(environ):
     return digest, document, runner_path, runner_raw
 
 
-def _smoke_install_root(environ):
+def _smoke_output_path(environ):
+    value = _environment_text(environ, "INTCAD_LINUX_TAR_OUTPUT")
+    _require(os.path.isabs(value), "missing private step output path")
+    path = Path(value)
+    _require(path.name not in ("", ".", ".."), "invalid private step output path")
+    parent = path.parent
+    _require(parent.is_dir() and not parent.is_symlink(),
+             "private step output directory is missing")
+    _require(os.access(parent, os.W_OK),
+             "private step output directory is not writable")
+    _require(not os.path.lexists(path),
+             "private step output path must not exist")
+    return path
+
+
+def _runner_temp(environ):
     runner_temp = environ.get("RUNNER_TEMP")
     _require(type(runner_temp) is str and os.path.isabs(runner_temp),
              "invalid RUNNER_TEMP")
     root = Path(runner_temp)
     _require(root.is_dir() and not root.is_symlink(),
              "RUNNER_TEMP is not a directory")
-    canonical = root.resolve(strict=True)
+    return root.resolve(strict=True)
+
+
+def _smoke_install_root(runner_temp, environ):
     value = _environment_text(environ, "INTCAD_LINUX_TAR_INSTALL_ROOT")
     _require(os.path.isabs(value), "install root must be absolute")
     install = Path(value)
-    _require(install == canonical / INSTALL_NAME,
+    _require(install == runner_temp / INSTALL_NAME,
              "install root must be the canonical disposable prefix under RUNNER_TEMP")
     _require(not os.path.lexists(install), "install root must not exist")
     return install
 
 
-def _smoke_workspace(work):
-    # The trusted runner may drop to a dedicated sandbox UID. Match the
-    # existing isolated build pattern: the controller-owned smoke directory is
-    # traversable, while only the disposable runner work directories are
-    # world-writable and are re-measured/re-bounded after every check.
-    smoke = work / SMOKE_NAME
+def _smoke_workspace(runner_temp):
+    # The intake workspace is private (0700) and must stay that way. Runtime
+    # directories live beside it under RUNNER_TEMP so a trusted runner that
+    # drops to a dedicated UID can traverse them without touching intake.
+    # RUNNER_TEMP must itself be traversable by that UID, or the trusted runner
+    # must stage/mount these directories before dropping privileges. This
+    # controller never relaxes the private intake or staged tar permissions.
+    smoke = runner_temp / SMOKE_NAME
     try:
         smoke.mkdir(mode=0o755)
     except FileExistsError:
         raise Refused("smoke workspace already exists") from None
     smoke.chmod(0o755)
-    for name in ("work", "home", "tmp"):
+    for name in ("work", "version-work"):
         child = smoke / name
         child.mkdir(mode=0o700)
         child.chmod(0o777)
+        for scratch in ("home", "tmp"):
+            (child / scratch).mkdir(mode=0o700)
+            (child / scratch).chmod(0o777)
     return smoke
 
 
@@ -1767,6 +1795,39 @@ def _measure_installed(root):
     return files, directories
 
 
+def _bounded_file_digest(path, limit, label):
+    """Return (size, sha256) while rejecting links and enforcing the bound."""
+    try:
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        )
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise Refused(f"{label} is not readable") from None
+    try:
+        info = os.fstat(descriptor)
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                 f"{label} must be a regular single-link file")
+        _require(0 < info.st_size <= limit, f"{label} exceeds its size limit")
+        measured = 0
+        hasher = hashlib.sha256()
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            while True:
+                block = stream.read(
+                    min(1024 * 1024, limit - measured + 1),
+                )
+                if not block:
+                    break
+                measured += len(block)
+                _require(measured <= limit, f"{label} exceeds its size limit")
+                hasher.update(block)
+        _require(measured == info.st_size, f"{label} changed while reading")
+        return measured, "sha256:" + hasher.hexdigest()
+    finally:
+        os.close(descriptor)
+
+
 def _inventory_hash(record):
     raw = json.dumps(
         {"files": record["files"], "directories": record["directories"]},
@@ -1787,6 +1848,25 @@ class _HashedReader:
         block = self.stream.read(size)
         self.hasher.update(block)
         self.size += len(block)
+        return block
+
+
+class _BudgetReader:
+    """Bound decompressed bytes before tarfile parses headers or metadata."""
+
+    def __init__(self, stream, limit):
+        self.stream = stream
+        self.limit = limit
+        self.size = 0
+
+    def read(self, size=-1):
+        remaining = self.limit - self.size
+        if size < 0 or size > remaining + 1:
+            size = min(remaining + 1, 1024 * 1024)
+        block = self.stream.read(size)
+        self.size += len(block)
+        if self.size > self.limit:
+            raise Refused("installed archive exceeds its decompression budget")
         return block
 
 
@@ -1821,16 +1901,34 @@ def _install_tarball(
                 install_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
             )
             try:
-                with tarfile.open(fileobj=reader, mode="r|gz") as archive:
+                with contextlib.ExitStack() as stack:
+                    budget = _BudgetReader(
+                        stack.enter_context(
+                            gzip.GzipFile(fileobj=reader, mode="rb"),
+                        ),
+                        MAX_INSTALL_STREAM_BYTES,
+                    )
+                    archive = stack.enter_context(
+                        tarfile.open(fileobj=budget, mode="r|"),
+                    )
                     for count, row in enumerate(archive, 1):
                         _require(count <= MAX_INSTALL_MEMBERS,
                                  "installed archive has too many members")
                         name = row.name
                         if row.isdir() and name.endswith("/"):
                             name = name[:-1]
-                        _require(type(name) is str
-                                 and 0 < len(name) <= MAX_INSTALL_PATH,
+                        _require(type(name) is str and bool(name),
                                  "invalid installed member path")
+                        _require(len(name) <= MAX_INSTALL_PATH,
+                                 "installed member path exceeds its byte limit")
+                        try:
+                            encoded_name = name.encode("utf-8")
+                        except UnicodeEncodeError:
+                            raise Refused(
+                                "invalid installed member path",
+                            ) from None
+                        _require(len(encoded_name) <= MAX_INSTALL_PATH,
+                                 "installed member path exceeds its byte limit")
                         _require(not name.startswith(("/", "\\")),
                                  "absolute installed member")
                         parts = name.split("/")
@@ -1926,6 +2024,8 @@ def _install_tarball(
                             "mode": f"{row.mode:04o}",
                             "sha256": "sha256:" + hasher.hexdigest(),
                         }
+                    for _ in iter(lambda: budget.read(1024 * 1024), b""):
+                        pass
                 for _ in iter(lambda: reader.read(1024 * 1024), b""):
                     pass
                 if expected_bytes is not None:
@@ -1992,28 +2092,66 @@ def _bounded_runner(runner, install_root, work, binary, arguments, limit):
     ]
     environment = {
         "PATH": "/usr/bin:/bin",
-        "HOME": str(work.parent / "home"),
-        "TMPDIR": str(work.parent / "tmp"),
+        "HOME": str(work / "home"),
+        "TMPDIR": str(work / "tmp"),
         "LANG": "C.UTF-8",
     }
-    with tempfile.TemporaryFile() as captured:
-        try:
-            completed = subprocess.run(
-                command, cwd=str(work), env=environment,
-                stdin=subprocess.DEVNULL, stdout=captured,
-                stderr=subprocess.DEVNULL, timeout=SMOKE_TIMEOUT,
+    try:
+        process = subprocess.Popen(
+            command, cwd=str(work), env=environment,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        raise Refused("trusted runner cannot be started") from None
+    deadline = time.monotonic() + SMOKE_TIMEOUT
+    data = bytearray()
+    success = False
+    try:
+        _require(process.stdout is not None,
+                 "trusted runner has no output pipe")
+        descriptor = process.stdout.fileno()
+        while True:
+            remaining = deadline - time.monotonic()
+            _require(remaining > 0, "trusted runner timed out")
+            ready, _, _ = select.select([descriptor], [], [], remaining)
+            _require(bool(ready), "trusted runner timed out")
+            block = os.read(
+                descriptor, min(65536, limit + 1 - len(data)),
             )
+            if not block:
+                break
+            data.extend(block)
+            _require(len(data) <= limit,
+                     f"installed check output exceeds its size limit for {binary}")
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            returncode = process.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
             raise Refused("trusted runner timed out") from None
-        except OSError:
-            raise Refused("trusted runner cannot be started") from None
-        _require(completed.returncode == 0,
-                 f"installed check failed for {binary}")
-        captured.seek(0)
-        data = captured.read(limit + 1)
-    _require(len(data) <= limit,
-             f"installed check output exceeds its size limit for {binary}")
-    return data
+        success = returncode == 0
+    finally:
+        if not success:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if process.stdout is not None:
+            process.stdout.close()
+    _require(returncode == 0, f"installed check failed for {binary}")
+    return bytes(data)
 
 
 def _installed_version(runner, install_root, work, binary, expected):
@@ -2040,6 +2178,9 @@ def _cli_volumes(raw, label):
 
 
 def _cli_save_reopen(runner, install_root, work):
+    model = work / "part.solidcraft"
+    first = work / "first.json"
+    reopened = work / "reopened.json"
     fixture = work / "box.json"
     _write_private(
         fixture,
@@ -2047,6 +2188,8 @@ def _cli_save_reopen(runner, install_root, work):
         b'{"length":10,"width":20,"height":30}}]}\n',
     )
     fixture.chmod(0o644)
+    _require(not os.path.lexists(first) and not os.path.lexists(model),
+             "CLI save outputs already exist")
     _bounded_runner(
         runner, install_root, work, "bin/intcad-cli",
         ("run", "box.json", "--save", "part.solidcraft",
@@ -2054,30 +2197,34 @@ def _cli_save_reopen(runner, install_root, work):
         MAX_CLI_OUTPUT,
     )
     saved_measurement = _read_regular(
-        work / "first.json", MAX_CLI_JSON_BYTES, "CLI save measurement",
+        first, MAX_CLI_JSON_BYTES, "CLI save measurement",
     )
     save_volumes = _cli_volumes(saved_measurement, "CLI save measurement")
-    model = work / "part.solidcraft"
-    saved_info = model.lstat()
-    _require(stat.S_ISREG(saved_info.st_mode) and saved_info.st_nlink == 1,
-             "saved model is not a regular single-link file")
-    saved_size, saved_digest = _hash_path(model)
-    _require(0 < saved_size <= MAX_CLI_MODEL_BYTES,
-             "saved model is out of bounds")
+    saved_size, saved_digest = _bounded_file_digest(
+        model, MAX_CLI_MODEL_BYTES, "saved model",
+    )
+    _require(not os.path.lexists(reopened),
+             "CLI reopen output already exists")
+    before_eval_size, before_eval_digest = _bounded_file_digest(
+        model, MAX_CLI_MODEL_BYTES, "saved model",
+    )
+    _require(before_eval_size == saved_size
+             and before_eval_digest == saved_digest,
+             "saved model changed before reopen")
     _bounded_runner(
         runner, install_root, work, "bin/intcad-cli",
         ("eval", "part.solidcraft", "--json-out", "reopened.json"),
         MAX_CLI_OUTPUT,
     )
-    reopened = _read_regular(
-        work / "reopened.json", MAX_CLI_JSON_BYTES, "CLI reopen measurement",
+    reopened_raw = _read_regular(
+        reopened, MAX_CLI_JSON_BYTES, "CLI reopen measurement",
     )
-    reopen_volumes = _cli_volumes(reopened, "CLI reopen measurement")
-    reopened_info = model.lstat()
-    _require(stat.S_ISREG(reopened_info.st_mode) and reopened_info.st_nlink == 1,
-             "saved model is not a regular single-link file after reopen")
-    measured, digest = _hash_path(model)
-    _require(measured == saved_size and digest == saved_digest,
+    reopen_volumes = _cli_volumes(reopened_raw, "CLI reopen measurement")
+    after_eval_size, after_eval_digest = _bounded_file_digest(
+        model, MAX_CLI_MODEL_BYTES, "saved model",
+    )
+    _require(after_eval_size == saved_size
+             and after_eval_digest == saved_digest,
              "saved model changed during reopen")
     return {
         "id": "cli-save-reopen", "status": "PASS",
@@ -2096,10 +2243,12 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
         _require(consumer_name == "tar",
                  "installed smoke is defined only for the tar consumer")
         _refuse_remote_credentials(environ)
+        _smoke_output_path(environ)
         control_digest, control, runner_path, runner_raw = _load_smoke_control(
             environ,
         )
-        install_root = _smoke_install_root(environ)
+        runner_temp = _runner_temp(environ)
+        install_root = _smoke_install_root(runner_temp, environ)
         receipt, work = _load_intake(environ, consumer_name, context)
         _require(
             not _beneath(
@@ -2114,9 +2263,10 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
             "tarball name does not match the pinned Linux ABI and version",
         )
         tarball = work / "tar" / name
-        smoke = _smoke_workspace(work)
+        smoke = _smoke_workspace(runner_temp)
         runner = smoke / "runner"
         _write_runner_copy(runner, runner_raw)
+        versionwork = smoke / "version-work"
         workdir = smoke / "work"
         installed = _install_tarball(
             tarball, install_root, root_name,
@@ -2125,14 +2275,14 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
         )
         checks = []
         desktop = _installed_version(
-            runner, install_root, workdir, "bin/intcad",
+            runner, install_root, versionwork, "bin/intcad",
             f"intcad {payload.PRODUCT_VERSION}",
         )
         checks.append({
             "id": "desktop-version", "status": "PASS", "value": desktop,
         })
         cli = _installed_version(
-            runner, install_root, workdir, "bin/intcad-cli",
+            runner, install_root, versionwork, "bin/intcad-cli",
             f"intcad-cli {payload.PRODUCT_VERSION}",
         )
         checks.append({
@@ -2182,7 +2332,14 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
         evidence_raw = (
             json.dumps(evidence, separators=(",", ":"), sort_keys=True) + "\n"
         ).encode()
-        _write_private(evidence_path, evidence_raw)
+        try:
+            _write_private(evidence_path, evidence_raw)
+        except BaseException:
+            try:
+                evidence_path.unlink()
+            except OSError:
+                pass
+            raise
         values = {
             "install_verified": "true",
             "smoke_verified": "true",
@@ -2194,7 +2351,14 @@ def smoke_from_environment(environ=None, *, consumer_name=None):
             "installed_files": str(len(installed["files"])),
             "installed_bytes": str(installed["bytes"]),
         }
-        _write_output(environ, values)
+        try:
+            _write_output(environ, values)
+        except BaseException:
+            try:
+                evidence_path.unlink()
+            except OSError:
+                pass
+            raise
         return values
     except (Held, Refused):
         raise
