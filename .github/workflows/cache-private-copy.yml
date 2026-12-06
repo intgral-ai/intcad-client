@@ -172,7 +172,7 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-22.04
-    timeout-minutes: 95
+    timeout-minutes: 120
     env:
       CACHE_COPY_DIAG_ENABLED: ${{ vars.CACHE_COPY_DIAG_ENABLED }}
       CACHE_COPY_DIAG_SHA: ${{ vars.CACHE_COPY_DIAG_SHA }}
@@ -227,18 +227,26 @@ jobs:
           for name in GITHUB_REPOSITORY GITHUB_REPOSITORY_ID GITHUB_EVENT_NAME GITHUB_REF \
             GITHUB_REF_PROTECTED GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_WORKFLOW_SHA \
             GITHUB_ACTOR_ID GITHUB_WORKFLOW_REF GITHUB_WORKSPACE RUNNER_OS RUNNER_ARCH RUNNER_ENVIRONMENT \
-            ImageOS ImageVersion CACHE_COPY_DIAG_ENABLED CACHE_COPY_DIAG_SHA CACHE_COPY_DIAG_ACTOR_ID \
+            ImageOS ImageVersion GITHUB_STEP_SUMMARY CACHE_COPY_DIAG_ENABLED CACHE_COPY_DIAG_SHA CACHE_COPY_DIAG_ACTOR_ID \
             CACHE_COPY_ENABLED CACHE_COPY_QUALIFY_ENABLED ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
             clean+=("$name=${!name}")
           done
           rc=0
           "${clean[@]}" "$RUNNER_TEMP/cache-diag-sdk/bin/python" -EB .github/scripts/desktop_cache_readonly_rehearsal.py \
-            --report "$RUNNER_TEMP/cache-diag-report.json" >"$RUNNER_TEMP/cache-diag-run.log" 2>&1 || rc=$?
+            --report "$RUNNER_TEMP/cache-diag-report.json" \
+            --stage-report "$RUNNER_TEMP/cache-diag-stage.json" >"$RUNNER_TEMP/cache-diag-run.log" 2>&1 || rc=$?
           if [[ -f "$RUNNER_TEMP/cache-diag-report.json" ]]; then
             printf 'INTCAD_CACHE_REHEARSAL '
             cat "$RUNNER_TEMP/cache-diag-report.json"
           fi
           exit "$rc"
+      - name: Report fixed rehearsal stage
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/cache-diag-stage.json" ]]; then
+            cat "$RUNNER_TEMP/cache-diag-stage.json"
+          fi
       - name: Record fixed workflow failure stage
         if: ${{ failure() }}
         env:

@@ -306,7 +306,11 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                       patch.object(rehearsal, "verify_trace_outcomes",
                                     side_effect=errors.get(case))
                       as verify):
-                    result = rehearsal.rehearse(context, lambda: object())
+                    result = rehearsal.rehearse(context, lambda: object(), stage_report=scratch / "stage.json")
+                progress = json.loads((scratch / "stage.json").read_text())
+                self.assertEqual(set(progress), {"schema", "stage"})
+                self.assertEqual(progress["stage"], result["stage"])
+                self.assertNotIn("private", json.dumps(progress))
                 self.assertEqual(result["status"], "diagnostic-only" if case == "exact" else "failed")
                 self.assertEqual(result["strict_trace_verified"], case == "exact")
                 self.assertEqual(result.get("strict_trace_reason"), reason_code)
@@ -322,6 +326,16 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                 self.assertNotIn("987654", json.dumps(result))
                 if case != "changed-seed":
                     verify.assert_called_once()
+
+    def test_stage_progress_is_fixed_and_does_not_raise(self):
+        rehearsal = self.module()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "stage.json"
+            mark = rehearsal._stage_progress(path)
+            mark("seed-read")
+            self.assertEqual(json.loads(path.read_text()), {"schema": 1, "stage": "seed-read"})
+            with patch.object(rehearsal.os, "replace", side_effect=OSError("private")):
+                mark("strict-trace")
 
     def test_pending_summary_uses_fixed_categories_for_build_and_daemon(self):
         rehearsal = self.module()
@@ -459,7 +473,7 @@ class ReadonlyRehearsalTests(unittest.TestCase):
               patch.object(rehearsal, "authorize_rehearsal", return_value=45),
               patch.object(rehearsal, "prepare_desktop_context", return_value=context),
               patch.object(rehearsal, "_store_with_policy", return_value=client) as mint,
-              patch.object(rehearsal, "rehearse", side_effect=lambda ctx, reader:
+              patch.object(rehearsal, "rehearse", side_effect=lambda ctx, reader, **kwargs:
                            {"status": "diagnostic-only", "reader": reader() is client}),
               patch("builtins.print")):
             rehearsal.main()
