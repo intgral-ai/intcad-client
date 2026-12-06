@@ -64,6 +64,14 @@ def upload_receipt_script():
 
 
 class DesktopBuildWorkflowTest(unittest.TestCase):
+    def test_every_build_step_receives_the_called_control_identity(self):
+        text = WORKFLOW.read_text()
+        for name in ("Build and verify the exact staged Desktop and CLI",
+                     "Compile, link, and smoke both native release binaries"):
+            with self.subTest(step=name):
+                step = text.split(name, 1)[1].split("- name:", 1)[0]
+                self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", step)
+
     def test_three_siblings_follow_the_one_protected_admission(self):
         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
         parts = re.split(r"^  ([a-z-]+):\n", jobs, flags=re.M)
