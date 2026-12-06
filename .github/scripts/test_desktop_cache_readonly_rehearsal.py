@@ -256,21 +256,39 @@ class ReadonlyRehearsalTests(unittest.TestCase):
             "incomplete-trace": TransferError("controller trace ended inside a syscall"),
             "verify-and-cleanup": TransferError("controller trace ended inside a syscall"),
             "summary-failure": TransferError("controller trace ended inside a syscall"),
+            "outcome-mismatch": TransferError("lookup or terminal result does not match lane"),
+            "outcome-summary-failure": TransferError("lookup or terminal result does not match lane"),
             "unknown-trace": TransferError("private path or payload must not be copied"),
             "file-policy": rehearsal.PolicyError("cannot open private path or payload"),
         }
         for case, reason_code in (("exact", None), ("incomplete-trace", "unfinished-syscall"),
                                   ("verify-and-cleanup", "unfinished-syscall"), ("unknown-trace", "unknown"),
                                   ("summary-failure", "unfinished-syscall"),
+                                  ("outcome-mismatch", "daemon-outcome-mismatch"),
+                                  ("outcome-summary-failure", "daemon-outcome-mismatch"),
                                   ("file-policy", "evidence-file-policy"), ("changed-seed", None)):
             with self.subTest(case=case), TemporaryDirectory() as root:
                 scratch = Path(root)
                 context = SimpleNamespace(scratch=scratch, candidate=scratch / "src", toolchain=scratch / "tools",
                                           sandbox=object(), sccache=Path("/unused"))
 
+                pins = pinned_release_inputs(Path("/unused"))
+
+                def lane_log(lane, pid, message):
+                    body = message + "\n"
+                    return (f'{pid} write(2<{lane.daemon_log}>, {json.dumps(body)}, {len(body)}) = {len(body)}\n')
+
                 def capture(*_, trace, **__):
-                    trace.write_text('987654 ???( <unfinished ...>\n987654 +++ killed by SIGKILL +++\n'
-                                     + ('4 <... write resumed>) = 0\n' if case == "summary-failure" else ""))
+                    if case == "outcome-summary-failure":
+                        trace.write_text('4 <... write resumed>) = 0\n')
+                    elif case == "outcome-mismatch":
+                        trace.write_text(lane_log(pins.hit, 30, f"sccache::server] DiskCache::get({pins.hit.key})")
+                                         + lane_log(pins.hit, 30, "sccache::server] [solidcraft_geom]: compile result: cache miss")
+                                         + lane_log(pins.novel, 31, f"sccache::server] DiskCache::get({pins.novel.key})")
+                                         + lane_log(pins.novel, 31, "sccache::server] [profiling]: compile result: cache miss"))
+                    else:
+                        trace.write_text('987654 ???( <unfinished ...>\n987654 +++ killed by SIGKILL +++\n'
+                                         + ('4 <... write resumed>) = 0\n' if case == "summary-failure" else ""))
 
                 with (patch.object(rehearsal, "verify_release_sandbox"),
                       patch.object(rehearsal.build.policy, "verify_checkout"),
@@ -296,6 +314,10 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                             "relationship": "unattributed", "count": 1}]
                 self.assertEqual(result.get("strict_trace_pending"),
                                  pending if reason_code == "unfinished-syscall" and case != "summary-failure" else None)
+                lane_outcomes = [{"lane": "seed", "lookup": "matching", "terminal": "other-outcome"},
+                                 {"lane": "novel", "lookup": "matching", "terminal": "expected"}]
+                self.assertEqual(result.get("strict_trace_lanes"),
+                                 lane_outcomes if case == "outcome-mismatch" else None)
                 self.assertNotIn("private path or payload", json.dumps(result))
                 self.assertNotIn("987654", json.dumps(result))
                 if case != "changed-seed":
@@ -330,6 +352,52 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                 {"syscall_family": "undecoded", "terminal": "exited-nonzero", "relationship": "supervisor", "count": 1},
             ])
             self.assertNotIn("private-payload", json.dumps(summary))
+
+    def test_lane_outcome_summary_reports_fixed_lookup_and_terminal_states(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        lanes = (pins.hit, pins.novel)
+
+        def log(lane, pid, message):
+            body = message + "\n"
+            return f'{pid} write(2<{lane.daemon_log}>, {json.dumps(body)}, {len(body)}) = {len(body)}\n'
+
+        def lines(seed_lookup=None, seed_terms=None):
+            if seed_lookup is None:
+                seed_lookup = [f"sccache::server] DiskCache::get({pins.hit.key})"]
+            seed_terms = ["sccache::server] [solidcraft_geom]: compile result: cache hit"] if seed_terms is None else seed_terms
+            return ("".join(log(pins.hit, 30, item) for item in seed_lookup + seed_terms)
+                    + log(pins.hit, 30, "private path or payload must not be copied")
+                    + log(pins.novel, 31, f"sccache::server] DiskCache::get({pins.novel.key})")
+                    + log(pins.novel, 31, "sccache::server] [profiling]: compile result: cache miss"))
+
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            for case, seed_lookup, seed_terms, expected in (
+                ("expected", None, None, ("matching", "expected")),
+                ("missing lookup", [], None, ("absent", "expected")),
+                ("duplicate lookup", [f"sccache::server] DiskCache::get({pins.hit.key})"] * 2,
+                 None, ("multiple", "expected")),
+                ("missing terminal", None, [], ("matching", "absent")),
+                ("duplicate terminal", None, ["sccache::server] [solidcraft_geom]: compile result: cache hit"] * 2,
+                 ("matching", "multiple")),
+                ("different key", [f"sccache::server] DiskCache::get({'a' * 64})"], None, ("different-key", "expected")),
+                ("same outcome other crate", None,
+                 ["sccache::server] [other]: compile result: cache hit"], ("matching", "different-crate")),
+                ("partial terminal", None, ["sccache::server] [solidcraft_geom]: compile result: cache"],
+                 ("matching", "unrecognized")),
+            ):
+                with self.subTest(case=case):
+                    trace.write_text(lines(seed_lookup, seed_terms))
+                    summary = rehearsal.lane_outcome_summary(trace, lanes)
+                    self.assertEqual((summary[0]["lookup"], summary[0]["terminal"]), expected)
+                    self.assertEqual(summary[1], {"lane": "novel", "lookup": "matching", "terminal": "expected"})
+                    rendered = json.dumps(summary)
+                    self.assertNotIn("private", rendered)
+                    self.assertNotIn(pins.hit.key, rendered)
+                    self.assertNotIn(pins.novel.key, rendered)
+                    self.assertNotIn("30", rendered)
+                    self.assertNotIn("31", rendered)
 
     def test_pending_terminal_does_not_belong_to_a_previous_task(self):
         rehearsal = self.module()
