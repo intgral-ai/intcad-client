@@ -1,8 +1,11 @@
 """Exercise Client candidate qualification with real offline Platform verification."""
 
 from dataclasses import replace
+import json
 from pathlib import Path
+import re
 import unittest
+from unittest.mock import patch
 
 import release_candidate_qualification as candidate
 import test_platform_eligibility_artifact as platform
@@ -13,7 +16,12 @@ CLIENT_REF = "refs/heads/int1501/desktop-test-0.1.4"
 CLIENT_SHA = "628ad5cf3336213f5859f098e184078a6e1da869"
 CLIENT_TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
 LOCK = b"# a synthetic desktop Cargo.lock\r\nversion = 4\r\n"
+SECOND_REF = "refs/heads/int1501/desktop-test-0.1.5"
+SECOND_SHA = "9" * 40
+SECOND_TREE = "8" * 40
+SECOND_LOCK = b"# a second synthetic desktop Cargo.lock\nversion = 4\n"
 CHECKOUT = Path("/staging/reviewed-client")
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml"
 ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
 
 
@@ -58,10 +66,38 @@ class ReleaseCandidateQualificationTests(unittest.TestCase):
             "run": provider.run, "attempt_jobs": provider.jobs, "artifact": provider.artifact,
             "raw_archive": provider.archive, "platform_pins": provider.pins, "now": platform.NOW,
         }
+        self.record = provider.record
 
     def qualify(self, **changes):
         args = {"approved_binding": self.approved, "source_pins": self.pins, "checkout": self.checkout}
         return candidate.qualify_release_candidate(**(args | self.provider | changes))
+
+    def client_admission(self, **changes):
+        admission = candidate.ClientAdmission(
+            binding=self.approved, source_pins=self.pins, checkout=self.checkout,
+        )
+        return replace(admission, **changes) if changes else admission
+
+    def second_client_admission(self, **changes):
+        pins = replace(self.pins, ref=SECOND_REF, revision=SECOND_SHA, tree=SECOND_TREE,
+                       lock_sha256=digest(SECOND_LOCK))
+        checkout = replace(self.checkout, revision=SECOND_SHA, tree=SECOND_TREE,
+                           desktop_lock=SECOND_LOCK)
+        binding = self.approved | {
+            "sourceRef": SECOND_REF, "sourceRevision": SECOND_SHA, "sourceTree": SECOND_TREE,
+            "lockSha256": digest(SECOND_LOCK),
+        }
+        admission = candidate.ClientAdmission(binding=binding, source_pins=pins, checkout=checkout)
+        return replace(admission, **changes) if changes else admission
+
+    def admit(self, *admissions, **changes):
+        args = {
+            "admissions": tuple(admissions), "run": self.provider["run"],
+            "attempt_jobs": self.provider["attempt_jobs"], "artifact": self.provider["artifact"],
+            "raw_archive": self.provider["raw_archive"],
+            "platform_pins": self.provider["platform_pins"], "now": self.provider["now"],
+        }
+        return candidate.admit_release(**(args | changes))
 
     def test_returns_an_unchanged_copy_after_platform_readback(self):
         approved = self.approved.copy()
@@ -137,3 +173,114 @@ class ReleaseCandidateQualificationTests(unittest.TestCase):
         wrong_binding = self.approved | {"qualificationSha256": self.provider["artifact"]["digest"]}
         with self.assertRaises(candidate.CandidateQualificationError):
             self.qualify(approved_binding=wrong_binding)
+
+    def test_release_admission_binds_the_verified_qualification_digest(self):
+        admission = self.admit(self.client_admission())
+        self.assertEqual(admission.qualification_sha256, digest(self.record))
+        self.assertEqual(admission.engine_revision, SOURCE)
+        self.assertEqual(admission.bindings, (self.approved,))
+        self.assertIsNot(admission.bindings[0], self.approved)
+
+    def test_two_distinct_applicable_client_admissions_share_one_platform_readback(self):
+        first, second = self.client_admission(), self.second_client_admission()
+        with patch.object(candidate, "verify_platform_eligibility_artifact",
+                          wraps=candidate.verify_platform_eligibility_artifact) as verify:
+            admission = self.admit(first, second)
+        self.assertEqual(verify.call_count, 1)
+        self.assertEqual(admission.qualification_sha256, digest(self.record))
+        self.assertEqual(admission.engine_revision, SOURCE)
+        self.assertEqual(admission.bindings, (first.binding, second.binding))
+        self.assertNotEqual(first.source_pins.revision, second.source_pins.revision)
+        self.assertNotEqual(first.source_pins.lock_sha256, second.source_pins.lock_sha256)
+
+    def test_second_client_context_lock_engine_expiry_or_record_is_refused(self):
+        first = self.client_admission()
+        second = self.second_client_admission()
+        cases = {
+            "wrong attempt": {"binding": second.binding | {"runAttempt": 2}},
+            "wrong repository": {"binding": second.binding | {"repositoryId": 1472230006}},
+            "wrong qualification": {"binding": second.binding | {"qualificationSha256": "sha256:" + "0" * 64}},
+            "changed lock": {"checkout": replace(second.checkout, desktop_lock=LOCK)},
+            "different engine": {"checkout": replace(
+                second.checkout, cargo_metadata=cargo_metadata(revision="2" * 40),
+            )},
+        }
+        for label, change in cases.items():
+            with self.subTest(label=label), self.assertRaises(candidate.CandidateQualificationError):
+                self.admit(first, replace(second, **change))
+        for label, change in {
+            "expired record": {"artifact": self.provider["artifact"] | {"expires_at": "2000-01-01T00:00:00Z"}},
+            "replaced record": {"raw_archive": self.provider["raw_archive"][:-1]
+                                               + bytes([self.provider["raw_archive"][-1] ^ 1])},
+        }.items():
+            with self.subTest(label=label), self.assertRaises(candidate.CandidateQualificationError):
+                self.admit(first, second, **change)
+
+    def test_release_admission_requires_distinct_client_sources(self):
+        with self.assertRaises(candidate.CandidateQualificationError):
+            self.admit(self.client_admission(), self.client_admission())
+        with self.assertRaises(candidate.CandidateQualificationError):
+            self.admit()
+
+
+class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
+    """Static wiring only; no workflow run or provider read is performed."""
+
+    def test_release_admission_is_separate_default_closed_and_read_only(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        top, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+        self.assertIn("release_admission", lanes)
+        job = lanes["release_admission"]
+        self.assertIn("needs: admit\n", job)
+        self.assertIn("github.event_name == 'workflow_dispatch'", job)
+        self.assertIn("github.workflow_ref == "
+                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'", job)
+        for guard in ("github.repository_id == '1472230509'", "github.ref == 'refs/heads/main'",
+                      "github.ref_protected", "github.actor_id == '61653609'",
+                      "github.run_attempt == '1'"):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, job)
+        self.assertNotIn("workflows/*", job)
+        self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", job)
+        self.assertIn("permissions:\n      contents: read\n", job)
+        self.assertIn("PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}", job)
+        for output in ("binding_sha256", "qualification_sha256", "engine_revision",
+                       "source_revision", "source_tree", "lock_sha256", "workflow_sha"):
+            with self.subTest(output=output):
+                self.assertIn(f"{output}: ${{{{ steps.admission.outputs.{output} }}}}", job)
+        self.assertIn("release_admission.py", job)
+        self.assertIn("platform_eligibility_approvals.json", job)
+        self.assertIn("path: candidate\n", job)
+        self.assertIn("persist-credentials: false", job)
+        self.assertNotIn("id-token", job)
+        self.assertEqual(job.count("secrets."), 1)
+        self.assertIsNone(re.search(
+            r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+            r"statuses|deployments|issues|discussions|attestations):\s*write\b", job,
+        ))
+        for ordinary in ("build", "windows", "macos"):
+            with self.subTest(ordinary=ordinary):
+                self.assertIn("needs: admit\n", lanes[ordinary])
+                self.assertNotIn("release_admission", lanes[ordinary])
+                self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
+        self.assertIn(
+            "secrets:\n"
+            "      PLATFORM_EVIDENCE_TOKEN:\n"
+            "        description: Read-only Platform evidence credential\n"
+            "        required: false\n",
+            top,
+        )
+        # Historical IDs are evidence, not protected active approval pins.
+        for historical in ("47645199779", "146085786682", "15988266976"):
+            with self.subTest(historical=historical):
+                self.assertNotIn(historical, text)
+
+    def test_owner_approval_channel_starts_with_no_implicit_approval(self):
+        approvals = json.loads(
+            (Path(__file__).resolve().parent / "platform_eligibility_approvals.json").read_text()
+        )
+        self.assertEqual(approvals["schemaVersion"], 1)
+        self.assertEqual(approvals["kind"], "intcad-client-platform-eligibility-approvals")
+        self.assertEqual(approvals["approvals"], [])

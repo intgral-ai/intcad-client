@@ -1,9 +1,10 @@
-"""Check one held Linux tarball input for Arch or Flatpak, without packaging.
+"""Check one held Linux tarball input for tar lifecycle, Arch or Flatpak.
 
 The controller binding and tarball SHA-256 are independently trusted values
 supplied by the caller, not extracted from the offered handoff. This check
-does not establish their origin or approve a release. Keep the measured file
-immutable in an isolated staging directory until the consumer is done.
+does not establish their origin, approve a release, run a lifecycle, or build
+a package. Keep the measured file immutable in an isolated staging directory
+until the consumer is done.
 """
 
 import argparse
@@ -126,7 +127,7 @@ def _verify_inputs(binding_path, expected_sha256, handoff_path, tarball_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--consumer", choices=("arch", "flatpak"), required=True)
+    parser.add_argument("--consumer", choices=("tar", "arch", "flatpak"), required=True)
     parser.add_argument("--expected-binding", type=Path, required=True)
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--handoff", type=Path, required=True)
