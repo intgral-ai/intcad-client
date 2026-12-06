@@ -743,6 +743,7 @@ class ActualLauncherTests(LauncherFixture):
         )
         elapsed = time.monotonic() - started
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"trusted runner timed out", result.stderr)
         self.assertLess(elapsed, 10)
         self.assertTrue((self.version_work / "started").exists())
         time.sleep(2.0)
@@ -753,7 +754,7 @@ class ActualLauncherTests(LauncherFixture):
         launcher = self.copied_launcher()
         started_at = time.monotonic()
         with patch.object(consumer, "SMOKE_TIMEOUT", 1):
-            with self.assertRaises(consumer.Refused):
+            with self.assertRaisesRegex(consumer.Refused, "^trusted runner timed out$"):
                 consumer._bounded_runner(
                     launcher, self.root, self.version_work, "bin/intcad",
                     ("--version",), consumer.MAX_VERSION_OUTPUT,
