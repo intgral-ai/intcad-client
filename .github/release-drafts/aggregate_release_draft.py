@@ -7,11 +7,20 @@ expectations and download observations. The verifier's current repository,
 workflow SHA, run ID and attempt come from separate RELEASE_* context.
 Never substitute the identity reported by a producer.
 
+After the existing exact-eight receipt and byte checks pass, a separate
+--promotion authorization and its independent RELEASE_PROMOTION_SHA256 bind the
+exact accepted candidate, historical producer run and per-format evidence to
+the current frozen Client source/tree/lock, Engine and qualification supplied
+through RELEASE_SOURCE_REVISION, RELEASE_SOURCE_TREE, RELEASE_LOCK_SHA256,
+RELEASE_ENGINE_REVISION and RELEASE_QUALIFICATION_SHA256. The promotion
+decision time is separate from the producer run. Missing, revoked, expired or
+changed authorization blocks the gate.
+
 The isolated read-only stage contains binding.json, expected.json,
 inventory.json, downloads.json, packages/ and transports/. There is no
 receipt-file or pin fallback.
-This tool does not authenticate the caller, fetch artifacts or grant release
-authorization. The dormant graph does not supply a controller pin.
+This tool does not authenticate the caller, fetch artifacts, rebuild, sign or
+grant publication authority. The dormant graph supplies neither control pin.
 """
 
 import argparse
@@ -40,6 +49,33 @@ JOB_FORMAT = {
     "linux_flatpak": "flatpak",
 }
 MAX_RECEIPT = 4096
+FROZEN_ENV = {
+    "sourceRevision": "RELEASE_SOURCE_REVISION",
+    "sourceTree": "RELEASE_SOURCE_TREE",
+    "lockSha256": "RELEASE_LOCK_SHA256",
+    "engineRevision": "RELEASE_ENGINE_REVISION",
+    "qualificationSha256": "RELEASE_QUALIFICATION_SHA256",
+}
+
+
+def frozen_context(env):
+    """Read the independently supplied current frozen release pins."""
+    values = {}
+    for key, name in FROZEN_ENV.items():
+        value = env.get(name, "")
+        readback.require(bool(value), f"missing current frozen release context: {name}")
+        values[key] = value
+    readback.require(
+        all(readback.GIT_SHA.fullmatch(values[key])
+            for key in ("sourceRevision", "sourceTree", "engineRevision")),
+        "invalid current frozen release source or Engine",
+    )
+    readback.require(
+        all(readback.SHA256.fullmatch(values[key])
+            for key in ("lockSha256", "qualificationSha256")),
+        "invalid current frozen release digest",
+    )
+    return values
 
 
 def collect_receipts(needs, release):
@@ -64,13 +100,16 @@ def collect_receipts(needs, release):
     return list(receipts.values())
 
 
-def aggregate(stage, controller_path, env):
+def aggregate(stage, controller_path, promotion_path, env):
     raw = env.get("RELEASE_NEEDS", "")
     readback.require(len(raw) <= readback.MAX_METADATA, "scheduler metadata exceeds limit")
     needs = scheduler.check(raw, env.get("RELEASE_RUN_ID", ""), env.get("RELEASE_RUN_ATTEMPT", ""))
     current = job_context(env, "RELEASE")
+    frozen = frozen_context(env)
     readback.require(not controller_path.resolve().is_relative_to(stage.resolve()),
                      "controller record must be outside the offered stage")
+    readback.require(not promotion_path.resolve().is_relative_to(stage.resolve()),
+                     "promotion authorization must be outside the offered stage")
     controller = load_controller(controller_path, env.get("RELEASE_CONTROLLER_SHA256", ""), current)
     binding_digest = controller["bindingSha256"]
     readback.require(needs["admit"]["outputs"]["binding_sha256"] == binding_digest,
@@ -100,16 +139,27 @@ def aggregate(stage, controller_path, env):
     )
     receipts = collect_receipts(needs, release)
     packages, transports = readback.verify_release(args, release, receipts)
-    return packages, transports, release.run_id, release.run_attempt
+    promotion = readback.pinned_json(
+        promotion_path, env.get("RELEASE_PROMOTION_SHA256", ""), "promotion authorization",
+    )
+    evidence = {job: needs[job]["outputs"]["evidence_sha256"] for job in scheduler.FORMATS}
+    readback.check_promotion(
+        promotion, context=current, frozen=frozen, binding=binding, release=release,
+        controller=controller, evidence=evidence,
+    )
+    return packages, transports, release.run_id, release.run_attempt, promotion, frozen
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--controller", type=Path, required=True)
+    parser.add_argument("--promotion", type=Path, required=True)
     args = parser.parse_args()
     try:
-        packages, transports, run, attempt = aggregate(args.stage, args.controller, os.environ)
+        packages, transports, run, attempt, promotion, frozen = aggregate(
+            args.stage, args.controller, args.promotion, os.environ,
+        )
     except (readback.Blocked, scheduler.Blocked, ReceiptError, ReleaseContractError, IntakeError) as exc:
         parser.exit(1, f"Draft aggregation blocked: {exc}\n")
     except OSError:
@@ -117,7 +167,9 @@ def main():
     except (ValueError, RecursionError):
         parser.exit(1, "Draft aggregation blocked: invalid local metadata\n")
     print(f"PASS: 8/8 producer receipts; {packages} packages and {transports} transports "
-          f"match for run {run}/{attempt}; no release authorization.")
+          f"match for producer run {run}/{attempt}; promotion gate satisfied for frozen source "
+          f"{frozen['sourceRevision']} (decision {promotion['decidedAt']}); "
+          f"no signing, publication or release authorization.")
 
 
 if __name__ == "__main__":

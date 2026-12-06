@@ -24,12 +24,14 @@ the artifact. REST metadata does not supply the upload attempt.
 Use client_release_formats.v1.json and client_release_contract.py from the
 same trusted draft revision (imported unchanged from contract candidate
 21cbc73e06a6e99863f79d31efca1e6ea97e9018). This tool only measures local data.
-It does not fetch or authenticate provenance, validate lifecycle execution,
-sign, publish, or grant release authorization.
+It also checks the final freeze/promotion authorization only after the
+exact-eight bytes pass. It does not fetch or authenticate provenance, validate
+lifecycle execution, rebuild, sign, publish, or grant release authorization.
 """
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -53,6 +55,19 @@ from release_upload_receipts import ReceiptError, check_receipts
 MAX_METADATA = 256 * 1024
 BLOCK = 1024 * 1024
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+GIT_SHA = re.compile(r"[0-9a-f]{40}")
+TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+PROMOTION_KIND = "intcad-client-release-promotion-authorization"
+PROMOTION_FIELDS = {
+    "schemaVersion", "kind", "decidedAt", "expiresAt", "revoked",
+    "producer", "candidate", "approvals", "formats",
+}
+PRODUCER_FIELDS = {"repositoryId", "runId", "runAttempt", "workflowSha"}
+CANDIDATE_FIELDS = {
+    "version", "sourceRef", "sourceRevision", "sourceTree", "lockSha256",
+    "engineRevision", "bindingSha256", "expectedSha256",
+}
+APPROVAL_FIELDS = {"qualificationSha256", "contractSha256"}
 LOCAL_ZIP_HEADER = struct.Struct("<4s5H3I2H")
 ZIP_DESCRIPTOR = struct.Struct("<4s3I")
 
@@ -100,6 +115,117 @@ def pinned_json(path, digest, label):
     raw = metadata(path, label)
     require("sha256:" + hashlib.sha256(raw).hexdigest() == digest, f"{label} digest mismatch")
     return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def _prefixed_digest(value):
+    return type(value) is str and SHA256.fullmatch(value) is not None
+
+
+def _promotion_time(value, label):
+    require(type(value) is str and TIMESTAMP.fullmatch(value) is not None, f"invalid {label}")
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise Blocked(f"invalid {label}") from None
+
+
+def check_promotion(record, *, context, frozen, binding, release, controller, evidence, now=None):
+    """Refuse a freeze/promotion authorization that is missing, stale or changed.
+
+    The record must arrive through a separately pinned control channel outside
+    the offered stage. This binds the authorization to the already verified
+    exact-eight bytes and the current frozen Client, Engine and qualification
+    context. Each formats entry repeats the protected job's independently
+    approved per-format tool/rights/staging/lifecycle dossier digest, so seven
+    formats cannot roll forward. It grants no signing, publication or release
+    authorization.
+    """
+    require(type(record) is dict and record.keys() == PROMOTION_FIELDS,
+            "invalid promotion authorization fields")
+    require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
+            and record["kind"] == PROMOTION_KIND, "invalid promotion authorization schema")
+    require(type(record["revoked"]) is bool and record["revoked"] is False,
+            "release promotion authorization is revoked")
+    decided = _promotion_time(record["decidedAt"], "promotion decision time")
+    expires = _promotion_time(record["expiresAt"], "promotion expiry time")
+    current_time = now if now is not None else datetime.now(timezone.utc)
+    require(type(current_time) is datetime and current_time.utcoffset() is not None,
+            "invalid promotion clock")
+    require(decided < expires, "invalid promotion decision window")
+    require(decided <= current_time, "promotion decision time is in the future")
+    require(current_time < expires, "promotion authorization has expired")
+
+    producer = record["producer"]
+    require(type(producer) is dict and producer.keys() == PRODUCER_FIELDS,
+            "invalid promotion producer fields")
+    require(all(type(producer[key]) is int and 0 < producer[key] < 10**20
+                for key in ("repositoryId", "runId", "runAttempt"))
+            and type(producer["workflowSha"]) is str
+            and GIT_SHA.fullmatch(producer["workflowSha"]) is not None,
+            "invalid promotion producer fields")
+    require(producer["repositoryId"] == context["repositoryId"] == binding["repositoryId"]
+            and producer["runId"] == context["runId"] == release.run_id
+            and producer["runAttempt"] == context["runAttempt"] == release.run_attempt,
+            "promotion producer differs from the historical release run")
+    require(producer["workflowSha"] == context["workflowSha"]
+            == controller["workflowSha"] == binding["workflowSha"],
+            "promotion producer workflow differs")
+
+    candidate = record["candidate"]
+    require(type(candidate) is dict and candidate.keys() == CANDIDATE_FIELDS,
+            "invalid promotion candidate fields")
+    require(type(candidate["version"]) is str and type(candidate["sourceRef"]) is str
+            and all(type(candidate[key]) is str and GIT_SHA.fullmatch(candidate[key]) is not None
+                    for key in ("sourceRevision", "sourceTree", "engineRevision"))
+            and all(_prefixed_digest(candidate[key])
+                    for key in ("lockSha256", "bindingSha256", "expectedSha256")),
+            "invalid promotion candidate fields")
+    require(candidate["version"] == binding["version"] == release.version,
+            "promotion candidate version differs from the release")
+    require(candidate["sourceRef"] == binding["sourceRef"],
+            "promotion candidate source ref differs from the admission binding")
+    require(candidate["sourceRevision"] == binding["sourceRevision"] == release.source_sha,
+            "promotion candidate source revision differs from the frozen release")
+    require(candidate["sourceRevision"] == frozen["sourceRevision"],
+            "current frozen source revision differs")
+    require(candidate["sourceTree"] == binding["sourceTree"],
+            "promotion candidate source tree differs from the frozen release")
+    require(candidate["sourceTree"] == frozen["sourceTree"],
+            "current frozen source tree differs")
+    require(candidate["lockSha256"] == binding["lockSha256"],
+            "promotion candidate lock differs from the frozen release")
+    require(candidate["lockSha256"] == frozen["lockSha256"],
+            "current frozen lock differs")
+    require(candidate["engineRevision"] == frozen["engineRevision"],
+            "current frozen Engine differs")
+    require(candidate["bindingSha256"] == controller["bindingSha256"],
+            "promotion candidate binding differs from the controller")
+    require(candidate["expectedSha256"] == controller["expectedSha256"],
+            "promotion candidate expectations differ from the controller")
+
+    approvals = record["approvals"]
+    require(type(approvals) is dict and approvals.keys() == APPROVAL_FIELDS,
+            "invalid promotion approval fields")
+    require(all(_prefixed_digest(approvals[key]) for key in APPROVAL_FIELDS),
+            "invalid promotion approval fields")
+    require(approvals["qualificationSha256"] == binding["qualificationSha256"]
+            == release.qualification_sha256,
+            "promotion qualification differs from the admission binding")
+    require(approvals["qualificationSha256"] == frozen["qualificationSha256"],
+            "current frozen qualification differs")
+    require(approvals["contractSha256"] == binding["contractSha256"] == release.contract_sha256,
+            "promotion contract differs from the release expectations")
+
+    formats = record["formats"]
+    require(type(formats) is dict and formats.keys() == evidence.keys()
+            and len(formats) == 8,
+            "promotion authorization must cover exactly eight formats")
+    for job, digest in evidence.items():
+        row = formats[job]
+        require(type(row) is dict and row.keys() == {"evidenceSha256"}
+                and _prefixed_digest(row["evidenceSha256"])
+                and row["evidenceSha256"] == digest,
+                f"promotion format evidence differs: {job}")
 
 
 def expected_release(raw):

@@ -1,6 +1,7 @@
 """Synthetic exact-eight needs → receipt → ZIP readback, with no network."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -65,6 +66,50 @@ class DraftAggregateTests(unittest.TestCase):
                     "upload_receipt": json.dumps(fixture.upload_receipts[name]),
                 },
             }
+        self.frozen = {
+            "RELEASE_SOURCE_REVISION": fixture.expected["source_sha"],
+            "RELEASE_SOURCE_TREE": self.admission["sourceTree"],
+            "RELEASE_LOCK_SHA256": self.admission["lockSha256"],
+            "RELEASE_ENGINE_REVISION": "d" * 40,
+            "RELEASE_QUALIFICATION_SHA256": fixture.expected["qualification_sha256"],
+        }
+        self.promotion = self.trusted / "promotion-authorization.json"
+        self.promotion_record = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-release-promotion-authorization",
+            "decidedAt": self.stamp(-300),
+            "expiresAt": self.stamp(3600),
+            "revoked": False,
+            "producer": {
+                "repositoryId": fixture.repository_id, "runId": fixture.current[0],
+                "runAttempt": fixture.current[1], "workflowSha": self.workflow,
+            },
+            "candidate": {
+                "version": fixture.expected["version"], "sourceRef": self.admission["sourceRef"],
+                "sourceRevision": self.admission["sourceRevision"],
+                "sourceTree": self.admission["sourceTree"], "lockSha256": self.admission["lockSha256"],
+                "engineRevision": self.frozen["RELEASE_ENGINE_REVISION"],
+                "bindingSha256": self.approved["RELEASE_BINDING_SHA256"],
+                "expectedSha256": self.approved["RELEASE_EXPECTED_SHA256"],
+            },
+            "approvals": {
+                "qualificationSha256": fixture.expected["qualification_sha256"],
+                "contractSha256": fixture.expected["contract_sha256"],
+            },
+            "formats": {
+                job: {"evidenceSha256": self.needs[job]["outputs"]["evidence_sha256"]}
+                for job in JOBS
+            },
+        }
+        self.publish_promotion()
+
+    @staticmethod
+    def stamp(offset):
+        return (datetime.now(timezone.utc) + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def publish_promotion(self):
+        self.promotion.write_text(json.dumps(self.promotion_record, sort_keys=True), encoding="utf-8")
+        self.promotion_pin = fixtures.sha(self.promotion.read_bytes())
 
     def admit_fixture(self, binding):
         data = json.dumps(binding, sort_keys=True).encode()
@@ -88,11 +133,12 @@ class DraftAggregateTests(unittest.TestCase):
         self.controller.write_bytes(result.stdout.encode())
         self.controller_pin = fixtures.sha(self.controller.read_bytes())
 
-    def readback(self, *, controller_path=None, **override):
+    def readback(self, *, controller_path=None, promotion_path=None, **override):
         fixture = self.fixture
         return subprocess.run(
             [sys.executable, "-B", str(AGGREGATE), "--stage", str(self.stage),
-             "--controller", str(controller_path or self.controller)],
+             "--controller", str(controller_path or self.controller),
+             "--promotion", str(promotion_path or self.promotion)],
             env={
                 "RELEASE_NEEDS": json.dumps(self.needs),
                 "RELEASE_REPOSITORY_ID": str(fixture.repository_id),
@@ -100,6 +146,8 @@ class DraftAggregateTests(unittest.TestCase):
                 "RELEASE_RUN_ATTEMPT": str(fixture.current[1]),
                 "RELEASE_WORKFLOW_SHA": self.workflow,
                 "RELEASE_CONTROLLER_SHA256": self.controller_pin,
+                "RELEASE_PROMOTION_SHA256": self.promotion_pin,
+                **self.frozen,
             } | override,
             capture_output=True, text=True, timeout=5,
         )
@@ -115,7 +163,9 @@ class DraftAggregateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("8/8 producer receipts; 8 packages and 3 transports", result.stdout)
         self.assertIn("9101/2", result.stdout)
-        self.assertIn("no release authorization", result.stdout)
+        self.assertIn("promotion gate satisfied", result.stdout)
+        self.assertIn("frozen source", result.stdout)
+        self.assertIn("no signing, publication or release authorization", result.stdout)
 
     def test_missing_receipt_from_each_job_blocks_even_with_local_receipt_file(self):
         self.assertTrue(self.fixture.receipts.is_file())
@@ -223,3 +273,132 @@ class DraftAggregateTests(unittest.TestCase):
     def test_changed_zip_bytes_block_even_with_all_receipts(self):
         self.fixture.transport.write_bytes(b"changed bytes")
         self.blocked("transport digest mismatch")
+
+    def test_promotion_authorization_requires_an_independent_pin_and_lives_outside_stage(self):
+        self.blocked("invalid promotion authorization digest pin", RELEASE_PROMOTION_SHA256="")
+        self.blocked("promotion authorization digest mismatch", RELEASE_PROMOTION_SHA256=fixtures.sha(b"wrong"))
+        nested = self.stage / "promotion.json"
+        nested.write_bytes(self.promotion.read_bytes())
+        self.blocked("promotion authorization must be outside the offered stage", promotion_path=nested)
+        self.promotion.unlink()
+        self.blocked("cannot open promotion authorization file")
+
+    def test_promotion_authorization_schema_is_exact_and_complete(self):
+        original = deepcopy(self.promotion_record)
+        for key in ("schemaVersion", "kind", "decidedAt", "expiresAt", "revoked",
+                    "producer", "candidate", "approvals", "formats"):
+            with self.subTest(field=key):
+                record = deepcopy(original)
+                record.pop(key)
+                self.promotion_record = record
+                self.publish_promotion()
+                self.blocked("invalid promotion authorization fields")
+        self.promotion_record = original
+        self.publish_promotion()
+
+    def test_promotion_authorization_must_cover_all_eight_formats(self):
+        original = deepcopy(self.promotion_record["formats"])
+        for job in JOBS:
+            with self.subTest(missing=job):
+                self.promotion_record["formats"] = {
+                    key: deepcopy(value) for key, value in original.items() if key != job
+                }
+                self.publish_promotion()
+                self.blocked("promotion authorization must cover exactly eight formats")
+        self.promotion_record["formats"] = deepcopy(original) | {
+            "unknown": {"evidenceSha256": fixtures.sha(b"extra")},
+        }
+        self.publish_promotion()
+        self.blocked("promotion authorization must cover exactly eight formats")
+
+    def test_another_candidate_producer_or_controller_binding_cannot_roll_forward(self):
+        original = deepcopy(self.promotion_record)
+        cases = (
+            (("candidate", "sourceRevision"), "e" * 40, "promotion candidate source revision differs"),
+            (("candidate", "sourceTree"), "e" * 40, "promotion candidate source tree differs"),
+            (("candidate", "lockSha256"), fixtures.sha(b"other lock"), "promotion candidate lock differs"),
+            (("candidate", "engineRevision"), "e" * 40, "current frozen Engine differs"),
+            (("candidate", "bindingSha256"), fixtures.sha(b"other binding"), "promotion candidate binding differs"),
+            (("candidate", "expectedSha256"), fixtures.sha(b"other expectations"),
+             "promotion candidate expectations differ"),
+            (("producer", "runId"), self.fixture.current[0] + 1, "promotion producer differs"),
+            (("producer", "workflowSha"), "e" * 40, "promotion producer workflow differs"),
+        )
+        for (section, key), value, reason in cases:
+            with self.subTest(field=f"{section}.{key}"):
+                record = deepcopy(original)
+                record[section][key] = value
+                self.promotion_record = record
+                self.publish_promotion()
+                self.blocked(reason)
+
+    def test_altered_qualification_contract_or_format_tool_rights_binding_blocks(self):
+        original = deepcopy(self.promotion_record)
+        for key, value, reason in (
+            ("qualificationSha256", fixtures.sha(b"other qualification"),
+             "promotion qualification differs"),
+            ("contractSha256", fixtures.sha(b"other contract"), "promotion contract differs"),
+        ):
+            with self.subTest(approval=key):
+                record = deepcopy(original)
+                record["approvals"][key] = value
+                self.promotion_record = record
+                self.publish_promotion()
+                self.blocked(reason)
+        for job in ("windows_msi", "linux_tar"):
+            with self.subTest(format=job):
+                record = deepcopy(original)
+                record["formats"][job]["evidenceSha256"] = fixtures.sha(b"other " + job.encode())
+                self.promotion_record = record
+                self.publish_promotion()
+                self.blocked(f"promotion format evidence differs: {job}")
+        evidence = self.needs["linux_tar"]["outputs"]["evidence_sha256"]
+        self.needs["linux_tar"]["outputs"]["evidence_sha256"] = fixtures.sha(b"changed job evidence")
+        self.promotion_record = original
+        self.publish_promotion()
+        self.blocked("promotion format evidence differs: linux_tar")
+        self.needs["linux_tar"]["outputs"]["evidence_sha256"] = evidence
+
+    def test_revoked_expired_or_future_authorization_blocks(self):
+        original = deepcopy(self.promotion_record)
+        cases = (
+            ("revoked", {"revoked": True}, "release promotion authorization is revoked"),
+            ("expired", {"expiresAt": self.stamp(-60)}, "promotion authorization has expired"),
+            ("future decision", {"decidedAt": self.stamp(600), "expiresAt": self.stamp(1200)},
+             "promotion decision time is in the future"),
+            ("invalid window", {"decidedAt": self.stamp(-3600), "expiresAt": self.stamp(-7200)},
+             "invalid promotion decision window"),
+            ("invalid time", {"decidedAt": "not-a-timestamp"}, "invalid promotion decision time"),
+        )
+        for label, changes, reason in cases:
+            with self.subTest(case=label):
+                record = deepcopy(original)
+                record.update(changes)
+                self.promotion_record = record
+                self.publish_promotion()
+                self.blocked(reason)
+
+    def test_missing_or_changed_frozen_release_context_blocks(self):
+        for name in self.frozen:
+            with self.subTest(missing=name):
+                self.blocked("missing current frozen release context", **{name: ""})
+        changed = (
+            ("RELEASE_SOURCE_REVISION", "e" * 40, "current frozen source revision differs"),
+            ("RELEASE_SOURCE_TREE", "e" * 40, "current frozen source tree differs"),
+            ("RELEASE_LOCK_SHA256", fixtures.sha(b"other lock"), "current frozen lock differs"),
+            ("RELEASE_ENGINE_REVISION", "e" * 40, "current frozen Engine differs"),
+            ("RELEASE_QUALIFICATION_SHA256", fixtures.sha(b"other qualification"),
+             "current frozen qualification differs"),
+        )
+        for name, value, reason in changed:
+            with self.subTest(context=name):
+                self.blocked(reason, **{name: value})
+
+    def test_missing_retained_package_or_transport_bytes_blocks_promotion(self):
+        for path, reason in ((self.fixture.package, "package file set mismatch"),
+                             (self.fixture.transport, "transport file set mismatch")):
+            with self.subTest(file=path.name):
+                content = path.read_bytes()
+                path.unlink()
+                self.blocked(reason)
+                path.write_bytes(content)
