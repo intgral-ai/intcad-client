@@ -11,4 +11,4 @@
 - [x] Add failing tests for matching, absent, multiple, different-key, other-outcome, and unrecognized states, plus receipt integration and redaction.
 - [x] Add the bounded diagnostic and only emit it on the existing refusal.
 - [x] Verify the Client scripts and archived samples, then obtain independent scoped review before the final branch review.
-- [ ] Complete the final branch review after the seed and novel ownership fixes.
+- [x] Complete the final branch review after the seed and novel ownership fixes.
