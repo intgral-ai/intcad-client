@@ -31,6 +31,69 @@ class ReleaseWorkerTests(unittest.TestCase):
             self.fail(f"trusted release worker is missing: {error.name}")
         return worker
 
+    def test_seed_worker_owns_timestamp_updates_but_controller_retains_group_read(self):
+        calls = []
+        suffix = "/3/2/" + "a" * 64
+        mounts = tuple((Path(f"/cache{part}"), f"/cache{part}") for part in ("", "/3", "/3/2", suffix))
+        seed = SealedBuildSeed(Path("/cache"), mounts)
+        with (patch.object(launch.os, "getegid", return_value=4242),
+              patch.object(launch.subprocess, "run", side_effect=lambda argv, **kwargs: calls.append((argv, kwargs)))):
+            launch._allow_worker(seed)
+        self.assertEqual([argv for argv, _ in calls], [
+            ["/usr/bin/setfacl", "-m", "u:65534:rwx", "--", "/cache", "/cache/3", "/cache/3/2"],
+            ["/usr/bin/setfacl", "-b", "--", "/cache" + suffix],
+            ["/usr/bin/sudo", "-n", "/usr/bin/chown", "65534:4242", "/cache" + suffix],
+            ["/usr/bin/sudo", "-n", "/usr/bin/chmod", "640", "/cache" + suffix],
+        ])
+        for _, kwargs in calls:
+            self.assertIs(kwargs["check"], True)
+            self.assertEqual(kwargs["timeout"], 10)
+            self.assertEqual(kwargs["env"], launch.HOST_ENV)
+            self.assertIs(kwargs["capture_output"], True)
+        with patch.object(launch.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "chown")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                launch._allow_worker(seed)
+
+    def test_novel_object_is_returned_to_controller_without_following_links(self):
+        key = "d" * 64
+        with TemporaryDirectory() as directory:
+            cache = Path(directory)
+            target = cache / key[0] / key[1] / key
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"novel")
+            target.chmod(0o600)
+            calls = []
+            with patch.object(launch.subprocess, "run", side_effect=lambda argv, **kw: calls.append(argv)):
+                launch._hand_back_novel(cache, key)
+            owner = f"{launch.os.getuid()}:{launch.os.getegid()}"
+            self.assertEqual(calls, [
+                ["/usr/bin/sudo", "-n", "/usr/bin/chown", owner, "--", str(cache / key[0])],
+                ["/usr/bin/sudo", "-n", "/usr/bin/chmod", "700", "--", str(cache / key[0])],
+                ["/usr/bin/sudo", "-n", "/usr/bin/chown", owner, "--", str(target.parent)],
+                ["/usr/bin/sudo", "-n", "/usr/bin/chmod", "700", "--", str(target.parent)],
+                ["/usr/bin/sudo", "-n", "/usr/bin/chown", owner, "--", str(target)],
+                ["/usr/bin/sudo", "-n", "/usr/bin/chmod", "600", "--", str(target)],
+            ])
+            target.unlink()
+            cache.joinpath(key[0], key[1]).rmdir()
+            cache.joinpath(key[0]).rmdir()
+            (cache / key[0]).symlink_to("/tmp")
+            with patch.object(launch.subprocess, "run") as run:
+                launch._hand_back_novel(cache, key)
+            run.assert_not_called()
+
+    def test_controller_seed_readback_is_checked_and_fails_closed(self):
+        with TemporaryDirectory() as directory:
+            cache = Path(directory)
+            leaf = "a/b/" + "c" * 64
+            path = cache / leaf
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"verified seed")
+            self.assertEqual(launch._verified_seed_digest(cache, leaf), hashlib.sha256(b"verified seed").hexdigest())
+            path.chmod(0o000)
+            with self.assertRaises(ValueError):
+                launch._verified_seed_digest(cache, leaf)
+
     def test_worker_routes_exactly_two_pinned_invocations(self):
         worker = self.worker()
         hit, hit_env = worker.compiler_command(HIT, LANES, {"PATH": "/tools/bin"})
@@ -177,7 +240,7 @@ class ReleaseWorkerTests(unittest.TestCase):
                     commands.append(argv)
                     if "/inputs/seed-probe.py" in argv and "--supervise" not in argv:
                         report = {"seed": "unchanged", "positive_controls": 3,
-                                  "negative_controls": 4 if case == "guard" else 5}
+                                  "negative_controls": 5 if case == "guard" else 6}
                         kwargs["stdout"].write(json.dumps(report).encode())
                     if "--supervise" in argv:
                         trace.write_text("synthetic trace\n")

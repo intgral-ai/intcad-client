@@ -98,13 +98,61 @@ def _fresh_directory(directory, mode):
     return directory
 
 
+def _verified_seed_digest(cache, leaf):
+    return sha256(read_regular(cache, leaf, limit=MAX_OBJECT))
+
+
+def _hand_back_novel(cache, key):
+    """Give the controller access after the sandbox exits, without links."""
+    owner = f"{os.getuid()}:{os.getegid()}"
+    current = Path(cache)
+    for part in (key[0], key[1]):
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            return
+        # The daemon creates cache parents 0750 as its own user. Root chown
+        # makes the next component reachable by the controller.
+        subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chown", owner, "--", str(current)],
+                       env=HOST_ENV, check=True, timeout=10, capture_output=True)
+        subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chmod", "700", "--", str(current)],
+                       env=HOST_ENV, check=True, timeout=10, capture_output=True)
+    current = current / key
+    try:
+        info = current.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return
+    # No sandbox process remains, so this final lstat is stable. The verifier
+    # later repeats it with O_NOFOLLOW before accepting the bytes.
+    subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chown", owner, "--", str(current)],
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
+    subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chmod", "600", "--", str(current)],
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
+
+
 def _allow_worker(seed):
     # Enabling fs-verity and using the ordered mounts is mandatory regardless
     # of DAC. Give only the actual worker access, not other host users.
     paths = [str(path) for path, _ in seed.mounts]
     subprocess.run(["/usr/bin/setfacl", "-m", "u:65534:rwx", "--", *paths[:-1]],
                    env=HOST_ENV, check=True, timeout=10, capture_output=True)
-    subprocess.run(["/usr/bin/setfacl", "-m", "u:65534:rw-", "--", paths[-1]],
+    # An extended leaf ACL would mask the controller's group read after chmod.
+    subprocess.run(["/usr/bin/setfacl", "-b", "--", paths[-1]],
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
+    # The host launcher runs as nobody (65534); bwrap maps it to SANDBOX_UID
+    # inside, so host ownership 65534 is the worker's ownership.
+    # Stock sccache updates a cache entry's timestamps before reading it.
+    # utimensat with explicit times requires ownership, not just write access.
+    # Do not add a leaf ACL: its mask would hide the controller's group read.
+    # The owner is the worker; 640 leaves group read for controller readback.
+    subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chown", f"65534:{os.getegid()}", paths[-1]],
+                   env=HOST_ENV, check=True, timeout=10, capture_output=True)
+    subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/chmod", "640", paths[-1]],
                    env=HOST_ENV, check=True, timeout=10, capture_output=True)
 
 
@@ -158,8 +206,11 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
     recipes.chmod(0o444)
 
     _, leaf_target = seed.mounts[-1]
-    digest = sha256(read_regular(seed.cache, leaf_target.removeprefix("/cache/"), limit=MAX_OBJECT))
+    leaf = leaf_target.removeprefix("/cache/")
+    digest = _verified_seed_digest(seed.cache, leaf)
     _allow_worker(seed)
+    require(_verified_seed_digest(seed.cache, leaf) == digest,
+            "controller lost verified seed read access after worker handoff")
     # Use the exact seed mount plan and worker identity before the traced
     # invocation; these control touches aren't allowed to count as cache hits.
     probe = sandbox.run("sealed release seed mount check",
@@ -168,7 +219,7 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
                         writable=dict(seed.mounts), limit=4096, timeout=30)
     report = json.loads(probe)
     require(report.get("seed") == "unchanged" and report.get("positive_controls") == 3
-            and report.get("negative_controls") == 5, "effective seed mounts not verified")
+            and report.get("negative_controls") == 6, "effective seed mounts not verified")
     strace = "/usr/bin/strace"
     option = pid_option(subprocess.run([strace, "--help"], env=HOST_ENV, check=True, capture_output=True,
                                        text=True, timeout=10).stdout)
@@ -198,3 +249,4 @@ def launch_traced_release(sandbox, argv, offline, *, seed, inputs, trace, novel_
         require(info.st_size < TRACE_LIMIT and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
                 "overflow or invalid private release trace")
     verify_collector_completion(trace, info.st_size)
+    _hand_back_novel(novel_cache, novel.key)

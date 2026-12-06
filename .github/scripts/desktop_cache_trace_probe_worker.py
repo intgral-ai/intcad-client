@@ -40,8 +40,15 @@ def worker(key, digest):
     seed = Path("/cache", key[0], key[1], key)
     require(hashlib.sha256(seed.read_bytes()).hexdigest() == digest, "wrong seeded bytes")
     before = seed.stat().st_mtime_ns
-    os.utime(seed, None)
-    require(seed.stat().st_mtime_ns != before, "seed LRU timestamp could not change")
+    # Stock sccache passes explicit timestamps, which require ownership.
+    os.utime(seed, ns=(before + 1_000_000, before + 1_000_000))
+    require(seed.stat().st_mtime_ns == before + 1_000_000, "seed LRU timestamp could not change")
+    try:
+        os.utime(seed.parent, ns=(before + 2_000_000, before + 2_000_000))
+    except OSError as error:
+        require(error.errno == errno.EPERM, "wrong cause of controller-owned timestamp refusal")
+    else:
+        raise RuntimeError("non-owner timestamp update unexpectedly succeeded")
     for level, parent in enumerate(seed.parents[:3]):
         positive_rename(parent, is_directory=level > 0)
     for action in (lambda: seed.write_bytes(b"wrong"), lambda: os.truncate(seed, 0)):
@@ -73,7 +80,7 @@ def worker(key, digest):
                 require(stream.recv(1) == payload, "socket reached the wrong lane")
                 stream.sendall(payload)
             require(os.waitpid(child, 0) == (child, 0), "socket child failed")
-    print(json.dumps({"seed": "unchanged", "negative_controls": 5, "positive_controls": 3,
+    print(json.dumps({"seed": "unchanged", "negative_controls": 6, "positive_controls": 3,
                       "socket_child_pids": children}))
 
 

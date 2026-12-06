@@ -135,7 +135,7 @@ def probe_volume(scratch, seed_parent, env, strace, version, option):
                          ["/usr/bin/python3", "-IB", "/probe.py", PROBE_KEY, sha256(SEED)],
                          readonly={worker: "/probe.py"}, writable=mounts, timeout=30, limit=4096)
     result = json.loads(output)
-    require(result.get("seed") == "unchanged" and result.get("negative_controls") == 5
+    require(result.get("seed") == "unchanged" and result.get("negative_controls") == 6
             and result.get("positive_controls") == 3,
             "isolated seed protection was not proved")
     with regular_file(controller, "probe.trace", TRACE_LIMIT) as stream:
