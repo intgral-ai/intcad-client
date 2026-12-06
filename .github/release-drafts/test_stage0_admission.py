@@ -84,6 +84,7 @@ class AdmissionFixture:
                 }}
             if role == "notices":
                 body["rightsDisposition"] = "APPROVED"
+                body["noticeInputsSha256"] = sha(b"actual notice input manifest")
                 body["packagedNoticeSha256"] = {fmt: sha(fmt.encode()) for fmt in FORMATS}
             if role.startswith("plan/"):
                 body["checks"] = {step: "PASS" for step in
@@ -194,6 +195,16 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(self.v.Blocked):
             self.prerequisites()
 
+    def test_s05_actual_notice_inputs_are_required_even_when_outputs_are_pinned(self):
+        raw, receipt = self.f.records["notices"]
+        body = json.loads(raw)
+        del body["noticeInputsSha256"]
+        raw = encoded(body)
+        self.f.records["notices"] = (raw, receipt)
+        self.f.roles["notices"]["sha256"] = sha(raw)
+        with self.assertRaises(self.v.Blocked):
+            self.prerequisites()
+
     def test_s06_wrong_ref_tree_revision_lock_or_platform_provenance(self):
         for key in self.f.source:
             before = self.f.source[key]
@@ -230,6 +241,18 @@ class AdmissionTests(unittest.TestCase):
             self.f.replace_evidence(role, **changes)
             with self.subTest(role=role, changes=changes), self.assertRaises(self.v.Blocked):
                 self.prerequisites()
+
+    def test_s08_lifecycle_waiver_requires_a_reason_and_cannot_waive_a_format(self):
+        role = "plan/linux_tar"
+        checks = json.loads(self.f.records[role][0])["checks"]
+        reason = {"outcome": "NOT_APPLICABLE", "reason": "Fixture-specific documented exception"}
+        for changes in (dict(checks, rollback="NOT_APPLICABLE"),
+                        {step: reason for step in checks}):
+            self.f.replace_evidence(role, checks=changes)
+            with self.subTest(changes=changes), self.assertRaises(self.v.Blocked):
+                self.prerequisites()
+        self.f.replace_evidence(role, checks=dict(checks, rollback=reason))
+        self.assertEqual(dict(self.prerequisites().checks["linux_tar"]["rollback"]), reason)
 
     def test_s08_resolver_cannot_rewrite_its_expected_receipt(self):
         raw = encoded(self.f.prerequisites)

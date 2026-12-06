@@ -15,6 +15,12 @@ class LifecycleTests(unittest.TestCase):
         import stage0_lifecycle as verifier
         self.v = verifier
         self.f = AdmissionFixture()
+        plan_role = "plan/linux_flatpak"
+        flatpak_steps = json.loads(self.f.records[plan_role][0])["checks"]
+        self.waiver_reason = "Synthetic fixture exception, not a product disposition"
+        flatpak_steps["rollback"] = {"outcome": "NOT_APPLICABLE", "reason": self.waiver_reason}
+        self.f.replace_evidence(plan_role, checks=flatpak_steps)
+        self.f.admission["prerequisitesSha256"] = sha(encoded(self.f.prerequisites))
         raw = encoded(self.f.prerequisites)
         prerequisites = verify_prerequisites(raw, pin(raw), self.f.resolve, self.f.policy)
         raw = encoded(self.f.admission)
@@ -24,8 +30,20 @@ class LifecycleTests(unittest.TestCase):
         )
         self.packages = {
             fmt: {"sha256": sha(fmt.encode()), "size": 500 + i,
-                  "artifactId": 100 + i, "producerJobId": 200 + i}
+                  "artifactId": 100 + i, "producerJobId": 200 + i,
+                  "artifactName": f"package-{fmt}-9010-attempt-1",
+                  "zipSha256": sha(f"package-zip/{fmt}".encode())}
             for i, fmt in enumerate(FORMATS)
+        }
+        self.tar = {
+            "sha256": self.packages["linux_tar"]["sha256"],
+            "size": self.packages["linux_tar"]["size"], "artifactId": 88, "producerJobId": 89,
+            "artifactName": "input-linux_tar-9010-attempt-1", "zipSha256": sha(b"tar input ZIP"),
+            "runId": 9010, "runAttempt": 1, "bindingSha256": self.admitted.sha256,
+        }
+        self.tar_timing = {
+            "runId": 9010, "runAttempt": 1, "jobId": 89, "ready": "2026-12-06T01:00:00Z",
+            "start": "2026-12-06T01:00:01Z", "finish": "2026-12-06T01:00:05Z",
         }
         self.index = {
             "schemaVersion": 1, "kind": "intcad-client-stage0-lifecycle-index",
@@ -45,16 +63,25 @@ class LifecycleTests(unittest.TestCase):
                 "tarInput": self.tar_input() if fmt in ("linux_arch", "linux_flatpak") else None,
                 "timing": {
                     "runId": 9010, "runAttempt": 1, "jobId": 200 + i,
-                    "ready": "2026-12-06T01:00:05Z" if fmt in ("linux_arch", "linux_flatpak")
+                    "ready": "2026-12-06T01:00:05Z" if fmt in ("linux_tar", "linux_arch", "linux_flatpak")
                              else "2026-12-06T01:00:00Z",
-                    "start": "2026-12-06T01:00:06Z" if fmt in ("linux_arch", "linux_flatpak")
+                    "start": "2026-12-06T01:00:06Z" if fmt in ("linux_tar", "linux_arch", "linux_flatpak")
                              else "2026-12-06T01:00:01Z",
-                    "finish": "2026-12-06T01:00:08Z" if fmt in ("linux_arch", "linux_flatpak")
-                              else "2026-12-06T01:00:05Z",
+                    "finish": "2026-12-06T01:00:20Z" if fmt == "linux_tar"
+                              else "2026-12-06T01:00:08Z",
                 },
             }
+            proof["checks"][2]["testedPredecessor"] = {
+                "version": "0.1.3", "sha256": prerequisites.predecessors[fmt],
+                "packageIdentity": f"fixture-predecessor/{fmt}-0.1.3",
+            }
+            if fmt == "linux_flatpak":
+                proof["checks"][-1] = {"name": "rollback", "result": "NOT_APPLICABLE",
+                                       "reason": self.waiver_reason}
             self.index["rows"][fmt] = {"receipt": {
-                "artifactId": 300 + i, "jobId": 400 + i, "runId": 9010, "runAttempt": 1,
+                "artifactId": 300 + i, "verifierJobId": 400 + i, "uploaderJobId": 500 + i,
+                "runId": 9010, "runAttempt": 1, "artifactName": f"proof-{fmt}-9010-attempt-1",
+                "zipSha256": sha(f"proof-zip/{fmt}".encode()),
                 "kind": "independent-lifecycle-verifier",
             }}
             self.proofs[fmt] = proof
@@ -67,7 +94,7 @@ class LifecycleTests(unittest.TestCase):
         return self.retrieved[fmt]
 
     def tar_input(self):
-        return {**self.packages["linux_tar"], "runId": 9010, "runAttempt": 1}
+        return self.tar.copy()
 
     def seal(self, fmt):
         raw = encoded(self.proofs[fmt])
@@ -75,13 +102,16 @@ class LifecycleTests(unittest.TestCase):
         row["sha256"] = sha(raw)
         self.retrieved[fmt] = (raw, row["receipt"].copy())
 
-    def verify(self, *, trusted_pin="default", scheduler_digests=None):
-        raw = encoded(self.index)
+    def scheduler(self):
+        return {fmt: row["sha256"] for fmt, row in self.index["rows"].items()}
+
+    def verify(self, *, trusted_pin="default", scheduler_digests=None, raw=None):
+        raw = encoded(self.index) if raw is None else raw
         if trusted_pin == "default":
             trusted_pin = pin(raw)
         return self.v.verify_lifecycle_index(
             self.admitted, self.packages, raw, trusted_pin, self.resolve, self.read_current,
-            scheduler_digests=scheduler_digests,
+            scheduler_digests=scheduler_digests, verified_tar_input=(self.tar, self.tar_timing),
         )
 
     def test_l01_eight_verified_fixture_proofs_are_not_authorization(self):
@@ -97,14 +127,15 @@ class LifecycleTests(unittest.TestCase):
             else:
                 self.retrieved["linux_deb"] = replacement
             with self.subTest(present=replacement is not None), self.assertRaises(Blocked):
-                self.verify()
+                self.verify(scheduler_digests=self.scheduler())
 
     def test_l03_proof_requires_actual_independent_uploader(self):
         raw, receipt = self.retrieved["linux_deb"]
-        self.retrieved["linux_deb"] = (raw, dict(receipt, jobId=77))
-        with self.assertRaises(Blocked):
-            self.verify()
-        self.index["rows"]["linux_deb"]["receipt"]["jobId"] = self.packages["linux_deb"]["producerJobId"]
+        for difference in ({"verifierJobId": 77}, {"uploaderJobId": 77}, {"zipSha256": sha(b"changed ZIP")}):
+            self.retrieved["linux_deb"] = (raw, dict(receipt, **difference))
+            with self.subTest(difference=difference), self.assertRaises(Blocked):
+                self.verify()
+        self.index["rows"]["linux_deb"]["receipt"]["verifierJobId"] = self.packages["linux_rpm"]["producerJobId"]
         self.seal("linux_deb")
         with self.assertRaises(Blocked):
             self.verify()
@@ -123,10 +154,16 @@ class LifecycleTests(unittest.TestCase):
         self.seal("linux_deb")
         with self.assertRaises(Blocked):
             self.verify()
+        proof["admissionSha256"] = self.admitted.sha256
+        proof["source"] = dict(self.f.source, tree="9" * 40)
+        self.seal("linux_deb")
+        with self.assertRaises(Blocked):
+            self.verify()
 
     def test_l05_proof_cannot_describe_different_verified_bytes(self):
         package = self.proofs["linux_deb"]["package"]
-        for key, value in (("sha256", sha(b"another package")), ("size", 3), ("artifactId", 789)):
+        for key, value in (("sha256", sha(b"another package")), ("size", 3), ("artifactId", 789),
+                           ("zipSha256", sha(b"other package ZIP"))):
             old = package[key]
             package[key] = value
             self.seal("linux_deb")
@@ -145,6 +182,13 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.verify()
         self.index["rows"]["linux_tar"] = row
+        self.index["rows"]["unexpected"] = row
+        with self.assertRaises(Blocked):
+            self.verify()
+        del self.index["rows"]["unexpected"]
+        raw = encoded(self.index).replace(b'"linux_tar":', b'"linux_tar":{},\"linux_tar\":', 1)
+        with self.assertRaises(Blocked):
+            self.verify(raw=raw)
         self.proofs["linux_tar"]["format"] = "linux_flatpak"
         self.seal("linux_tar")
         with self.assertRaises(Blocked):
@@ -163,6 +207,18 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.verify()
 
+    def test_l08_approved_exception_requires_the_matching_reason_in_proof(self):
+        self.assertEqual(self.verify().status, "OFFLINE_ONLY")
+        proof_check = self.proofs["linux_flatpak"]["checks"][-1]
+        for difference in (None, "Different exception"):
+            if difference is None:
+                del proof_check["reason"]
+            else:
+                proof_check["reason"] = difference
+            self.seal("linux_flatpak")
+            with self.subTest(reason=difference), self.assertRaises(Blocked):
+                self.verify()
+
     def test_l09_predecessor_digest_and_product_proof_kind(self):
         proof = self.proofs["linux_arch"]
         old = proof["predecessorSha256"]
@@ -171,6 +227,16 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.verify()
         proof["predecessorSha256"] = old
+        proof["checks"][2]["testedPredecessor"]["packageIdentity"] = "different-package"
+        self.seal("linux_arch")
+        with self.assertRaises(Blocked):
+            self.verify()
+        proof["checks"][2]["testedPredecessor"]["packageIdentity"] = "fixture-predecessor/linux_arch-0.1.3"
+        self.index["rows"]["linux_arch"] = self.index["rows"]["linux_tar"]
+        with self.assertRaises(Blocked):
+            self.verify()
+        # Restore the expected, independently issued Arch receipt before checking kind.
+        self.index["rows"]["linux_arch"] = {"receipt": self.retrieved["linux_arch"][1]}
         for kind in ("synthetic", "windows-scope-receipt"):
             proof["kind"] = kind
             self.seal("linux_arch")
@@ -182,13 +248,18 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.verify()
         self.packages["linux_rpm"]["producerJobId"] = producer
+        self.index["rows"]["linux_rpm"]["receipt"].pop("verifierJobId")
+        with self.assertRaises(Blocked):
+            self.verify()
+        self.index["rows"]["linux_rpm"]["receipt"] = self.retrieved["linux_rpm"][1].copy()
         self.proofs["linux_rpm"]["timing"]["runAttempt"] = 2
         self.seal("linux_rpm")
         with self.assertRaises(Blocked):
             self.verify()
 
     def test_l11_index_root_is_independent(self):
-        for bad in (None, pin(encoded(self.index), origin="producer")):
+        for bad in (None, pin(encoded(self.index), origin="producer"),
+                    pin(encoded(self.index), origin="scheduler"), pin(encoded(self.index), origin="offered-stage")):
             with self.subTest(pin=bad), self.assertRaises(Blocked):
                 self.verify(trusted_pin=bad)
 
@@ -202,6 +273,10 @@ class LifecycleTests(unittest.TestCase):
         self.seal("linux_deb")
         with self.assertRaises(Blocked):
             self.verify()
+        steps.pop(0)
+        self.seal("linux_deb")
+        with self.assertRaises(Blocked):
+            self.verify()
 
     def test_l13_scheduler_digest_is_only_a_consistency_check(self):
         scheduler = {fmt: row["sha256"] for fmt, row in self.index["rows"].items()}
@@ -212,7 +287,9 @@ class LifecycleTests(unittest.TestCase):
 
     def test_l14_timing_requires_complete_ordered_receipts_and_tar_ready(self):
         timing = self.proofs["linux_arch"]["timing"]
-        for key, value in (("finish", None), ("start", "2026-12-06T01:00:06"),
+        self.assertEqual(self.verify().status, "OFFLINE_ONLY")
+        for key, value in (("ready", None), ("start", None), ("finish", None),
+                           ("start", "2026-12-06T01:00:06"),
                            ("finish", "2026-12-06T00:59:59Z"),
                            ("ready", "2026-12-06T01:00:04Z")):
             old = timing[key]
@@ -225,7 +302,8 @@ class LifecycleTests(unittest.TestCase):
     def test_l15_both_consumers_bind_the_actual_tar_transport(self):
         for fmt in ("linux_arch", "linux_flatpak"):
             proof = self.proofs[fmt]
-            for key, value in (("artifactId", 876), ("runId", 9009), ("runAttempt", 2)):
+            for key, value in (("artifactId", 876), ("runId", 9009), ("runAttempt", 2),
+                               ("sha256", sha(b"different tar"))):
                 proof["tarInput"] = dict(self.tar_input(), **{key: value})
                 self.seal(fmt)
                 with self.subTest(fmt=fmt, key=key), self.assertRaises(Blocked):
@@ -234,6 +312,17 @@ class LifecycleTests(unittest.TestCase):
             self.seal(fmt)
 
     def test_l16_fresh_decision_required_even_after_eight_proofs(self):
-        self.decision["status"] = "WITHDRAWN"
+        prior_resolver = self.resolve
+        seen = []
+
+        def withdraw_after_last_proof(fmt, descriptor):
+            result = prior_resolver(fmt, descriptor)
+            seen.append(fmt)
+            if len(seen) == 8:
+                self.decision["status"] = "WITHDRAWN"
+            return result
+
+        self.resolve = withdraw_after_last_proof
         with self.assertRaises(Blocked):
             self.verify()
+        self.assertEqual(seen, list(FORMATS))

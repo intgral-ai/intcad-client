@@ -108,6 +108,7 @@ class Prerequisites:
     source: Mapping
     workflow: Mapping
     predecessors: Mapping
+    predecessor_identities: Mapping
     checks: Mapping
     notices: Mapping
     status: str = "OFFLINE_ONLY"
@@ -142,7 +143,7 @@ def verify_role(proof, role, source):
         "client": {"targetOutcomes"},
         "platform": {"scope", "fullWorkspaceSuite"},
         "agent": {"agentSourceSha256", "targets"},
-        "notices": {"rightsDisposition", "packagedNoticeSha256"},
+        "notices": {"rightsDisposition", "noticeInputsSha256", "packagedNoticeSha256"},
         "tools": {"recipeSha256", "toolsSha256", "environmentSha256"},
         "predecessor": {"packageSha256", "version", "packageIdentity"},
         "plan": {"checks"},
@@ -172,7 +173,7 @@ def verify_role(proof, role, source):
                     and target["distributionAuthority"] == "APPROVED", "Agent not admitted")
     elif family == "notices":
         fields(proof["packagedNoticeSha256"], set(FORMATS), "packaged notices")
-        require(proof["rightsDisposition"] == "APPROVED"
+        require(proof["rightsDisposition"] == "APPROVED" and valid_digest(proof["noticeInputsSha256"])
                 and all(valid_digest(digest) for digest in proof["packagedNoticeSha256"].values()),
                 "notices or rights not admitted")
     elif family == "tools":
@@ -196,7 +197,7 @@ def verify_prerequisites(record_bytes, trusted_prerequisite_pin, resolve_evidenc
     verify_identity(record["source"], record["workflow"])
     require(valid_digest(record["contractSha256"]), "invalid format contract pin")
     fields(record["evidence"], ROLE_KINDS.keys(), "evidence roles")
-    predecessors, checks, notices = {}, {}, {}
+    predecessors, predecessor_identities, checks, notices = {}, {}, {}, {}
     for role in ROLE_KINDS:
         descriptor = record["evidence"][role]
         fields(descriptor, {"sha256", "receipt"}, f"{role} descriptor")
@@ -216,19 +217,29 @@ def verify_prerequisites(record_bytes, trusted_prerequisite_pin, resolve_evidenc
         proof = pinned_record(raw, fixture_pin(expected_digest), role)
         verify_role(proof, role, record["source"])
         if role.startswith("predecessor/"):
-            predecessors[role.split("/")[1]] = proof["packageSha256"]
+            fmt = role.split("/")[1]
+            predecessors[fmt] = proof["packageSha256"]
+            predecessor_identities[fmt] = proof["packageIdentity"]
         if role == "notices":
             notices = proof["packagedNoticeSha256"]
         if role.startswith("plan/"):
             steps = proof.get("checks")
             fields(steps, set(CHECKS), f"{role} steps")
-            require(all(step in ("PASS", "NOT_APPLICABLE") for step in steps.values()),
-                    f"{role} invalid step policy")
-            checks[role.split("/")[1]] = MappingProxyType(steps.copy())
+            vetted = {}
+            for name, step in steps.items():
+                if step == "PASS":
+                    vetted[name] = step
+                else:
+                    fields(step, {"outcome", "reason"}, f"{role} {name} exception")
+                    require(step["outcome"] == "NOT_APPLICABLE" and type(step["reason"]) is str
+                            and bool(step["reason"].strip()), f"{role} unjustified exception")
+                    vetted[name] = MappingProxyType(step.copy())
+            require(any(step == "PASS" for step in vetted.values()), f"{role} all checks waived")
+            checks[role.split("/")[1]] = MappingProxyType(vetted)
     return Prerequisites(
         digest_bytes(record_bytes), MappingProxyType(record["source"]),
         MappingProxyType(record["workflow"]), MappingProxyType(predecessors),
-        MappingProxyType(checks), MappingProxyType(notices),
+        MappingProxyType(predecessor_identities), MappingProxyType(checks), MappingProxyType(notices),
     )
 
 

@@ -11,9 +11,13 @@ from stage0_admission import (
 )
 
 
-PACKAGE_FIELDS = {"sha256", "size", "artifactId", "producerJobId"}
-PROOF_RECEIPT_FIELDS = {"kind", "artifactId", "jobId", "runId", "runAttempt"}
+PACKAGE_FIELDS = {"sha256", "size", "artifactId", "producerJobId", "artifactName", "zipSha256"}
+PROOF_RECEIPT_FIELDS = {
+    "kind", "artifactId", "verifierJobId", "uploaderJobId", "runId", "runAttempt",
+    "artifactName", "zipSha256",
+}
 TIMING_FIELDS = {"ready", "start", "finish", "runId", "runAttempt", "jobId"}
+TAR_CONSUMERS = ("linux_arch", "linux_flatpak")
 
 
 @dataclass(frozen=True)
@@ -42,20 +46,43 @@ def verify_timing(timing, context, producer_job):
     return ready, finish
 
 
-def verify_checks(checks, plan):
+def verify_checks(checks, plan, expected_predecessor):
     require(type(checks) is list and len(checks) == len(plan), "incomplete lifecycle checks")
     seen = set()
     for check in checks:
-        fields(check, {"name", "result"}, "lifecycle check")
-        name = check["name"]
+        require(type(check) is dict, "invalid lifecycle check")
+        name = check.get("name")
         require(type(name) is str and name in plan and name not in seen,
                 "unexpected or repeated lifecycle check")
-        require(check["result"] == plan[name], "lifecycle outcome not admitted")
+        step = plan[name]
+        if step == "PASS":
+            fields(check, {"name", "result", "testedPredecessor"} if name == "upgrade"
+                   else {"name", "result"}, "lifecycle check")
+            require(check["result"] == "PASS", "lifecycle outcome not admitted")
+            if name == "upgrade":
+                require(same(check["testedPredecessor"], expected_predecessor),
+                        "upgrade tested a different predecessor")
+        else:
+            fields(check, {"name", "result", "reason"}, "lifecycle exception")
+            require(check["result"] == "NOT_APPLICABLE" and check["reason"] == step["reason"],
+                    "lifecycle exception not admitted")
         seen.add(name)
 
 
+def artifact_name(prefix, fmt, context):
+    return f"{prefix}-{fmt}-{context['runId']}-attempt-{context['runAttempt']}"
+
+
+def verify_package(row, prefix, fmt, context):
+    require(valid_digest(row["sha256"]) and valid_digest(row["zipSha256"])
+            and row["artifactName"] == artifact_name(prefix, fmt, context)
+            and all(type(row[k]) is int and row[k] > 0 for k in ("size", "artifactId", "producerJobId")),
+            f"{fmt} invalid verified package transport")
+
+
 def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, trusted_index_pin,
-                           resolve_proof, read_current_approval, *, scheduler_digests=None):
+                           resolve_proof, read_current_approval, *, verified_tar_input,
+                           scheduler_digests=None):
     """Read real fixture proof bytes through a supplied independent resolver."""
     admitted = admitted_context
     context = dict(admitted.context)
@@ -70,17 +97,26 @@ def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, tru
     fields(verified_packages, formats, "verified package formats")
     if scheduler_digests is not None:
         fields(scheduler_digests, formats, "scheduler lifecycle digests")
-    package_ids, proof_ids, proof_digests, timing = set(), set(), {}, {}
+    package_ids, producer_ids, proof_ids, proof_digests, timing = set(), set(), set(), {}, {}
     for fmt in FORMATS:
         package = verified_packages[fmt]
         fields(package, PACKAGE_FIELDS, f"{fmt} package")
-        require(valid_digest(package["sha256"])
-                and all(type(package[k]) is int and package[k] > 0
-                        for k in ("size", "artifactId", "producerJobId")),
-                f"{fmt} invalid verified package identity")
+        verify_package(package, "package", fmt, context)
         require(package["artifactId"] not in package_ids, "package receipt reused")
         package_ids.add(package["artifactId"])
-    tar_input = {**verified_packages["linux_tar"], "runId": context["runId"], "runAttempt": 1}
+        producer_ids.add(package["producerJobId"])
+    require(type(verified_tar_input) is tuple and len(verified_tar_input) == 2,
+            "missing independent tar-input receipt")
+    tar_input, tar_timing = verified_tar_input
+    fields(tar_input, PACKAGE_FIELDS | {"runId", "runAttempt", "bindingSha256"}, "tar input")
+    verify_package(tar_input, "input", "linux_tar", context)
+    require(all(same(tar_input[k], context[k]) for k in ("runId", "runAttempt"))
+            and tar_input["bindingSha256"] == admitted.sha256
+            and all(same(tar_input[k], verified_packages["linux_tar"][k]) for k in ("size", "sha256")),
+            "tar input does not match the admitted artifact bytes")
+    _, tar_finish = verify_timing(tar_timing, context, tar_input["producerJobId"])
+    producer_ids.add(tar_input["producerJobId"])
+    package_ids.add(tar_input["artifactId"])
     for fmt in FORMATS:
         row = index["rows"][fmt]
         fields(row, {"sha256", "receipt"}, f"{fmt} proof descriptor")
@@ -88,8 +124,11 @@ def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, tru
         fields(receipt, PROOF_RECEIPT_FIELDS, f"{fmt} proof receipt")
         require(receipt["kind"] == "independent-lifecycle-verifier"
                 and all(same(receipt[k], context[k]) for k in ("runId", "runAttempt"))
-                and all(type(receipt[k]) is int and receipt[k] > 0 for k in ("artifactId", "jobId"))
-                and receipt["jobId"] != verified_packages[fmt]["producerJobId"]
+                and all(type(receipt[k]) is int and receipt[k] > 0
+                        for k in ("artifactId", "verifierJobId", "uploaderJobId"))
+                and receipt["verifierJobId"] not in producer_ids and receipt["uploaderJobId"] not in producer_ids
+                and receipt["artifactName"] == artifact_name("proof", fmt, context)
+                and valid_digest(receipt["zipSha256"])
                 and receipt["artifactId"] not in proof_ids | package_ids,
                 f"{fmt} invalid independent proof receipt")
         proof_ids.add(receipt["artifactId"])
@@ -113,12 +152,17 @@ def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, tru
                 and proof["packagedNoticeSha256"] == admitted.prerequisites.notices[fmt]
                 and proof["predecessorSha256"] == admitted.prerequisites.predecessors[fmt],
                 f"{fmt} lifecycle proof scope mismatch")
-        verify_checks(proof["checks"], admitted.prerequisites.checks[fmt])
-        expected_tar = tar_input if fmt in ("linux_arch", "linux_flatpak") else None
+        expected_predecessor = {
+            "sha256": admitted.prerequisites.predecessors[fmt],
+            "packageIdentity": admitted.prerequisites.predecessor_identities[fmt],
+            "version": "0.1.3",
+        }
+        verify_checks(proof["checks"], admitted.prerequisites.checks[fmt], expected_predecessor)
+        expected_tar = tar_input if fmt in TAR_CONSUMERS else None
         require(same(proof["tarInput"], expected_tar), f"{fmt} invalid fan-out receipt")
         timing[fmt] = verify_timing(proof["timing"], context, verified_packages[fmt]["producerJobId"])
         proof_digests[fmt] = expected_sha
-    for fmt in ("linux_arch", "linux_flatpak"):
-        require(timing[fmt][0] >= timing["linux_tar"][1], f"{fmt} ready before verified tar finish")
+    for fmt in ("linux_tar", *TAR_CONSUMERS):
+        require(timing[fmt][0] >= tar_finish, f"{fmt} ready before verified tar input finish")
     check_current_approval(admitted, read_current_approval)
     return LifecycleReadback(MappingProxyType(proof_digests))
