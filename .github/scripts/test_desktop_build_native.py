@@ -145,6 +145,38 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("if:", upload)
         self.assertNotIn("github.event", upload)
 
+    def test_jammy_build_publishes_pinned_outputs_without_packaging(self):
+        text = WORKFLOW.read_text()
+        build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        header, steps = build.split("    steps:\n", 1)
+        self.assertEqual(
+            header.split("    outputs:\n", 1)[1],
+            "      artifact_id: ${{ steps.evidence.outputs.artifact-id }}\n"
+            "      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}\n"
+            "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
+            "      run_id: ${{ github.run_id }}\n"
+            "      run_attempt: ${{ github.run_attempt }}\n",
+        )
+        receipt_upload = steps.split("      - name: Upload only the private Jammy upload receipt\n", 1)[1]
+        self.assertTrue(
+            receipt_upload.startswith(
+                "        id: receipt_upload\n"
+                "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
+            "receipt upload step must expose its own upload identity",
+        )
+        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+        step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
+        self.assertEqual(step_names, [
+            "Check out the independently pinned candidate commit",
+            "Build and verify the exact staged Desktop and CLI",
+            "Upload only the private build evidence",
+            "Emit the authenticated producer upload receipt",
+            "Upload only the private Jammy upload receipt",
+        ])
+        for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
+                          "softprops/action-gh-release"):
+            self.assertNotIn(forbidden, build)
+
 
 class DesktopBuildUploadReceiptTest(unittest.TestCase):
     def run_receipt(self, temporary, **overrides):
