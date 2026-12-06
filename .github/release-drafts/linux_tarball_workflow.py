@@ -36,10 +36,12 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
     workspace. It writes an intake receipt whose ``inputVerified`` result is
     explicitly not ``qualified`` and has no lifecycle or package acceptance.
 ``track``
-    Token-free. It re-verifies the intake receipt and staged bytes, writes a
-    ``BLOCKED`` acceptance record and exits 78. The tar lifecycle, Arch and
-    Flatpak recipes, pinned tooling/runtime, rights and evidence do not exist;
-    no diagnostic, older package or provisional artifact is substituted.
+    Token-free. It re-verifies the intake receipt against the digest that
+    ``intake`` emitted, the trusted environment release binding and the staged
+    bytes, writes a ``BLOCKED`` acceptance record and exits 78. The tar
+    lifecycle, Arch and Flatpak recipes, pinned tooling/runtime, rights and
+    evidence do not exist; no diagnostic, older package or provisional
+    artifact is substituted.
 
 The versioned policy never carries a run-bound digest, approval or artifact ID.
 The environment-scoped owner pin supplies those exact values after the current
@@ -151,7 +153,7 @@ INTAKE_TARBALL_FIELDS = {"name", "sha256", "bytes"}
 INTAKE_HANDOFF_FIELDS = {"sha256", "bytes"}
 ACCEPTANCE_FIELDS = {
     "schemaVersion", "kind", "consumer", "status", "inputVerified", "qualified",
-    "lifecycle", "package", "bindingSha256", "blocked",
+    "lifecycle", "package", "notAccepted", "bindingSha256", "blocked",
 }
 FILE_FIELDS = {"path", "sha256", "bytes"}
 AUXILIARY_FIELDS = {"path"}
@@ -1448,7 +1450,12 @@ def _load_intake(environ, consumer_name, context):
     path = environ.get("INTCAD_LINUX_TAR_INTAKE")
     _require(type(path) is str and os.path.isabs(path),
              "missing fan-out intake receipt")
+    receipt_digest = _environment_text(
+        environ, "INTCAD_LINUX_TAR_INTAKE_SHA256", SHA,
+    )
     raw = _read_regular(path, MAX_INTAKE_BYTES, "fan-out intake receipt")
+    _require(_sha(raw) == receipt_digest,
+             "fan-out intake receipt digest does not match the intake output")
     receipt = _json(raw, "fan-out intake receipt")
     _require(type(receipt) is dict and set(receipt) == INTAKE_FIELDS,
              "invalid fan-out intake fields")
@@ -1466,7 +1473,12 @@ def _load_intake(environ, consumer_name, context):
              and receipt["runAttempt"] == context["attempt"]
              and receipt["workflowSha"] == context["workflow_sha"],
              "intake receipt is not from this protected run")
-    _require(_matches(SHA, receipt["bindingSha256"]), "invalid intake binding digest")
+    binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
+    _require(_environment_text(environ, "INTCAD_LINUX_TAR_BINDING_SHA256", SHA)
+             == binding_sha256, "tar and release bindings differ")
+    _require(_matches(SHA, receipt["bindingSha256"])
+             and receipt["bindingSha256"] == binding_sha256,
+             "intake receipt binds another release")
     artifact = receipt["artifact"]
     _require(type(artifact) is dict and set(artifact) == INTAKE_ARTIFACT_FIELDS
              and _positive(artifact["id"])
@@ -1548,10 +1560,14 @@ def track_from_environment(environ=None, *, consumer_name=None):
         acceptance_path = work / ACCEPTANCE_NAME
         _require(not os.path.lexists(acceptance_path),
                  "fan-out acceptance was already recorded")
-        _write_private(
-            acceptance_path,
-            (json.dumps(acceptance, separators=(",", ":"), sort_keys=True) + "\n").encode(),
-        )
+        acceptance_raw = (
+            json.dumps(acceptance, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode()
+        _require(set(acceptance) == ACCEPTANCE_FIELDS,
+                 "invalid fan-out acceptance fields")
+        _require(len(acceptance_raw) <= MAX_ACCEPTANCE_BYTES,
+                 "fan-out acceptance exceeds its size limit")
+        _write_private(acceptance_path, acceptance_raw)
         raise Held("BLOCKED: " + "; ".join(FANOUT_BLOCKS[consumer_name]))
     except (Held, Refused):
         raise
