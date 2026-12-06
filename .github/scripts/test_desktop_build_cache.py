@@ -887,7 +887,16 @@ class DefaultOffTests(unittest.TestCase):
             "Save the private sccache snapshot",
             "cache_restore",
             "cache_save",
+            "ACTIONS_ID_TOKEN",
+            "AWS_",
+            "aws-actions/",
+            "aws sts",
+            "aws s3",
+            "SCCACHE_",
+            "RUSTC_WRAPPER",
         ):
+            # While the workflow has no trusted cache jobs, check the entire
+            # file, including definitions of steps used through YAML aliases.
             self.assertNotIn(forbidden, text)
         for job_name, build_step in (
             ("build", "Build and verify the exact staged Desktop and CLI"),
