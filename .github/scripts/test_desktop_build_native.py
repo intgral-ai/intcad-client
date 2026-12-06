@@ -305,6 +305,26 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("secrets.", verifier)
         self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", verifier)
         self.assertNotIn("id-token", verifier)
+        self.assertIn(
+            "      - name: Provision the pinned official GitHub CLI\n"
+            "        id: provision_gh\n"
+            "        run: python3 -B control/.github/scripts/desktop_build_gh.py\n",
+            verifier,
+        )
+        self.assertLess(verifier.index("id: provision_gh"), verifier.index("id: verify"))
+        self.assertIn(
+            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
+            verifier,
+        )
+        self.assertNotIn("command -v gh", verifier)
+        self.assertNotIn("gh_path=", verifier)
+        self.assertEqual(verifier.count("INTCAD_LINUX_BUILD_GH_TOKEN"), 1)
+        self.assertEqual(verifier.count("github.token"), 1)
+        provision = verifier.split("      - name: Provision the pinned official GitHub CLI\n", 1)[1]
+        provision = provision.split("      - name: Prepare the fixed payload pins", 1)[0]
+        for forbidden in ("GH_TOKEN", "secrets.", "github.token", "PLATFORM_EVIDENCE_TOKEN"):
+            self.assertNotIn(forbidden, provision)
+        self.assertIn("desktop_build_gh.py", provision)
         for output, source in (
             ("verified", "steps.verify.outputs.verified"),
             ("artifact_id", "steps.verify.outputs.artifact_id"),
@@ -352,6 +372,11 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 self.assertIn(f"needs.release_admission.outputs.{fact}", verifier)
         self.assertIn("linux_build_payload_github.py", verifier)
         self.assertIn("prepare_from_environment", verifier)
+        self.assertIn("desktop_build_gh.py", verifier)
+        self.assertIn(
+            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
+            verifier,
+        )
         self.assertIn("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}", verifier)
         self.assertIn("INTCAD_LINUX_BUILD_FACTS_OUTPUT", verifier)
         self.assertIn("steps.prepare.outputs.pins", verifier)

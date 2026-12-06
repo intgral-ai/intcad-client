@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 from zipfile import ZipInfo
@@ -23,6 +24,7 @@ import linux_build_payload_github as bridge
 import test_linux_build_payload as fixture
 
 
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
 ARTIFACT = fixture.ARTIFACT
 RECEIPT_ARTIFACT = 3768310999
 RECEIPT_NAME = f"{payload.ARTIFACT_NAME}-upload-receipt"
@@ -36,6 +38,20 @@ def digest(data):
 
 def encode(document):
     return fixture.encode(document)
+
+
+def workflow_receipt_script():
+    lines = WORKFLOW.read_text().splitlines()
+    try:
+        start = lines.index("          python3 -B - <<'PY'")
+    except ValueError:
+        raise AssertionError("producer receipt script is missing") from None
+    body = []
+    for line in lines[start + 1:]:
+        if line == "          PY":
+            return textwrap.dedent("\n".join(body)) + "\n"
+        body.append(line)
+    raise AssertionError("producer receipt script is unterminated")
 
 
 class GitHubPayloadTests(fixture.PayloadFixture):
@@ -729,6 +745,27 @@ class PayloadPreparationTests(fixture.PayloadFixture):
     def prepare(self, **changes):
         environment = self.environment | changes
         return bridge.prepare_from_environment(environment)
+
+    def test_prepare_matches_the_exact_literal_workflow_receipt_emitter(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-"],
+            input=workflow_receipt_script(), text=True, capture_output=True,
+            env={
+                "RUNNER_TEMP": str(self.runner_temp),
+                "EVIDENCE_ARTIFACT_ID": str(ARTIFACT),
+                "EVIDENCE_ARTIFACT_DIGEST": digest(self.archive).removeprefix("sha256:"),
+                "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
+                "GITHUB_RUN_ID": str(fixture.RUN),
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        emitted = (
+            self.runner_temp / "intcad-desktop-upload-receipt/receipt.json"
+        )
+        _, prepared = self.prepare()
+        self.assertEqual(prepared.read_bytes(), emitted.read_bytes())
 
     def test_prepare_reads_the_process_environment_when_no_mapping_is_given(self):
         with patch.dict(os.environ, self.environment, clear=True):

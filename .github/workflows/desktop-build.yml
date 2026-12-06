@@ -364,6 +364,14 @@ jobs:
       qualification_sha256: ${{ needs.release_admission.outputs.qualification_sha256 }}
     steps:
       - *control
+      # The verifier must not use whichever `gh` happens to be on PATH. This
+      # separate no-token step downloads the official pinned Linux amd64 CLI,
+      # verifies the archive and binary digests, and exposes only a private
+      # absolute path. The token is added later, only to the verifier step.
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
       # Release identity comes from the protected admission; inventory and
       # binary pins come from the trusted controller's staged output measured
       # before upload. No pin is read from the downloaded ZIP.
@@ -405,13 +413,8 @@ jobs:
           INTCAD_LINUX_BUILD_PINS: ${{ steps.prepare.outputs.pins }}
           INTCAD_LINUX_BUILD_PRODUCER_RECEIPT: ${{ steps.prepare.outputs.receipt }}
           INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+          INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}
           INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
         run: |
-          gh_path="$(command -v gh)"
-          case "$gh_path" in
-            /*) ;;
-            *) echo "GitHub CLI is not an absolute executable" >&2; exit 1 ;;
-          esac
-          INTCAD_LINUX_BUILD_GH_PATH="$gh_path" \
           INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_build_payload_github.py
