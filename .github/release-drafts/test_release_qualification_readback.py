@@ -2,7 +2,7 @@ from dataclasses import replace
 import json
 import unittest
 
-from release_qualification_readback import qualify_from_provider
+from release_qualification_readback import admit_from_provider, qualify_from_provider
 from release_candidate_qualification import CandidateQualificationError
 import test_release_candidate_qualification as candidate
 
@@ -24,6 +24,7 @@ class ReleaseQualificationReadbackTests(unittest.TestCase):
             "checkout": fixture.checkout, "platform_pins": provider["platform_pins"],
             "now": provider["now"],
         }
+        self.admissions = (fixture.client_admission(), fixture.second_client_admission())
         self.responses = {
             PREFIX + "runs/2001": json.dumps(provider["run"]).encode(),
             PREFIX + "runs/2001/attempts/1/jobs?per_page=10": json.dumps(provider["attempt_jobs"]).encode(),
@@ -46,6 +47,16 @@ class ReleaseQualificationReadbackTests(unittest.TestCase):
 
     def test_authenticates_exact_attempt_and_by_id_archive_before_admission(self):
         self.assertEqual(self.qualify(), self.arguments["approved_binding"])
+        self.assertEqual(self.requested, list(self.responses))
+        self.assertEqual(self.limits, [1024 * 1024] * 3 + [2 * 1024 * 1024, 64 * 1024])
+
+    def test_two_client_admissions_reuse_one_authenticated_provider_readback(self):
+        result = admit_from_provider(
+            admissions=self.admissions, platform_pins=self.arguments["platform_pins"],
+            now=self.arguments["now"], fetch=self.fetch,
+        )
+        self.assertEqual(result.qualification_sha256, self.arguments["approved_binding"]["qualificationSha256"])
+        self.assertEqual(result.bindings, tuple(admission.binding for admission in self.admissions))
         self.assertEqual(self.requested, list(self.responses))
         self.assertEqual(self.limits, [1024 * 1024] * 3 + [2 * 1024 * 1024, 64 * 1024])
 

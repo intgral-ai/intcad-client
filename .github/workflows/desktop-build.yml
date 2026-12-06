@@ -3,6 +3,10 @@ name: Protected Client desktop build
 on:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      PLATFORM_EVIDENCE_TOKEN:
+        description: Read-only Platform evidence credential
+        required: false
     outputs:
       artifact_id:
         description: Jammy build evidence artifact ID
@@ -65,6 +69,56 @@ jobs:
           # file's workflow_ref/workflow_sha; actionlint 1.7.12 predates them.
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_policy.py
+
+  release_admission:
+    name: Admit approved Platform evidence for a release
+    needs: admit
+    # Release callers only. Ordinary dispatches and the three private build
+    # lanes never wait for, or require, Platform release evidence.
+    if: >-
+      github.event_name == 'workflow_call' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      approved: ${{ steps.admission.outputs.approved }}
+      binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
+      qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
+      engine_revision: ${{ steps.admission.outputs.engine_revision }}
+      run_id: ${{ steps.admission.outputs.run_id }}
+      run_attempt: ${{ steps.admission.outputs.run_attempt }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+
+      # The control file is empty by default. Only an independently reviewed
+      # owner pin selects an exact source and Platform record; this step never
+      # treats the uploaded record or a provider response as approval.
+      - name: Admit owner-approved Platform evidence for this candidate
+        id: admission
+        env:
+          PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}
+          RELEASE_APPROVALS: control/.github/release-drafts/platform_eligibility_approvals.json
+          RELEASE_CANDIDATE: candidate
+          RELEASE_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+        run: python3 -B control/.github/release-drafts/release_admission.py
+
+      - name: Upload only the private release admission
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-release-admission
+          path: |
+            ${{ runner.temp }}/intcad-release-admission/binding.json
+            ${{ runner.temp }}/intcad-release-admission/admission.json
+          retention-days: 7
+          if-no-files-found: error
 
   build:
     needs: admit

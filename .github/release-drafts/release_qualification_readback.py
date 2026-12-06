@@ -5,7 +5,11 @@ import re
 
 from platform_eligibility_artifact import PlatformEligibilityArtifactPins
 from platform_release_eligibility import PlatformEligibilityPins
-from release_candidate_qualification import CandidateQualificationError, qualify_release_candidate
+from release_candidate_qualification import (
+    CandidateQualificationError,
+    admit_release,
+    qualify_release_candidate,
+)
 
 
 _API = "repos/intgral-ai/intcad-platform/actions/"
@@ -51,13 +55,7 @@ def _metadata(fetch, path):
     return response
 
 
-def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_pins, now, fetch):
-    """Qualify from fixed by-ID routes; the caller authenticates and bounds transport.
-
-    ``fetch(path, limit)`` must return bytes from the exact GitHub API route,
-    not follow caller-controlled endpoints, and stop reading at the limit.
-    The run, job, artifact, and digests must be approved independently of it.
-    """
+def _provider_evidence(*, platform_pins, fetch):
     if type(platform_pins) is not PlatformEligibilityArtifactPins or type(platform_pins.record) is not PlatformEligibilityPins:
         raise CandidateQualificationError("Invalid Platform eligibility provider pins.")
     run_id = platform_pins.record.run_id
@@ -80,8 +78,26 @@ def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_p
     if receipts != [expected]:
         raise CandidateQualificationError("Platform gate upload receipt does not match the approved artifact.")
     raw_archive = _read(fetch, f"artifacts/{artifact_id}/zip", _ARCHIVE_BYTES)
+    return {
+        "run": run, "attempt_jobs": attempt_jobs, "artifact": artifact, "raw_archive": raw_archive,
+    }
+
+
+def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_pins, now, fetch):
+    """Qualify from fixed by-ID routes; the caller authenticates and bounds transport.
+
+    ``fetch(path, limit)`` must return bytes from the exact GitHub API route,
+    not follow caller-controlled endpoints, and stop reading at the limit.
+    The run, job, artifact, and digests must be approved independently of it.
+    """
+    evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
     return qualify_release_candidate(
         approved_binding=approved_binding, source_pins=source_pins, checkout=checkout,
-        run=run, attempt_jobs=attempt_jobs, artifact=artifact, raw_archive=raw_archive,
-        platform_pins=platform_pins, now=now,
+        platform_pins=platform_pins, now=now, **evidence,
     )
+
+
+def admit_from_provider(*, admissions, platform_pins, now, fetch):
+    """Read one approved Platform record once and bind distinct Client admissions."""
+    evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
+    return admit_release(admissions=admissions, platform_pins=platform_pins, now=now, **evidence)

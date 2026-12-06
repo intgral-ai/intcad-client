@@ -74,15 +74,19 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
 
     def test_three_siblings_follow_the_one_protected_admission(self):
         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
-        parts = re.split(r"^  ([a-z-]+):\n", jobs, flags=re.M)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
         lanes = dict(zip(parts[1::2], parts[2::2]))
-        self.assertEqual(set(lanes), {"admit", "build", "windows", "macos"})
+        self.assertEqual(set(lanes), {"admit", "release_admission", "build", "windows", "macos"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("cancel-in-progress: false", top)
         self.assertIn(
             "on:\n"
             "  workflow_dispatch:\n"
             "  workflow_call:\n"
+            "    secrets:\n"
+            "      PLATFORM_EVIDENCE_TOKEN:\n"
+            "        description: Read-only Platform evidence credential\n"
+            "        required: false\n"
             "    outputs:\n",
             top,
         )
@@ -102,12 +106,19 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 self.assertIn("github.run_attempt == '1'", lanes[job])
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
+                self.assertNotIn("release_admission", lanes[job])
+        self.assertIn("needs: admit\n", lanes["release_admission"])
+        self.assertIn("github.event_name == 'workflow_call'", lanes["release_admission"])
 
     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
         block = top.split("\n  workflow_call:\n", 1)[1]
         self.assertEqual(
             block,
+            "    secrets:\n"
+            "      PLATFORM_EVIDENCE_TOKEN:\n"
+            "        description: Read-only Platform evidence credential\n"
+            "        required: false\n"
             "    outputs:\n"
             "      artifact_id:\n"
             "        description: Jammy build evidence artifact ID\n"
