@@ -23,7 +23,7 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
     def test_remote_admission_is_credential_free_and_keeps_approval_separate(self):
         text = WORKFLOW.read_text()
         self.assertIn("\n  admit-cache:\n", text)
-        gate = text.split("\n  admit-cache:\n", 1)[1]
+        gate = text.split("\n  admit-cache:\n", 1)[1].split("\n  remote-cache:\n", 1)[0]
         for expected in (
             "inputs.arm == 'reader' || inputs.arm == 'writer'",
             'test "$GITHUB_REF" = refs/heads/main',
@@ -38,8 +38,34 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
         ):
             self.assertIn(expected, gate)
         self.assertLess(gate.index('test "$GITHUB_REF"'), gate.index("uses: actions/checkout@"))
-        self.assertNotIn("id-token:", text)
-        self.assertNotIn("aws sts", text)
+        self.assertNotIn("id-token:", gate)
+        self.assertNotIn("aws sts", gate)
+
+    def test_only_admitted_remote_cloud_job_has_oidc(self):
+        text = WORKFLOW.read_text()
+        self.assertIn("\n  remote-cache:\n", text)
+        no_oidc, remote = text.split("\n  remote-cache:\n", 1)
+        self.assertNotIn("id-token:", no_oidc)
+        self.assertEqual(text.count("id-token: write"), 1)
+        for expected in (
+            "needs: admit-cache",
+            "needs.admit-cache.result == 'success'",
+            "github.run_attempt == '1'",
+            "needs.admit-cache.outputs.remote_enabled == 'true'",
+            "needs.admit-cache.outputs.arm == inputs.arm",
+            "needs.admit-cache.outputs.sha == github.sha",
+            "needs.admit-cache.outputs.run_id == github.run_id",
+            "needs.admit-cache.outputs.run_number == github.run_number",
+            "ref: ${{ github.sha }}",
+            "persist-credentials: false",
+            "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+            "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89",
+            "python3 -B .github/scripts/client_cache_pilot_remote.py",
+        ):
+            self.assertIn(expected, remote)
+        self.assertNotIn("actions/cache", remote)
+        self.assertNotIn("upload-artifact", remote)
+        self.assertNotIn("environment:", remote)
 
     def test_remote_step_emits_binding_only_for_exact_approval(self):
         after_step_id = WORKFLOW.read_text().split("        id: admission\n", 1)[1]
@@ -61,6 +87,7 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
             "GITHUB_RUN_ID": "20",
             "GITHUB_RUN_NUMBER": "30",
             "CLIENT_CACHE_PILOT_ENABLED": "true",
+            "CLIENT_CACHE_PILOT_REMOTE_ENABLED": "true",
             "CLIENT_CACHE_PILOT_SHA": sha,
             "CLIENT_CACHE_PILOT_ACTOR_ID": "11",
             "CLIENT_CACHE_PILOT_READER_ENABLED": "true",
@@ -74,6 +101,7 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
             env["GITHUB_OUTPUT"] = str(output)
             for changes in (
                 {"GITHUB_RUN_NUMBER": "31"},
+                {"GITHUB_RUN_ATTEMPT": "2"},
                 {"REQUEST_LABEL": "raw-unapproved-label"},
                 {"REQUEST_ARM": "writer"},
             ):
@@ -90,7 +118,17 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
                                       capture_output=True, text=True, check=True)
             self.assertEqual(admitted.stdout,
                              'INTCAD_CLIENT_CACHE_PILOT_ADMISSION {"schema":1,"status":"admitted"}\n')
-            self.assertEqual(output.read_text(), f"arm=reader\nsha={sha}\nrun_id=20\nrun_number=30\n")
+            expected_binding = f"arm=reader\nsha={sha}\nrun_id=20\nrun_number=30\n"
+            self.assertEqual(output.read_text(), expected_binding + "remote_enabled=true\n")
+            for value in ("false", "TRUE", ""):
+                with self.subTest(remote_enable=value):
+                    output.unlink()
+                    subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=WORKFLOW.parents[2],
+                        env=env | {"CLIENT_CACHE_PILOT_REMOTE_ENABLED": value},
+                        capture_output=True, text=True, check=True,
+                    )
+                    self.assertEqual(output.read_text(), expected_binding + "remote_enabled=false\n")
 
     def test_cold_control_is_pinned_default_off_and_has_no_cloud_or_cache(self):
         self.assertTrue(WORKFLOW.is_file(), "Missing Client cache control workflow")

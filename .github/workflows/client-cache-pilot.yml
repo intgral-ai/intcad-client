@@ -82,6 +82,7 @@ jobs:
       sha: ${{ steps.admission.outputs.sha }}
       run_id: ${{ steps.admission.outputs.run_id }}
       run_number: ${{ steps.admission.outputs.run_number }}
+      remote_enabled: ${{ steps.admission.outputs.remote_enabled }}
     steps:
       - name: Check the exact ref before checkout
         shell: bash
@@ -96,6 +97,7 @@ jobs:
         env:
           REQUEST_ARM: ${{ inputs.arm }}
           REQUEST_LABEL: ${{ inputs.request_label }}
+          CLIENT_CACHE_PILOT_REMOTE_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_REMOTE_ENABLED }}
           CLIENT_CACHE_PILOT_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_ENABLED }}
           CLIENT_CACHE_PILOT_SHA: ${{ vars.CLIENT_CACHE_PILOT_SHA }}
           CLIENT_CACHE_PILOT_ACTOR_ID: ${{ vars.CLIENT_CACHE_PILOT_ACTOR_ID }}
@@ -124,5 +126,70 @@ jobs:
               for name, value in (("arm", binding.mode), ("sha", binding.sha),
                                   ("run_id", binding.run_id), ("run_number", binding.run_number)):
                   print(f"{name}={value}", file=output)
+              remote_enabled = approval.get("CLIENT_CACHE_PILOT_REMOTE_ENABLED") == "true"
+              print("remote_enabled=true" if remote_enabled else "remote_enabled=false", file=output)
           print('INTCAD_CLIENT_CACHE_PILOT_ADMISSION {"schema":1,"status":"admitted"}')
           PY
+
+  remote-cache:
+    name: Measure the approved Client S3 cache arm
+    needs: admit-cache
+    if: >-
+      needs.admit-cache.result == 'success' &&
+      github.run_attempt == '1' &&
+      needs.admit-cache.outputs.remote_enabled == 'true' &&
+      needs.admit-cache.outputs.arm == inputs.arm &&
+      needs.admit-cache.outputs.sha == github.sha &&
+      needs.admit-cache.outputs.run_id == github.run_id &&
+      needs.admit-cache.outputs.run_number == github.run_number
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check the exact ref before checkout
+        shell: bash
+        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Check out the approved controller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Verify and install the pinned sccache binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$RUNNER_TEMP/client-cache-tools"
+          mkdir -- "$tools"
+          release=sccache-v0.18.0-x86_64-unknown-linux-musl
+          curl --proto '=https' --proto-redir '=https' --max-time 120 -fsSL \
+            "https://github.com/mozilla/sccache/releases/download/v0.18.0/$release.tar.gz" \
+            -o "$tools/sccache.tar.gz"
+          printf '45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89  %s\n' \
+            "$tools/sccache.tar.gz" | sha256sum --check --strict -
+          tar -xOzf "$tools/sccache.tar.gz" "$release/sccache" > "$tools/sccache"
+          chmod 500 "$tools/sccache"
+          test "$(env -i PATH=/usr/bin:/bin "$tools/sccache" --version)" = 'sccache 0.18.0'
+      - name: Run one scoped cache measurement
+        env:
+          REQUEST_ARM: ${{ inputs.arm }}
+          REQUEST_LABEL: ${{ inputs.request_label }}
+          ADMITTED_ARM: ${{ needs.admit-cache.outputs.arm }}
+          ADMITTED_SHA: ${{ needs.admit-cache.outputs.sha }}
+          ADMITTED_RUN_ID: ${{ needs.admit-cache.outputs.run_id }}
+          ADMITTED_RUN_NUMBER: ${{ needs.admit-cache.outputs.run_number }}
+          CLIENT_CACHE_PILOT_REMOTE_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_REMOTE_ENABLED }}
+          CLIENT_CACHE_PILOT_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_ENABLED }}
+          CLIENT_CACHE_PILOT_SHA: ${{ vars.CLIENT_CACHE_PILOT_SHA }}
+          CLIENT_CACHE_PILOT_ACTOR_ID: ${{ vars.CLIENT_CACHE_PILOT_ACTOR_ID }}
+          CLIENT_CACHE_PILOT_READER_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_READER_ENABLED }}
+          CLIENT_CACHE_PILOT_READER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_READER_RUN_NUMBER }}
+          CLIENT_CACHE_PILOT_READER_REQUEST_LABEL: ${{ vars.CLIENT_CACHE_PILOT_READER_REQUEST_LABEL }}
+          CLIENT_CACHE_PILOT_WRITER_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_WRITER_ENABLED }}
+          CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER }}
+          CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL: ${{ vars.CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL }}
+        run: python3 -B .github/scripts/client_cache_pilot_remote.py
