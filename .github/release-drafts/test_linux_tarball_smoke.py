@@ -14,9 +14,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,8 +35,9 @@ encode = base.encode
 
 def read_output(path):
     values = {}
-    if Path(path).exists():
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
+    candidate = Path(path) if path else None
+    if candidate is not None and candidate.is_file():
+        for line in candidate.read_text(encoding="utf-8").splitlines():
             key, _, value = line.partition("=")
             values[key] = value
     return values
@@ -54,8 +57,12 @@ class SmokeFixture(fanout.FanoutFixture):
     def evidence_path(self):
         return self.fanout_work() / "smoke-evidence.json"
 
+    def smoke_root(self):
+        return self.root / consumer.SMOKE_NAME
+
     def clean_smoke_paths(self):
         shutil.rmtree(self.root / consumer.INSTALL_NAME, ignore_errors=True)
+        shutil.rmtree(self.smoke_root(), ignore_errors=True)
         shutil.rmtree(self.fanout_work() / "smoke", ignore_errors=True)
         self.evidence_path().unlink(missing_ok=True)
         (self.directory / "smoke.txt").unlink(missing_ok=True)
@@ -167,13 +174,19 @@ class SmokeFixture(fanout.FanoutFixture):
     def make_runner(
             self, *, desktop_version=None, cli_version=None, save_volume=6000,
             reopen_volume=6000, exit_code=0, mutate_root=False, sleep=0,
-            omit_reopen=False,
+            omit_reopen=False, stale_outputs=(), flood_stdout=False,
+            flood_forever=False, spawn_orphan_marker=None, model_symlink=False,
+            model_size=None, mutate_model_on_eval=False,
     ):
         self.runner_log.write_text("", encoding="utf-8")
         desktop_version = desktop_version or f"intcad {payload.PRODUCT_VERSION}"
         cli_version = cli_version or f"intcad-cli {payload.PRODUCT_VERSION}"
+        orphan_code = (
+            "import pathlib,time; time.sleep(0.6); "
+            f"pathlib.Path({spawn_orphan_marker!r}).write_text('orphan')"
+        ) if spawn_orphan_marker else ""
         script = f"""#!{sys.executable}
-import hashlib, json, os, pathlib, sys, time
+import hashlib, json, os, pathlib, subprocess, sys, time
 log = pathlib.Path({str(self.runner_log)!r})
 args = sys.argv[1:]
 root = pathlib.Path(args[args.index("--root") + 1])
@@ -196,17 +209,40 @@ if {sleep!r}:
 if {mutate_root!r}:
     (root / "bin/intcad").write_bytes(b"changed by fake runner\\n")
 if command[0] == "bin/intcad":
+    for name in {stale_outputs!r}:
+        (work.parent / "work" / name).write_bytes(b"stale output\\n")
+    if {spawn_orphan_marker!r}:
+        subprocess.Popen([sys.executable, "-c", {orphan_code!r}])
+        time.sleep(5)
+    if {flood_forever!r}:
+        while True:
+            sys.stdout.write("x" * 4096)
+            sys.stdout.flush()
+            time.sleep(0.01)
+    if {flood_stdout!r}:
+        sys.stdout.write("x" * 4096)
+        sys.stdout.flush()
+        sys.exit(0)
     print({desktop_version!r})
 elif command[0] == "bin/intcad-cli":
     if command[1:] == ["--version"]:
         print({cli_version!r})
     elif command[1:2] == ["run"]:
-        (work / "part.solidcraft").write_bytes(b"fixture model\\n")
+        if {model_symlink!r}:
+            target = work / "model-target"
+            target.write_bytes(b"fixture model\\n")
+            (work / "part.solidcraft").symlink_to(target.name)
+        elif {model_size!r} is not None:
+            (work / "part.solidcraft").write_bytes(b"x" * {model_size!r})
+        else:
+            (work / "part.solidcraft").write_bytes(b"fixture model\\n")
         (work / "first.json").write_text(json.dumps({{
             "body_count": 1,
             "bodies": [{{"closed": True, "volume_mm3": {save_volume}}}],
         }}))
     elif command[1:2] == ["eval"]:
+        if {mutate_model_on_eval!r}:
+            (work / "part.solidcraft").write_bytes(b"changed during eval\\n")
         if not {omit_reopen!r}:
             (work / "reopened.json").write_text(json.dumps({{
                 "body_count": 1,
@@ -275,6 +311,14 @@ else:
             stdout.getvalue() + stderr.getvalue(),
         )
 
+    def runner_records(self):
+        if not self.runner_log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.runner_log.read_text(encoding="utf-8").splitlines()
+        ]
+
     def assert_no_evidence(self, environment):
         self.assertEqual(
             read_output(environment["INTCAD_LINUX_TAR_OUTPUT"]), {},
@@ -340,14 +384,14 @@ class SmokeSuccessTests(SmokeFixture):
         runner = self.make_runner()
         control, raw = self.write_control(runner)
         environment = self.smoke_environment(intake, control, raw)
-        real_run = consumer.subprocess.run
+        real_popen = consumer.subprocess.Popen
         calls = []
 
         def capture(*args, **kwargs):
             calls.append((args, kwargs))
-            return real_run(*args, **kwargs)
+            return real_popen(*args, **kwargs)
 
-        with patch.object(consumer.subprocess, "run", side_effect=capture):
+        with patch.object(consumer.subprocess, "Popen", side_effect=capture):
             status, _, text = self.smoke(environment)
         self.assertEqual(status, 0, text)
         self.assertEqual(len(calls), 4)
@@ -355,11 +399,13 @@ class SmokeSuccessTests(SmokeFixture):
             command = args[0]
             self.assertIsInstance(command, list)
             self.assertTrue(command[0].startswith(
-                str(self.fanout_work() / "smoke" / "runner"),
+                str(self.smoke_root() / "runner"),
             ))
             self.assertFalse(kwargs.get("shell", False))
-            self.assertGreater(kwargs["timeout"], 0)
             self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], subprocess.PIPE)
+            self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIs(kwargs["start_new_session"], True)
 
         records = [
             json.loads(line)
@@ -377,14 +423,26 @@ class SmokeSuccessTests(SmokeFixture):
             records[1]["binary_sha256"],
             hashlib.sha256(self.binaries["intcad-cli"]).hexdigest(),
         )
-        work = str(self.fanout_work() / "smoke" / "work")
+        version_work = str(self.smoke_root() / "version-work")
+        save_work = str(self.smoke_root() / "work")
+        self.assertEqual(records[0]["cwd"], version_work)
+        self.assertEqual(records[1]["cwd"], version_work)
+        self.assertEqual(records[2]["cwd"], save_work)
+        self.assertEqual(records[3]["cwd"], save_work)
+        for name in ("first.json", "part.solidcraft", "reopened.json"):
+            self.assertFalse((self.smoke_root() / "version-work" / name).exists())
         for record in records:
-            self.assertEqual(record["cwd"], work)
             self.assertEqual(record["argv"][0:2], ["--protocol", "1"])
             self.assertIn("--root", record["argv"])
             self.assertIn("--work", record["argv"])
             self.assertEqual(
                 set(record["env"]), {"PATH", "HOME", "TMPDIR", "LANG"},
+            )
+            self.assertEqual(
+                record["env"]["HOME"], record["cwd"] + "/home",
+            )
+            self.assertEqual(
+                record["env"]["TMPDIR"], record["cwd"] + "/tmp",
             )
             for credential in (
                 "INTCAD_LINUX_TAR_GH_TOKEN", "INTCAD_LINUX_TAR_GH_PATH",
@@ -402,6 +460,187 @@ class SmokeSuccessTests(SmokeFixture):
         status, values, text = self.smoke(environment)
         self.assertEqual(status, 1)
         self.assertIn("refused", text.lower())
+        self.assert_no_evidence(environment)
+
+
+class SmokeOutputTests(SmokeFixture):
+    def test_output_path_is_validated_before_runner_or_install(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        existing = self.directory / "existing.txt"
+        cases = (
+            ("missing", {"INTCAD_LINUX_TAR_OUTPUT": ""}),
+            ("relative", {"INTCAD_LINUX_TAR_OUTPUT": "smoke.txt"}),
+            ("missing parent", {
+                "INTCAD_LINUX_TAR_OUTPUT": str(
+                    self.directory / "missing" / "smoke.txt",
+                ),
+            }),
+            ("directory", {"INTCAD_LINUX_TAR_OUTPUT": str(self.directory)}),
+            ("existing", {"INTCAD_LINUX_TAR_OUTPUT": str(existing)}),
+        )
+        for name, changes in cases:
+            with self.subTest(case=name):
+                self.clean_smoke_paths()
+                existing.unlink(missing_ok=True)
+                if name == "existing":
+                    existing.write_text("stale output\n", encoding="utf-8")
+                environment = self.smoke_environment(intake, control, raw)
+                environment.update(changes)
+                status, _, text = self.smoke(environment)
+                self.assertEqual(status, 1, text)
+                self.assertEqual(self.runner_records(), [])
+                self.assertFalse((self.root / consumer.INSTALL_NAME).exists())
+                self.assertFalse(self.evidence_path().exists())
+                if name not in ("existing", "missing", "directory"):
+                    self.assertFalse(Path(
+                        environment["INTCAD_LINUX_TAR_OUTPUT"],
+                    ).exists())
+        existing.unlink(missing_ok=True)
+
+    def test_output_write_failure_removes_pass_evidence(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        with patch.object(
+                consumer, "_write_output",
+                side_effect=consumer.Refused("synthetic output failure"),
+        ):
+            status, _, text = self.smoke(environment)
+        self.assertEqual(status, 1, text)
+        self.assertFalse(Path(environment["INTCAD_LINUX_TAR_OUTPUT"]).exists())
+        self.assertFalse(self.evidence_path().exists())
+
+    def test_evidence_write_failure_leaves_no_pass_evidence(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        real = consumer._write_private
+
+        def fail_evidence(path, content):
+            if Path(path).name == consumer.SMOKE_EVIDENCE_NAME:
+                raise consumer.Refused("synthetic evidence failure")
+            return real(path, content)
+
+        with patch.object(consumer, "_write_private", side_effect=fail_evidence):
+            status, _, text = self.smoke(environment)
+        self.assertEqual(status, 1, text)
+        self.assertFalse(Path(environment["INTCAD_LINUX_TAR_OUTPUT"]).exists())
+        self.assertFalse(self.evidence_path().exists())
+
+
+class SmokeStaleOutputTests(SmokeFixture):
+    def test_stale_save_or_reopen_outputs_are_refused_at_the_operation_boundary(self):
+        intake = self.intake_tar()
+        for name in ("first.json", "part.solidcraft", "reopened.json"):
+            with self.subTest(stale=name):
+                self.clean_smoke_paths()
+                runner = self.make_runner(stale_outputs=(name,))
+                control, raw = self.write_control(runner)
+                environment = self.smoke_environment(intake, control, raw)
+                status, _, text = self.smoke(environment)
+                self.assertEqual(status, 1, text)
+                self.assertIn("refused", text.lower())
+                self.assert_no_evidence(environment)
+                binaries = [
+                    record["binary"] for record in self.runner_records()
+                ]
+                if name == "reopened.json":
+                    self.assertEqual(binaries, [
+                        "bin/intcad", "bin/intcad-cli", "bin/intcad-cli",
+                    ])
+                else:
+                    self.assertEqual(binaries, [
+                        "bin/intcad", "bin/intcad-cli",
+                    ])
+
+    def test_symlinked_or_mutated_model_is_refused(self):
+        intake = self.intake_tar()
+        cases = (
+            ("symlink", dict(model_symlink=True)),
+            ("mutated during reopen", dict(mutate_model_on_eval=True)),
+        )
+        for name, options in cases:
+            with self.subTest(case=name):
+                self.clean_smoke_paths()
+                runner = self.make_runner(**options)
+                control, raw = self.write_control(runner)
+                environment = self.smoke_environment(intake, control, raw)
+                status, _, text = self.smoke(environment)
+                self.assertEqual(status, 1, text)
+                self.assertIn("refused", text.lower())
+                self.assert_no_evidence(environment)
+
+    def test_model_larger_than_the_bounded_limit_is_refused(self):
+        intake = self.intake_tar()
+        runner = self.make_runner(model_size=20)
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        with patch.object(consumer, "MAX_CLI_MODEL_BYTES", 10):
+            status, _, text = self.smoke(environment)
+        self.assertEqual(status, 1, text)
+        self.assert_no_evidence(environment)
+
+
+class SmokeRuntimeBoundaryTests(SmokeFixture):
+    def test_private_intake_remains_private_while_runtime_is_traversable(self):
+        intake = self.intake_tar()
+        runner = self.make_runner()
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        status, _, text = self.smoke(environment)
+        self.assertEqual(status, 0, text)
+
+        work = self.fanout_work()
+        self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
+        smoke_root = self.smoke_root()
+        self.assertTrue(smoke_root.is_dir())
+        self.assertFalse(consumer._beneath(smoke_root, work))
+        self.assertEqual(stat.S_IMODE(smoke_root.stat().st_mode), 0o755)
+        for name in ("work", "version-work"):
+            with self.subTest(directory=name):
+                self.assertEqual(
+                    stat.S_IMODE((smoke_root / name).stat().st_mode), 0o777,
+                )
+                for scratch in ("home", "tmp"):
+                    self.assertEqual(
+                        stat.S_IMODE(
+                            (smoke_root / name / scratch).stat().st_mode,
+                        ),
+                        0o777,
+                    )
+        self.assertEqual(stat.S_IMODE(work.stat().st_mode), 0o700)
+        self.assertTrue((smoke_root / "runner").is_file())
+        self.assertFalse((work / "runner").exists())
+
+    def test_stdout_bound_is_enforced_while_reading(self):
+        intake = self.intake_tar()
+        runner = self.make_runner(flood_forever=True)
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        started = time.monotonic()
+        with patch.object(consumer, "MAX_VERSION_OUTPUT", 64), \
+                patch.object(consumer, "SMOKE_TIMEOUT", 1.0):
+            status, _, text = self.smoke(environment)
+        elapsed = time.monotonic() - started
+        self.assertEqual(status, 1, text)
+        self.assertLess(elapsed, 0.5)
+        self.assert_no_evidence(environment)
+
+    def test_timeout_cleans_up_the_runner_process_group(self):
+        intake = self.intake_tar()
+        marker = self.directory / "orphan-marker"
+        runner = self.make_runner(spawn_orphan_marker=str(marker))
+        control, raw = self.write_control(runner)
+        environment = self.smoke_environment(intake, control, raw)
+        with patch.object(consumer, "SMOKE_TIMEOUT", 0.1):
+            status, _, text = self.smoke(environment)
+        self.assertEqual(status, 1, text)
+        time.sleep(0.8)
+        self.assertFalse(marker.exists())
         self.assert_no_evidence(environment)
 
 
@@ -677,6 +916,51 @@ class BoundedInstallTests(SmokeFixture):
                         )
                 finally:
                     shutil.rmtree(root, ignore_errors=True)
+
+    def test_multibyte_path_bytes_over_the_limit_are_refused(self):
+        root = self.TAR_ROOT
+        components = ["\u00e9" * 100 for _ in range(6)]
+        dirs = [root, f"{root}/bin", f"{root}/share"]
+        prefix = f"{root}/share"
+        for component in components:
+            prefix += "/" + component
+            dirs.append(prefix)
+        long_name = prefix + "/file.txt"
+        tar = self.tar_bytes(
+            files={
+                f"{root}/bin/intcad": (self.binaries["intcad"], 0o755),
+                f"{root}/bin/intcad-cli": (self.binaries["intcad-cli"], 0o755),
+                long_name: (b"long path\n", 0o644),
+            },
+            dirs=dirs,
+        )
+        self.assertLessEqual(len(long_name), consumer.MAX_INSTALL_PATH)
+        self.assertGreater(
+            len(long_name.encode("utf-8")), consumer.MAX_INSTALL_PATH,
+        )
+        self.install_fails(tar)
+
+    def test_decompression_budget_covers_headers_and_metadata(self):
+        root = self.TAR_ROOT
+        files = {
+            f"{root}/bin/intcad": (self.binaries["intcad"], 0o755),
+            f"{root}/bin/intcad-cli": (self.binaries["intcad-cli"], 0o755),
+        }
+        for index in range(40):
+            files[
+                f"{root}/share/doc/intcad/{'a' * 200}-{index:02d}"
+            ] = (b"x\n", 0o644)
+        tar = self.tar_bytes(
+            files=files,
+            dirs=[
+                root, f"{root}/bin", f"{root}/share",
+                f"{root}/share/doc", f"{root}/share/doc/intcad",
+            ],
+        )
+        with patch.object(
+                consumer, "MAX_INSTALL_STREAM_BYTES", 2048, create=True,
+        ):
+            self.install_fails(tar)
 
     def test_full_smoke_refuses_an_unsafe_archive_without_evidence(self):
         self.tar_override = self.tar_bytes(extra=[self.member(
