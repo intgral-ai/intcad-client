@@ -327,6 +327,16 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                 if case != "changed-seed":
                     verify.assert_called_once()
 
+    def test_stage_progress_is_fixed_and_does_not_raise(self):
+        rehearsal = self.module()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "stage.json"
+            mark = rehearsal._stage_progress(path)
+            mark("seed-read")
+            self.assertEqual(json.loads(path.read_text()), {"schema": 1, "stage": "seed-read"})
+            with patch.object(rehearsal.os, "replace", side_effect=OSError("private")):
+                mark("strict-trace")
+
     def test_pending_summary_uses_fixed_categories_for_build_and_daemon(self):
         rehearsal = self.module()
         pins = pinned_release_inputs(Path("/unused"))
