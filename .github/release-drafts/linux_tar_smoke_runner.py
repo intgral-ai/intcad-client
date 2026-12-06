@@ -17,6 +17,18 @@ execution fallback. The sandbox uses a private PID namespace and ``--as-pid-1``
 with ``--die-with-parent`` so descendants are torn down on success as well as
 failure. A still-running outer process group is also killed before the launcher
 returns.
+
+``TIMEOUT_SECONDS`` is only the inner sandbox deadline. It starts after parsing,
+the Bubblewrap probe and memfd creation, and it does not include launcher
+startup, probe time or final teardown. The controller's outer deadline is the
+end-to-end hard cutoff for the whole launcher process; it starts earlier and
+covers those phases.
+
+This launcher's control pins the launcher bytes, not the Python interpreter or
+Bubblewrap provenance. ``/usr/bin/python3`` and the minimum Bubblewrap version
+are compatibility checks, not runtime pins. Production smoke registration must
+use a reviewed, digest-pinned runtime image; this launcher does not add a second
+authorization or configuration system.
 """
 
 import os
@@ -33,6 +45,8 @@ BWRAP = "/usr/bin/bwrap"
 ARCH = os.uname().machine
 SANDBOX_UID = "65532"
 PROTOCOL = 1
+# Inner sandbox deadline only. The controller's outer deadline is the
+# end-to-end hard cutoff and starts before this launcher reaches _run().
 TIMEOUT_SECONDS = 60
 VERSION_OUTPUT_LIMIT = 1024
 CLI_OUTPUT_LIMIT = 16 * 1024

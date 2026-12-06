@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import linux_build_payload as payload
 import linux_tarball_workflow as consumer
@@ -91,17 +91,17 @@ class LauncherFixture(unittest.TestCase):
         script = f"""#!{sys.executable}
 import json
 import os
-import pathlib
 import sys
 
-if sys.argv[1:] == ["--version"]:
-    sys.stdout.write({version!r})
-    sys.exit(0)
 with open({str(log)!r}, "a", encoding="utf-8") as stream:
     stream.write(json.dumps({{
         "argv": sys.argv[1:],
         "env": dict(os.environ),
+        "version": sys.argv[1:] == ["--version"],
     }}, sort_keys=True) + "\\n")
+if sys.argv[1:] == ["--version"]:
+    sys.stdout.write({version!r})
+    sys.exit(0)
 sys.exit({exit_code!r})
 """
         path = self.runner_temp / "fake-bwrap"
@@ -114,9 +114,14 @@ sys.exit({exit_code!r})
         background_code = f"""
 if {background!r}:
     if os.fork() == 0:
+        pathlib.Path("/work/started").write_text("started")
         time.sleep(1.5)
         pathlib.Path("/work/late").write_text("late")
         os._exit(0)
+    start_deadline = time.monotonic() + 0.5
+    while (not os.path.exists("/work/started")
+           and time.monotonic() < start_deadline):
+        time.sleep(0.01)
 """
         return f"""#!/usr/bin/python3
 import os
@@ -314,6 +319,103 @@ class LauncherContractTests(LauncherFixture):
                 else consumer.MAX_VERSION_OUTPUT,
             )
 
+    @staticmethod
+    def boundary_parts(argv):
+        index = 1
+        prefix = [argv[0]]
+        mounts = []
+        environment = {}
+        chdir = None
+        target = None
+        valued = {
+            "--seccomp", "--uid", "--gid", "--cap-drop", "--proc", "--dev",
+            "--tmpfs",
+        }
+        while index < len(argv):
+            token = argv[index]
+            if token in ("--ro-bind", "--bind"):
+                mounts.append((
+                    token, os.fspath(argv[index + 1]),
+                    os.fspath(argv[index + 2]),
+                ))
+                index += 3
+            elif token == "--setenv":
+                environment[argv[index + 1]] = argv[index + 2]
+                index += 3
+            elif token == "--chdir":
+                chdir = argv[index + 1]
+                index += 2
+            elif token == "--":
+                target = argv[index + 1:]
+                break
+            elif token in valued:
+                prefix.extend((token, argv[index + 1]))
+                index += 2
+            else:
+                prefix.append(token)
+                index += 1
+        return prefix, mounts, environment, chdir, target
+
+    def test_boundary_args_match_build_isolation_except_smoke_specific(self):
+        self.install()
+        seccomp = self.runner_temp / "sandbox.bpf"
+        isolation.write_seccomp(seccomp)
+        system = tuple(
+            (source, destination)
+            for source, destination in isolation.SYSTEM_MOUNTS
+            if os.path.exists(source)
+        )
+        sandbox = isolation.Sandbox("/usr/bin/bwrap", seccomp, system=system)
+        with patch.object(
+                isolation.subprocess, "run",
+                return_value=Mock(returncode=0),
+        ) as isolated:
+            sandbox.run(
+                "boundary", ["/install/bin/intcad", "--version"],
+                readonly={str(self.root): "/install"},
+                writable={str(self.work): "/work"},
+                limit=0, timeout=consumer.SMOKE_TIMEOUT,
+            )
+        command = isolated.call_args.args[0]
+        build = command[command.index("/usr/bin/bwrap"):]
+        descriptor = os.open("/dev/null", os.O_RDONLY)
+        try:
+            smoke = runner._sandbox_command(
+                self.root, self.work, "bin/intcad", ("--version",), descriptor,
+            )
+        finally:
+            os.close(descriptor)
+        build_prefix, build_mounts, build_env, build_chdir, build_target = (
+            self.boundary_parts(build)
+        )
+        smoke_prefix, smoke_mounts, smoke_env, smoke_chdir, smoke_target = (
+            self.boundary_parts(smoke)
+        )
+        self.assertIn("--seccomp", build_prefix)
+        self.assertIn("--seccomp", smoke_prefix)
+        build_prefix[build_prefix.index("--seccomp") + 1] = "<fd>"
+        smoke_prefix[smoke_prefix.index("--seccomp") + 1] = "<fd>"
+        # The build sandbox creates /tmp/home for its tmpfs HOME; the smoke
+        # controller supplies HOME and TMPDIR inside the writable work bind.
+        self.assertIn("--dir", build_prefix)
+        directory = build_prefix.index("--dir")
+        self.assertEqual(build_prefix[directory:directory + 2],
+                         ["--dir", "/tmp/home"])
+        del build_prefix[directory:directory + 2]
+        self.assertNotIn("--dir", smoke_prefix)
+        self.assertEqual(build_prefix, smoke_prefix)
+        self.assertEqual(build_mounts, smoke_mounts)
+        self.assertEqual(set(build_env), set(smoke_env))
+        self.assertEqual(build_env["PATH"], smoke_env["PATH"])
+        self.assertEqual(build_env["LANG"], smoke_env["LANG"])
+        self.assertEqual(build_env["HOME"], "/tmp/home")
+        self.assertEqual(smoke_env["HOME"], "/work/home")
+        self.assertEqual(build_env["TMPDIR"], "/tmp")
+        self.assertEqual(smoke_env["TMPDIR"], "/work/tmp")
+        self.assertEqual(build_chdir, "/")
+        self.assertEqual(smoke_chdir, "/work")
+        self.assertEqual(build_target, smoke_target)
+
     def test_accepts_only_the_installed_smoke_commands(self):
         self.install()
         fake, log = self.fake_bwrap()
@@ -338,8 +440,13 @@ class LauncherContractTests(LauncherFixture):
                     json.loads(line)
                     for line in log.read_text(encoding="utf-8").splitlines()
                 ]
-                self.assertEqual(len(records), 1)
-                record = records[0]
+                versions = [record for record in records if record["version"]]
+                sandboxes = [
+                    record for record in records if not record["version"]
+                ]
+                self.assertEqual(len(versions), 1)
+                self.assertEqual(len(sandboxes), 1)
+                record = sandboxes[0]
                 self.assertLessEqual(set(record["env"]), {"PATH", "LC_CTYPE"})
                 self.assertEqual(record["env"]["PATH"], "/usr/bin:/bin")
                 self.assertNotIn(self.sentinel_env, record["env"])
@@ -406,43 +513,44 @@ class LauncherContractTests(LauncherFixture):
                 self.assertNotEqual(status, 0)
                 self.assertFalse(log.exists())
 
+    def assert_refused_without_isolation(self, label, argv, fake, log):
+        with self.subTest(label):
+            log.unlink(missing_ok=True)
+            with patch.object(runner, "BWRAP", str(fake)):
+                status, _ = self.main_status(argv)
+            self.assertNotEqual(status, 0)
+            self.assertFalse(log.exists(), "isolation was contacted")
+
     def test_refuses_untrusted_root_work_and_installed_targets(self):
         self.install()
         fake, log = self.fake_bwrap()
+        argv = self.protocol("bin/intcad", "--version")
+
         real_root = self.runner_temp / "real-install"
         self.root.rename(real_root)
         self.root.symlink_to(real_root.name, target_is_directory=True)
-        cases = [self.protocol("bin/intcad", "--version")]
+        self.assert_refused_without_isolation("root symlink", argv, fake, log)
         self.root.unlink()
         real_root.rename(self.root)
 
         real_work = self.runner_temp / "real-work"
         self.work.rename(real_work)
         self.work.symlink_to(real_work, target_is_directory=True)
-        cases.append(self.protocol("bin/intcad", "--version"))
+        self.assert_refused_without_isolation("work symlink", argv, fake, log)
         self.work.unlink()
         real_work.rename(self.work)
 
         (self.work / "home").rmdir()
-        cases.append(self.protocol("bin/intcad", "--version"))
+        self.assert_refused_without_isolation("missing work home", argv, fake, log)
         (self.work / "home").mkdir(mode=0o777)
 
         (self.root / "bin" / "intcad").chmod(0o644)
-        cases.append(self.protocol("bin/intcad", "--version"))
+        self.assert_refused_without_isolation("wrong binary mode", argv, fake, log)
         (self.root / "bin" / "intcad").chmod(0o755)
 
         (self.root / "bin" / "intcad").unlink()
         (self.root / "bin" / "intcad").symlink_to("intcad-cli")
-        cases.append(self.protocol("bin/intcad", "--version"))
-
-        for argv in cases:
-            with self.subTest(argv=argv), patch.object(
-                    runner, "BWRAP", str(fake),
-            ):
-                log.unlink(missing_ok=True)
-                status, _ = self.main_status(argv)
-                self.assertNotEqual(status, 0)
-                self.assertFalse(log.exists())
+        self.assert_refused_without_isolation("binary symlink", argv, fake, log)
 
     def test_refuses_non_x86_64_architecture_before_isolation(self):
         self.install()
@@ -467,17 +575,30 @@ class LauncherContractTests(LauncherFixture):
         self.assertNotEqual(status, 0)
         self.assertFalse(marker.exists())
 
-        unsupported, _ = self.fake_bwrap(version="bubblewrap 0.4.0\n")
+        unsupported, log = self.fake_bwrap(version="bubblewrap 0.4.0\n")
+        log.unlink(missing_ok=True)
         with patch.object(runner, "BWRAP", str(unsupported)):
             status, _ = self.main_status(argv)
         self.assertNotEqual(status, 0)
+        self.assertTrue(log.exists())
+        records = [
+            json.loads(line)
+            for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([record["version"] for record in records], [True])
         self.assertFalse(marker.exists())
 
         broken, log = self.fake_bwrap(exit_code=1)
+        log.unlink(missing_ok=True)
         with patch.object(runner, "BWRAP", str(broken)):
             status, _ = self.main_status(argv)
         self.assertNotEqual(status, 0)
         self.assertTrue(log.exists())
+        records = [
+            json.loads(line)
+            for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([record["version"] for record in records], [True, False])
         self.assertFalse(marker.exists())
 
     def test_does_not_change_installed_or_scratch_modes(self):
@@ -582,6 +703,7 @@ class ActualLauncherTests(LauncherFixture):
             )
         except consumer.Refused as error:
             self.fail_details(error)
+        self.assertTrue((self.version_work / "started").exists())
         time.sleep(2.0)
         self.assertFalse((self.version_work / "late").exists())
 
@@ -622,7 +744,24 @@ class ActualLauncherTests(LauncherFixture):
         elapsed = time.monotonic() - started
         self.assertNotEqual(result.returncode, 0)
         self.assertLess(elapsed, 10)
+        self.assertTrue((self.version_work / "started").exists())
         time.sleep(2.0)
+        self.assertFalse((self.version_work / "late").exists())
+
+    def test_controller_first_cutoff_kills_real_sandbox_and_descendants(self):
+        self.install_runnable(background=True, sleep=30)
+        launcher = self.copied_launcher()
+        started_at = time.monotonic()
+        with patch.object(consumer, "SMOKE_TIMEOUT", 1):
+            with self.assertRaises(consumer.Refused):
+                consumer._bounded_runner(
+                    launcher, self.root, self.version_work, "bin/intcad",
+                    ("--version",), consumer.MAX_VERSION_OUTPUT,
+                )
+        elapsed = time.monotonic() - started_at
+        self.assertLess(elapsed, 10)
+        self.assertTrue((self.version_work / "started").exists())
+        time.sleep(2.5)
         self.assertFalse((self.version_work / "late").exists())
 
     def test_copied_launcher_refuses_disallowed_arguments(self):
