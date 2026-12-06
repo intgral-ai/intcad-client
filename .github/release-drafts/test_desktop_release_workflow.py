@@ -7,6 +7,10 @@ publish, or authorize a release.
 
 from pathlib import Path
 import re
+import shlex
+import subprocess
+import sys
+import tempfile
 import unittest
 
 
@@ -72,6 +76,13 @@ def field(job, name):
         prefix = value if value.startswith("&") else ""
         return " ".join([prefix, *parts]).strip()
     raise AssertionError(f"{job}.{name} is missing")
+
+
+def step_command(job):
+    match = re.search(r"^        run: >-\n((?:          .*\n?)+)", JOBS[job], flags=re.M)
+    if not match:
+        raise AssertionError(f"{job} step run is missing")
+    return " ".join(line.strip() for line in match.group(1).splitlines())
 
 
 def optional_needs(job):
@@ -318,7 +329,38 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
     def test_aggregate_still_needs_exactly_the_eight_formats(self):
         self.assertEqual(set(needs("aggregate")), {"admit", *FORMATS})
         self.assertEqual(len(needs("aggregate")), len(FORMATS) + 1)
-        self.assertIn("RELEASE_NEEDS: ${{ toJSON(needs) }}", JOBS["aggregate"])
+
+    def test_aggregate_command_matches_the_held_control_inputs(self):
+        command = step_command("aggregate")
+        for option in ("--stage", "--producer", "--scheduler", "--controller",
+                       "--authority", "--promotion"):
+            with self.subTest(option=option):
+                self.assertIn(option, command)
+        for name in ("RELEASE_PRODUCER_SHA256", "RELEASE_CONTROLLER_SHA256",
+                     "RELEASE_AUTHORITY_SHA256"):
+            with self.subTest(pin=name):
+                self.assertIn(f"{name}: ''", JOBS["aggregate"])
+        self.assertNotIn("RELEASE_NEEDS:", JOBS["aggregate"])
+
+    def test_aggregate_command_reaches_the_controlled_refusal_not_argparse(self):
+        words = shlex.split(step_command("aggregate"))
+        self.assertEqual(words[:2], ["python3", "-B"])
+        with tempfile.TemporaryDirectory() as scratch:
+            args = [word.replace("$RUNNER_TEMP", scratch) for word in words[2:]]
+            result = subprocess.run(
+                [sys.executable, "-B", *args],
+                cwd=str(HERE.parent.parent),
+                env={
+                    "RUNNER_TEMP": scratch,
+                    "RELEASE_PRODUCER_SHA256": "",
+                    "RELEASE_CONTROLLER_SHA256": "",
+                    "RELEASE_AUTHORITY_SHA256": "",
+                },
+                capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Draft aggregation blocked", result.stderr)
+        self.assertNotIn("unrecognized arguments", result.stderr)
 
     def test_no_new_permissions_secrets_or_oidc(self):
         text = WORKFLOW.read_text(encoding="utf-8")
