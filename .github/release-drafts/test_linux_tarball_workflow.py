@@ -1,8 +1,8 @@
 """Offline contract for the registered, default-closed Linux tarball consumer.
 
 The fixtures are synthetic bytes in private temporary directories. No test
-opens a network connection, reads a real credential, uploads a package, or
-authorizes a release.
+opens a network connection, reads a real credential, uploads a package, creates
+a GitHub environment, or authorizes a release.
 """
 
 from copy import deepcopy
@@ -21,13 +21,15 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import linux_build_payload as payload
+import linux_build_payload_github as transport
+import linux_tarball_workflow as consumer
 import make_linux_tarball as producer
 import test_make_linux_tarball as tarball_fixture
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml"
 DRAFT = Path(__file__).resolve().parent / "desktop-release.yml"
-CONTROL = Path(__file__).resolve().parent / "linux_tarball_approvals.json"
+POLICY = Path(__file__).resolve().parent / "linux_tarball_policy.json"
 FANOUT = Path(__file__).resolve().parent.parent / "scripts" / "verify_linux_fanout.py"
 
 REPOSITORY_ID = payload.REPOSITORY_ID
@@ -44,6 +46,7 @@ ADMISSION_ARTIFACT = 6101
 APPROVAL_ARTIFACT = 6201
 AUXILIARY_ARTIFACT = 6301
 PAYLOAD_ARTIFACT = 6401
+UPLOAD_ARTIFACT = 6501
 APPROVAL_NAME = "intcad-client-linux-tarball-approval"
 AUXILIARY_NAME = "intcad-client-linux-tarball-auxiliary"
 ADMISSION_NAME = "intcad-release-admission"
@@ -51,6 +54,10 @@ ADMISSION_NAME = "intcad-release-admission"
 
 def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def bare_sha(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def encode(document):
@@ -104,7 +111,7 @@ def step_block(job, name):
 
 
 class ConsumerFixture(unittest.TestCase):
-    """Synthetic same-run payload, admission, approval and auxiliary artifacts."""
+    """Synthetic same-run payload, admission, approval, auxiliary and upload."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -112,7 +119,7 @@ class ConsumerFixture(unittest.TestCase):
         self.directory = Path(directory.name)
         self.root = self.directory / "runner"
         self.root.mkdir()
-        self.control = self.directory / "linux_tarball_approvals.json"
+        self.policy = self.directory / "linux_tarball_policy.json"
         self.output = self.directory / "output.txt"
         self.authorization_output = self.directory / "authorize-output.txt"
 
@@ -203,7 +210,6 @@ class ConsumerFixture(unittest.TestCase):
             "binding.json": self.binding_raw,
             "admission.json": encode(self.admission),
         })
-
         self.artifacts = {
             ADMISSION_ARTIFACT: self.record(
                 ADMISSION_ARTIFACT, ADMISSION_NAME, self.admission_zip,
@@ -222,20 +228,8 @@ class ConsumerFixture(unittest.TestCase):
                 run_id=RUN_ID, head_sha=WORKFLOW_SHA,
             ),
         }
-        self.authorization = {
-            "format": TARBALL_FORMAT, "target": TARGET,
-            "bindingSha256": sha(self.binding_raw),
-            "approval": {
-                "artifactId": APPROVAL_ARTIFACT,
-                "archiveSha256": sha(self.approval_zip),
-                "sha256": sha(self.approval_raw),
-            },
-            "auxiliary": {
-                "artifactId": AUXILIARY_ARTIFACT,
-                "archiveSha256": sha(self.auxiliary_zip),
-            },
-        }
-        self.write_control([deepcopy(self.authorization)])
+        self.write_policy(enabled=True)
+        self.pin = self.pin_document()
         self.install_reader()
 
     def record(self, artifact_id, name, archive, *, run_id, head_sha):
@@ -249,16 +243,40 @@ class ConsumerFixture(unittest.TestCase):
             },
         }
 
-    def write_control(self, authorizations, **changes):
+    def write_policy(self, *, enabled, **changes):
         document = {
             "schemaVersion": 1,
-            "kind": "intcad-client-linux-tarball-authorizations",
-            "authorizations": authorizations,
+            "kind": consumer.POLICY_KIND,
+            "enabled": enabled,
+            "environment": consumer.POLICY_ENVIRONMENT,
         }
         document.update(changes)
-        self.control.write_bytes(encode(document))
+        self.policy.write_bytes(encode(document))
 
-    def install_reader(self):
+    def pin_document(self, **changes):
+        document = {
+            "schemaVersion": 1,
+            "kind": consumer.RUNTIME_PIN_KIND,
+            "environment": consumer.POLICY_ENVIRONMENT,
+            "repositoryId": REPOSITORY_ID,
+            "runId": RUN_ID,
+            "runAttempt": 1,
+            "workflowSha": WORKFLOW_SHA,
+            "bindingSha256": sha(self.binding_raw),
+            "approval": {
+                "artifactId": APPROVAL_ARTIFACT,
+                "archiveSha256": sha(self.approval_zip),
+                "sha256": sha(self.approval_raw),
+            },
+            "auxiliary": {
+                "artifactId": AUXILIARY_ARTIFACT,
+                "archiveSha256": sha(self.auxiliary_zip),
+            },
+        }
+        document.update(changes)
+        return document
+
+    def install_reader(self, extra=None):
         self.reader_log = self.directory / "reader.log"
         self.reader = self.directory / "fixture-gh"
         responses = {}
@@ -268,6 +286,8 @@ class ConsumerFixture(unittest.TestCase):
         responses[f"repos/{payload.REPOSITORY}/actions/artifacts/{APPROVAL_ARTIFACT}/zip"] = self.approval_zip
         responses[f"repos/{payload.REPOSITORY}/actions/artifacts/{AUXILIARY_ARTIFACT}/zip"] = self.auxiliary_zip
         responses[f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}/zip"] = self.archive
+        if extra:
+            responses.update(extra)
         self.responses = responses
         self.install_responses(responses)
 
@@ -298,9 +318,12 @@ class ConsumerFixture(unittest.TestCase):
             return []
         return self.reader_log.read_text(encoding="utf-8").splitlines()
 
-    def environment(self, *, authorize=True, output=None, guard=None, **changes):
+    def environment(self, *, output=None, guard=None, pin=None, **changes):
         environment = {
-            "INTCAD_LINUX_TAR_AUTHORIZATIONS": str(self.control),
+            "INTCAD_LINUX_TAR_POLICY": str(self.policy),
+            "INTCAD_LINUX_TAR_RUNTIME_PIN": json.dumps(
+                self.pin if pin is None else pin, sort_keys=True,
+            ),
             "RELEASE_APPROVED": "true",
             "RELEASE_BINDING_SHA256": self.admission["bindingSha256"],
             "RELEASE_QUALIFICATION_SHA256": self.admission["qualificationSha256"],
@@ -343,18 +366,20 @@ class ConsumerFixture(unittest.TestCase):
             "GITHUB_REPOSITORY": payload.REPOSITORY,
             "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
         }
-        if not authorize:
-            for name in tuple(environment):
-                if name.startswith(("LINUX_PAYLOAD_", "ADMISSION_", "INTCAD_LINUX_TAR_GH_")):
-                    environment.pop(name)
+        environment.update(changes)
+        return environment
+
+    def policy_environment(self, **changes):
+        environment = {
+            "INTCAD_LINUX_TAR_POLICY": str(self.policy),
+            "INTCAD_LINUX_TAR_OUTPUT": str(self.output),
+        }
         environment.update(changes)
         return environment
 
     def authorize(self, environment=None):
-        import linux_tarball_workflow as consumer
-
         if environment is None:
-            environment = self.environment(authorize=False)
+            environment = self.environment()
             environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.authorization_output)
         with patch.dict(os.environ, environment, clear=True):
             status = consumer.main(["authorize"])
@@ -366,132 +391,256 @@ class ConsumerFixture(unittest.TestCase):
                 values[key] = value
         return status, values
 
-    def authorized_environment(self, **changes):
+    def authorized_environment(self, pin=None, **changes):
         import shutil
-
-        import linux_tarball_workflow as consumer
 
         work = self.root / consumer.WORK_NAME
         if work.exists():
             shutil.rmtree(work)
         self.authorization_output.unlink(missing_ok=True)
-        status, values = self.authorize()
+        environment = self.environment(pin=pin)
+        environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.authorization_output)
+        status, values = self.authorize(environment)
         self.assertEqual(status, 0)
         self.assertEqual(values.get("authorized"), "true")
         self.output.unlink(missing_ok=True)
-        environment = self.environment(guard=values["guard"], **changes)
-        return environment
+        return self.environment(guard=values["guard"], **changes)
 
     def acquire(self, environment=None):
-        import linux_tarball_workflow as consumer
-
         environment = self.authorized_environment() if environment is None else environment
-        return consumer.acquire_from_environment(environment)
+        with patch.dict(os.environ, environment, clear=True):
+            status = consumer.main(["acquire"])
+        values = {}
+        if self.output.exists():
+            for line in self.output.read_text(encoding="utf-8").splitlines():
+                key, _, value = line.partition("=")
+                values[key] = value
+        return status, values
+
+    def successful_acquisition(self):
+        environment = self.authorized_environment()
+        status, values = self.acquire(environment)
+        self.assertEqual(status, 0)
+        self.assertIn("manifest", values)
+        values["guard"] = environment["INTCAD_LINUX_TAR_GUARD"]
+        return environment, values
+
+    def stage_environment(self, acquisition, **changes):
+        environment = self.environment() | {
+            "INTCAD_LINUX_TAR_GUARD": acquisition["guard"],
+            "INTCAD_LINUX_TAR_ACQUISITION": acquisition["manifest"],
+            "INTCAD_LINUX_TAR_OUTPUT": str(self.directory / "stage.txt"),
+        }
+        environment.update(changes)
+        return environment
+
+    def stage(self, environment):
+        with patch.dict(os.environ, environment, clear=True):
+            status = consumer.main(["stage"])
+        values = {}
+        output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
+        if output.exists():
+            for line in output.read_text(encoding="utf-8").splitlines():
+                key, _, value = line.partition("=")
+                values[key] = value
+        return status, values
+
+    def make_upload(self, stage_values, **changes):
+        tar = Path(stage_values["tarball"]).read_bytes()
+        handoff = Path(stage_values["handoff"]).read_bytes()
+        archive = zip_bytes({
+            stage_values["tarball_name"]: tar,
+            "tar-handoff.json": handoff,
+        })
+        record = self.record(
+            UPLOAD_ARTIFACT, consumer.TARBALL_ARTIFACT_NAME, archive,
+            run_id=RUN_ID, head_sha=WORKFLOW_SHA,
+        )
+        record.update(changes)
+        return record, archive
+
+    def readback_environment(self, stage_values, record, upload_id=UPLOAD_ARTIFACT):
+        self.artifacts[upload_id] = record
+        readback = self.root / consumer.WORK_NAME / consumer.READBACK_NAME
+        if readback.exists():
+            import shutil
+
+            shutil.rmtree(readback)
+        return {
+            "INTCAD_LINUX_TAR_POLICY": str(self.policy),
+            "INTCAD_LINUX_TAR_BINDING": stage_values["binding"],
+            "RELEASE_BINDING_SHA256": self.admission["bindingSha256"],
+            "INTCAD_LINUX_TAR_TARBALL_NAME": stage_values["tarball_name"],
+            "INTCAD_LINUX_TAR_TARBALL_SHA256": stage_values["tarball_sha256"],
+            "INTCAD_LINUX_TAR_TARBALL_BYTES": stage_values["tarball_bytes"],
+            "INTCAD_LINUX_TAR_HANDOFF_SHA256": stage_values["handoff_sha256"],
+            "INTCAD_LINUX_TAR_HANDOFF_BYTES": stage_values["handoff_bytes"],
+            "INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID": str(upload_id),
+            "INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST": record["digest"][7:],
+            "INTCAD_LINUX_TAR_GH_PATH": str(self.reader),
+            "INTCAD_LINUX_TAR_GH_TOKEN": TOKEN,
+            "INTCAD_LINUX_TAR_OUTPUT": str(self.directory / "readback.txt"),
+            "RUNNER_TEMP": str(self.root),
+            "GITHUB_RUN_ID": str(RUN_ID),
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": WORKFLOW_SHA,
+            "GITHUB_REPOSITORY": payload.REPOSITORY,
+            "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
+        }
+
+    def readback(self, environment):
+        with patch.dict(os.environ, environment, clear=True):
+            status = consumer.main(["readback"])
+        values = {}
+        output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
+        if output.exists():
+            for line in output.read_text(encoding="utf-8").splitlines():
+                key, _, value = line.partition("=")
+                values[key] = value
+        return status, values
 
     def published(self):
-        import linux_tarball_workflow as consumer
-
         return self.root / consumer.WORK_NAME / consumer.PUBLISHED_NAME
 
 
-class AuthorizationTests(ConsumerFixture):
-    def test_default_control_starts_with_no_authorization(self):
-        document = json.loads(CONTROL.read_text(encoding="utf-8"))
+class PolicyTests(ConsumerFixture):
+    def test_checked_in_policy_is_disabled_and_has_no_run_bound_values(self):
+        document = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertEqual(document, {
             "schemaVersion": 1,
-            "kind": "intcad-client-linux-tarball-authorizations",
-            "authorizations": [],
+            "kind": "intcad-client-linux-tarball-policy",
+            "enabled": False,
+            "environment": "intcad-linux-tarball-approval",
         })
+        text = POLICY.read_text(encoding="utf-8")
+        for forbidden in ("artifactId", "sha256", "runId", '"approval":', '"auxiliary":'):
+            self.assertNotIn(forbidden, text)
 
-    def test_absent_or_unmatched_authorization_holds_without_reader_or_output(self):
-        for document in (
-            None,
-            {"schemaVersion": 1, "kind": "intcad-client-linux-tarball-authorizations", "authorizations": []},
-            {"schemaVersion": 1, "kind": "intcad-client-linux-tarball-authorizations", "authorizations": [
-                self.authorization | {"bindingSha256": sha(b"another release")},
-            ]},
-            {"schemaVersion": 1, "kind": "intcad-client-linux-tarball-authorizations", "authorizations": [
-                self.authorization | {"format": "deb"},
-            ]},
-            {"schemaVersion": 1, "kind": "intcad-client-linux-tarball-authorizations", "authorizations": [
-                self.authorization | {"target": "aarch64-unknown-linux-gnu"},
-            ]},
+    def test_policy_mode_reads_only_the_versioned_switch(self):
+        self.write_policy(enabled=False)
+        with patch.dict(os.environ, self.policy_environment(), clear=True):
+            status = consumer.main(["policy"])
+        self.assertEqual(status, 0)
+        values = dict(
+            line.split("=", 1)
+            for line in self.output.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertEqual(values, {"enabled": "false"})
+        self.assertEqual(self.requests(), [])
+
+        self.write_policy(enabled=True)
+        self.output.unlink()
+        with patch.dict(os.environ, self.policy_environment(), clear=True):
+            status = consumer.main(["policy"])
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            self.output.read_text(encoding="utf-8").splitlines(), ["enabled=true"],
+        )
+
+    def test_malformed_policy_and_wrong_environment_fail_closed(self):
+        for changes in (
+            {"environment": "another-environment"},
+            {"enabled": "false"},
+            {"extra": True},
+            {"kind": "other"},
         ):
-            with self.subTest(document=document):
-                if document is None:
-                    self.control.unlink(missing_ok=True)
+            with self.subTest(changes=changes):
+                document = {
+                    "schemaVersion": 1,
+                    "kind": consumer.POLICY_KIND,
+                    "enabled": True,
+                    "environment": consumer.POLICY_ENVIRONMENT,
+                }
+                document.update(changes)
+                self.policy.write_bytes(encode(document))
+                self.output.unlink(missing_ok=True)
+                with patch.dict(os.environ, self.policy_environment(), clear=True):
+                    status = consumer.main(["policy"])
+                self.assertEqual(status, 1)
+                self.assertFalse(self.output.exists())
+
+
+class AuthorizationTests(ConsumerFixture):
+    def test_absent_or_missing_runtime_pin_holds_without_downloads_or_output(self):
+        for pin in (None, "", "not-json", json.dumps(self.pin | {"extra": True})):
+            with self.subTest(pin=pin):
+                environment = self.environment()
+                environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.authorization_output)
+                if pin is None:
+                    environment.pop("INTCAD_LINUX_TAR_RUNTIME_PIN")
                 else:
-                    self.control.write_bytes(encode(document))
-                status, values = self.authorize()
-                self.assertEqual(status, 78)
+                    environment["INTCAD_LINUX_TAR_RUNTIME_PIN"] = pin
+                status, values = self.authorize(environment)
+                self.assertIn(status, (1, 78))
                 self.assertEqual(values, {})
                 self.assertEqual(self.requests(), [])
                 self.assertFalse(self.authorization_output.exists())
 
-    def test_malformed_or_duplicate_authorization_is_refused(self):
-        for document in (
-            self.authorization | {"extra": True},
-            self.authorization | {"format": "tar"},
-            self.authorization | {"approval": self.authorization["approval"] | {"artifactId": True}},
-            self.authorization | {"auxiliary": self.authorization["auxiliary"] | {"archiveSha256": "bad"}},
-        ):
-            with self.subTest(document=document):
-                self.write_control([document])
-                status, values = self.authorize()
-                self.assertEqual(status, 1)
-                self.assertEqual(values, {})
-                self.assertEqual(self.requests(), [])
-
-        self.write_control([deepcopy(self.authorization), deepcopy(self.authorization)])
+    def test_disabled_policy_holds_even_with_a_valid_pin(self):
+        self.write_policy(enabled=False)
         status, values = self.authorize()
-        self.assertEqual(status, 1)
+        self.assertEqual(status, 78)
         self.assertEqual(values, {})
         self.assertEqual(self.requests(), [])
 
-    def test_successful_authorization_is_private_and_performs_no_download(self):
-        status, values = self.authorize()
-        self.assertEqual(status, 0)
-        self.assertEqual(values.get("authorized"), "true")
-        guard = Path(values["guard"])
-        self.assertTrue(guard.is_file())
-        self.assertEqual(guard.stat().st_mode & 0o777, 0o600)
-        selection = json.loads(guard.read_text(encoding="utf-8"))
-        self.assertEqual(selection["authorization"], self.authorization)
-        self.assertEqual(selection["controlSha256"], sha(self.control.read_bytes()))
-        self.assertEqual(self.requests(), [])
-        self.assertNotIn(TOKEN, self.authorization_output.read_text(encoding="utf-8"))
-
-    def test_authorize_requires_the_admitted_release_context(self):
-        for name, value in (
-            ("RELEASE_APPROVED", "false"),
-            ("RELEASE_BINDING_SHA256", ""),
-            ("RELEASE_BINDING_SHA256", "sha256:" + "0" * 64),
+    def test_pin_must_bind_this_exact_attempt_and_binding(self):
+        original = self.pin
+        for change in (
+            {"runId": RUN_ID + 1},
+            {"runAttempt": 2},
+            {"workflowSha": "d" * 40},
+            {"bindingSha256": sha(b"another binding")},
+            {"repositoryId": REPOSITORY_ID + 1},
+            {"environment": "another-environment"},
+            {"approval": original["approval"] | {"archiveSha256": "bad"}},
+            {"auxiliary": original["auxiliary"] | {"archiveSha256": "bad"}},
         ):
-            with self.subTest(name=name):
-                status, values = self.authorize(self.environment(authorize=False) | {name: value})
-                self.assertEqual(status, 78)
+            with self.subTest(change=change):
+                pin = deepcopy(original) | change
+                status, values = self.authorize(self.environment(pin=pin))
+                self.assertIn(status, (1, 78))
                 self.assertEqual(values, {})
                 self.assertEqual(self.requests(), [])
+                self.assertFalse(self.authorization_output.exists())
+
+    def test_owner_pin_artifact_identities_are_checked_by_the_token_read_step(self):
+        for change in (
+            {"approval": self.pin["approval"] | {"artifactId": AUXILIARY_ARTIFACT}},
+            {"auxiliary": self.pin["auxiliary"] | {"artifactId": APPROVAL_ARTIFACT}},
+        ):
+            with self.subTest(change=change):
+                pin = deepcopy(self.pin) | change
+                environment = self.authorized_environment(pin=pin)
+                status, values = self.acquire(environment)
+                self.assertEqual(status, 1)
+                self.assertEqual(values, {})
+
+    def test_runtime_pin_is_validated_once_the_run_binding_exists(self):
+        self.assertEqual(self.pin["bindingSha256"], sha(self.binding_raw))
+        status, values = self.authorize()
+        self.assertEqual(status, 0)
+        guard = Path(values["guard"])
+        selection = json.loads(guard.read_text(encoding="utf-8"))
+        self.assertEqual(selection["pin"], self.pin)
+        self.assertEqual(selection["bindingSha256"], sha(self.binding_raw))
+        self.assertEqual(guard.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.requests(), [])
+        self.assertNotIn(TOKEN, self.authorization_output.read_text(encoding="utf-8"))
 
 
 class AcquisitionRefusalTests(ConsumerFixture):
     def assert_refused(self, environment=None, fragment=None):
-        import linux_tarball_workflow as consumer
-
         environment = self.authorized_environment() if environment is None else environment
-        with patch.object(
-            producer, "produce_from_verified_payload",
-            side_effect=AssertionError("producer must not run"),
-        ) as produce:
-            with self.assertRaises((consumer.Refused, consumer.Held)) as caught:
-                consumer.acquire_from_environment(environment)
-            produce.assert_not_called()
-        if fragment is not None:
-            self.assertIn(fragment, str(caught.exception))
+        status, values = self.acquire(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
         self.assertFalse(self.published().exists())
         self.assertFalse(self.output.exists())
+        self.assertNotIn("verified=true", self.output.read_text() if self.output.exists() else "")
+        if fragment is not None:
+            self.assertIn(fragment, json.dumps(values))
 
-    def test_wrong_verification_or_context_fails_before_production(self):
+    def test_wrong_verification_or_context_fails_before_staging(self):
         for name, value in (
             ("LINUX_PAYLOAD_VERIFIED", "false"),
             ("RELEASE_APPROVED", "false"),
@@ -530,15 +679,17 @@ class AcquisitionRefusalTests(ConsumerFixture):
 
     def test_wrong_owner_approval_or_auxiliary_pin_fails(self):
         for change in (
-            {"approval": self.authorization["approval"] | {"artifactId": AUXILIARY_ARTIFACT}},
-            {"approval": self.authorization["approval"] | {"archiveSha256": sha(b"another approval archive")}},
-            {"approval": self.authorization["approval"] | {"sha256": sha(b"another approval")}},
-            {"auxiliary": self.authorization["auxiliary"] | {"artifactId": APPROVAL_ARTIFACT}},
-            {"auxiliary": self.authorization["auxiliary"] | {"archiveSha256": sha(b"another auxiliary")}},
+            {"approval": self.pin["approval"] | {"archiveSha256": sha(b"another approval archive")}},
+            {"approval": self.pin["approval"] | {"sha256": sha(b"another approval")}},
+            {"auxiliary": self.pin["auxiliary"] | {"archiveSha256": sha(b"another auxiliary")}},
         ):
             with self.subTest(change=change):
-                self.write_control([deepcopy(self.authorization) | change])
-                self.assert_refused(self.authorized_environment())
+                pin = deepcopy(self.pin) | change
+                environment = self.authorized_environment(pin=pin)
+                status, values = self.acquire(environment)
+                self.assertEqual(status, 1)
+                self.assertEqual(values, {})
+                self.assertFalse(self.published().exists())
 
     def test_changed_or_unavailable_artifact_bytes_fail_without_output(self):
         environment = self.authorized_environment()
@@ -561,61 +712,66 @@ class AcquisitionRefusalTests(ConsumerFixture):
         self.install_responses(self.responses)
         self.assert_refused(self.authorized_environment())
 
-    def test_approval_binding_must_equal_the_admission_binding(self):
-        another = deepcopy(self.binding)
-        another["runId"] += 1
-        self.approval["binding"] = another
-        self.approval_raw = encode(self.approval)
-        self.approval_zip = zip_bytes({"approval.json": self.approval_raw})
-        self.artifacts[APPROVAL_ARTIFACT] = self.record(
-            APPROVAL_ARTIFACT, APPROVAL_NAME, self.approval_zip,
-            run_id=5001, head_sha="9" * 40,
-        )
-        self.authorization["approval"] = {
-            "artifactId": APPROVAL_ARTIFACT,
-            "archiveSha256": sha(self.approval_zip),
-            "sha256": sha(self.approval_raw),
+    def test_trusted_payload_length_is_checked_before_the_zip_download(self):
+        environment = self.authorized_environment() | {
+            "LINUX_PAYLOAD_ARCHIVE_BYTES": str(len(self.archive) + 1),
         }
-        self.write_control([deepcopy(self.authorization)])
-        self.install_reader()
-        self.assert_refused(self.authorized_environment(), fragment="binding")
-
-    def test_another_format_or_an_approval_substitution_is_refused(self):
-        original = (self.approval_raw, self.approval_zip, deepcopy(self.authorization))
-        self.approval["format"] = "deb"
-        self.approval_raw = encode(self.approval)
-        self.approval_zip = zip_bytes({"approval.json": self.approval_raw})
-        self.artifacts[APPROVAL_ARTIFACT] = self.record(
-            APPROVAL_ARTIFACT, APPROVAL_NAME, self.approval_zip,
-            run_id=5001, head_sha="9" * 40,
+        status, values = self.acquire(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertIn(
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}",
+            self.requests(),
         )
-        self.authorization["approval"] = {
-            "artifactId": APPROVAL_ARTIFACT,
-            "archiveSha256": sha(self.approval_zip),
-            "sha256": sha(self.approval_raw),
-        }
-        self.write_control([deepcopy(self.authorization)])
-        self.install_reader()
-        self.assert_refused(self.authorized_environment())
-
-        # Restore the owner approval bytes and pin, but serve a substituted
-        # document under the same artifact identity: the byte pin must refuse it.
-        approval_raw, approval_zip, authorization = original
-        self.approval_raw, self.approval_zip = approval_raw, approval_zip
-        self.authorization = authorization
-        substituted = json.loads(approval_raw)
-        substituted["target"] = "aarch64-unknown-linux-gnu"
-        substituted_zip = zip_bytes({"approval.json": encode(substituted)})
-        self.artifacts[APPROVAL_ARTIFACT] = self.record(
-            APPROVAL_ARTIFACT, APPROVAL_NAME, substituted_zip,
-            run_id=5001, head_sha="9" * 40,
+        self.assertNotIn(
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}/zip",
+            self.requests(),
         )
-        self.write_control([deepcopy(self.authorization)])
-        self.install_reader()
-        self.assert_refused(self.authorized_environment())
 
 
 class AcquisitionAcceptanceTests(ConsumerFixture):
+    def test_authorized_acquisition_stages_exact_pinned_inputs_without_producing(self):
+        environment, values = self.successful_acquisition()
+        manifest = json.loads(Path(values["manifest"]).read_text(encoding="utf-8"))
+        self.assertEqual(manifest["kind"], consumer.ACQUISITION_KIND)
+        self.assertEqual(manifest["bindingSha256"], sha(self.binding_raw))
+        self.assertEqual(manifest["pin"], self.pin)
+        self.assertEqual(
+            Path(manifest["binding"]["path"]).read_bytes(), self.binding_raw,
+        )
+        self.assertEqual(
+            Path(manifest["approval"]["path"]).read_bytes(), self.approval_raw,
+        )
+        self.assertEqual(
+            Path(manifest["payload"]["path"]).read_bytes(), self.archive,
+        )
+        self.assertEqual(
+            Path(manifest["facts"]["path"]).read_text(encoding="utf-8"),
+            json.dumps(self.facts, separators=(",", ":"), sort_keys=True) + "\n",
+        )
+        auxiliary = Path(manifest["auxiliary"]["path"])
+        self.assertEqual(
+            {path.relative_to(auxiliary).as_posix() for path in auxiliary.rglob("*") if path.is_file()},
+            set(self.auxiliary),
+        )
+        for name, content in self.auxiliary.items():
+            self.assertEqual((auxiliary / name).read_bytes(), content)
+        self.assertFalse(self.published().exists())
+        self.assertEqual(self.requests(), [
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{ADMISSION_ARTIFACT}",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{ADMISSION_ARTIFACT}/zip",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{APPROVAL_ARTIFACT}",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{APPROVAL_ARTIFACT}/zip",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{AUXILIARY_ARTIFACT}",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{AUXILIARY_ARTIFACT}/zip",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}",
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}/zip",
+        ])
+        for value in values.values():
+            self.assertNotIn(TOKEN, value)
+
+
+class StageAcceptanceTests(ConsumerFixture):
     def fake_producer(self, calls):
         def produce(**kwargs):
             calls.append(kwargs)
@@ -635,78 +791,125 @@ class AcquisitionAcceptanceTests(ConsumerFixture):
             return tarball, handoff
         return produce
 
-    def test_authorized_synthetic_acquisition_uses_only_pinned_by_id_inputs(self):
+    def test_stage_revalidates_private_inputs_and_runs_the_producer_without_token(self):
+        environment, acquisition = self.successful_acquisition()
+        stage_environment = self.stage_environment(acquisition)
         calls = []
         with patch.object(
             producer, "produce_from_verified_payload", side_effect=self.fake_producer(calls),
         ):
-            result = self.acquire()
-        self.assertEqual(result["verified"], "true")
+            status, values = self.stage(stage_environment)
+        self.assertEqual(status, 0)
         self.assertEqual(len(calls), 1)
         arguments = calls[0]
         self.assertEqual(arguments["approval_sha256"], sha(self.approval_raw))
         self.assertEqual(arguments["payload_zip"].read_bytes(), self.archive)
         self.assertEqual(arguments["expected_binding"].read_bytes(), self.binding_raw)
         self.assertEqual(json.loads(arguments["verified_facts"].read_text()), self.facts)
-        snapshot = arguments["auxiliary_snapshot"]
-        self.assertEqual(
-            {path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if path.is_file()},
-            set(self.auxiliary),
-        )
-        for name, content in self.auxiliary.items():
-            self.assertEqual((snapshot / name).read_bytes(), content)
-        values = {}
-        for line in self.output.read_text(encoding="utf-8").splitlines():
-            key, _, value = line.partition("=")
-            values[key] = value
-        self.assertEqual(values["verified"], "true")
+        self.assertEqual(values["tarball_name"], "intcad-0.1.4-linux-x86_64.tar.gz")
         self.assertEqual(values["tarball_sha256"], sha(Path(values["tarball"]).read_bytes()))
-        self.assertEqual(Path(values["published"]), self.published())
-        self.assertEqual(self.requests(), [
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{ADMISSION_ARTIFACT}",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{ADMISSION_ARTIFACT}/zip",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{APPROVAL_ARTIFACT}",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{APPROVAL_ARTIFACT}/zip",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{AUXILIARY_ARTIFACT}",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{AUXILIARY_ARTIFACT}/zip",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}",
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{PAYLOAD_ARTIFACT}/zip",
-        ])
-        for value in values.values():
-            self.assertNotIn(TOKEN, value)
+        self.assertEqual(values["tarball_bytes"], str(Path(values["tarball"]).stat().st_size))
+        self.assertEqual(values["handoff_sha256"], sha(Path(values["handoff"]).read_bytes()))
+        self.assertEqual(values["handoff_bytes"], str(Path(values["handoff"]).stat().st_size))
 
-    def test_publish_requires_upload_identity_and_readback(self):
-        import linux_tarball_workflow as consumer
-
+    def test_stage_refuses_tampered_staging_without_running_the_producer(self):
+        environment, acquisition = self.successful_acquisition()
+        manifest = json.loads(Path(acquisition["manifest"]).read_text(encoding="utf-8"))
+        payload = Path(manifest["payload"]["path"])
+        payload.write_bytes(payload.read_bytes() + b"x")
         calls = []
         with patch.object(
             producer, "produce_from_verified_payload", side_effect=self.fake_producer(calls),
         ):
-            result = self.acquire()
-        environment = self.environment(authorize=True) | {
-            "INTCAD_LINUX_TAR_PUBLISHED": result["published"],
-            "INTCAD_LINUX_TAR_TARBALL": result["tarball"],
-            "INTCAD_LINUX_TAR_HANDOFF": result["handoff"],
-            "INTCAD_LINUX_TAR_BINDING": result["binding"],
-            "INTCAD_LINUX_TAR_TARBALL_SHA256": result["tarball_sha256"],
-            "INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID": "7001",
-        }
-        environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.directory / "publish.txt")
-        values = consumer.publish_from_environment(environment)
-        self.assertEqual(values["verified"], "true")
-        self.assertEqual(values["tarball_sha256"], result["tarball_sha256"])
+            status, values = self.stage(self.stage_environment(acquisition))
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertEqual(calls, [])
 
-        for change in (
-            {"INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID": ""},
-            {"INTCAD_LINUX_TAR_TARBALL_SHA256": sha(b"another tarball")},
-            {"INTCAD_LINUX_TAR_HANDOFF": str(self.directory / "missing.json")},
-        ):
-            with self.subTest(change=change):
-                broken = environment | change
-                broken["INTCAD_LINUX_TAR_OUTPUT"] = str(self.directory / "broken.txt")
-                with self.assertRaises(consumer.Refused):
-                    consumer.publish_from_environment(broken)
-                self.assertFalse(Path(broken["INTCAD_LINUX_TAR_OUTPUT"]).exists())
+
+class ReadbackTests(ConsumerFixture):
+    def fake_stage(self):
+        calls = []
+        producer_impl = StageAcceptanceTests.fake_producer(self, calls)
+        environment, acquisition = self.successful_acquisition()
+        with patch.object(producer, "produce_from_verified_payload", side_effect=producer_impl):
+            status, values = self.stage(self.stage_environment(acquisition))
+        self.assertEqual(status, 0)
+        return values
+
+    def install_upload(self, record, archive, *, route_id=UPLOAD_ARTIFACT):
+        extra = {
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}": encode(record),
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}/zip": archive,
+        }
+        self.install_reader(extra=extra)
+        self.artifacts[route_id] = record
+
+    def test_readback_verifies_the_actual_uploaded_bytes_by_id(self):
+        stage_values = self.fake_stage()
+        record, archive = self.make_upload(stage_values)
+        self.install_upload(record, archive)
+        environment = self.readback_environment(stage_values, record)
+        status, values = self.readback(environment)
+        self.assertEqual(status, 0)
+        self.assertEqual(values["verified"], "true")
+        self.assertEqual(values["artifact_id"], str(UPLOAD_ARTIFACT))
+        self.assertEqual(values["tarball_sha256"], stage_values["tarball_sha256"])
+        self.assertIn(
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{UPLOAD_ARTIFACT}",
+            self.requests(),
+        )
+        self.assertIn(
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{UPLOAD_ARTIFACT}/zip",
+            self.requests(),
+        )
+        output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
+        self.assertIn("verified=true", output.read_text(encoding="utf-8"))
+
+    def test_wrong_upload_identity_digest_or_members_never_declares_verified(self):
+        stage_values = self.fake_stage()
+        record, archive = self.make_upload(stage_values)
+        cases = (
+            ("metadata id", record | {"id": UPLOAD_ARTIFACT + 1}, archive, str(UPLOAD_ARTIFACT)),
+            ("metadata name", record | {"name": "other-artifact"}, archive, str(UPLOAD_ARTIFACT)),
+            ("metadata run", record | {"workflow_run": record["workflow_run"] | {"id": RUN_ID + 1}}, archive, str(UPLOAD_ARTIFACT)),
+            ("metadata controller", record | {"workflow_run": record["workflow_run"] | {"head_sha": "d" * 40}}, archive, str(UPLOAD_ARTIFACT)),
+            ("archive digest", record, bytes([archive[0] ^ 1]) + archive[1:], str(UPLOAD_ARTIFACT)),
+            ("archive size", record, archive[:-1], str(UPLOAD_ARTIFACT)),
+            ("archive members", record, zip_bytes({"unexpected": b"x"}), str(UPLOAD_ARTIFACT)),
+            ("upload digest", record, archive, str(UPLOAD_ARTIFACT)),
+        )
+        for index, (name, metadata, body, upload_id) in enumerate(cases):
+            with self.subTest(case=name):
+                self.install_reader()
+                self.install_upload(metadata, body, route_id=int(upload_id))
+                environment = self.readback_environment(stage_values, metadata, upload_id=int(upload_id))
+                if name == "upload digest":
+                    environment["INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST"] = "0" * 64
+                status, values = self.readback(environment)
+                self.assertEqual(status, 1)
+                self.assertEqual(values, {})
+                self.assertFalse(Path(environment["INTCAD_LINUX_TAR_OUTPUT"]).exists())
+
+    def test_changed_uploaded_member_bytes_fail_even_with_matching_archive_metadata(self):
+        stage_values = self.fake_stage()
+        record, archive = self.make_upload(stage_values)
+        # Rebuild the upload ZIP with changed tar bytes, then forge metadata to
+        # match the substituted ZIP. The handoff/tar member pins must refuse.
+        tampered = zip_bytes({
+            stage_values["tarball_name"]: b"substituted tar bytes\n",
+            "tar-handoff.json": Path(stage_values["handoff"]).read_bytes(),
+        })
+        forged = self.record(
+            UPLOAD_ARTIFACT, consumer.TARBALL_ARTIFACT_NAME, tampered,
+            run_id=RUN_ID, head_sha=WORKFLOW_SHA,
+        )
+        self.install_upload(forged, tampered)
+        environment = self.readback_environment(stage_values, forged)
+        status, values = self.readback(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertFalse(Path(environment["INTCAD_LINUX_TAR_OUTPUT"]).exists())
 
 
 class JammyAuthorizedHandoffTests(ConsumerFixture):
@@ -720,9 +923,11 @@ class JammyAuthorizedHandoffTests(ConsumerFixture):
 
     def test_authorized_synthetic_handoff_uses_the_real_tar_producer(self):
         self.require_jammy()
-        result = self.acquire()
-        tarball = Path(result["tarball"])
-        handoff = json.loads(Path(result["handoff"]).read_text(encoding="utf-8"))
+        environment, acquisition = self.successful_acquisition()
+        status, stage_values = self.stage(self.stage_environment(acquisition))
+        self.assertEqual(status, 0)
+        tarball = Path(stage_values["tarball"])
+        handoff = json.loads(Path(stage_values["handoff"]).read_text(encoding="utf-8"))
         self.assertEqual(handoff["binding"], self.binding)
         self.assertEqual(handoff["tarball"]["sha256"], sha(tarball.read_bytes()))
         self.assertEqual(handoff["tarball"]["name"], tarball.name)
@@ -735,31 +940,37 @@ class JammyAuthorizedHandoffTests(ConsumerFixture):
         for consumer_name in ("arch", "flatpak"):
             completed = subprocess.run(
                 [sys.executable, "-I", str(FANOUT), "--consumer", consumer_name,
-                 "--expected-binding", result["binding"],
-                 "--expected-sha256", result["tarball_sha256"],
-                 "--handoff", result["handoff"], "--tarball", result["tarball"]],
+                 "--expected-binding", stage_values["binding"],
+                 "--expected-sha256", stage_values["tarball_sha256"],
+                 "--handoff", stage_values["handoff"], "--tarball", stage_values["tarball"]],
                 capture_output=True, text=True,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
 
 class RegisteredWorkflowContractTests(unittest.TestCase):
-    def test_tar_consumer_waits_only_on_payload_and_protected_admission(self):
-        self.assertIn("linux_tar_input", JOBS)
-        self.assertEqual(needs("linux_tar_input"), ["linux_build_payload", "release_admission"])
+    def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
+        self.assertIn("linux_tar_policy", JOBS)
+        policy = JOBS["linux_tar_policy"]
+        self.assertNotIn("environment:", policy)
+        self.assertNotIn("secrets.", policy)
+        self.assertNotIn("github.token", policy)
+        self.assertNotIn("actions: read", policy)
+        self.assertEqual(needs("linux_tar_policy"), ["linux_build_payload", "release_admission"])
+        self.assertIn("linux_tarball_workflow.py policy", policy)
+
+    def test_tar_job_references_the_named_environment_only_after_enable(self):
         job = JOBS["linux_tar_input"]
-        for token in (
-            "needs.linux_build_payload.outputs.verified == 'true'",
-            "needs.release_admission.outputs.approved == 'true'",
-            "needs.linux_build_payload.outputs.run_id == github.run_id",
-            "needs.linux_build_payload.outputs.run_attempt == github.run_attempt",
-            "needs.linux_build_payload.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256",
-            "needs.release_admission.outputs.artifact_id != ''",
-            "needs.release_admission.outputs.artifact_digest != ''",
-            "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
-        ):
-            with self.subTest(token=token):
-                self.assertIn(token, job)
+        self.assertIn("environment:\n      name: intcad-linux-tarball-approval", job)
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn(
+            "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
+            "desktop-release.yml@refs/heads/main'",
+            job,
+        )
+        self.assertEqual(needs("linux_tar_input"), [
+            "linux_tar_policy", "linux_build_payload", "release_admission",
+        ])
         for forbidden in ("windows", "macos", "linux_deb"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, job)
@@ -769,7 +980,6 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
     def test_one_linux_compile_and_no_new_registered_entry(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
-        self.assertEqual(text.count("jobs.build.outputs"), 5)
         self.assertNotIn("uses: ./.github/workflows/", text)
         self.assertNotIn("linux_deb", text)
         self.assertNotIn("pull_request:", text)
@@ -778,35 +988,55 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertIn("\non:\n  workflow_call:\n", draft)
         self.assertNotIn("workflow_dispatch", draft)
 
-    def test_authorization_precedes_every_tool_and_artifact_download(self):
-        job = JOBS["linux_tar_input"]
-        self.assertLess(job.index("id: authorize"), job.index("id: provision_gh"))
-        self.assertLess(job.index("id: provision_gh"), job.index("id: produce"))
+    def test_token_and_environment_pin_boundaries_are_explicit(self):
+        policy = step_block("linux_tar_policy", "Read the default-closed tarball policy")
+        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN", "secrets."):
+            self.assertNotIn(forbidden, policy)
 
-    def test_tokens_are_scoped_to_the_single_by_id_acquisition_step(self):
-        self.assertEqual(JOBS["linux_tar_input"].count("INTCAD_LINUX_TAR_GH_TOKEN"), 1)
-        acquire = step_block(
-            "linux_tar_input",
-            "Acquire the exact approved bytes and produce the private tarball",
+        job = JOBS["linux_tar_input"]
+        self.assertEqual(job.count("INTCAD_LINUX_TAR_GH_TOKEN"), 2)
+        self.assertEqual(job.count("INTCAD_LINUX_TAR_ENVIRONMENT_PIN"), 1)
+        self.assertIn(
+            "INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_TAR_ENVIRONMENT_PIN",
+            job,
         )
+        authorize = step_block("linux_tar_input", "Select the owner runtime pin for this protected attempt")
+        self.assertIn(
+            "secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET]", authorize,
+        )
+        self.assertNotIn("github.token", authorize)
+        stage = step_block("linux_tar_input", "Stage the approved bytes and produce the private tarball")
+        self.assertNotIn("github.token", stage)
+        self.assertNotIn("INTCAD_LINUX_TAR_GH_TOKEN", stage)
+        provision = step_block("linux_tar_input", "Provision the pinned official GitHub CLI")
+        self.assertNotIn("github.token", provision)
+        acquire = step_block("linux_tar_input", "Acquire and measure the exact approved inputs")
+        readback = step_block("linux_tar_input", "Read back the uploaded tarball bytes by ID")
         self.assertIn("INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}", acquire)
-        for name in (
-            "Select the owner-pinned tarball authorization",
-            "Provision the pinned official GitHub CLI",
-            "Confirm the uploaded tarball handoff before declaring it verified",
-        ):
-            with self.subTest(step=name):
-                block = step_block("linux_tar_input", name)
-                self.assertNotIn("github.token", block)
-                self.assertNotIn("INTCAD_LINUX_TAR_GH_TOKEN", block)
-                self.assertNotIn("secrets.", block)
-        self.assertNotIn("secrets.", JOBS["linux_tar_input"])
+        self.assertIn("INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}", readback)
+        self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_PIN", acquire)
+        self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_PIN", stage)
+        top = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[0]
+        self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_PIN", top)
+
+    def test_steps_split_acquisition_staging_and_post_upload_readback(self):
+        acquire = step_block("linux_tar_input", "Acquire and measure the exact approved inputs")
+        stage = step_block("linux_tar_input", "Stage the approved bytes and produce the private tarball")
+        readback = step_block("linux_tar_input", "Read back the uploaded tarball bytes by ID")
+        upload = step_block("linux_tar_input", "Upload the private tarball and handoff")
+        self.assertIn("linux_tarball_workflow.py acquire", acquire)
+        self.assertIn("linux_tarball_workflow.py stage", stage)
+        self.assertIn("linux_tarball_workflow.py readback", readback)
+        self.assertIn("id: upload", upload)
+        self.assertIn("if: steps.upload.outcome == 'success'", readback)
+        self.assertEqual(
+            JOBS["linux_tar_input"].split("id: upload", 1)[0].count("linux_tarball_workflow.py"),
+            3,
+        )
+        self.assertNotIn("produce_from_verified_payload", acquire)
 
     def test_workflow_passes_the_exact_protected_job_output_contract(self):
-        acquire = step_block(
-            "linux_tar_input",
-            "Acquire the exact approved bytes and produce the private tarball",
-        )
+        acquire = step_block("linux_tar_input", "Acquire and measure the exact approved inputs")
         expected = {
             "RELEASE_APPROVED": "needs.release_admission.outputs.approved",
             "RELEASE_BINDING_SHA256": "needs.release_admission.outputs.binding_sha256",
@@ -834,6 +1064,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
             "LINUX_PAYLOAD_LOCK_SHA256": "needs.linux_build_payload.outputs.lock_sha256",
             "LINUX_PAYLOAD_RUN_ID": "needs.linux_build_payload.outputs.run_id",
             "LINUX_PAYLOAD_RUN_ATTEMPT": "needs.linux_build_payload.outputs.run_attempt",
+            "LINUX_PAYLOAD_WORKFLOW_SHA": "needs.linux_build_payload.outputs.workflow_sha",
             "LINUX_PAYLOAD_BINDING_SHA256": "needs.linux_build_payload.outputs.binding_sha256",
             "LINUX_PAYLOAD_QUALIFICATION_SHA256": "needs.linux_build_payload.outputs.qualification_sha256",
             "ADMISSION_ARTIFACT_ID": "needs.release_admission.outputs.artifact_id",
@@ -846,13 +1077,16 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
             "needs.release_admission.outputs.artifact_digest) }}",
             acquire,
         )
-        self.assertIn(
-            "          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
-            acquire,
-        )
-        self.assertIn("INTCAD_LINUX_TAR_AUTHORIZATIONS: control/.github/release-drafts/"
-                      "linux_tarball_approvals.json", acquire)
-        self.assertIn("steps.authorize.outputs.guard", acquire)
+        readback = step_block("linux_tar_input", "Read back the uploaded tarball bytes by ID")
+        for name, source in (
+            ("INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID", "steps.upload.outputs.artifact-id"),
+            ("INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST", "steps.upload.outputs.artifact-digest"),
+            ("INTCAD_LINUX_TAR_TARBALL_SHA256", "steps.stage.outputs.tarball_sha256"),
+            ("INTCAD_LINUX_TAR_HANDOFF_SHA256", "steps.stage.outputs.handoff_sha256"),
+            ("INTCAD_LINUX_TAR_BINDING", "steps.stage.outputs.binding"),
+        ):
+            with self.subTest(readback=name):
+                self.assertIn(f"          {name}: ${{{{ {source} }}}}", readback)
 
     def test_release_admission_exposes_the_authoritative_upload_artifact(self):
         job = JOBS["release_admission"]
@@ -861,23 +1095,9 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         upload = step_block("release_admission", "Upload only the private release admission")
         self.assertIn("        id: upload\n", upload)
 
-    def test_tar_command_uses_the_registered_consumer_entrypoint(self):
-        for name in (
-            "Select the owner-pinned tarball authorization",
-            "Acquire the exact approved bytes and produce the private tarball",
-            "Confirm the uploaded tarball handoff before declaring it verified",
-        ):
-            with self.subTest(step=name):
-                block = step_block("linux_tar_input", name)
-                self.assertIn("control/.github/release-drafts/linux_tarball_workflow.py", block)
-        self.assertIn("linux_tarball_workflow.py authorize",
-                      step_block("linux_tar_input", "Select the owner-pinned tarball authorization"))
-        self.assertIn("linux_tarball_workflow.py acquire",
-                      step_block("linux_tar_input",
-                                 "Acquire the exact approved bytes and produce the private tarball"))
-        self.assertIn("linux_tarball_workflow.py publish",
-                      step_block("linux_tar_input",
-                                 "Confirm the uploaded tarball handoff before declaring it verified"))
+    def test_auxiliary_bound_reuses_the_shared_reader_limit(self):
+        self.assertEqual(consumer.MAX_AUXILIARY_ARCHIVE_BYTES, transport.MAX_PAYLOAD_BYTES)
+        self.assertLessEqual(consumer.MAX_AUXILIARY_ARCHIVE_BYTES, 256 * 1024 * 1024)
 
 
 if __name__ == "__main__":

@@ -1,26 +1,44 @@
-"""Default-closed acquisition adapter for the registered Linux tarball node.
+"""Default-closed Linux tarball policy, owner runtime pin and staged producer.
 
-The registered ``desktop-build.yml`` job runs this module in three narrow steps:
+The registered ``desktop-build.yml`` path uses four narrow modes:
 
+``policy``
+    Reads the versioned ``linux_tarball_policy.json`` with no token and no
+    artifact I/O. It emits ``enabled=true|false``. The checked-in policy is
+    disabled. Only a protected owner change can enable it.
 ``authorize``
-    Reads the versioned owner authorization control file and selects exactly
-    one entry for the current protected release binding. It never reads an
-    artifact, uses no token, and holds (exit 78) when no usable authorization
-    exists.
+    Runs only in the named protected environment after the versioned policy is
+    enabled. It reads the environment-scoped owner runtime pin, validates the
+    exact current release binding and writes a private selection. It reads no
+    artifact and uses no artifact token.
 ``acquire``
-    Revalidates that private selection, reads only fixed Client artifact
-    metadata/ZIP routes by authoritative ID through the pinned GitHub CLI,
-    validates the protected admission and the independently pinned owner
-    approval/auxiliary artifacts, rebuilds the canonical verifier facts from
-    the same-run job outputs and bounded payload read, then calls the existing
-    strict ``make_linux_tarball.produce_from_verified_payload`` producer.
-``publish``
-    Re-reads the produced tarball and handoff after upload and only then emits
-    ``verified=true``.
+    The token-bearing read step. It revalidates the private selection, then
+    downloads only the fixed Client admission, approval, auxiliary and payload
+    artifacts by authoritative ID through the pinned bounded reader. It
+    measures and stages them privately and writes an acquisition manifest. It
+    does not run the tar producer.
+``stage``
+    Token-free. It revalidates the private selection and manifest, re-hashes the
+    staged inputs, invokes the existing strict
+    ``make_linux_tarball.produce_from_verified_payload`` and reads back the local
+    result.
 
-The module never synthesizes an approval, never derives a pin from downloaded
-bytes, never executes candidate content, and never grants packaging, signing
-or publication authority. The control file starts with no authorizations.
+``readback``
+    The separate scoped post-upload read step. It downloads the uploaded tar
+    artifact by ID through the same bounded reader, verifies the exact upload
+    identity, archive digest/size, strict ZIP members, uploaded handoff and the
+    tar member digest before emitting ``verified=true``.
+
+The versioned policy never carries a run-bound digest, approval or artifact ID.
+The environment-scoped owner pin supplies those exact values after the current
+attempt binding exists. An approved environment without that pin is not
+evidence. The named environment must be provisioned by the owner with required
+reviewers, self-approval disabled, deployment restricted to protected `main`,
+and the `INTCAD_LINUX_TAR_ENVIRONMENT_PIN` secret scoped only to that
+environment. The operations policy must forbid a repository or organization
+secret of the same name; this code cannot distinguish secret provenance after
+GitHub resolves the context. The module does not create an environment, secret
+or approval and does not grant signing or publication authority.
 """
 
 import argparse
@@ -32,6 +50,7 @@ from pathlib import PurePosixPath
 import re
 import stat
 import sys
+import zipfile
 
 import linux_build_payload as payload
 import linux_build_payload_github as transport
@@ -39,46 +58,62 @@ import make_linux_tarball as producer
 from verify_release_bytes import Blocked, check_zip_members
 
 
-AUTHORIZATION_KIND = "intcad-client-linux-tarball-authorizations"
+POLICY_KIND = "intcad-client-linux-tarball-policy"
+POLICY_ENVIRONMENT = "intcad-linux-tarball-approval"
+RUNTIME_PIN_KIND = "intcad-client-linux-tarball-runtime-pin"
 SELECTION_KIND = "intcad-client-linux-tarball-selection"
+ACQUISITION_KIND = "intcad-client-linux-tarball-acquisition"
 APPROVAL_ARTIFACT_NAME = "intcad-client-linux-tarball-approval"
 AUXILIARY_ARTIFACT_NAME = "intcad-client-linux-tarball-auxiliary"
 ADMISSION_ARTIFACT_NAME = "intcad-release-admission"
+TARBALL_ARTIFACT_NAME = "intcad-client-linux-tarball-x86_64"
 WORK_NAME = "intcad-linux-tarball"
+STAGING_NAME = "staging"
 PUBLISHED_NAME = "published"
+READBACK_NAME = "readback"
 SELECTION_NAME = "selection.json"
-INPUTS_NAME = "inputs"
+MANIFEST_NAME = "acquisition.json"
 TARBALL_FORMAT = producer.TARBALL_FORMAT
 TARGET = payload.TARGET
 REPOSITORY = payload.REPOSITORY
 REPOSITORY_ID = payload.REPOSITORY_ID
 
-MAX_CONTROL_BYTES = 64 * 1024
+MAX_POLICY_BYTES = 64 * 1024
+MAX_SECRET_BYTES = 64 * 1024
 MAX_SELECTION_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024
 MAX_BINDING_BYTES = 16 * 1024
 MAX_ADMISSION_BYTES = 64 * 1024
 MAX_APPROVAL_BYTES = 16 * 1024 * 1024
-MAX_APPROVAL_ARCHIVE_BYTES = 2 * 1024 * 1024
-MAX_ADMISSION_ARCHIVE_BYTES = 2 * 1024 * 1024
-MAX_AUXILIARY_ARCHIVE_BYTES = 512 * 1024 * 1024
+MAX_APPROVAL_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+MAX_ADMISSION_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+# The shared reader caps every artifact ZIP at 256 MiB. Do not declare a larger
+# auxiliary bound without a separately proven transport limit.
+MAX_AUXILIARY_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_PAYLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+MAX_UPLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
+BARE_SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 POSITIVE = re.compile(r"[1-9][0-9]{0,19}")
 MEMBER = re.compile(r"(?:lib|share)/[^\\\x00-\x1f\x7f]+")
-FORMAT_NAMES = frozenset({
-    "tar.gz", "deb", "rpm", "appimage", "flatpak", "msi", "dmg",
-})
-TARGETS = frozenset({
-    "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-    "x86_64-pc-windows-msvc", "aarch64-apple-darwin",
-})
-CONTROL_FIELDS = {"schemaVersion", "kind", "authorizations"}
-AUTHORIZATION_FIELDS = {"format", "target", "bindingSha256", "approval", "auxiliary"}
+POLICY_FIELDS = {"schemaVersion", "kind", "enabled", "environment"}
+RUNTIME_PIN_FIELDS = {
+    "schemaVersion", "kind", "environment", "repositoryId", "runId",
+    "runAttempt", "workflowSha", "bindingSha256", "approval", "auxiliary",
+}
 APPROVAL_PIN_FIELDS = {"artifactId", "archiveSha256", "sha256"}
 AUXILIARY_PIN_FIELDS = {"artifactId", "archiveSha256"}
-SELECTION_FIELDS = {"schemaVersion", "kind", "controlSha256", "authorization"}
+SELECTION_FIELDS = {
+    "schemaVersion", "kind", "policySha256", "bindingSha256", "pin",
+}
+ACQUISITION_FIELDS = {
+    "schemaVersion", "kind", "policySha256", "bindingSha256", "pin",
+    "binding", "approval", "auxiliary", "payload", "facts",
+}
+FILE_FIELDS = {"path", "sha256", "bytes"}
+AUXILIARY_FIELDS = {"path"}
 ADMISSION_FIELDS = {
     "schemaVersion", "kind", "repositoryId", "runId", "runAttempt",
     "workflowSha", "bindingSha256", "qualificationSha256", "engineRevision",
@@ -90,7 +125,8 @@ ADMISSION_PLATFORM_FIELDS = {
 }
 
 REFUSED = "Linux tarball staging refused."
-PUBLISHED = "PASS: private tarball bytes and handoff were read back; no release authorization."
+POLICY_HELD = "Linux tarball policy is disabled."
+PUBLISHED = "PASS: uploaded tar bytes, handoff and binding were read back; no release authorization."
 
 
 class Held(RuntimeError):
@@ -189,263 +225,101 @@ def _environment_text(environ, name, pattern=None):
 
 
 def _environment_number(environ, name):
-    value = _environment_text(environ, name, POSITIVE)
-    return int(value)
+    return int(_environment_text(environ, name, POSITIVE))
 
 
 def _current_context(environ):
-    try:
-        run_id = _environment_number(environ, "GITHUB_RUN_ID")
-        attempt = _environment_number(environ, "GITHUB_RUN_ATTEMPT")
-        workflow_sha = _environment_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
-        repository_id = _environment_number(environ, "GITHUB_REPOSITORY_ID")
-    except Refused:
-        raise
+    run_id = _environment_number(environ, "GITHUB_RUN_ID")
+    attempt = _environment_number(environ, "GITHUB_RUN_ATTEMPT")
+    workflow_sha = _environment_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
+    repository_id = _environment_number(environ, "GITHUB_REPOSITORY_ID")
     _require(environ.get("GITHUB_REPOSITORY") == REPOSITORY, "wrong repository")
     _require(repository_id == REPOSITORY_ID, "wrong repository ID")
     _require(attempt == 1, "tarball staging requires the first attempt")
     return {"run_id": run_id, "attempt": attempt, "workflow_sha": workflow_sha}
 
 
-def _validate_control(document):
-    _require(type(document) is dict and set(document) == CONTROL_FIELDS,
-             "invalid tarball authorization control fields")
-    _require(type(document["schemaVersion"]) is int
-             and document["schemaVersion"] == 1
-             and document["kind"] == AUTHORIZATION_KIND,
-             "invalid tarball authorization control header")
-    _require(type(document["authorizations"]) is list,
-             "invalid tarball authorization list")
-    for entry in document["authorizations"]:
-        _require(type(entry) is dict and set(entry) == AUTHORIZATION_FIELDS,
-                 "invalid tarball authorization entry")
-        _require(type(entry["format"]) is str and entry["format"] in FORMAT_NAMES,
-                 "invalid tarball authorization format")
-        _require(type(entry["target"]) is str and entry["target"] in TARGETS,
-                 "invalid tarball authorization target")
-        _require(_matches(SHA, entry["bindingSha256"]),
-                 "invalid tarball authorization binding")
-        approval = entry["approval"]
-        _require(type(approval) is dict and set(approval) == APPROVAL_PIN_FIELDS,
-                 "invalid tarball approval pin")
-        _require(_positive(approval["artifactId"])
-                 and _matches(SHA, approval["archiveSha256"])
-                 and _matches(SHA, approval["sha256"]),
-                 "invalid tarball approval pin")
-        auxiliary = entry["auxiliary"]
-        _require(type(auxiliary) is dict and set(auxiliary) == AUXILIARY_PIN_FIELDS,
-                 "invalid tarball auxiliary pin")
-        _require(_positive(auxiliary["artifactId"])
-                 and _matches(SHA, auxiliary["archiveSha256"]),
-                 "invalid tarball auxiliary pin")
-
-
-def _load_control(path, binding_sha256):
-    if type(path) is not str or not path:
-        raise Held("no owner-pinned private Linux tarball authorization")
+def _load_policy(environ, *, require_enabled):
+    path = environ.get("INTCAD_LINUX_TAR_POLICY")
+    _require(type(path) is str and bool(path), "missing tarball policy path")
     try:
-        raw = _read_regular(path, MAX_CONTROL_BYTES, "tarball authorization control")
+        raw = _read_regular(path, MAX_POLICY_BYTES, "tarball policy")
     except FileNotFoundError:
-        raise Held("no owner-pinned private Linux tarball authorization") from None
-    document = _json(raw, "tarball authorization control")
-    _validate_control(document)
-    matches = [
-        entry for entry in document["authorizations"]
-        if entry["format"] == TARBALL_FORMAT and entry["target"] == TARGET
-        and entry["bindingSha256"] == binding_sha256
-    ]
-    _require(len(matches) <= 1, "ambiguous tarball authorization for this release")
-    if not matches:
-        raise Held("no owner-authorized private Linux tarball for this release binding")
-    return raw, matches[0]
+        raise Refused("tarball policy is missing") from None
+    document = _json(raw, "tarball policy")
+    _require(type(document) is dict and set(document) == POLICY_FIELDS,
+             "invalid tarball policy fields")
+    _require(type(document["schemaVersion"]) is int and document["schemaVersion"] == 1
+             and document["kind"] == POLICY_KIND,
+             "invalid tarball policy header")
+    _require(type(document["enabled"]) is bool, "invalid tarball policy switch")
+    _require(document["environment"] == POLICY_ENVIRONMENT,
+             "tarball policy names an unexpected environment")
+    if require_enabled and not document["enabled"]:
+        raise Held(POLICY_HELD)
+    return raw, document
 
 
-def _hash_stream(stream):
-    digest = hashlib.sha256()
-    size = 0
-    for block in iter(lambda: stream.read(1024 * 1024), b""):
-        size += len(block)
-        digest.update(block)
-    return size, "sha256:" + digest.hexdigest()
+def _validate_pin(pin, *, context, binding_sha256):
+    _require(type(pin) is dict and set(pin) == RUNTIME_PIN_FIELDS,
+             "invalid tarball runtime pin fields")
+    _require(type(pin["schemaVersion"]) is int and pin["schemaVersion"] == 1
+             and pin["kind"] == RUNTIME_PIN_KIND,
+             "invalid tarball runtime pin header")
+    _require(pin["environment"] == POLICY_ENVIRONMENT,
+             "runtime pin is not scoped to the tar environment")
+    _require(pin["repositoryId"] == REPOSITORY_ID
+             and pin["runId"] == context["run_id"]
+             and pin["runAttempt"] == context["attempt"]
+             and pin["workflowSha"] == context["workflow_sha"],
+             "runtime pin does not name this protected attempt")
+    _require(_matches(SHA, pin["bindingSha256"])
+             and pin["bindingSha256"] == binding_sha256,
+             "runtime pin binding does not match the admitted release")
+    approval = pin["approval"]
+    _require(type(approval) is dict and set(approval) == APPROVAL_PIN_FIELDS
+             and _positive(approval["artifactId"])
+             and _matches(SHA, approval["archiveSha256"])
+             and _matches(SHA, approval["sha256"]),
+             "invalid tarball runtime approval pin")
+    auxiliary = pin["auxiliary"]
+    _require(type(auxiliary) is dict and set(auxiliary) == AUXILIARY_PIN_FIELDS
+             and _positive(auxiliary["artifactId"])
+             and _matches(SHA, auxiliary["archiveSha256"]),
+             "invalid tarball runtime auxiliary pin")
+    return pin
 
 
-def _hash_path(path):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        info = os.fstat(descriptor)
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
-                 "tarball byte source must be a regular single-link file")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            measured, digest = _hash_stream(stream)
-    finally:
-        os.close(descriptor)
-    _require(measured == info.st_size, "tarball bytes changed while reading")
-    return measured, digest
+def _load_runtime_pin(environ, *, context, binding_sha256):
+    secret = environ.get("INTCAD_LINUX_TAR_RUNTIME_PIN")
+    if not secret:
+        raise Held("no owner-provisioned tar environment runtime pin")
+    _require(type(secret) is str and len(secret.encode()) <= MAX_SECRET_BYTES,
+             "invalid tarball runtime pin")
+    pin = _json(secret.encode(), "tarball runtime pin")
+    return _validate_pin(pin, context=context, binding_sha256=binding_sha256)
 
 
-def _metadata(reader, artifact_id):
-    try:
-        raw = reader.fetch(transport._metadata_path(artifact_id), transport.MAX_METADATA_BYTES)
-        document = transport._parse_json(raw)
-    except Exception:
-        raise Refused("artifact metadata is unavailable") from None
-    _require(type(document) is dict, "invalid artifact metadata")
-    return document
-
-
-def _artifact_record(reader, artifact_id, expected_name, expected_digest, limit, *,
-                     same_run=None):
-    record = _metadata(reader, artifact_id)
-    _require(type(record.get("id")) is int and record["id"] == artifact_id,
-             "artifact identity mismatch")
-    _require(record.get("name") == expected_name, "artifact name mismatch")
-    _require(record.get("expired") is False, "artifact is expired")
-    size = record.get("size_in_bytes")
-    _require(type(size) is int and 0 < size <= limit, "artifact size is out of bounds")
-    _require(record.get("digest") == expected_digest, "artifact digest mismatch")
-    run = record.get("workflow_run")
-    _require(type(run) is dict, "artifact run metadata is missing")
-    _require(_positive(run.get("id"))
-             and run.get("repository_id") == REPOSITORY_ID
-             and run.get("head_repository_id") == REPOSITORY_ID
-             and run.get("head_branch") == "main"
-             and _matches(COMMIT, run.get("head_sha")),
-             "artifact run metadata is invalid")
-    if same_run is not None:
-        _require(run["id"] == same_run["run_id"]
-                 and run["head_sha"] == same_run["workflow_sha"],
-                 "artifact is not from this protected run")
-    return record
-
-
-def _download(reader, artifact_id, record, destination):
-    size = record["size_in_bytes"]
-    try:
-        with open(destination, "xb") as stream:
-            reader.download(transport._zip_path(artifact_id), size, stream)
-    except FileExistsError:
-        raise Refused("duplicate artifact download") from None
-    except Exception:
-        raise Refused("artifact archive is unavailable") from None
-    destination.chmod(0o600)
-    info = destination.lstat()
-    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
-             "artifact archive is not a regular file")
-    _require(info.st_size == size, "artifact archive size mismatch")
-    measured, digest = _hash_path(destination)
-    _require(measured == size and digest == record["digest"],
-             "artifact archive digest mismatch")
-    return destination
-
-
-def _download_artifact(reader, artifact_id, expected_name, expected_digest, limit,
-                       destination, *, same_run=None):
-    record = _artifact_record(
-        reader, artifact_id, expected_name, expected_digest, limit,
-        same_run=same_run,
+def _load_selection(environ, *, context, binding_sha256):
+    path = environ.get("INTCAD_LINUX_TAR_GUARD")
+    _require(type(path) is str and os.path.isabs(path),
+             "missing private authorization selection")
+    raw = _read_regular(path, MAX_SELECTION_BYTES, "authorization selection")
+    selection = _json(raw, "authorization selection")
+    _require(type(selection) is dict and set(selection) == SELECTION_FIELDS
+             and selection["schemaVersion"] == 1
+             and selection["kind"] == SELECTION_KIND
+             and _matches(SHA, selection["policySha256"])
+             and selection["bindingSha256"] == binding_sha256,
+             "invalid authorization selection")
+    _validate_pin(
+        selection["pin"], context=context, binding_sha256=binding_sha256,
     )
-    return record, _download(reader, artifact_id, record, destination)
+    return selection
 
 
-def _zip_members(path, limits):
-    try:
-        with open(path, "rb") as stream:
-            import zipfile
-
-            with zipfile.ZipFile(stream) as archive:
-                entries = archive.infolist()
-                _require(len(entries) == len(limits)
-                         and {entry.filename for entry in entries} == limits.keys(),
-                         "artifact ZIP member set mismatch")
-                raw = {}
-                for entry in entries:
-                    name = entry.filename
-                    _require(entry.orig_filename == name and not entry.is_dir()
-                             and not (entry.external_attr & 0x18)
-                             and stat.S_IFMT(entry.external_attr >> 16)
-                             in (0, stat.S_IFREG),
-                             "artifact member is not a regular file")
-                    _require(0 < entry.file_size <= limits[name],
-                             "artifact member exceeds its size limit")
-                    with archive.open(entry) as member:
-                        data = member.read(limits[name] + 1)
-                    _require(0 < len(data) <= limits[name]
-                             and len(data) == entry.file_size,
-                             "artifact member size mismatch")
-                    raw[name] = data
-    except Refused:
-        raise
-    except Exception:
-        raise Refused("artifact ZIP is invalid") from None
-    with open(path, "rb") as stream:
-        try:
-            check_zip_members(
-                stream, {name: (_sha(data), len(data)) for name, data in raw.items()},
-            )
-        except Blocked:
-            raise Refused("artifact ZIP is invalid") from None
-    return raw
-
-
-def _write_input(root, name, raw):
-    path = root / name
-    _write_private(path, raw)
-    return path
-
-
-def _validate_admission(raw_binding, raw_admission, *, binding_sha256, context,
-                        expected):
-    _require(_sha(raw_binding) == binding_sha256, "admission binding digest mismatch")
-    admission = _json(raw_admission, "release admission")
-    _require(type(admission) is dict and set(admission) == ADMISSION_FIELDS,
-             "invalid release admission fields")
-    _require(type(admission["schemaVersion"]) is int and admission["schemaVersion"] == 1
-             and admission["kind"] == "intcad-client-release-admission",
-             "invalid release admission header")
-    _require(admission["repositoryId"] == REPOSITORY_ID
-             and admission["runId"] == context["run_id"]
-             and admission["runAttempt"] == context["attempt"]
-             and admission["workflowSha"] == context["workflow_sha"],
-             "release admission context mismatch")
-    _require(admission["bindingSha256"] == binding_sha256,
-             "release admission binding mismatch")
-    _require(admission["qualificationSha256"] == expected["qualification_sha256"],
-             "release admission qualification mismatch")
-    _require(admission["engineRevision"] == expected["engine_revision"],
-             "release admission Engine mismatch")
-    source = admission["source"]
-    _require(type(source) is dict and set(source) == ADMISSION_SOURCE_FIELDS
-             and source["revision"] == expected["source_revision"]
-             and source["tree"] == expected["source_tree"]
-             and source["lockSha256"] == expected["lock_sha256"],
-             "release admission source mismatch")
-    platform = admission["platform"]
-    _require(type(platform) is dict and set(platform) == ADMISSION_PLATFORM_FIELDS
-             and _positive(platform["workflowId"])
-             and _positive(platform["runId"])
-             and _positive(platform["gateJobId"])
-             and _positive(platform["artifactId"])
-             and _matches(SHA, platform["archiveSha256"]),
-             "release admission Platform record is invalid")
-
-    binding = _json(raw_binding, "release binding")
-    try:
-        producer._validate_binding(binding)
-    except producer.Refused as error:
-        raise Refused(str(error)) from None
-    _require(binding["runId"] == context["run_id"]
-             and binding["runAttempt"] == context["attempt"]
-             and binding["workflowSha"] == context["workflow_sha"]
-             and binding["repositoryId"] == REPOSITORY_ID,
-             "release binding context mismatch")
-    _require(binding["sourceRevision"] == expected["source_revision"]
-             and binding["sourceTree"] == expected["source_tree"]
-             and binding["lockSha256"] == expected["lock_sha256"]
-             and binding["qualificationSha256"] == expected["qualification_sha256"],
-             "release binding source or qualification mismatch")
-    _require(binding["sourceRef"] == source["ref"],
-             "release binding source ref mismatch")
-    return binding
+def _pin_paths(pin):
+    return pin["approval"], pin["auxiliary"]
 
 
 def _payload_contract(environ):
@@ -553,6 +427,237 @@ def _expected_release(environ, pins):
     return values
 
 
+def _hash_stream(stream):
+    digest = hashlib.sha256()
+    size = 0
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        size += len(block)
+        digest.update(block)
+    return size, "sha256:" + digest.hexdigest()
+
+
+def _hash_path(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                 "tarball byte source must be a regular single-link file")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            measured, digest = _hash_stream(stream)
+    finally:
+        os.close(descriptor)
+    _require(measured == info.st_size, "tarball bytes changed while reading")
+    return measured, digest
+
+
+def _metadata(reader, artifact_id):
+    try:
+        raw = reader.fetch(transport._metadata_path(artifact_id), transport.MAX_METADATA_BYTES)
+        document = transport._parse_json(raw)
+    except Exception:
+        raise Refused("artifact metadata is unavailable") from None
+    _require(type(document) is dict, "invalid artifact metadata")
+    return document
+
+
+def _artifact_record(reader, artifact_id, expected_name, expected_digest, limit, *,
+                     same_run=None, expected_size=None):
+    record = _metadata(reader, artifact_id)
+    _require(type(record.get("id")) is int and record["id"] == artifact_id,
+             "artifact identity mismatch")
+    _require(record.get("name") == expected_name, "artifact name mismatch")
+    _require(record.get("expired") is False, "artifact is expired")
+    size = record.get("size_in_bytes")
+    _require(type(size) is int and 0 < size <= limit, "artifact size is out of bounds")
+    if expected_size is not None:
+        _require(size == expected_size, "artifact metadata size differs from the trusted length")
+    _require(record.get("digest") == expected_digest, "artifact digest mismatch")
+    run = record.get("workflow_run")
+    _require(type(run) is dict, "artifact run metadata is missing")
+    _require(_positive(run.get("id"))
+             and run.get("repository_id") == REPOSITORY_ID
+             and run.get("head_repository_id") == REPOSITORY_ID
+             and run.get("head_branch") == "main"
+             and _matches(COMMIT, run.get("head_sha")),
+             "artifact run metadata is invalid")
+    if same_run is not None:
+        _require(run["id"] == same_run["run_id"]
+                 and run["head_sha"] == same_run["workflow_sha"],
+                 "artifact is not from this protected run")
+    return record
+
+
+def _download(reader, artifact_id, record, destination):
+    size = record["size_in_bytes"]
+    try:
+        with open(destination, "xb") as stream:
+            reader.download(transport._zip_path(artifact_id), size, stream)
+    except FileExistsError:
+        raise Refused("duplicate artifact download") from None
+    except Exception:
+        raise Refused("artifact archive is unavailable") from None
+    destination.chmod(0o600)
+    info = destination.lstat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+             "artifact archive is not a regular file")
+    _require(info.st_size == size, "artifact archive size mismatch")
+    measured, digest = _hash_path(destination)
+    _require(measured == size and digest == record["digest"],
+             "artifact archive digest mismatch")
+    return destination
+
+
+def _download_artifact(reader, artifact_id, expected_name, expected_digest, limit,
+                       destination, *, same_run=None, expected_size=None):
+    record = _artifact_record(
+        reader, artifact_id, expected_name, expected_digest, limit,
+        same_run=same_run, expected_size=expected_size,
+    )
+    return record, _download(reader, artifact_id, record, destination)
+
+
+def _read_zip_entries(path, limits):
+    try:
+        with open(path, "rb") as stream:
+            with zipfile.ZipFile(stream) as archive:
+                entries = archive.infolist()
+                _require(len(entries) == len(limits)
+                         and {entry.filename for entry in entries} == limits.keys(),
+                         "artifact ZIP member set mismatch")
+                raw = {}
+                for entry in entries:
+                    name = entry.filename
+                    _require(entry.orig_filename == name and not entry.is_dir()
+                             and not (entry.external_attr & 0x18)
+                             and stat.S_IFMT(entry.external_attr >> 16)
+                             in (0, stat.S_IFREG),
+                             "artifact member is not a regular file")
+                    _require(0 < entry.file_size <= limits[name],
+                             "artifact member exceeds its size limit")
+                    with archive.open(entry) as member:
+                        data = member.read(limits[name] + 1)
+                    _require(0 < len(data) <= limits[name]
+                             and len(data) == entry.file_size,
+                             "artifact member size mismatch")
+                    raw[name] = data
+    except Refused:
+        raise
+    except Exception:
+        raise Refused("artifact ZIP is invalid") from None
+    with open(path, "rb") as stream:
+        try:
+            check_zip_members(
+                stream, {name: (_sha(data), len(data)) for name, data in raw.items()},
+            )
+        except Blocked:
+            raise Refused("artifact ZIP is invalid") from None
+    return raw
+
+
+def _read_zip_member(path, name, limit):
+    try:
+        with open(path, "rb") as stream:
+            with zipfile.ZipFile(stream) as archive:
+                entries = [entry for entry in archive.infolist()
+                           if entry.filename == name]
+                _require(len(entries) == 1 and not entries[0].is_dir()
+                         and entries[0].file_size <= limit,
+                         "artifact member is missing or invalid")
+                with archive.open(entries[0]) as member:
+                    raw = member.read(limit + 1)
+    except Refused:
+        raise
+    except Exception:
+        raise Refused("artifact ZIP is invalid") from None
+    _require(0 < len(raw) <= limit, "artifact member is too large")
+    return raw
+
+
+def _write_input(root, name, raw):
+    path = root / name
+    _write_private(path, raw)
+    return path
+
+
+def _file_record(path):
+    measured, digest = _hash_path(path)
+    return {"path": str(path), "sha256": digest, "bytes": measured}
+
+
+def _validate_file_record(record, *, root, label, expected_sha=None, expected_bytes=None):
+    _require(type(record) is dict and set(record) == FILE_FIELDS,
+             f"invalid {label} manifest record")
+    _require(type(record["path"]) is str and os.path.isabs(record["path"])
+             and _matches(SHA, record["sha256"])
+             and _positive(record["bytes"]),
+             f"invalid {label} manifest record")
+    path = Path(record["path"])
+    _require(path.parent == root, f"{label} is outside the private staging directory")
+    measured, digest = _hash_path(path)
+    _require(measured == record["bytes"] and digest == record["sha256"],
+             f"{label} staged bytes changed")
+    if expected_sha is not None:
+        _require(digest == expected_sha, f"{label} digest differs from the owner pin")
+    if expected_bytes is not None:
+        _require(measured == expected_bytes, f"{label} size differs from the trusted value")
+    return path
+
+
+def _validate_admission(raw_binding, raw_admission, *, binding_sha256, context,
+                        expected):
+    _require(_sha(raw_binding) == binding_sha256, "admission binding digest mismatch")
+    admission = _json(raw_admission, "release admission")
+    _require(type(admission) is dict and set(admission) == ADMISSION_FIELDS,
+             "invalid release admission fields")
+    _require(type(admission["schemaVersion"]) is int and admission["schemaVersion"] == 1
+             and admission["kind"] == "intcad-client-release-admission",
+             "invalid release admission header")
+    _require(admission["repositoryId"] == REPOSITORY_ID
+             and admission["runId"] == context["run_id"]
+             and admission["runAttempt"] == context["attempt"]
+             and admission["workflowSha"] == context["workflow_sha"],
+             "release admission context mismatch")
+    _require(admission["bindingSha256"] == binding_sha256,
+             "release admission binding mismatch")
+    _require(admission["qualificationSha256"] == expected["qualification_sha256"],
+             "release admission qualification mismatch")
+    _require(admission["engineRevision"] == expected["engine_revision"],
+             "release admission Engine mismatch")
+    source = admission["source"]
+    _require(type(source) is dict and set(source) == ADMISSION_SOURCE_FIELDS
+             and source["revision"] == expected["source_revision"]
+             and source["tree"] == expected["source_tree"]
+             and source["lockSha256"] == expected["lock_sha256"],
+             "release admission source mismatch")
+    platform = admission["platform"]
+    _require(type(platform) is dict and set(platform) == ADMISSION_PLATFORM_FIELDS
+             and _positive(platform["workflowId"])
+             and _positive(platform["runId"])
+             and _positive(platform["gateJobId"])
+             and _positive(platform["artifactId"])
+             and _matches(SHA, platform["archiveSha256"]),
+             "release admission Platform record is invalid")
+
+    binding = _json(raw_binding, "release binding")
+    try:
+        producer._validate_binding(binding)
+    except producer.Refused as error:
+        raise Refused(str(error)) from None
+    _require(binding["runId"] == context["run_id"]
+             and binding["runAttempt"] == context["attempt"]
+             and binding["workflowSha"] == context["workflow_sha"]
+             and binding["repositoryId"] == REPOSITORY_ID,
+             "release binding context mismatch")
+    _require(binding["sourceRevision"] == expected["source_revision"]
+             and binding["sourceTree"] == expected["source_tree"]
+             and binding["lockSha256"] == expected["lock_sha256"]
+             and binding["qualificationSha256"] == expected["qualification_sha256"],
+             "release binding source or qualification mismatch")
+    _require(binding["sourceRef"] == source["ref"],
+             "release binding source ref mismatch")
+    return binding
+
+
 def _validate_approval(raw, *, pin, binding, facts):
     _require(_sha(raw) == pin, "approval bytes do not match the owner pin")
     approval = _json(raw, "tarball approval")
@@ -599,8 +704,6 @@ def _check_auxiliary(path, approval):
 
 
 def _extract_auxiliary(path, approval, root):
-    import zipfile
-
     files = _auxiliary_expectation(approval)
     root.mkdir(mode=0o700)
     try:
@@ -671,7 +774,7 @@ def _readback(published, binding_path):
     measured, digest = _hash_path(published / tarball_name)
     _require(measured > 0 and digest == tarball["sha256"],
              "tar bytes do not match the handoff")
-    return tarball_name, digest
+    return tarball_name, digest, measured
 
 
 def _work(environ, *, create):
@@ -693,24 +796,40 @@ def _work(environ, *, create):
     return work
 
 
-def authorize_from_environment(environ=None):
-    """Select one owner authorization without reading any artifact or secret."""
+def policy_from_environment(environ=None):
+    """Read the versioned default-closed policy without token or artifact I/O."""
     environ = os.environ if environ is None else environ
     try:
-        if environ.get("RELEASE_APPROVED") != "true":
-            raise Held("release admission is not approved")
-        binding = environ.get("RELEASE_BINDING_SHA256")
-        if not binding:
-            raise Held("missing release binding pin")
-        _require(_matches(SHA, binding), "invalid release binding pin")
-        control = environ.get("INTCAD_LINUX_TAR_AUTHORIZATIONS")
-        raw, authorization = _load_control(control, binding)
+        _, document = _load_policy(environ, require_enabled=False)
+        _write_output(environ, {"enabled": "true" if document["enabled"] else "false"})
+        return document["enabled"]
+    except (Held, Refused):
+        raise
+    except Exception:
+        raise Refused(REFUSED) from None
+
+
+def authorize_from_environment(environ=None):
+    """Validate the environment-scoped owner pin without artifact I/O or token."""
+    environ = os.environ if environ is None else environ
+    try:
+        context = _current_context(environ)
+        policy_raw, _ = _load_policy(environ, require_enabled=True)
+        _require(environ.get("RELEASE_APPROVED") == "true",
+                 "release admission is not approved")
+        binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
+        _require(environ.get("LINUX_PAYLOAD_BINDING_SHA256") == binding_sha256,
+                 "verified payload and release bindings differ")
+        pin = _load_runtime_pin(
+            environ, context=context, binding_sha256=binding_sha256,
+        )
         work = _work(environ, create=True)
         selection = {
             "schemaVersion": 1,
             "kind": SELECTION_KIND,
-            "controlSha256": _sha(raw),
-            "authorization": authorization,
+            "policySha256": _sha(policy_raw),
+            "bindingSha256": binding_sha256,
+            "pin": pin,
         }
         guard = work / SELECTION_NAME
         _write_private(
@@ -725,31 +844,26 @@ def authorize_from_environment(environ=None):
         raise Refused(REFUSED) from None
 
 
-def _load_selection(environ):
-    path = environ.get("INTCAD_LINUX_TAR_GUARD")
-    _require(type(path) is str and os.path.isabs(path), "missing private authorization selection")
-    raw = _read_regular(path, MAX_SELECTION_BYTES, "authorization selection")
-    selection = _json(raw, "authorization selection")
-    _require(type(selection) is dict and set(selection) == SELECTION_FIELDS
-             and selection["schemaVersion"] == 1
-             and selection["kind"] == SELECTION_KIND
-             and _matches(SHA, selection["controlSha256"]),
-             "invalid authorization selection")
+def _validate_policy_selection(environ, *, context, binding_sha256):
+    policy_raw, _ = _load_policy(environ, require_enabled=True)
+    selection = _load_selection(
+        environ, context=context, binding_sha256=binding_sha256,
+    )
+    _require(selection["policySha256"] == _sha(policy_raw),
+             "authorization selection differs from the versioned policy")
     return selection
 
 
 def acquire_from_environment(environ=None):
-    """Acquire exact by-ID inputs and run the strict tarball producer."""
+    """Read and measure exact by-ID inputs into private staging; no producer."""
     environ = os.environ if environ is None else environ
     try:
         context = _current_context(environ)
-        selection = _load_selection(environ)
         binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
-        control = environ.get("INTCAD_LINUX_TAR_AUTHORIZATIONS")
-        raw_control, authorization = _load_control(control, binding_sha256)
-        _require(_sha(raw_control) == selection["controlSha256"]
-                 and authorization == selection["authorization"],
-                 "authorization selection differs from the versioned control")
+        selection = _validate_policy_selection(
+            environ, context=context, binding_sha256=binding_sha256,
+        )
+        pin = selection["pin"]
 
         pins, facts, archive_bytes = _payload_contract(environ)
         expected = _expected_release(environ, pins)
@@ -759,15 +873,13 @@ def acquire_from_environment(environ=None):
                  "verified payload is not from this protected run")
         _require(expected["run_id"] == context["run_id"]
                  and expected["attempt"] == context["attempt"]
-                 and expected["workflow_sha"] == context["workflow_sha"],
+                 and expected["workflow_sha"] == context["workflow_sha"]
+                 and expected["binding_sha256"] == binding_sha256,
                  "release admission is not from this protected run")
 
-        approval_pin = authorization["approval"]
-        auxiliary_pin = authorization["auxiliary"]
+        approval_pin, auxiliary_pin = _pin_paths(pin)
         admission_id = _environment_number(environ, "ADMISSION_ARTIFACT_ID")
-        admission_digest = _environment_text(
-            environ, "ADMISSION_ARCHIVE_SHA256", SHA,
-        )
+        admission_digest = _environment_text(environ, "ADMISSION_ARCHIVE_SHA256", SHA)
         identifiers = (
             admission_id, approval_pin["artifactId"], auxiliary_pin["artifactId"],
             pins.artifact_id,
@@ -776,23 +888,23 @@ def acquire_from_environment(environ=None):
                  "artifact IDs must be independent")
 
         work = _work(environ, create=False)
-        inputs = work / INPUTS_NAME
+        staging = work / STAGING_NAME
         try:
-            inputs.mkdir(mode=0o700)
+            staging.mkdir(mode=0o700)
         except FileExistsError:
-            raise Refused("tarball input directory already exists") from None
-        inputs.chmod(0o700)
+            raise Refused("tarball staging directory already exists") from None
+        staging.chmod(0o700)
         reader = transport.make_reader(
             gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
             token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
         )
 
-        admission_zip = inputs / "admission.zip"
+        admission_zip = staging / "admission.zip"
         _download_artifact(
             reader, admission_id, ADMISSION_ARTIFACT_NAME, admission_digest,
             MAX_ADMISSION_ARCHIVE_BYTES, admission_zip, same_run=context,
         )
-        admission_members = _zip_members(
+        admission_members = _read_zip_entries(
             admission_zip,
             {"binding.json": MAX_BINDING_BYTES, "admission.json": MAX_ADMISSION_BYTES},
         )
@@ -800,23 +912,23 @@ def acquire_from_environment(environ=None):
             admission_members["binding.json"], admission_members["admission.json"],
             binding_sha256=binding_sha256, context=context, expected=expected,
         )
-        binding_path = _write_input(inputs, "binding.json", admission_members["binding.json"])
+        binding_path = _write_input(staging, "binding.json", admission_members["binding.json"])
 
-        approval_zip = inputs / "approval.zip"
+        approval_zip = staging / "approval.zip"
         _download_artifact(
             reader, approval_pin["artifactId"], APPROVAL_ARTIFACT_NAME,
             approval_pin["archiveSha256"], MAX_APPROVAL_ARCHIVE_BYTES, approval_zip,
         )
-        approval_members = _zip_members(
+        approval_members = _read_zip_entries(
             approval_zip, {"approval.json": MAX_APPROVAL_BYTES},
         )
         approval = _validate_approval(
             approval_members["approval.json"], pin=approval_pin["sha256"],
             binding=binding, facts=facts,
         )
-        approval_path = _write_input(inputs, "approval.json", approval_members["approval.json"])
+        approval_path = _write_input(staging, "approval.json", approval_members["approval.json"])
 
-        auxiliary_zip = inputs / "auxiliary.zip"
+        auxiliary_zip = staging / "auxiliary.zip"
         _download_artifact(
             reader, auxiliary_pin["artifactId"], AUXILIARY_ARTIFACT_NAME,
             auxiliary_pin["archiveSha256"], MAX_AUXILIARY_ARCHIVE_BYTES,
@@ -824,42 +936,160 @@ def acquire_from_environment(environ=None):
         )
         _check_auxiliary(auxiliary_zip, approval)
         auxiliary_root = _extract_auxiliary(
-            auxiliary_zip, approval, inputs / "auxiliary",
+            auxiliary_zip, approval, staging / "auxiliary",
         )
 
-        payload_zip = inputs / "payload.zip"
-        payload_record, _ = _download_artifact(
+        payload_zip = staging / "payload.zip"
+        _download_artifact(
             reader, pins.artifact_id, payload.ARTIFACT_NAME, pins.archive_sha256,
             MAX_PAYLOAD_ARCHIVE_BYTES, payload_zip, same_run=context,
+            expected_size=archive_bytes,
         )
-        _require(payload_record["size_in_bytes"] == archive_bytes,
-                 "verified payload archive size mismatch")
         facts_path = _write_input(
-            inputs, "facts.json",
+            staging, "facts.json",
             (json.dumps(facts, separators=(",", ":"), sort_keys=True) + "\n").encode(),
         )
 
-        published = work / PUBLISHED_NAME
+        manifest = {
+            "schemaVersion": 1,
+            "kind": ACQUISITION_KIND,
+            "policySha256": selection["policySha256"],
+            "bindingSha256": binding_sha256,
+            "pin": pin,
+            "binding": _file_record(binding_path),
+            "approval": _file_record(approval_path),
+            "auxiliary": {"path": str(auxiliary_root)},
+            "payload": _file_record(payload_zip),
+            "facts": _file_record(facts_path),
+        }
+        manifest_path = work / MANIFEST_NAME
+        _write_private(
+            manifest_path,
+            (json.dumps(manifest, separators=(",", ":"), sort_keys=True) + "\n").encode(),
+        )
+        _write_output(environ, {"manifest": str(manifest_path)})
+        return str(manifest_path)
+    except (Held, Refused):
+        raise
+    except Exception:
+        raise Refused(REFUSED) from None
+
+
+def _load_manifest(environ, *, context, binding_sha256, pin):
+    path = environ.get("INTCAD_LINUX_TAR_ACQUISITION")
+    _require(type(path) is str and os.path.isabs(path), "missing acquisition manifest")
+    raw = _read_regular(path, MAX_MANIFEST_BYTES, "acquisition manifest")
+    manifest = _json(raw, "acquisition manifest")
+    _require(type(manifest) is dict and set(manifest) == ACQUISITION_FIELDS
+             and manifest["schemaVersion"] == 1
+             and manifest["kind"] == ACQUISITION_KIND
+             and _matches(SHA, manifest["policySha256"])
+             and manifest["bindingSha256"] == binding_sha256
+             and manifest["pin"] == pin,
+             "invalid acquisition manifest")
+    work = _work(environ, create=False)
+    staging = work / STAGING_NAME
+    _require(staging.is_dir(), "private staging directory is missing")
+    binding = _validate_file_record(
+        manifest["binding"], root=staging, label="binding",
+    )
+    _require(manifest["binding"]["sha256"] == binding_sha256,
+             "release binding file does not match the admitted binding digest")
+    approval = _validate_file_record(
+        manifest["approval"], root=staging, label="approval",
+        expected_sha=pin["approval"]["sha256"],
+    )
+    payload = _validate_file_record(
+        manifest["payload"], root=staging, label="payload",
+    )
+    facts = _validate_file_record(
+        manifest["facts"], root=staging, label="facts",
+    )
+    auxiliary = manifest["auxiliary"]
+    _require(type(auxiliary) is dict and set(auxiliary) == AUXILIARY_FIELDS
+             and type(auxiliary["path"]) is str and os.path.isabs(auxiliary["path"]),
+             "invalid auxiliary manifest record")
+    auxiliary_path = Path(auxiliary["path"])
+    _require(auxiliary_path.parent == staging and auxiliary_path.is_dir()
+             and not auxiliary_path.is_symlink(),
+             "auxiliary path is outside the private staging directory")
+    return manifest, staging, binding, approval, auxiliary_path, payload, facts
+
+
+def stage_from_environment(environ=None):
+    """Token-free: revalidate private staging and run the strict producer."""
+    environ = os.environ if environ is None else environ
+    try:
+        context = _current_context(environ)
+        binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
+        selection = _validate_policy_selection(
+            environ, context=context, binding_sha256=binding_sha256,
+        )
+        pin = selection["pin"]
+        _require(environ.get("RELEASE_APPROVED") == "true",
+                 "release admission is not approved")
+        _require(_environment_number(environ, "RELEASE_RUN_ID") == context["run_id"]
+                 and _environment_number(environ, "RELEASE_RUN_ATTEMPT")
+                 == context["attempt"]
+                 and _environment_text(environ, "RELEASE_WORKFLOW_SHA", COMMIT)
+                 == context["workflow_sha"],
+                 "release and staging context mismatch")
+        manifest, staging, binding_path, approval_path, auxiliary, payload, facts = \
+            _load_manifest(
+                environ, context=context, binding_sha256=binding_sha256, pin=pin,
+            )
+        _require(manifest["policySha256"] == selection["policySha256"],
+                 "acquisition manifest policy mismatch")
+
+        raw_binding = _read_regular(binding_path, MAX_BINDING_BYTES, "release binding")
+        binding = _json(raw_binding, "release binding")
+        try:
+            producer._validate_binding(binding)
+        except producer.Refused as error:
+            raise Refused(str(error)) from None
+        _require(binding["runId"] == context["run_id"]
+                 and binding["runAttempt"] == context["attempt"]
+                 and binding["workflowSha"] == context["workflow_sha"]
+                 and binding["repositoryId"] == REPOSITORY_ID,
+                 "release binding context mismatch")
+        _require(_environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
+                 == binding_sha256,
+                 "release binding pin mismatch")
+        raw_approval = _read_regular(approval_path, MAX_APPROVAL_BYTES, "tarball approval")
+        _require(_sha(raw_approval) == pin["approval"]["sha256"],
+                 "approval bytes do not match the owner pin")
+        approval = _json(raw_approval, "tarball approval")
+        try:
+            producer._validate_approval(approval)
+        except producer.Refused as error:
+            raise Refused(str(error)) from None
+        _require(approval["binding"] == binding, "approval binding mismatch")
+
+        published = _work(environ, create=False) / PUBLISHED_NAME
         _require(not os.path.lexists(published), "tarball output directory must not exist")
         tarball, handoff = producer.produce_from_verified_payload(
-            payload_zip=payload_zip,
-            verified_facts=facts_path,
+            payload_zip=payload,
+            verified_facts=facts,
             expected_binding=binding_path,
             approval_path=approval_path,
-            approval_sha256=approval_pin["sha256"],
-            auxiliary_snapshot=auxiliary_root,
+            approval_sha256=pin["approval"]["sha256"],
+            auxiliary_snapshot=auxiliary,
             output=published,
         )
-        name, digest = _readback(published, binding_path)
+        name, digest, size = _readback(published, binding_path)
         _require(tarball.name == name and handoff == published / "tar-handoff.json",
                  "producer returned an unexpected result")
+        handoff_size, handoff_digest = _hash_path(handoff)
         values = {
-            "verified": "true",
-            "published": str(published),
             "tarball": str(tarball),
+            "tarball_name": name,
             "handoff": str(handoff),
             "binding": str(binding_path),
+            "published": str(published),
             "tarball_sha256": digest,
+            "tarball_bytes": str(size),
+            "handoff_sha256": handoff_digest,
+            "handoff_bytes": str(handoff_size),
         }
         _write_output(environ, values)
         return values
@@ -869,22 +1099,86 @@ def acquire_from_environment(environ=None):
         raise Refused(REFUSED) from None
 
 
-def publish_from_environment(environ=None):
-    """Read back the produced tarball and handoff before declaring success."""
+def _validate_upload_members(archive, *, name, expected_tar, expected_handoff, binding):
+    expected = {
+        name: (expected_tar["sha256"], expected_tar["bytes"]),
+        "tar-handoff.json": (expected_handoff["sha256"], expected_handoff["bytes"]),
+    }
+    try:
+        with open(archive, "rb") as stream:
+            check_zip_members(stream, expected)
+    except Blocked:
+        raise Refused("uploaded tar artifact members differ from the produced result") from None
+    raw_handoff = _read_zip_member(archive, "tar-handoff.json", 16 * 1024)
+    handoff = _json(raw_handoff, "uploaded tar handoff")
+    _require(type(handoff) is dict
+             and set(handoff) == {"schemaVersion", "kind", "binding", "tarball"}
+             and handoff["schemaVersion"] == 1
+             and handoff["kind"] == "intcad-client-linux-tarball-handoff",
+             "invalid uploaded tar handoff")
+    _require(handoff["binding"] == binding, "uploaded tar handoff binding mismatch")
+    tarball = handoff["tarball"]
+    _require(type(tarball) is dict
+             and set(tarball) == {"name", "sha256"}
+             and tarball["name"] == name
+             and tarball["sha256"] == expected_tar["sha256"],
+             "uploaded tar handoff record mismatch")
+    return tarball
+
+
+def readback_from_environment(environ=None):
+    """Scoped token-bearing post-upload read of the actual uploaded bytes."""
     environ = os.environ if environ is None else environ
     try:
+        context = _current_context(environ)
+        _load_policy(environ, require_enabled=True)
+        binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
         upload_id = _environment_number(environ, "INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID")
-        _require(upload_id > 0, "missing uploaded tarball artifact identity")
-        published = Path(_environment_text(environ, "INTCAD_LINUX_TAR_PUBLISHED"))
-        tarball = Path(_environment_text(environ, "INTCAD_LINUX_TAR_TARBALL"))
-        handoff = Path(_environment_text(environ, "INTCAD_LINUX_TAR_HANDOFF"))
-        binding = Path(_environment_text(environ, "INTCAD_LINUX_TAR_BINDING"))
-        expected = _environment_text(environ, "INTCAD_LINUX_TAR_TARBALL_SHA256", SHA)
-        name, digest = _readback(published, binding)
-        _require(tarball == published / name and handoff == published / "tar-handoff.json",
-                 "produced result paths do not match the readback")
-        _require(digest == expected, "readback tarball digest mismatch")
-        values = {"verified": "true", "tarball_sha256": digest}
+        upload_digest = _environment_text(
+            environ, "INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST", BARE_SHA,
+        )
+        upload_digest = "sha256:" + upload_digest
+        tarball_name = _environment_text(
+            environ, "INTCAD_LINUX_TAR_TARBALL_NAME",
+            re.compile(r"intcad-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz"),
+        )
+        expected_tar = {
+            "sha256": _environment_text(environ, "INTCAD_LINUX_TAR_TARBALL_SHA256", SHA),
+            "bytes": _environment_number(environ, "INTCAD_LINUX_TAR_TARBALL_BYTES"),
+        }
+        expected_handoff = {
+            "sha256": _environment_text(environ, "INTCAD_LINUX_TAR_HANDOFF_SHA256", SHA),
+            "bytes": _environment_number(environ, "INTCAD_LINUX_TAR_HANDOFF_BYTES"),
+        }
+        binding_path = Path(_environment_text(environ, "INTCAD_LINUX_TAR_BINDING"))
+        work = _work(environ, create=False)
+        readback = work / READBACK_NAME
+        try:
+            readback.mkdir(mode=0o700)
+        except FileExistsError:
+            raise Refused("tarball readback directory already exists") from None
+        readback.chmod(0o700)
+        reader = transport.make_reader(
+            gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
+            token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
+        )
+        archive = readback / "uploaded.zip"
+        _download_artifact(
+            reader, upload_id, TARBALL_ARTIFACT_NAME, upload_digest,
+            MAX_UPLOAD_ARCHIVE_BYTES, archive, same_run=context,
+        )
+        raw_binding = _read_regular(binding_path, MAX_BINDING_BYTES, "release binding")
+        _require(_sha(raw_binding) == binding_sha256, "release binding digest mismatch")
+        binding = _json(raw_binding, "release binding")
+        _validate_upload_members(
+            archive, name=tarball_name, expected_tar=expected_tar,
+            expected_handoff=expected_handoff, binding=binding,
+        )
+        values = {
+            "verified": "true",
+            "artifact_id": str(upload_id),
+            "tarball_sha256": expected_tar["sha256"],
+        }
         _write_output(environ, values)
         return values
     except (Held, Refused):
@@ -895,15 +1189,21 @@ def publish_from_environment(environ=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("authorize", "acquire", "publish"))
+    parser.add_argument(
+        "mode", choices=("policy", "authorize", "acquire", "stage", "readback"),
+    )
     arguments = parser.parse_args(argv)
     try:
-        if arguments.mode == "authorize":
+        if arguments.mode == "policy":
+            policy_from_environment()
+        elif arguments.mode == "authorize":
             authorize_from_environment()
         elif arguments.mode == "acquire":
             acquire_from_environment()
+        elif arguments.mode == "stage":
+            stage_from_environment()
         else:
-            publish_from_environment()
+            readback_from_environment()
     except Held as error:
         print(f"Linux tarball held: {error}", file=sys.stderr)
         return 78
@@ -913,8 +1213,10 @@ def main(argv=None):
     except Exception:
         print(REFUSED, file=sys.stderr)
         return 1
-    if arguments.mode == "authorize":
-        print("PASS: owner tarball authorization selected; no artifact or secret read.")
+    if arguments.mode == "policy":
+        print("PASS: default-closed tarball policy read; no artifact or secret access.")
+    elif arguments.mode == "authorize":
+        print("PASS: owner runtime pin selected; no artifact or token access.")
     else:
         print(PUBLISHED)
     return 0
