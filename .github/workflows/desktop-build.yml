@@ -6,8 +6,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Hold the existing group across admission and all three builds. Ineligible
+  # dispatches must not replace an eligible pending run in that group.
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch' &&
+        github.repository == 'intgral-ai/intcad-client' &&
+        github.repository_id == '1472230509' &&
+        github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.actor_id == '61653609' && github.run_attempt == '1' &&
+        'int1501-protected-desktop-build' || format('int1501-ineligible-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  admit:
     # The reviewed default-branch workflow is the control plane, not the candidate ref.
     if: >-
       github.event_name == 'workflow_dispatch' &&
@@ -16,12 +28,12 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    concurrency:
-      group: int1501-protected-desktop-build
-      cancel-in-progress: false
+    timeout-minutes: 5
+    outputs:
+      source_commit: ${{ steps.admission.outputs.source_commit }}
     steps:
-      - name: Check out the trusted workflow revision
+      - &control
+        name: Check out the trusted workflow revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.workflow_sha }}
@@ -34,10 +46,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B control/.github/scripts/desktop_build_policy.py
 
+  build:
+    needs: admit
+    # A failed-job rerun must not reuse a successful admission from attempt 1.
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - *control
       - name: Check out the independently pinned candidate commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ steps.admission.outputs.source_commit }}
+          ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
 
@@ -54,3 +74,53 @@ jobs:
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
           retention-days: 7
           if-no-files-found: error
+
+  windows:
+    needs: admit
+    if: github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      INTCAD_NATIVE_LABEL: windows-2025
+      INTCAD_NATIVE_PYTHON: python
+    steps:
+      - *control
+      - &native-source
+        name: Check out the admitted candidate without CRLF conversion
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - &native-build
+        name: Compile, link, and smoke both native release binaries
+        shell: bash
+        env:
+          INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
+      - &native-receipt
+        name: Upload only the private native scope receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+          path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    needs: admit
+    if: github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      INTCAD_NATIVE_LABEL: macos-15
+      INTCAD_NATIVE_PYTHON: python3
+    steps:
+      - *control
+      - *native-source
+      - *native-build
+      - *native-receipt
