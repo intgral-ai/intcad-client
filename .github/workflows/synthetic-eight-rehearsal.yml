@@ -183,10 +183,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Require the exact tar artifact ID before download
+      - name: Require first attempt and the exact tar artifact ID before download
         env:
           TAR_ARTIFACT_ID: ${{ needs.tar.outputs.artifact-id }}
-        run: '[[ "$TAR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+        run: '[[ "$GITHUB_RUN_ATTEMPT" == 1 && "$TAR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.tar.outputs.artifact-id }}

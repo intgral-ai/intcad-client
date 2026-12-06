@@ -3,7 +3,10 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 import unittest
 
@@ -17,6 +20,20 @@ CONTEXT = {"run": "456", "attempt": "1", "sha": "d" * 40}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_tar_download_preflight_refuses_prior_attempt_id_on_rerun(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows/synthetic-eight-rehearsal.yml"
+        fanout = workflow.read_text().split("\n  linux_fanout:\n")[1].split("\n  verify:\n")[0]
+        pre_download = fanout.split("actions/download-artifact@", 1)[0]
+        guard = re.search(r"^        run: '(.*)'$", pre_download, re.MULTILINE)
+        self.assertIsNotNone(guard, "expected a shell preflight before tar download")
+        for attempt, expected in (("1", 0), ("2", 1), ("", 1)):
+            with self.subTest(attempt=attempt):
+                env = dict(os.environ, TAR_ARTIFACT_ID="123", GITHUB_RUN_ATTEMPT=attempt)
+                result = subprocess.run(["bash", "-e", "-c", guard[1]], env=env, check=False)
+                self.assertEqual(result.returncode, expected)
 
 
 class ReadbackTests(unittest.TestCase):
