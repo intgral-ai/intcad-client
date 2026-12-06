@@ -246,7 +246,8 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
         self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", job)
         self.assertIn("permissions:\n      contents: read\n", job)
         self.assertIn("PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}", job)
-        for output in ("binding_sha256", "qualification_sha256", "engine_revision"):
+        for output in ("binding_sha256", "qualification_sha256", "engine_revision",
+                       "source_revision", "source_tree", "lock_sha256", "workflow_sha"):
             with self.subTest(output=output):
                 self.assertIn(f"{output}: ${{{{ steps.admission.outputs.{output} }}}}", job)
         self.assertIn("release_admission.py", job)

@@ -77,8 +77,8 @@ class GitHubPayloadTests(fixture.PayloadFixture):
             "source_tree": pins.source_tree,
             "lock_sha256": pins.lock_sha256,
             "archive_sha256": pins.archive_sha256,
-            "archive_bytes": pins.archive_bytes,
             "inventory_sha256": pins.inventory_sha256,
+            "inventory_bytes": pins.inventory_bytes,
             "binaries": [
                 {"name": pin.name, "sha256": pin.sha256, "bytes": pin.bytes}
                 for pin in pins.binaries
@@ -199,7 +199,7 @@ class TransportAcceptanceTests(GitHubPayloadTests):
         self.assertEqual(bridge.PINS_FIELDS, {
             "artifact_id", "run_id", "run_attempt", "workflow_sha",
             "engine_revision", "source_revision", "source_tree", "lock_sha256",
-            "archive_sha256", "archive_bytes", "inventory_sha256", "binaries",
+            "archive_sha256", "inventory_sha256", "inventory_bytes", "binaries",
         })
 
     def test_accepts_by_id_payload_and_separate_receipt_and_prints_fixed_facts(self):
@@ -219,7 +219,7 @@ class TransportAcceptanceTests(GitHubPayloadTests):
         ])
         self.assertEqual(self.limits, [
             bridge.MAX_METADATA_BYTES, bridge.MAX_METADATA_BYTES,
-            bridge.MAX_PAYLOAD_BYTES, bridge.MAX_RECEIPT_ZIP_BYTES,
+            len(self.archive), bridge.MAX_RECEIPT_ZIP_BYTES,
         ])
         self.assertEqual(spawn.call_count, 4)
         for call, route in zip(spawn.call_args_list, self.requests):
@@ -247,9 +247,64 @@ class TransportAcceptanceTests(GitHubPayloadTests):
         self.assertEqual(set(json.loads(stdout)), {
             "schemaVersion", "kind", "repositoryId", "runId", "runAttempt",
             "workflowSha", "engineRevision", "artifactId", "artifactName",
-            "archiveSha256", "archiveBytes", "inventorySha256", "sourceRevision",
-            "sourceTree", "lockSha256", "target", "binaries",
+            "archiveSha256", "archiveBytes", "inventorySha256", "inventoryBytes",
+            "sourceRevision", "sourceTree", "lockSha256", "target", "binaries",
         })
+
+    def test_prepared_caller_inputs_drive_the_by_id_verifier(self):
+        runner = self.directory / "prepare-runner"
+        runner.mkdir()
+        output = self.directory / "prepare-output"
+        pins, receipt = bridge.prepare_from_environment({
+            "RELEASE_APPROVED": "true",
+            "RELEASE_BINDING_SHA256": "sha256:" + "a" * 64,
+            "RELEASE_QUALIFICATION_SHA256": "sha256:" + "e" * 64,
+            "RELEASE_ENGINE_REVISION": self.pins.engine_revision,
+            "RELEASE_SOURCE_REVISION": self.pins.source_revision,
+            "RELEASE_SOURCE_TREE": self.pins.source_tree,
+            "RELEASE_LOCK_SHA256": self.pins.lock_sha256,
+            "RELEASE_RUN_ID": str(self.pins.run_id),
+            "RELEASE_RUN_ATTEMPT": "1",
+            "RELEASE_WORKFLOW_SHA": self.pins.workflow_sha,
+            "BUILD_ARTIFACT_ID": str(self.pins.artifact_id),
+            "BUILD_RECEIPT_ARTIFACT_ID": str(RECEIPT_ARTIFACT),
+            "BUILD_ARCHIVE_SHA256": self.pins.archive_sha256,
+            "BUILD_RUN_ID": str(self.pins.run_id),
+            "BUILD_RUN_ATTEMPT": "1",
+            "BUILD_WORKFLOW_SHA": self.pins.workflow_sha,
+            "BUILD_SOURCE_REVISION": self.pins.source_revision,
+            "BUILD_SOURCE_TREE": self.pins.source_tree,
+            "BUILD_LOCK_SHA256": self.pins.lock_sha256,
+            "BUILD_ENGINE_REVISION": self.pins.engine_revision,
+            "BUILD_INVENTORY_SHA256": self.pins.inventory_sha256,
+            "BUILD_INVENTORY_BYTES": str(self.pins.inventory_bytes),
+            "BUILD_INTCAD_SHA256": self.pins.binaries[0].sha256,
+            "BUILD_INTCAD_BYTES": str(self.pins.binaries[0].bytes),
+            "BUILD_INTCAD_CLI_SHA256": self.pins.binaries[1].sha256,
+            "BUILD_INTCAD_CLI_BYTES": str(self.pins.binaries[1].bytes),
+            "GITHUB_RUN_ID": str(fixture.RUN),
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
+            "GITHUB_REPOSITORY": payload.REPOSITORY,
+            "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_OUTPUT": str(output),
+        })
+        receipt_zip = self.make_zip([("receipt.json", receipt.read_bytes())])
+        receipt_artifact = self.make_artifact_record(
+            RECEIPT_ARTIFACT, RECEIPT_NAME, receipt_zip,
+        )
+        status, stdout, stderr, _ = self.run_main(
+            environment=self.environment(
+                INTCAD_LINUX_BUILD_PINS=str(pins),
+                INTCAD_LINUX_BUILD_PRODUCER_RECEIPT=str(receipt),
+            ),
+            responses=self.responses(
+                receipt_artifact=receipt_artifact, receipt_zip=receipt_zip,
+            ),
+        )
+        self.assertEqual((status, stderr), (0, ""))
+        self.assertEqual(json.loads(stdout)["archiveBytes"], len(self.archive))
 
     def test_private_temporary_files_are_removed_after_success_and_failure(self):
         self.assertEqual(self.run_main()[0], 0)
@@ -266,13 +321,30 @@ class TransportMetadataRefusalTests(GitHubPayloadTests):
             ("id", self.artifact | {"id": ARTIFACT + 1}),
             ("name", self.artifact | {"name": "other-artifact"}),
             ("expired", self.artifact | {"expired": True}),
-            ("size", self.artifact | {"size_in_bytes": len(self.archive) + 1}),
             ("digest", self.artifact | {"digest": digest(b"other")}),
             ("link", self.artifact | {"workflow_run": None}),
         ):
             with self.subTest(field=name):
                 self.write_pins()
                 self.assert_refused(responses=self.responses(payload_artifact=artifact))
+                self.assertEqual(self.requests, [bridge._metadata_path(ARTIFACT)])
+
+    def test_authenticated_metadata_size_is_the_archive_length_authority(self):
+        # The job-output archive digest binds the by-ID record. Its size is
+        # bounded and must match the downloaded body; the body itself never
+        # supplies the accepted length.
+        metadata = self.artifact | {"size_in_bytes": len(self.archive) + 1}
+        self.assert_refused(responses=self.responses(payload_artifact=metadata))
+        self.assertEqual(self.requests, [
+            bridge._metadata_path(ARTIFACT),
+            bridge._metadata_path(RECEIPT_ARTIFACT),
+            bridge._zip_path(ARTIFACT),
+        ])
+
+        for size in (0, True, "1", bridge.MAX_PAYLOAD_BYTES + 1):
+            with self.subTest(size=size):
+                metadata = self.artifact | {"size_in_bytes": size}
+                self.assert_refused(responses=self.responses(payload_artifact=metadata))
                 self.assertEqual(self.requests, [bridge._metadata_path(ARTIFACT)])
 
     def test_payload_metadata_must_link_the_exact_client_run_repository_branch_and_controller(self):
@@ -349,7 +421,7 @@ class TransportMetadataRefusalTests(GitHubPayloadTests):
 
 
 class TransportByteRefusalTests(GitHubPayloadTests):
-    def test_payload_zip_must_match_the_pinned_size_and_digest(self):
+    def test_payload_zip_must_match_the_metadata_size_and_pinned_digest(self):
         self.write_pins()
         broken = bytearray(self.archive)
         broken[-1] ^= 1
@@ -496,8 +568,10 @@ class TransportInputRefusalTests(GitHubPayloadTests):
             ("attempt", document | {"run_attempt": 2}),
             ("attempt type", document | {"run_attempt": True}),
             ("engine", document | {"engine_revision": "2" * 40}),
-            ("archive bytes", document | {
-                "archive_bytes": bridge.MAX_PAYLOAD_BYTES + 1,
+            ("archive length", document | {"archive_bytes": len(self.archive)}),
+            ("inventory length", document | {"inventory_bytes": 0}),
+            ("inventory length bound", document | {
+                "inventory_bytes": payload.MAX_INVENTORY_BYTES + 1,
             }),
             ("binary count", document | {"binaries": document["binaries"][:1]}),
             ("binary name", document | {"binaries": [
@@ -577,7 +651,8 @@ class TransportRouteTests(GitHubPayloadTests):
             (PREFIX + "artifacts/1?per_page=10", bridge.MAX_METADATA_BYTES),
             (PREFIX + "artifacts/1/zip/extra", bridge.MAX_PAYLOAD_BYTES),
             (PREFIX + "artifacts/1", bridge.MAX_METADATA_BYTES - 1),
-            (PREFIX + "artifacts/1/zip", 65536),
+            (PREFIX + "artifacts/1/zip", 0),
+            (PREFIX + "artifacts/1/zip", bridge.MAX_PAYLOAD_BYTES + 1),
             (PREFIX + "artifacts/1", bridge.MAX_PAYLOAD_BYTES),
         )
         with patch.object(bridge.subprocess, "Popen") as spawn:
@@ -602,6 +677,137 @@ class TransportRouteTests(GitHubPayloadTests):
             reader = bridge.make_reader(gh_path=self.cli, token=TOKEN)
             self.assertNotIn(TOKEN, repr(reader))
             spawn.assert_not_called()
+
+
+class PayloadPreparationTests(fixture.PayloadFixture):
+    """The release-only job builds pins from admitted job outputs only."""
+
+    def setUp(self):
+        super().setUp()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.runner_temp = self.root / "runner"
+        self.runner_temp.mkdir()
+        self.output = self.root / "output"
+        self.environment = {
+            "RELEASE_APPROVED": "true",
+            "RELEASE_BINDING_SHA256": "sha256:" + "a" * 64,
+            "RELEASE_QUALIFICATION_SHA256": "sha256:" + "e" * 64,
+            "RELEASE_ENGINE_REVISION": payload.ENGINE_REVISION,
+            "RELEASE_SOURCE_REVISION": fixture.SOURCE,
+            "RELEASE_SOURCE_TREE": fixture.TREE,
+            "RELEASE_LOCK_SHA256": digest(fixture.LOCK),
+            "RELEASE_RUN_ID": str(fixture.RUN),
+            "RELEASE_RUN_ATTEMPT": "1",
+            "RELEASE_WORKFLOW_SHA": fixture.CONTROL,
+            "BUILD_ARTIFACT_ID": str(ARTIFACT),
+            "BUILD_RECEIPT_ARTIFACT_ID": str(RECEIPT_ARTIFACT),
+            "BUILD_ARCHIVE_SHA256": digest(self.archive),
+            "BUILD_RUN_ID": str(fixture.RUN),
+            "BUILD_RUN_ATTEMPT": "1",
+            "BUILD_WORKFLOW_SHA": fixture.CONTROL,
+            "BUILD_SOURCE_REVISION": fixture.SOURCE,
+            "BUILD_SOURCE_TREE": fixture.TREE,
+            "BUILD_LOCK_SHA256": digest(fixture.LOCK),
+            "BUILD_ENGINE_REVISION": payload.ENGINE_REVISION,
+            "BUILD_INVENTORY_SHA256": digest(self.inventory_raw),
+            "BUILD_INVENTORY_BYTES": str(len(self.inventory_raw)),
+            "BUILD_INTCAD_SHA256": digest(fixture.BINARIES["intcad"]),
+            "BUILD_INTCAD_BYTES": str(len(fixture.BINARIES["intcad"])),
+            "BUILD_INTCAD_CLI_SHA256": digest(fixture.BINARIES["intcad-cli"]),
+            "BUILD_INTCAD_CLI_BYTES": str(len(fixture.BINARIES["intcad-cli"])),
+            "GITHUB_RUN_ID": str(fixture.RUN),
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
+            "GITHUB_REPOSITORY": payload.REPOSITORY,
+            "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
+            "RUNNER_TEMP": str(self.runner_temp),
+            "GITHUB_OUTPUT": str(self.output),
+        }
+
+    def prepare(self, **changes):
+        environment = self.environment | changes
+        return bridge.prepare_from_environment(environment)
+
+    def test_prepare_reads_the_process_environment_when_no_mapping_is_given(self):
+        with patch.dict(os.environ, self.environment, clear=True):
+            pins, receipt = bridge.prepare_from_environment()
+        self.assertTrue(pins.is_file())
+        self.assertTrue(receipt.is_file())
+
+    def test_prepare_writes_only_admitted_pins_and_callers_provenance(self):
+        pins_path, receipt_path = self.prepare()
+        self.assertEqual(pins_path.parent, self.runner_temp / "intcad-linux-build-payload")
+        self.assertEqual(receipt_path.parent, pins_path.parent)
+        pins = json.loads(pins_path.read_bytes())
+        self.assertEqual(pins, {
+            "artifact_id": ARTIFACT,
+            "run_id": fixture.RUN,
+            "run_attempt": 1,
+            "workflow_sha": fixture.CONTROL,
+            "engine_revision": payload.ENGINE_REVISION,
+            "source_revision": fixture.SOURCE,
+            "source_tree": fixture.TREE,
+            "lock_sha256": digest(fixture.LOCK),
+            "archive_sha256": digest(self.archive),
+            "inventory_sha256": digest(self.inventory_raw),
+            "inventory_bytes": len(self.inventory_raw),
+            "binaries": [
+                {"name": "intcad", "sha256": digest(fixture.BINARIES["intcad"]),
+                 "bytes": len(fixture.BINARIES["intcad"])},
+                {"name": "intcad-cli", "sha256": digest(fixture.BINARIES["intcad-cli"]),
+                 "bytes": len(fixture.BINARIES["intcad-cli"])},
+            ],
+        })
+        self.assertNotIn("archive_bytes", pins)
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(receipt, {
+            "schemaVersion": 1, "kind": payload.PRODUCER_KIND,
+            "repositoryId": payload.REPOSITORY_ID,
+            "runId": fixture.RUN, "runAttempt": 1,
+            "workflowSha": fixture.CONTROL, "artifactId": ARTIFACT,
+            "archiveSha256": digest(self.archive),
+        })
+        self.assertEqual(stat.S_IMODE(pins_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(pins_path.parent.stat().st_mode), 0o700)
+        self.assertEqual(self.output.read_text().splitlines(), [
+            f"pins={pins_path}",
+            f"receipt={receipt_path}",
+        ])
+
+    def test_prepare_refuses_missing_or_cross_attempt_job_outputs(self):
+        for name in sorted(self.environment):
+            with self.subTest(missing=name), tempfile.TemporaryDirectory() as temporary:
+                environment = self.environment | {"RUNNER_TEMP": temporary,
+                                                  "GITHUB_OUTPUT": str(Path(temporary) / "output")}
+                environment.pop(name)
+                with self.assertRaises(RuntimeError):
+                    bridge.prepare_from_environment(environment)
+
+        for name, value in (
+            ("RELEASE_APPROVED", "false"),
+            ("RELEASE_RUN_ATTEMPT", "2"),
+            ("BUILD_RUN_ATTEMPT", "2"),
+            ("BUILD_RUN_ID", str(fixture.RUN + 1)),
+            ("RELEASE_RUN_ID", str(fixture.RUN + 1)),
+            ("BUILD_SOURCE_REVISION", "1" * 40),
+            ("RELEASE_SOURCE_TREE", "1" * 40),
+            ("RELEASE_LOCK_SHA256", digest(b"other")),
+            ("BUILD_ENGINE_REVISION", "1" * 40),
+            ("RELEASE_WORKFLOW_SHA", "1" * 40),
+            ("BUILD_RECEIPT_ARTIFACT_ID", str(ARTIFACT)),
+            ("BUILD_INVENTORY_BYTES", "0"),
+            ("BUILD_INTCAD_BYTES", "0"),
+            ("BUILD_ARCHIVE_SHA256", "sha256:0"),
+        ):
+            with self.subTest(field=name), tempfile.TemporaryDirectory() as temporary:
+                environment = self.environment | {"RUNNER_TEMP": temporary,
+                                                  "GITHUB_OUTPUT": str(Path(temporary) / "output")}
+                environment[name] = value
+                with self.assertRaises(RuntimeError):
+                    bridge.prepare_from_environment(environment)
+                self.assertFalse((Path(temporary) / "intcad-linux-build-payload").exists())
 
 
 class TransportFailureTests(GitHubPayloadTests):

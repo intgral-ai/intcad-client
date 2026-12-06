@@ -388,6 +388,12 @@ class ReleaseAdmissionTests(unittest.TestCase):
         self.assertEqual(binding["qualificationSha256"], record["qualificationSha256"])
         self.assertEqual(record["qualificationSha256"], RECORD)
         self.assertEqual(record["bindingSha256"], admission.digest(raw))
+        self.assertEqual(record["source"], {
+            "ref": CLIENT_REF, "revision": SOURCE, "tree": CLIENT_TREE,
+            "lockSha256": CLIENT_LOCK,
+        })
+        self.assertEqual(record["engineRevision"], SOURCE)
+        self.assertEqual(record["workflowSha"], "a" * 40)
         self.assertEqual(record["platform"]["artifactId"], 58)
         self.assertNotIn("log", json.dumps(record).lower())
 

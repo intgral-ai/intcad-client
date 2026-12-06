@@ -95,6 +95,10 @@ jobs:
       binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
       qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
       engine_revision: ${{ steps.admission.outputs.engine_revision }}
+      source_revision: ${{ steps.admission.outputs.source_revision }}
+      source_tree: ${{ steps.admission.outputs.source_tree }}
+      lock_sha256: ${{ steps.admission.outputs.lock_sha256 }}
+      workflow_sha: ${{ steps.admission.outputs.workflow_sha }}
       run_id: ${{ steps.admission.outputs.run_id }}
       run_attempt: ${{ steps.admission.outputs.run_attempt }}
     steps:
@@ -143,6 +147,17 @@ jobs:
       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
       run_id: ${{ github.run_id }}
       run_attempt: ${{ github.run_attempt }}
+      workflow_sha: ${{ github.workflow_sha }}
+      engine_revision: ${{ steps.build.outputs.engine_revision }}
+      source_revision: ${{ steps.build.outputs.source_revision }}
+      source_tree: ${{ steps.build.outputs.source_tree }}
+      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
+      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}
+      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}
+      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
     steps:
       - *control
       - name: Check out the independently pinned candidate commit
@@ -153,6 +168,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and verify the exact staged Desktop and CLI
+        id: build
         env:
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_run.py
@@ -296,3 +312,106 @@ jobs:
       - *native-source
       - *native-build
       - *native-receipt
+
+  linux_build_payload:
+    name: Verify the one Linux build payload
+    # The Linux path waits only for the one Jammy producer and the protected
+    # release admission. Windows and macOS are independent siblings; this job
+    # is the readiness edge that lets verified Linux facts reach format stages
+    # without waiting for either native job or for a reusable workflow result.
+    needs: [build, release_admission]
+    if: >-
+      github.run_attempt == '1' &&
+      needs.build.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_cli_sha256 != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    # Fixed by-ID artifact reads only. The token is the workflow token and is
+    # passed only to the trusted verifier's child process.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+      artifact_id: ${{ steps.verify.outputs.artifact_id }}
+      archive_sha256: ${{ steps.verify.outputs.archive_sha256 }}
+      archive_bytes: ${{ steps.verify.outputs.archive_bytes }}
+      inventory_sha256: ${{ steps.verify.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.verify.outputs.inventory_bytes }}
+      intcad_sha256: ${{ steps.verify.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.verify.outputs.intcad_bytes }}
+      intcad_cli_sha256: ${{ steps.verify.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.verify.outputs.intcad_cli_bytes }}
+      engine_revision: ${{ steps.verify.outputs.engine_revision }}
+      source_revision: ${{ steps.verify.outputs.source_revision }}
+      source_tree: ${{ steps.verify.outputs.source_tree }}
+      lock_sha256: ${{ steps.verify.outputs.lock_sha256 }}
+      run_id: ${{ steps.verify.outputs.run_id }}
+      run_attempt: ${{ steps.verify.outputs.run_attempt }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      qualification_sha256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+    steps:
+      - *control
+      # Release identity comes from the protected admission; inventory and
+      # binary pins come from the trusted controller's staged output measured
+      # before upload. No pin is read from the downloaded ZIP.
+      - name: Prepare the fixed payload pins from admitted facts
+        id: prepare
+        env:
+          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+          RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+          RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+          RELEASE_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+          RELEASE_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+          RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+          RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+          RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+          BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+          BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+          BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+          BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+          BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+          BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+          BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+          BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+          BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+          BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+          BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+          BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+          BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+        run: >-
+          python3 -B -c "import sys; sys.path.insert(0, 'control/.github/release-drafts'); import linux_build_payload_github as m; m.prepare_from_environment()"
+
+      - name: Verify the one Linux build payload by ID
+        id: verify
+        env:
+          INTCAD_LINUX_BUILD_PINS: ${{ steps.prepare.outputs.pins }}
+          INTCAD_LINUX_BUILD_PRODUCER_RECEIPT: ${{ steps.prepare.outputs.receipt }}
+          INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+          INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
+        run: |
+          gh_path="$(command -v gh)"
+          case "$gh_path" in
+            /*) ;;
+            *) echo "GitHub CLI is not an absolute executable" >&2; exit 1 ;;
+          esac
+          INTCAD_LINUX_BUILD_GH_PATH="$gh_path" \
+          INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_build_payload_github.py

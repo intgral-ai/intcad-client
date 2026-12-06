@@ -505,6 +505,10 @@ def main():
             "binding_sha256": record["bindingSha256"],
             "qualification_sha256": record["qualificationSha256"],
             "engine_revision": record["engineRevision"],
+            "source_revision": record["source"]["revision"],
+            "source_tree": record["source"]["tree"],
+            "lock_sha256": record["source"]["lockSha256"],
+            "workflow_sha": record["workflowSha"],
             "run_id": run_id,
             "run_attempt": run_attempt,
         })

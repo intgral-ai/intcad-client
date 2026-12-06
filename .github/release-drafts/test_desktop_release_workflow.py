@@ -20,7 +20,7 @@ FORMATS = (
 )
 LINUX_CONSUMERS = ("linux_deb", "linux_rpm", "linux_appimage", "linux_tar_input")
 HELD_JOBS = (
-    "windows_x64", "macos_arm64", "linux_build_payload",
+    "build", "windows_x64", "macos_arm64", "linux_build_payload",
     "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
     "linux_tar_input", "linux_tar", "linux_arch", "linux_flatpak",
 )
@@ -151,30 +151,38 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
 
     def test_exactly_one_linux_build_producer(self):
         builders = [job for job in JOBS if field(job, "name").startswith("Build Linux")]
-        self.assertEqual(builders, ["linux_x64"])
-        self.assertEqual(needs("linux_x64"), ["admit"])
+        self.assertEqual(builders, ["build"])
+        self.assertEqual(needs("build"), ["admit"])
+        self.assertNotIn("linux_x64", JOBS)
         # No downstream node may start a second Linux build.
         self.assertEqual(
-            [job for job in JOBS if "linux_x64" in optional_needs(job)],
+            [job for job in JOBS if "build" in optional_needs(job)],
             ["linux_build_payload"],
         )
 
     def test_four_linux_consumers_wait_only_on_payload_verification(self):
-        self.assertEqual(needs("linux_build_payload"), ["linux_x64"])
+        self.assertEqual(needs("linux_build_payload"), ["build", "admit"])
         for job in LINUX_CONSUMERS:
             with self.subTest(job=job):
                 self.assertEqual(needs(job), ["linux_build_payload"])
-                self.assertNotIn("linux_x64", needs(job))
 
     def test_payload_verifier_gates_on_exact_scope_and_nonempty_producer_facts(self):
         gate = expression("linux_build_payload")
         for token in (
-            "needs.linux_x64.result == 'success'",
-            "needs.linux_x64.outputs.run_id == github.run_id",
-            "needs.linux_x64.outputs.run_attempt == github.run_attempt",
-            "needs.linux_x64.outputs.artifact_id != ''",
-            "needs.linux_x64.outputs.receipt_artifact_id != ''",
-            "needs.linux_x64.outputs.archive_sha256 != ''",
+            "needs.build.result == 'success'",
+            "needs.admit.result == 'success'",
+            "needs.admit.outputs.approved == 'true'",
+            "needs.build.outputs.run_id == github.run_id",
+            "needs.build.outputs.run_attempt == github.run_attempt",
+            "needs.admit.outputs.run_id == github.run_id",
+            "needs.admit.outputs.run_attempt == github.run_attempt",
+            "needs.build.outputs.artifact_id != ''",
+            "needs.build.outputs.receipt_artifact_id != ''",
+            "needs.build.outputs.archive_sha256 != ''",
+            "needs.build.outputs.inventory_sha256 != ''",
+            "needs.build.outputs.inventory_bytes != ''",
+            "needs.build.outputs.intcad_sha256 != ''",
+            "needs.build.outputs.intcad_cli_sha256 != ''",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, gate)
@@ -182,11 +190,18 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
     def test_payload_verifier_exposes_only_held_verified_facts(self):
         payload = outputs("linux_build_payload")
         for key in (
-            "verified", "artifact_id", "archive_sha256", "inventory_sha256",
-            "intcad_sha256", "intcad_cli_sha256", "run_id", "run_attempt",
+            "verified", "artifact_id", "archive_sha256", "archive_bytes",
+            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
+            "intcad_cli_sha256", "intcad_cli_bytes", "engine_revision",
+            "qualification_sha256", "source_revision", "source_tree",
+            "lock_sha256", "run_id", "run_attempt",
         ):
             with self.subTest(key=key):
                 self.assertEqual(payload.get(key), f"${{{{ steps.held.outputs.{key} }}}}")
+        self.assertEqual(
+            payload.get("binding_sha256"),
+            "${{ needs.admit.outputs.binding_sha256 }}",
+        )
 
     def test_each_linux_consumer_requires_the_verified_payload_facts(self):
         for job in LINUX_CONSUMERS:
@@ -199,25 +214,53 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
                 "needs.linux_build_payload.outputs.artifact_id != ''",
                 "needs.linux_build_payload.outputs.archive_sha256 != ''",
                 "needs.linux_build_payload.outputs.inventory_sha256 != ''",
+                "needs.linux_build_payload.outputs.inventory_bytes != ''",
                 "needs.linux_build_payload.outputs.intcad_sha256 != ''",
                 "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
+                "needs.linux_build_payload.outputs.engine_revision != ''",
+                "needs.linux_build_payload.outputs.qualification_sha256 != ''",
+                "needs.linux_build_payload.outputs.source_revision != ''",
+                "needs.linux_build_payload.outputs.source_tree != ''",
+                "needs.linux_build_payload.outputs.lock_sha256 != ''",
             ):
                 with self.subTest(job=job, token=token):
                     self.assertIn(token, gate)
 
-    def test_one_linux_producer_is_the_called_protected_build(self):
-        producer = JOBS["linux_x64"]
-        self.assertIn("uses: ./.github/workflows/desktop-build.yml", producer)
-        self.assertIn("permissions:\n      contents: read", producer)
-        self.assertNotIn("runs-on:", producer)
-        self.assertNotIn("steps:", producer)
-        self.assertNotIn("outputs:", producer)
-        # The called workflow returns these through needs.linux_x64.outputs.
+    def test_one_linux_producer_is_the_held_jammy_build(self):
+        producer = JOBS["build"]
+        self.assertIn("runs-on: ubuntu-22.04", producer)
+        self.assertIn("needs: admit", producer)
+        self.assertIn("steps: [*hold]", producer)
+        self.assertNotIn("uses:", producer)
+        self.assertEqual(needs("build"), ["admit"])
+        # The dormant graph never calls the reusable build workflow. Linux
+        # package paths consume only the local verifier facts.
+        self.assertNotIn("uses: ./.github/workflows/", WORKFLOW.read_text(encoding="utf-8"))
         for consumer in ("linux_build_payload",):
             for fact in ("artifact_id", "archive_sha256", "receipt_artifact_id",
-                         "run_id", "run_attempt"):
+                         "inventory_sha256", "inventory_bytes", "intcad_sha256",
+                         "intcad_cli_sha256", "run_id", "run_attempt"):
                 with self.subTest(consumer=consumer, fact=fact):
-                    self.assertIn(f"needs.linux_x64.outputs.{fact}", JOBS[consumer])
+                    self.assertIn(f"needs.build.outputs.{fact}", JOBS[consumer])
+
+    def test_linux_formats_have_no_transitive_windows_or_macos_dependency(self):
+        def closure(job, seen=None):
+            seen = set() if seen is None else seen
+            for dependency in optional_needs(job):
+                if dependency not in seen:
+                    seen.add(dependency)
+                    if dependency in JOBS:
+                        closure(dependency, seen)
+            return seen
+
+        linux_jobs = (
+            "linux_build_payload", *LINUX_CONSUMERS,
+            "linux_tar", "linux_arch", "linux_flatpak",
+        )
+        for job in linux_jobs:
+            with self.subTest(job=job):
+                self.assertTrue({"windows_x64", "macos_arm64"}.isdisjoint(closure(job)))
+        self.assertNotIn("uses: ./.github/workflows/", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_tar_input_consumes_verified_payload_without_claiming_a_tarball(self):
         tar_input = outputs("linux_tar_input")
