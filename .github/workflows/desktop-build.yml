@@ -2,15 +2,32 @@ name: Protected Client desktop build
 
 on:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact_id:
+        description: Jammy build evidence artifact ID
+        value: ${{ jobs.build.outputs.artifact_id }}
+      archive_sha256:
+        description: Normalized SHA-256 of the Jammy build evidence archive
+        value: ${{ jobs.build.outputs.archive_sha256 }}
+      receipt_artifact_id:
+        description: Separate authenticated upload receipt artifact ID
+        value: ${{ jobs.build.outputs.receipt_artifact_id }}
+      run_id:
+        description: Producer run ID from the Jammy build job
+        value: ${{ jobs.build.outputs.run_id }}
+      run_attempt:
+        description: Producer run attempt from the Jammy build job
+        value: ${{ jobs.build.outputs.run_attempt }}
 
 permissions:
   contents: read
 
 concurrency:
   # Hold the existing group across admission and all three builds. Ineligible
-  # dispatches must not replace an eligible pending run in that group.
+  # dispatches and calls must not replace an eligible pending run in that group.
   group: >-
-    ${{ github.event_name == 'workflow_dispatch' &&
+    ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
         github.repository == 'intgral-ai/intcad-client' &&
         github.repository_id == '1472230509' &&
         github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -22,7 +39,7 @@ jobs:
   admit:
     # The reviewed default-branch workflow is the control plane, not the candidate ref.
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -44,6 +61,9 @@ jobs:
         id: admission
         env:
           GH_TOKEN: ${{ github.token }}
+          # github.* stays the caller context. toJSON(job) carries this reviewed
+          # file's workflow_ref/workflow_sha; actionlint 1.7.12 predates them.
+          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_policy.py
 
   build:

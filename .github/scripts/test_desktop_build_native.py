@@ -71,11 +71,19 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(set(lanes), {"admit", "build", "windows", "macos"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("cancel-in-progress: false", top)
-        self.assertIn("workflow_dispatch:\n\n", top)
+        self.assertIn(
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "  workflow_call:\n"
+            "    outputs:\n",
+            top,
+        )
         self.assertIn("contents: read", top)
-        for guard in ("github.repository_id == '1472230509'", "github.ref_protected",
+        for guard in ("github.event_name == 'workflow_call'",
+                      "github.repository_id == '1472230509'", "github.ref_protected",
                       "github.actor_id == '61653609'", "github.run_attempt == '1'"):
             self.assertIn(guard, lanes["admit"])
+        self.assertIn("github.event_name == 'workflow_call'", top)
         self.assertEqual(jobs.count("scripts/desktop_build_policy.py"), 1)
         self.assertEqual(jobs.count("GH_TOKEN:"), 1)
         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
@@ -86,6 +94,34 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 self.assertIn("github.run_attempt == '1'", lanes[job])
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
+
+    def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
+        top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
+        block = top.split("\n  workflow_call:\n", 1)[1]
+        self.assertEqual(
+            block,
+            "    outputs:\n"
+            "      artifact_id:\n"
+            "        description: Jammy build evidence artifact ID\n"
+            "        value: ${{ jobs.build.outputs.artifact_id }}\n"
+            "      archive_sha256:\n"
+            "        description: Normalized SHA-256 of the Jammy build evidence archive\n"
+            "        value: ${{ jobs.build.outputs.archive_sha256 }}\n"
+            "      receipt_artifact_id:\n"
+            "        description: Separate authenticated upload receipt artifact ID\n"
+            "        value: ${{ jobs.build.outputs.receipt_artifact_id }}\n"
+            "      run_id:\n"
+            "        description: Producer run ID from the Jammy build job\n"
+            "        value: ${{ jobs.build.outputs.run_id }}\n"
+            "      run_attempt:\n"
+            "        description: Producer run attempt from the Jammy build job\n"
+            "        value: ${{ jobs.build.outputs.run_attempt }}\n",
+        )
+        self.assertEqual(
+            re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
+            ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id", "run_attempt"],
+        )
+        self.assertNotIn("inputs:", top)
 
     def test_private_artifact_boundaries(self):
         text = WORKFLOW.read_text()
