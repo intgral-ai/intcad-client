@@ -1,12 +1,15 @@
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def sha(data):
@@ -28,6 +31,41 @@ FILES = {
         "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
     )},
 }
+
+PAYLOAD_KIND = "intcad-client-linux-build-payload"
+PAYLOAD_ARTIFACT = "intcad-desktop-build-jammy-x86_64"
+PAYLOAD_TARGET = "x86_64-unknown-linux-gnu"
+ENGINE_REVISION = "bf8988db47105666e33d29a5fad32d4d95d857db"
+REPOSITORY_ID = 1472230509
+AUX_FILES = {
+    "lib/intcad/mastra-agent/node": "0755",
+    "lib/intcad/mastra-agent/agent.json": "0644",
+    "lib/intcad/mastra-agent/agent/main.mjs": "0644",
+    "lib/intcad/mastra-agent/licenses/THIRD-PARTY-LICENSES.txt": "0644",
+    "lib/intcad/mastra-agent/licenses/NODE-LICENSE.txt": "0644",
+    "share/applications/ai.intgral.intcad.desktop": "0644",
+    "share/mime/packages/ai.intgral.intcad.xml": "0644",
+    "share/metainfo/ai.intgral.intcad.metainfo.xml": "0644",
+    **{f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png": "0644"
+       for size in (16, 24, 32, 48, 64, 128, 256, 512)},
+    **{f"share/doc/intcad/{name}": "0644" for name in (
+        "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES.txt",
+        "ASSISTANT-THIRD-PARTY-NOTICES.txt", "WEB-VIEW-PLATFORM-NOTICES.txt",
+        "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
+    )},
+}
+
+
+def fixture_bytes(label):
+    return f"Synthetic fixture bytes only: {label}\n".encode()
+
+
+def payload_zip(members):
+    stream = io.BytesIO()
+    with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return stream.getvalue()
 
 
 class TarProducerTests(unittest.TestCase):
@@ -60,7 +98,8 @@ class TarProducerTests(unittest.TestCase):
             files[name] = {"size": len(content), "mode": mode, "sha256": sha(content)}
         self.approved = {
             "schemaVersion": 1, "kind": "intcad-client-linux-tarball-approval",
-            "scope": "private-linux-tarball", "binding": self.bound.copy(),
+            "scope": "private-linux-tarball", "format": "tar.gz", "target": PAYLOAD_TARGET,
+            "binding": self.bound.copy(),
             "evidence": {name: sha(name.encode()) for name in (
                 "releasePlatform", "clientValidation", "noticeDisposition", "agentDisposition", "toolchain",
             )},
@@ -93,6 +132,16 @@ class TarProducerTests(unittest.TestCase):
         self.rejects("binding mismatch")
         self.binding.unlink()
         self.rejects("cannot read")
+
+    def test_another_or_wrong_format_approval_does_not_start_tar(self):
+        self.approved["format"] = "deb"
+        self.seal()
+        self.rejects("invalid private tarball approval")
+        self.approved["format"] = "tar.gz"
+        self.approved["kind"] = "intcad-client-linux-deb-approval"
+        self.approved["scope"] = "private-linux-deb"
+        self.seal()
+        self.rejects("invalid private tarball approval")
 
     def test_missing_release_evidence_or_required_notice_refuses(self):
         agent = self.approved["evidence"].pop("agentDisposition")
@@ -173,6 +222,224 @@ class TarProducerTests(unittest.TestCase):
             self.producer._publish(prepared, self.output)
         self.assertFalse(any(self.output.iterdir()))
         self.assertTrue((prepared / "data").is_file())
+
+
+class VerifiedPayloadStageTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(importlib.util.find_spec("make_linux_tarball"), "draft producer is not installed")
+        import make_linux_tarball
+
+        self.producer = make_linux_tarball
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.output = self.root / "out"
+        self.payload = self.root / "payload.zip"
+        self.facts_path = self.root / "facts.json"
+        self.binding_path = self.root / "binding.json"
+        self.approval = self.root / "approval.json"
+        self.aux = self.root / "auxiliary"
+        self.bound = {
+            "repositoryId": REPOSITORY_ID, "workflowSha": "1" * 40, "runId": 456, "runAttempt": 1,
+            "version": "99.0.0", "sourceRef": "refs/heads/fixture",
+            "sourceRevision": "2" * 40, "sourceTree": "3" * 40, "lockSha256": sha(b"fixture lock"),
+            "qualificationSha256": sha(b"fixture platform"), "contractSha256": sha(b"fixture contract"),
+        }
+        self.binaries = {
+            "intcad": b"\x7fELF" + b"synthetic intcad fixture only\n",
+            "intcad-cli": b"\x7fELF" + b"synthetic intcad-cli fixture only\n",
+        }
+        self.inventory = b'{"fixture":"synthetic inventory; not a package"}\n'
+        self.archive = payload_zip({
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": self.inventory,
+        })
+        self.payload.write_bytes(self.archive)
+        self.facts = {
+            "schemaVersion": 1, "kind": PAYLOAD_KIND, "repositoryId": REPOSITORY_ID,
+            "runId": self.bound["runId"], "runAttempt": 1,
+            "workflowSha": self.bound["workflowSha"], "engineRevision": ENGINE_REVISION,
+            "artifactId": 789, "artifactName": PAYLOAD_ARTIFACT,
+            "archiveSha256": sha(self.archive), "archiveBytes": len(self.archive),
+            "inventorySha256": sha(self.inventory), "inventoryBytes": len(self.inventory),
+            "sourceRevision": self.bound["sourceRevision"], "sourceTree": self.bound["sourceTree"],
+            "lockSha256": self.bound["lockSha256"], "target": PAYLOAD_TARGET,
+            "binaries": {
+                name: {"sha256": sha(content), "bytes": len(content)}
+                for name, content in self.binaries.items()
+            },
+        }
+        files = {
+            f"bin/{name}": {"size": len(content), "mode": "0755", "sha256": sha(content)}
+            for name, content in self.binaries.items()
+        }
+        for name, mode in AUX_FILES.items():
+            content = fixture_bytes(name)
+            files[name] = {"size": len(content), "mode": mode, "sha256": sha(content)}
+            path = self.aux / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            path.chmod(int(mode, 8))
+        self.approved = {
+            "schemaVersion": 1, "kind": "intcad-client-linux-tarball-approval",
+            "scope": "private-linux-tarball", "format": "tar.gz", "target": PAYLOAD_TARGET,
+            "binding": self.bound.copy(),
+            "evidence": {name: sha(f"fixture disposition: {name}".encode()) for name in (
+                "releasePlatform", "clientValidation", "noticeDisposition", "agentDisposition", "toolchain",
+            )},
+            "tools": dict(self.producer.JAMMY_TOOLS), "files": files,
+        }
+        self.save()
+
+    def save(self):
+        self.facts_path.write_text(json.dumps(self.facts, sort_keys=True))
+        self.binding_path.write_text(json.dumps(self.bound, sort_keys=True))
+        self.approval.write_text(json.dumps(self.approved, sort_keys=True))
+        self.pin = sha(self.approval.read_bytes())
+
+    def produce(self, output=None):
+        return self.producer.produce_from_verified_payload(
+            payload_zip=self.payload,
+            verified_facts=self.facts_path,
+            expected_binding=self.binding_path,
+            approval_path=self.approval,
+            approval_sha256=self.pin,
+            auxiliary_snapshot=self.aux,
+            output=output or self.output,
+        )
+
+    def rejects(self, message):
+        with patch.object(self.producer, "_archive") as archive:
+            with self.assertRaisesRegex(self.producer.Refused, message):
+                self.produce()
+            archive.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def require_jammy(self):
+        if not all(Path(f"/usr/bin/{tool}").is_file() and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
+                   for tool, digest in self.producer.JAMMY_TOOLS.items()):
+            self.skipTest("requires the previously measured Jammy image")
+
+    def test_missing_or_substituted_approval_is_refused_without_output(self):
+        self.approval.write_text("{}")
+        self.rejects("approval digest")
+        self.approval.unlink()
+        self.rejects("cannot read")
+
+    def test_another_format_or_wrong_format_approval_is_refused(self):
+        self.approved["format"] = "deb"
+        self.save()
+        self.rejects("invalid private tarball approval")
+        self.approved["format"] = "tar.gz"
+        self.approved["kind"] = "intcad-client-linux-deb-approval"
+        self.approved["scope"] = "private-linux-deb"
+        self.save()
+        self.rejects("invalid private tarball approval")
+
+    def test_wrong_target_runtime_is_refused(self):
+        self.approved["target"] = "x86_64-pc-windows-msvc"
+        self.save()
+        self.rejects("invalid private tarball approval")
+
+    def test_changed_run_or_source_is_refused_before_staging(self):
+        self.facts["runId"] = 457
+        self.save()
+        self.rejects("verified payload run")
+        self.facts["runId"] = self.bound["runId"]
+        self.facts["sourceTree"] = "4" * 40
+        self.save()
+        self.rejects("verified payload source")
+
+    def test_approved_but_different_elf_is_refused(self):
+        self.approved["files"]["bin/intcad"]["sha256"] = sha(b"different approved ELF")
+        self.approved["files"]["bin/intcad"]["size"] = len(b"different approved ELF")
+        self.save()
+        self.rejects("approved ELF")
+
+    def test_changed_payload_archive_or_member_is_refused(self):
+        substituted = payload_zip({
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"] + b" ",
+            "inventory.json": self.inventory,
+        })
+        self.payload.write_bytes(substituted)
+        self.rejects("verified payload archive")
+        self.payload.write_bytes(self.archive)
+        changed_member = payload_zip({
+            "intcad": self.binaries["intcad"][:-1] + b"X",
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": self.inventory,
+        })
+        self.payload.write_bytes(changed_member)
+        self.facts["archiveSha256"] = sha(changed_member)
+        self.facts["archiveBytes"] = len(changed_member)
+        self.save()
+        self.rejects("verified payload")
+
+    def test_substituted_or_missing_auxiliary_snapshot_member_is_refused(self):
+        notice = self.aux / "share/doc/intcad/NOTICE"
+        notice.write_bytes(b"substituted auxiliary bytes")
+        self.rejects("auxiliary")
+        notice.write_bytes(fixture_bytes("share/doc/intcad/NOTICE"))
+        notice.unlink()
+        self.rejects("auxiliary snapshot")
+        notice.write_bytes(fixture_bytes("share/doc/intcad/NOTICE"))
+        (self.aux / "unapproved.txt").write_bytes(b"extra auxiliary file")
+        self.rejects("auxiliary snapshot")
+
+    def test_auxiliary_snapshot_cannot_substitute_a_binary(self):
+        path = self.aux / "bin/intcad"
+        path.parent.mkdir()
+        path.write_bytes(b"\x7fELFsubstituted")
+        self.rejects("auxiliary snapshot")
+
+    def test_extra_binary_member_in_approval_is_refused(self):
+        self.approved["files"]["bin/helper"] = {
+            "size": len(b"helper"), "mode": "0755", "sha256": sha(b"helper"),
+        }
+        self.save()
+        self.rejects("binary member")
+
+    def test_missing_evidence_or_required_notice_is_refused(self):
+        agent = self.approved["evidence"].pop("agentDisposition")
+        self.save()
+        self.rejects("approval evidence")
+        self.approved["evidence"]["agentDisposition"] = agent
+        self.approved["files"].pop("share/doc/intcad/NOTICE")
+        self.save()
+        self.rejects("required members")
+
+    def test_wrong_tool_disposition_is_refused(self):
+        self.approved["tools"]["gzip"] = sha(b"not Jammy gzip")
+        self.save()
+        self.rejects("tool approval")
+
+    def test_jammy_staged_payload_produces_deterministic_tar(self):
+        self.require_jammy()
+        tarball, handoff = self.produce()
+        again, _ = self.produce(self.root / "again")
+        self.assertEqual(tarball.name, "intcad-99.0.0-linux-x86_64.tar.gz")
+        self.assertEqual(sha(tarball.read_bytes()), sha(again.read_bytes()))
+        root = "intcad-99.0.0-linux-x86_64"
+        with tarfile.open(tarball, "r:gz") as archive:
+            rows = {row.name: row for row in archive}
+        self.assertIn(f"{root}/bin/intcad", rows)
+        self.assertIn(f"{root}/bin/intcad-cli", rows)
+        self.assertNotIn(f"{root}/inventory.json", rows)
+        self.assertEqual(rows[f"{root}/bin/intcad"].mode, 0o755)
+        self.assertEqual(rows[f"{root}/bin/intcad-cli"].mode, 0o755)
+        for consumer in ("arch", "flatpak"):
+            result = subprocess.run(
+                [sys.executable, "-I", str(SOURCE), "--consumer", consumer,
+                 "--expected-binding", str(self.binding_path),
+                 "--expected-sha256", sha(tarball.read_bytes()),
+                 "--handoff", str(handoff), "--tarball", str(tarball)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaisesRegex(self.producer.Refused, "output directory"):
+            self.produce()
 
 
 if __name__ == "__main__":

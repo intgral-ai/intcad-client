@@ -260,6 +260,12 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         for job in linux_jobs:
             with self.subTest(job=job):
                 self.assertTrue({"windows_x64", "macos_arm64"}.isdisjoint(closure(job)))
+        # Tar and its Arch/Flatpak consumers use only the verified Linux
+        # payload facts and release binding. DEB is a sibling, never a
+        # producer or input for the tarball fan-out.
+        for job in ("linux_tar_input", "linux_tar", "linux_arch", "linux_flatpak"):
+            with self.subTest(tar_consumer=job):
+                self.assertNotIn("linux_deb", closure(job))
         self.assertNotIn("uses: ./.github/workflows/", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_tar_input_consumes_verified_payload_without_claiming_a_tarball(self):
