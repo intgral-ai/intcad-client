@@ -689,9 +689,8 @@ fn gallery_window(app: &mut SolveApp, ctx: &egui::Context) {
 /// While files are dragged over the window: if they would drop on the chat, say so over it.
 fn show_drop_hint(app: &SolveApp, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(rect) = app.agent_chat.drop_rect
-        && ctx.input(|i| !i.raw.hovered_files.is_empty())
-        && drop_is_ours(app, ctx)
+    if let Some(rect) = project_file_drop_rect(app)
+        && (app.file_tree.drag.is_some() || (ctx.input(|i| !i.raw.hovered_files.is_empty()) && drop_is_ours(app, ctx)))
     {
         drop_hint(ctx, rect);
     }

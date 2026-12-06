@@ -24,7 +24,9 @@
 //! on macOS only; on Windows and Linux it compiles and is placed the same way, untried.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+#[cfg(not(target_os = "windows"))]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,6 +40,8 @@ use wry::http::{Request, Response, header};
 
 #[cfg(target_os = "linux")]
 mod shape;
+#[cfg(target_os = "windows")]
+mod windows_drop;
 
 #[cfg(target_os = "linux")]
 #[derive(serde::Deserialize, PartialEq)]
@@ -114,6 +118,7 @@ type Pictures = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
 /// What a drag over the web view came to.
 enum Drag {
     /// Files are over the view, or no longer are.
+    #[cfg(not(target_os = "windows"))]
     Over(bool),
     Dropped(Vec<PathBuf>),
 }
@@ -455,6 +460,7 @@ impl AssistantWeb {
         }
         for drag in drags.into_iter().filter(|_| self.page == Page::Assistant) {
             match drag {
+                #[cfg(not(target_os = "windows"))]
                 Drag::Over(over) => web::dragging(solve, over),
                 Drag::Dropped(paths) => web::dropped(solve, paths),
             }
@@ -668,6 +674,10 @@ impl AssistantWeb {
             Some("painted-footprint") => {
                 self.set_gtk_shape(PageShape::decode(value, message.len()), ctx);
             }
+            #[cfg(target_os = "windows")]
+            Some("file_drag_over") if self.page == Page::Assistant => {
+                web::dragging(solve, value.get("over").and_then(serde_json::Value::as_bool) == Some(true));
+            }
             Some("focus") => self.focused = value.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false),
             Some("log") => note(&value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().chars().take(600).collect::<String>()),
             // The tickets view takes its own requests and nothing of the Assistant's: its surface
@@ -721,10 +731,7 @@ impl AssistantWeb {
         let before = Keyboard::before(frame);
         let inbox = self.inbox.clone();
         let repaint = ctx.clone();
-        let (drags, dragged) = (self.drags.clone(), ctx.clone());
         let pictures = self.pictures.clone();
-        // Only files are the app's to take; text dragged within the page stays the page's.
-        let files = Cell::new(false);
         // WebView2 is told where its files go (Windows); the other views keep theirs where the
         // system has them. It reads this as the view is built.
         let mut context = cfg!(target_os = "windows").then(|| {
@@ -753,8 +760,25 @@ impl AssistantWeb {
                 own
             })
             .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
-            // The paths come from the system's drag, never from the page.
-            .with_drag_drop_handler(move |event| {
+            .with_ipc_handler(move |message| {
+                #[cfg(target_os = "windows")]
+                if message.body() == windows_drop::FILE_DROP {
+                    return;
+                }
+                inbox.borrow_mut().push(message.into_body());
+                repaint.request_repaint();
+            });
+        let builder = if self.page == Page::Assistant {
+            builder.with_initialization_script(include_str!("assistant_web/drop.js"))
+        } else {
+            builder
+        };
+        // Wry's Windows file handler disables HTML drag and drop, including text from a viewer.
+        #[cfg(not(target_os = "windows"))]
+        let builder = {
+            let (drags, dragged) = (self.drags.clone(), ctx.clone());
+            let files = Cell::new(false);
+            builder.with_drag_drop_handler(move |event| {
                 match event {
                     wry::DragDropEvent::Enter { paths, .. } => {
                         files.set(!paths.is_empty());
@@ -782,10 +806,7 @@ impl AssistantWeb {
                 dragged.request_repaint();
                 files.get()
             })
-            .with_ipc_handler(move |message| {
-                inbox.borrow_mut().push(message.into_body());
-                repaint.request_repaint();
-            });
+        };
         // See-through outside what the page draws, where a view can be: the page rounds its own
         // corners, and the panel's frame (its border and shadow) shows around them.
         let builder = if SEE_THROUGH { builder.with_transparent(true) } else { builder.with_background_color(opaque(backing)) };
@@ -827,6 +848,16 @@ impl AssistantWeb {
         };
         match built {
             Ok(view) => {
+                #[cfg(target_os = "windows")]
+                if self.page == Page::Assistant {
+                    let (drags, repaint) = (self.drags.clone(), ctx.clone());
+                    if let Err(error) = windows_drop::register(&view, move |paths| {
+                        drags.borrow_mut().push(Drag::Dropped(paths));
+                        repaint.request_repaint();
+                    }) {
+                        note(&format!("could not receive dropped files from WebView2: {error}"));
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 {
                     use gtk::prelude::{WidgetExt, WidgetExtManual};

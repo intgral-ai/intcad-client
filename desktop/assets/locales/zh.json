@@ -4504,6 +4504,8 @@
   "ui.agent_chat_dock": "停靠到侧面板",
   "ui.agent_chat_dock_left": "停靠在左侧",
   "ui.agent_chat_dock_right": "停靠在右侧",
+  "ui.agent_chat_text_excerpt": "选中的文字",
+  "ui.agent_chat_text_excerpt_too_long": "选中的文字过长，无法附加。",
   "ui.agent_chat_drop_hint": "拖放到此处，附加到下一条消息",
   "ui.agent_chat_edit": "编辑",
   "ui.agent_chat_exited": "智能体已停止。",

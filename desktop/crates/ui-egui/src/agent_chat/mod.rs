@@ -2620,37 +2620,38 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
 /// Add a file to the next message. A picture or text file is read and kept (see [`attach`]); a CAD
 /// file is imported into the design at once, as its own component, and the message says so.
 pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String, String> {
+    attach_file(app, std::path::Path::new(path), true)
+}
+
+fn attach_file(app: &mut SolveApp, path: &std::path::Path, import_cad: bool) -> Result<String, String> {
     if app.agent_chat.files() >= attach::MAX_FILES {
         return Err(trf("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
     }
-    let p = std::path::Path::new(path);
-    let file = if attach::kind(p) == attach::Kind::Cad {
-        if !p.is_file() {
-            return Err(trf("ui.agent_chat_file_not_a_file", &[("name", path)]));
+    let kind = attach::kind(path);
+    if import_cad && kind == attach::Kind::Cad {
+        let name = attach::name_of(path);
+        if !path.is_file() {
+            return Err(trf("ui.agent_chat_file_not_a_file", &[("name", &name)]));
         }
         // Imported now, as a dropped file is; it joins the message once the import is in, so the
         // agent is told it was added only when it was. A full queue is refused at once.
-        let name = attach::name_of(p);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut request = crate::file_load::Request::new(path, crate::file_load::Kind::Insert);
+        let mut request = crate::file_load::Request::new(&path.to_string_lossy(), crate::file_load::Kind::Insert);
         request.reply = Some(tx);
         crate::file_load::begin_request(app, request).map_err(|e| trf("ui.agent_chat_import_failed", &[("name", &name), ("error", &e)]))?;
         return Ok(app.agent_chat.importing(name, rx));
-    } else {
-        // A picture is decoded and a PDF read off the window thread: a large one takes long enough
-        // to stop it.
-        #[cfg(not(target_arch = "wasm32"))]
-        if matches!(attach::kind(p), attach::Kind::Picture | attach::Kind::Pdf) {
-            // A missing file is said at once; reading and decoding wait for the worker.
-            if !p.is_file() {
-                return Err(trf("ui.agent_chat_file_not_a_file", &[("name", &attach::name_of(p))]));
-            }
-            let path = p.to_path_buf();
-            return app.agent_chat.load(attach::name_of(p), move || attach::read(&path));
+    }
+    // Read PDFs and decode pictures off the window thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(kind, attach::Kind::Picture | attach::Kind::Pdf) {
+        let name = attach::name_of(path);
+        if !path.is_file() {
+            return Err(trf("ui.agent_chat_file_not_a_file", &[("name", &name)]));
         }
-        attach::read(p)?
-    };
-    Ok(app.agent_chat.add_file(file))
+        let path = path.to_path_buf();
+        return app.agent_chat.load(name, move || attach::read(&path));
+    }
+    Ok(app.agent_chat.add_file(attach::read(path)?))
 }
 
 /// Add a picture from the clipboard (RGBA rows, as the system gives them) to the next message.
@@ -2706,8 +2707,25 @@ pub(crate) fn attach_dropped(app: &mut SolveApp, paths: impl Iterator<Item = std
         if p.as_os_str().is_empty() {
             continue;
         }
-        if let Err(e) = attach_path(app, &p.to_string_lossy()) {
+        if let Err(e) = attach_file(app, &p, true) {
             app.agent_chat.notice(e, true);
+        }
+    }
+}
+
+pub(crate) fn project_file_drop_rect(app: &SolveApp) -> Option<egui::Rect> {
+    if shown(app) && app.agent_chat.open && app.agent_chat.gallery.is_none() && !crate::tickets::open_large(app) {
+        app.agent_chat.drop_rect
+    } else {
+        None
+    }
+}
+
+/// Files dragged from the project tree are context, including CAD files that the agent may read.
+pub(crate) fn attach_project_files(app: &mut SolveApp, paths: Vec<std::path::PathBuf>) {
+    for path in paths {
+        if let Err(error) = attach_file(app, &path, false) {
+            app.agent_chat.notice(error, true);
         }
     }
 }

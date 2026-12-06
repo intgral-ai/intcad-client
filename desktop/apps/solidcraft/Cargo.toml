@@ -106,7 +106,10 @@ windows-sys = { version = "0.61", features = [
 ] }
 winreg = "0.56"
 # The Assistant's web view (src/assistant_web.rs): WebView2, the system's own. Its loader is
-# linked into the exe (webview2-com-sys), so no DLL goes with the app.
+# linked into the exe (webview2-com-sys), so no DLL goes with the app. Its existing COM binding
+# supplies the OS paths of files dropped through WebView2's DOM.
+webview2-com = "0.39"
+windows-core = "0.62"
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

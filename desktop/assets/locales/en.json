@@ -4504,6 +4504,8 @@
   "ui.agent_chat_dock": "Dock in the side panel",
   "ui.agent_chat_dock_left": "Dock on the left",
   "ui.agent_chat_dock_right": "Dock on the right",
+  "ui.agent_chat_text_excerpt": "Selected text",
+  "ui.agent_chat_text_excerpt_too_long": "The selected text is too long to attach.",
   "ui.agent_chat_drop_hint": "Drop to attach to your next message",
   "ui.agent_chat_edit": "Edit",
   "ui.agent_chat_exited": "The agent stopped.",

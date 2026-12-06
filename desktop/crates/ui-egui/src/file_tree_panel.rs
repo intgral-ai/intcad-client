@@ -377,18 +377,19 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, height: f32) {
     if let Some(draft) = edit {
         app.file_tree.editing = Some(draft);
     }
-    if app.file_tree.drag.is_some() && ui.input(|i| i.pointer.any_released()) {
-        if ui.rect_contains_pointer(ui.max_rect()) {
-            let target = app.file_tree.drop_target.clone().or_else(|| app.file_tree.target_folder());
-            let sources = app.file_tree.drag.take().unwrap_or_default();
+    if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+        && let Some(sources) = app.file_tree.drag.take()
+    {
+        let target = app.file_tree.drop_target.take();
+        if crate::agent_chat::project_file_drop_rect(app)
+            .is_some_and(|rect| ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| rect.contains(at)))
+        {
+            crate::agent_chat::attach_project_files(app, sources);
+        } else if ui.rect_contains_pointer(ui.max_rect())
+            && let Some(target) = target.or_else(|| app.file_tree.target_folder()).filter(|_| !sources.is_empty())
+        {
             let copy = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-            app.file_tree.drop_target = None;
-            if let Some(target) = target.filter(|_| !sources.is_empty()) {
-                app.file_tree.place(sources, &target, !copy, None);
-            }
-        } else {
-            app.file_tree.drag = None;
-            app.file_tree.drop_target = None;
+            app.file_tree.place(sources, &target, !copy, None);
         }
     }
     // The Enter that named an entry belongs to the field, not to the row it names: without this
@@ -564,7 +565,7 @@ fn row_ui(
     {
         crate::file_tree::open_path(app, &path);
     }
-    if response.drag_started() {
+    if response.drag_started_by(egui::PointerButton::Primary) {
         if !app.file_tree.selection.contains(&row.path) {
             app.file_tree.select_only(&row.path);
         }

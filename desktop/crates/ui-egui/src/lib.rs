@@ -3457,6 +3457,10 @@ impl SolveApp {
         status_bar::show(self, ui);
         // Then the right rail, between the application bar and the status bar.
         right_rail::show(self, ui);
+        if self.file_tree.drag.is_some() && (!self.clipboard_input.files_rendered || !ui.input(|i| i.pointer.primary_down())) {
+            self.file_tree.drag = None;
+            self.file_tree.drop_target = None;
+        }
         // The Review panel's own check, and a report dragged from it onto the Assistant.
         dfm_review::poll(self, ui.ctx());
         // The project's part tickets: what the host tells their commands (the switch, the account,

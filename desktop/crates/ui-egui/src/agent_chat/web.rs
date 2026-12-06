@@ -149,6 +149,10 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
     if app.agent_chat.gallery.is_some() {
         return None;
     }
+    // Keep the native child out of the way while egui tracks a drag from the Files panel.
+    if app.file_tree.drag.is_some() && app.clipboard_input.files_rendered {
+        return None;
+    }
     // A part ticket open large over the window has it the same way; the view comes back where it
     // was when the ticket goes back to the rail. Nothing of the conversation stops meanwhile.
     if crate::tickets::open_large(app) {
@@ -756,7 +760,8 @@ pub fn state(app: &mut SolveApp) -> String {
 /// `side` (`left`), `size` (`height`: how tall the page is at the bottom centre), `suggestion`
 /// (`id`, `accept`: Tab or Esc on the identified next-step suggestion over the message box); the page
 /// cannot move the Assistant to a window of its own. And `surface`
-/// (`color`, `#rrggbb`: the page's own surface, for the frame around it), `copy` (`text`) and
+/// (`color`, `#rrggbb`: the page's own surface, for the frame around it), `drop_text`
+/// (`text`, or `tooLong` for an oversized selection), `copy` (`text`) and
 /// `open_link` (`url`, web addresses only). Anything else is refused with the reason.
 pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::result::Result<(), String> {
     let _language = crate::i18n::scope(&app.preferences.language);
@@ -969,6 +974,16 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
                     app.agent_chat.notice(error, true);
                 }
             });
+        }
+        "drop_text" => {
+            let body = text("text").unwrap_or_default();
+            if action.get("tooLong").and_then(Value::as_bool) == Some(true) || body.encode_utf16().count() > 64_000 {
+                app.agent_chat.notice(tr("ui.agent_chat_text_excerpt_too_long"), true);
+            } else if !body.trim().is_empty()
+                && let Err(error) = attach_ready(app, attach::Attachment::text_excerpt(body))
+            {
+                app.agent_chat.notice(error, true);
+            }
         }
         "paste_picture" => {
             if let Err(error) = paste_picture(app) {

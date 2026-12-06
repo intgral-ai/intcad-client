@@ -88,6 +88,7 @@ pub enum Content {
         size: [u32; 2],
     },
     Text(Arc<String>),
+    TextExcerpt(Arc<String>),
     /// A PDF, sent whole as a document to an agent that takes them.
     Pdf {
         bytes: Arc<Vec<u8>>,
@@ -126,6 +127,15 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    pub fn text_excerpt(text: &str) -> Self {
+        Self {
+            id: 0,
+            name: crate::i18n::tr("ui.agent_chat_text_excerpt").to_string(),
+            content: Content::TextExcerpt(Arc::new(text.to_string())),
+            thumb: None,
+        }
+    }
+
     pub fn imported(name: String) -> Self {
         Attachment { id: 0, name, content: Content::Imported, thumb: None }
     }
@@ -241,7 +251,7 @@ pub(crate) fn name_of(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
-/// Read a picture or text file for a message. CAD files are imported by the caller, not read here.
+/// Read a file for a message. CAD context uses a reference to the original file.
 pub fn read(path: &Path) -> Result<Attachment, String> {
     let name = name_of(path);
     let meta = std::fs::metadata(path).map_err(|e| failed(&name, e))?;
@@ -264,7 +274,6 @@ pub fn read(path: &Path) -> Result<Attachment, String> {
             let text = String::from_utf8(bytes).map_err(|_| refused("ui.agent_chat_file_not_utf8", &name, &[]))?;
             Ok(Attachment { id: 0, name, content: Content::Text(Arc::new(text)), thumb: None })
         }
-        Kind::Cad => Err(refused("ui.agent_chat_file_cad_not_read", &name, &[])),
         Kind::Pdf => {
             let path = absolute(path);
             // Too big to send: the agent is pointed to it instead.
@@ -277,7 +286,7 @@ pub fn read(path: &Path) -> Result<Attachment, String> {
         Kind::Other if matches!(path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("heic" | "heif")) => {
             Err(refused("ui.agent_chat_file_heic", &name, &[]))
         }
-        Kind::Other => {
+        Kind::Cad | Kind::Other => {
             Ok(Attachment { id: 0, name, content: Content::Reference { path: absolute(path), size: meta.len(), mime: mime_of(path) }, thumb: None })
         }
     }
@@ -403,17 +412,22 @@ pub fn note(files: &[Attachment], pictures_sent: bool, documents_sent: bool, bud
     let mut left = budget;
     for f in files {
         match &f.content {
-            Content::Text(t) => {
+            Content::Text(t) | Content::TextExcerpt(t) => {
+                let label = if matches!(f.content, Content::TextExcerpt(_)) {
+                    "Selected text (reference excerpt)".to_string()
+                } else {
+                    format!("Attached file `{}`", f.name)
+                };
                 let t = t.trim_end();
                 let len = t.chars().count();
                 if left == 0 {
-                    out += &format!("\n\nAttached file `{}`: left out, the message is at its size limit.", f.name);
+                    out += &format!("\n\n{label}: left out, the message is at its size limit.");
                 } else if len <= left {
-                    out += &format!("\n\nAttached file `{}`:\n```\n{t}\n```", f.name);
+                    out += &format!("\n\n{label}:\n```\n{t}\n```");
                     left -= len;
                 } else {
                     let kept: String = t.chars().take(left).collect();
-                    out += &format!("\n\nAttached file `{}` (cut: {} more characters left out):\n```\n{kept}\n```", f.name, len - left);
+                    out += &format!("\n\n{label} (cut: {} more characters left out):\n```\n{kept}\n```", len - left);
                     left = 0;
                 }
             }
