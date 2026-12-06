@@ -9,12 +9,18 @@ on:
         required: true
         options:
           - cold-control
+          - reader
+          - writer
+      request_label:
+        description: Independently preapproved label for a remote arm
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: client-cache-pilot
+  group: ${{ inputs.arm == 'cold-control' && 'client-cache-pilot' || 'client-cache-pilot-remote' }}
   cancel-in-progress: false
 
 jobs:
@@ -56,3 +62,67 @@ jobs:
           self_test=$("$target/release/intcad-client-diagnostic" --self-test-save-reopen)
           test "$self_test" = 'PASS design_save_formats_reopen_and_preserve_atomic_backups'
           printf 'INTCAD_CLIENT_CACHE_PILOT {"schema":1,"arm":"cold-control","build_seconds":%d}\n' "$build_seconds"
+
+  admit-cache:
+    name: Validate remote-arm admission only
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.run_attempt == '1' &&
+      vars.CLIENT_CACHE_PILOT_ENABLED == 'true' &&
+      github.sha == vars.CLIENT_CACHE_PILOT_SHA &&
+      github.actor_id == vars.CLIENT_CACHE_PILOT_ACTOR_ID &&
+      (inputs.arm == 'reader' || inputs.arm == 'writer')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      arm: ${{ steps.admission.outputs.arm }}
+      sha: ${{ steps.admission.outputs.sha }}
+      run_id: ${{ steps.admission.outputs.run_id }}
+      run_number: ${{ steps.admission.outputs.run_number }}
+    steps:
+      - name: Check the exact ref before checkout
+        shell: bash
+        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Check out the approved controller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Bind the exact approved arm and dispatch
+        id: admission
+        env:
+          REQUEST_ARM: ${{ inputs.arm }}
+          REQUEST_LABEL: ${{ inputs.request_label }}
+          CLIENT_CACHE_PILOT_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_ENABLED }}
+          CLIENT_CACHE_PILOT_SHA: ${{ vars.CLIENT_CACHE_PILOT_SHA }}
+          CLIENT_CACHE_PILOT_ACTOR_ID: ${{ vars.CLIENT_CACHE_PILOT_ACTOR_ID }}
+          CLIENT_CACHE_PILOT_READER_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_READER_ENABLED }}
+          CLIENT_CACHE_PILOT_READER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_READER_RUN_NUMBER }}
+          CLIENT_CACHE_PILOT_READER_REQUEST_LABEL: ${{ vars.CLIENT_CACHE_PILOT_READER_REQUEST_LABEL }}
+          CLIENT_CACHE_PILOT_WRITER_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_WRITER_ENABLED }}
+          CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER }}
+          CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL: ${{ vars.CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, ".github/scripts")
+          from client_cache_pilot_admission import AdmissionError, admit_run
+
+          approval = {key: value for key, value in os.environ.items()
+                      if key.startswith("CLIENT_CACHE_PILOT_")}
+          try:
+              binding = admit_run(os.environ, os.environ["REQUEST_ARM"], approval,
+                                  requested_label=os.environ["REQUEST_LABEL"])
+          except AdmissionError as error:
+              raise SystemExit(str(error)) from None
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for name, value in (("arm", binding.mode), ("sha", binding.sha),
+                                  ("run_id", binding.run_id), ("run_number", binding.run_number)):
+                  print(f"{name}={value}", file=output)
+          print('INTCAD_CLIENT_CACHE_PILOT_ADMISSION {"schema":1,"status":"admitted"}')
+          PY

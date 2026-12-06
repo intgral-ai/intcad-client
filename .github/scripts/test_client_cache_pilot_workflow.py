@@ -1,13 +1,97 @@
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
+from textwrap import dedent
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/client-cache-pilot.yml"
 
 
 class ClientCachePilotWorkflowTest(unittest.TestCase):
+    def test_remote_dispatch_cannot_displace_pending_cold_control(self):
+        top = WORKFLOW.read_text().split("\njobs:\n", 1)[0]
+        self.assertIn(
+            "group: ${{ inputs.arm == 'cold-control' && 'client-cache-pilot' || 'client-cache-pilot-remote' }}",
+            top,
+        )
+        self.assertIn("cancel-in-progress: false", top)
+
+    def test_remote_admission_is_credential_free_and_keeps_approval_separate(self):
+        text = WORKFLOW.read_text()
+        self.assertIn("\n  admit-cache:\n", text)
+        gate = text.split("\n  admit-cache:\n", 1)[1]
+        for expected in (
+            "inputs.arm == 'reader' || inputs.arm == 'writer'",
+            'test "$GITHUB_REF" = refs/heads/main',
+            "ref: ${{ github.sha }}",
+            "persist-credentials: false",
+            "CLIENT_CACHE_PILOT_READER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_READER_RUN_NUMBER }}",
+            "CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER }}",
+            "REQUEST_LABEL: ${{ inputs.request_label }}",
+            'requested_label=os.environ["REQUEST_LABEL"]',
+            "from client_cache_pilot_admission import AdmissionError, admit_run",
+            "INTCAD_CLIENT_CACHE_PILOT_ADMISSION",
+        ):
+            self.assertIn(expected, gate)
+        self.assertLess(gate.index('test "$GITHUB_REF"'), gate.index("uses: actions/checkout@"))
+        self.assertNotIn("id-token:", text)
+        self.assertNotIn("aws sts", text)
+
+    def test_remote_step_emits_binding_only_for_exact_approval(self):
+        after_step_id = WORKFLOW.read_text().split("        id: admission\n", 1)[1]
+        admission = re.split(r"\n(?:      - |  [a-z-]+:\n)", after_step_id, maxsplit=1)[0]
+        script = dedent(admission.split("        run: |\n", 1)[1])
+        sha, label = "a" * 40, "b" * 32
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_REPOSITORY": "intgral-ai/intcad-client",
+            "GITHUB_REPOSITORY_ID": "1472230509",
+            "GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/client-cache-pilot.yml@refs/heads/main",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": sha,
+            "GITHUB_WORKFLOW_SHA": sha,
+            "GITHUB_ACTOR_ID": "11",
+            "GITHUB_RUN_ID": "20",
+            "GITHUB_RUN_NUMBER": "30",
+            "CLIENT_CACHE_PILOT_ENABLED": "true",
+            "CLIENT_CACHE_PILOT_SHA": sha,
+            "CLIENT_CACHE_PILOT_ACTOR_ID": "11",
+            "CLIENT_CACHE_PILOT_READER_ENABLED": "true",
+            "CLIENT_CACHE_PILOT_READER_RUN_NUMBER": "30",
+            "CLIENT_CACHE_PILOT_READER_REQUEST_LABEL": label,
+            "REQUEST_ARM": "reader",
+            "REQUEST_LABEL": label,
+        }
+        with TemporaryDirectory() as root:
+            output = Path(root, "output")
+            env["GITHUB_OUTPUT"] = str(output)
+            for changes in (
+                {"GITHUB_RUN_NUMBER": "31"},
+                {"REQUEST_LABEL": "raw-unapproved-label"},
+                {"REQUEST_ARM": "writer"},
+            ):
+                with self.subTest(changes=changes):
+                    denied = subprocess.run(["bash", "-e", "-c", script],
+                                            cwd=WORKFLOW.parents[2], env=env | changes,
+                                            capture_output=True, text=True)
+                    self.assertEqual(denied.returncode, 1)
+                    self.assertEqual(denied.stdout, "")
+                    self.assertNotIn("raw-unapproved-label", denied.stderr)
+                    self.assertFalse(output.exists())
+            admitted = subprocess.run(["bash", "-e", "-c", script],
+                                      cwd=WORKFLOW.parents[2], env=env,
+                                      capture_output=True, text=True, check=True)
+            self.assertEqual(admitted.stdout,
+                             'INTCAD_CLIENT_CACHE_PILOT_ADMISSION {"schema":1,"status":"admitted"}\n')
+            self.assertEqual(output.read_text(), f"arm=reader\nsha={sha}\nrun_id=20\nrun_number=30\n")
+
     def test_cold_control_is_pinned_default_off_and_has_no_cloud_or_cache(self):
         self.assertTrue(WORKFLOW.is_file(), "Missing Client cache control workflow")
         text = WORKFLOW.read_text()
