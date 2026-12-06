@@ -41,6 +41,10 @@ CARGO_ENV = {
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
 CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
 CACHE_DIRECTORY_MOUNT = "/cargo/sccache"
+# The sccache server and its Unix socket live in the sandbox's own tmpfs. No
+# host socket is bind-mounted, so a host loopback outage cannot silently disable
+# the cache and candidate code cannot reach the host socket.
+CACHE_SOCKET_MOUNT = "/tmp/intcad-sccache.sock"
 MAX_PROBE_BYTES = 4096
 # Fixed controller phase IDs; producer text never names or fills a timing line.
 PHASES = (
@@ -112,9 +116,11 @@ def prepare_sandbox_cache(scratch, environ=None):
     """Bind the pinned wrapper and a local cache directory into bwrap.
 
     The sccache daemon and every compiler run inside the sandbox and use only
-    local disk. The cache directory is a writable bind, so no socket, S3
-    endpoint, or AWS variable is ever visible to candidate code. Any malformed
-    or unprovable setup returns ``None`` and the build runs without a wrapper.
+    local disk. The cache directory is a writable bind. The daemon's Unix
+    socket is created under the sandbox's own ``/tmp`` tmpfs and is never
+    mounted from the host, so no S3 endpoint, AWS variable, host socket, or TCP
+    loopback dependency is visible to candidate code. Any malformed or
+    unprovable setup returns ``None`` and the build runs without a wrapper.
     """
     environ = os.environ if environ is None else environ
     values = cache_environment(environ)
@@ -160,6 +166,7 @@ def prepare_sandbox_cache(scratch, environ=None):
                 "SCCACHE_DIR": CACHE_DIRECTORY_MOUNT,
                 "SCCACHE_CACHE_SIZE": desktop_cache.CACHE_SIZE,
                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                "SCCACHE_SERVER_UDS": CACHE_SOCKET_MOUNT,
             },
             "readonly": {binary: CACHE_BINARY_MOUNT},
             "writable": {cache: CACHE_DIRECTORY_MOUNT},

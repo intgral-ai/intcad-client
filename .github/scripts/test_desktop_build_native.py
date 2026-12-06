@@ -207,9 +207,11 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         start = build.index("      - name: Upload only the private build evidence\n")
         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
+        save = build.index("      - name: Save the private sccache snapshot\n")
         self.assertLess(start, middle)
         self.assertLess(middle, end)
-        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+        self.assertLess(end, save)
+        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:save]
         self.assertIn("        id: evidence\n", evidence)
         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
         self.assertIn(
@@ -280,10 +282,10 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "Check out the independently pinned candidate commit",
             "Restore the private sccache snapshot",
             "Build and verify the exact staged Desktop and CLI",
-            "Save the private sccache snapshot",
             "Upload only the private build evidence",
             "Emit the authenticated producer upload receipt",
             "Upload only the private Jammy upload receipt",
+            "Save the private sccache snapshot",
         ])
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):

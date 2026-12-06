@@ -11,8 +11,13 @@ environment; they are never written to a file, ``GITHUB_ENV``,
 
 The build itself uses only local disk. On Linux the compiler and the sccache
 daemon both run inside the existing bwrap sandbox with the cache directory as
-a writable bind. No socket is mounted and no network access is needed. The
-role trusts the protected ``main`` branch, not a specific workflow file.
+a writable bind. The sccache socket is created inside the sandbox's own tmpfs;
+no host socket is mounted and no network access is needed. The role trusts the
+protected ``main`` branch, not a specific workflow file.
+
+Snapshot extraction and creation are bounded by both their byte budgets and a
+wall-clock limit so a blocked or pathological archive cannot consume the whole
+job budget.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import (
@@ -59,6 +65,7 @@ CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_CACHE_BYTES = CACHE_SIZE_BYTES + 256 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 TRANSFER_TIMEOUT_SECONDS = 600
+SNAPSHOT_WALL_SECONDS = 600
 
 BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
 REGION = "eu-west-2"
@@ -102,6 +109,11 @@ _SAFE_ENV_KEYS = (
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"]
+    + [f"COM{number}" for number in range(1, 10)]
+    + [f"LPT{number}" for number in range(1, 10)]
+)
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _PRINTABLE = re.compile(r"[\x21-\x7e]{1,4096}")
 _OIDC_HOST = re.compile(
@@ -217,6 +229,14 @@ def download_archive(platform, opener=None):
     return raw
 
 
+def _windows_name_is_unsafe(part):
+    # Windows resolves a device name even with an extension (CON.txt) and
+    # silently strips trailing dots/spaces, so a snapshot must not contain one.
+    if part.endswith((".", " ")):
+        return True
+    return part.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES
+
+
 def _safe_member_name(name):
     if type(name) is not str or not name or "\\" in name or "\x00" in name:
         raise CacheError("invalid sccache member")
@@ -224,7 +244,8 @@ def _safe_member_name(name):
     parts = name.split("/")
     _require(
         all(part not in ("", ".", "..") for part in parts)
-        and all(":" not in part for part in parts),
+        and all(":" not in part for part in parts)
+        and not any(_windows_name_is_unsafe(part) for part in parts),
         "unsafe sccache member",
     )
     relative = PurePosixPath(name)
@@ -466,6 +487,16 @@ def _snapshot_parts(name):
     return name.split("/")
 
 
+def _snapshot_deadline():
+    started = time.monotonic()
+
+    def check():
+        _require(time.monotonic() - started <= SNAPSHOT_WALL_SECONDS,
+                 "snapshot operation exceeded its wall-clock limit")
+
+    return check
+
+
 def _validate_snapshot_member(member):
     _require(not member.issym() and not member.islnk() and not member.issparse(),
              "snapshot member is a link")
@@ -477,9 +508,10 @@ def _validate_snapshot_member(member):
     return "file"
 
 
-def _snapshot_members(archive):
+def _snapshot_members(archive, check):
     members = []
     for member in archive:
+        check()
         members.append(member)
         _require(len(members) <= MAX_SNAPSHOT_MEMBERS,
                  "snapshot member count outside limit")
@@ -487,9 +519,10 @@ def _snapshot_members(archive):
     return members
 
 
-def _snapshot_paths(members):
+def _snapshot_paths(members, check):
     seen, directories, files, total = set(), set(), {}, 0
     for member in members:
+        check()
         name = member.name
         kind = _validate_snapshot_member(member)
         _snapshot_parts(name)
@@ -502,21 +535,24 @@ def _snapshot_paths(members):
         _require(total <= MAX_CACHE_BYTES, "snapshot expands beyond the cache budget")
         files[name] = member
     for name in files:
+        check()
         parts = name.split("/")
         for parent in ("/".join(parts[:index]) for index in range(1, len(parts))):
             _require(parent not in files, "snapshot file is used as a directory")
     return directories, files
 
 
-def _extract_snapshot_archive(archive, cache):
-    directories, files = _snapshot_paths(_snapshot_members(archive))
+def _extract_snapshot_archive(archive, cache, check):
+    directories, files = _snapshot_paths(_snapshot_members(archive, check), check)
     directory_mode = 0o777 if cache.stat().st_mode & 0o002 else 0o700
     file_mode = 0o666 if directory_mode == 0o777 else 0o600
     for name in sorted(directories, key=lambda value: value.count("/")):
+        check()
         path = cache.joinpath(*_snapshot_parts(name))
         path.mkdir(mode=directory_mode, parents=True, exist_ok=True)
         _require(path.is_dir() and not path.is_symlink())
     for name, member in sorted(files.items()):
+        check()
         path = cache.joinpath(*_snapshot_parts(name))
         path.parent.mkdir(mode=directory_mode, parents=True, exist_ok=True)
         _require(path.parent.is_dir() and not path.parent.is_symlink())
@@ -532,6 +568,7 @@ def _extract_snapshot_archive(archive, cache):
                 written = 0
                 with source:
                     while written < member.size:
+                        check()
                         chunk = source.read(min(1024 * 1024, member.size - written))
                         _require(bool(chunk), "truncated snapshot member")
                         output.write(chunk)
@@ -545,6 +582,7 @@ def _extract_snapshot_archive(archive, cache):
     expected = directories | set(files)
     actual = set()
     for path in cache.rglob("*"):
+        check()
         _require(not path.is_symlink(), "snapshot created a link")
         actual.add(path.relative_to(cache).as_posix())
     _require(actual == expected, "snapshot contains unexpected entries")
@@ -557,9 +595,10 @@ def extract_snapshot(raw, cache):
     cache = Path(cache)
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(not any(cache.iterdir()), "cache directory is not empty")
+    check = _snapshot_deadline()
     try:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
-            _extract_snapshot_archive(archive, cache)
+            _extract_snapshot_archive(archive, cache, check)
     except CacheError:
         raise
     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
@@ -575,9 +614,10 @@ def extract_snapshot_file(path, cache):
              "snapshot file is not a bounded regular file")
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(not any(cache.iterdir()), "cache directory is not empty")
+    check = _snapshot_deadline()
     try:
         with tarfile.open(path, mode="r:gz") as archive:
-            _extract_snapshot_archive(archive, cache)
+            _extract_snapshot_archive(archive, cache, check)
     except CacheError:
         raise
     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
@@ -600,11 +640,27 @@ class _BoundedWriter:
         return getattr(self._stream, name)
 
 
-def _cache_entries(cache):
+class _CheckedReader:
+    """Check the wall clock whenever tarfile pulls another source block."""
+
+    def __init__(self, stream, check):
+        self._stream = stream
+        self._check = check
+
+    def read(self, size=-1):
+        self._check()
+        return self._stream.read(size)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _cache_entries(cache, check):
     cache = Path(cache)
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     entries, total = [], 0
     for path in sorted(cache.rglob("*")):
+        check()
         relative = path.relative_to(cache).as_posix()
         _snapshot_parts(relative)
         info = path.lstat()
@@ -627,7 +683,8 @@ def create_snapshot(cache, parent):
     cache, parent = Path(cache), Path(parent)
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(parent.is_absolute() and parent.is_dir() and not parent.is_symlink())
-    entries = _cache_entries(cache)
+    check = _snapshot_deadline()
+    entries = _cache_entries(cache, check)
     _require(any(kind == "file" for _, kind, _ in entries), "cache is empty")
     root = Path(tempfile.mkdtemp(prefix="intcad-sccache-snapshot-", dir=parent))
     destination = root / "snapshot.tar.gz"
@@ -638,6 +695,7 @@ def create_snapshot(cache, parent):
             with tarfile.open(fileobj=writer, mode="w:gz",
                               format=tarfile.USTAR_FORMAT) as archive:
                 for relative, kind, size in entries:
+                    check()
                     info = tarfile.TarInfo(relative + ("/" if kind == "dir" else ""))
                     info.mode = 0o755 if kind == "dir" else 0o600
                     info.uid = info.gid = 0
@@ -649,7 +707,7 @@ def create_snapshot(cache, parent):
                     else:
                         info.size = size
                         with (cache / relative).open("rb") as source:
-                            archive.addfile(info, source)
+                            archive.addfile(info, _CheckedReader(source, check))
         info = destination.lstat()
         _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
                  "snapshot file is not a bounded regular file")

@@ -622,6 +622,15 @@ class SnapshotTests(unittest.TestCase):
             "fifo": [("pipe", b"", "fifo")],
             "duplicate": [("same", b"a", "file"), ("same", b"b", "file")],
             "file-parent": [("parent", b"a", "file"), ("parent/child", b"b", "file")],
+            "reserved-device": [("CON", b"x", "file")],
+            "reserved-device-extension": [("con.txt", b"x", "file")],
+            "reserved-device-nested": [("dir/NUL.tar.gz", b"x", "file")],
+            "reserved-serial-port": [("COM1", b"x", "file")],
+            "reserved-printer-port": [("lpt9.log", b"x", "file")],
+            "trailing-dot": [("name.", b"x", "file")],
+            "trailing-space": [("name ", b"x", "file")],
+            "trailing-dot-directory": [("dir./name", b"x", "file")],
+            "trailing-space-directory": [("dir /name", b"x", "file")],
         }
         for label, members in cases.items():
             raw = tar_archive(members)
@@ -631,6 +640,35 @@ class SnapshotTests(unittest.TestCase):
                 with self.assertRaises(cache.CacheError):
                     cache.extract_snapshot(raw, destination)
                 self.assertFalse(any(destination.iterdir()))
+
+    def test_windows_safe_names_are_still_accepted(self):
+        raw = tar_archive([
+            ("dir", b"", "dir"),
+            ("console", b"x", "file"),
+            ("null", b"y", "file"),
+            ("com10", b"z", "file"),
+            ("dir/normal.txt", b"ok", "file"),
+        ])
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "cache"
+            destination.mkdir()
+            cache.extract_snapshot(raw, destination)
+            self.assertEqual((destination / "console").read_bytes(), b"x")
+            self.assertEqual((destination / "dir/normal.txt").read_bytes(), b"ok")
+
+    def test_snapshot_extraction_and_creation_have_a_wall_clock_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = make_cache(root)
+            raw = cache.create_snapshot(source, root).read_bytes()
+            destination = root / "restored"
+            destination.mkdir()
+            with patch.object(cache, "SNAPSHOT_WALL_SECONDS", -1):
+                with self.assertRaises(cache.CacheError):
+                    cache.extract_snapshot(raw, destination)
+                with self.assertRaises(cache.CacheError):
+                    cache.create_snapshot(source, root)
+            self.assertFalse(any(destination.iterdir()))
 
     def test_member_and_total_budgets_are_enforced(self):
         raw = tar_archive([("big", b"x" * 16, "file")])
@@ -864,9 +902,26 @@ class DefaultOffTests(unittest.TestCase):
                 self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", save)
                 self.assertIn("continue-on-error: true", restore)
                 self.assertIn("continue-on-error: true", save)
+                self.assertRegex(restore, r"\n        timeout-minutes: [1-9][0-9]*\n")
+                self.assertRegex(save, r"\n        timeout-minutes: [1-9][0-9]*\n")
                 for forbidden in ("AWS_", "SCCACHE_", "RUSTC_WRAPPER",
                                   "ACTIONS_ID_TOKEN", "id-token"):
                     self.assertNotIn(forbidden, build)
+
+    def test_cache_save_runs_after_artifact_upload(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        for job_name, upload_name in (
+            ("build", "Upload only the private Jammy upload receipt"),
+            ("windows", "Upload only the private native scope receipt"),
+            ("macos", "Upload only the private native scope receipt"),
+        ):
+            with self.subTest(job=job_name):
+                job = workflow_job(text, job_name)
+                upload = job.index(upload_name) if upload_name in job else job.index("- *native-receipt")
+                self.assertLess(
+                    upload,
+                    job.index("name: Save the private sccache snapshot"),
+                )
 
 
 class ControllerAllowlistTests(unittest.TestCase):
@@ -887,7 +942,7 @@ class ControllerAllowlistTests(unittest.TestCase):
             self.assertFalse(set(env) & (AWS_KEYS - CLIENT_KEYS))
             self.assertNotIn("GH_TOKEN", env)
 
-    def test_run_controller_uses_a_local_cache_writable_bind_without_a_socket(self):
+    def test_run_controller_uses_a_sandbox_local_socket_without_a_host_mount(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runner_temp = root / "runner-temp"
@@ -920,10 +975,19 @@ class ControllerAllowlistTests(unittest.TestCase):
                 "SCCACHE_DIR": "/cargo/sccache",
                 "SCCACHE_CACHE_SIZE": "2G",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                # The sccache socket lives in the sandbox's own /tmp tmpfs; no
+                # host socket path is passed or bind-mounted.
+                "SCCACHE_SERVER_UDS": "/tmp/intcad-sccache.sock",
             })
-            self.assertFalse(set(prepared["env"]) & (AWS_KEYS - CLIENT_KEYS))
+            self.assertTrue(prepared["env"]["SCCACHE_SERVER_UDS"].startswith("/tmp/"))
+            self.assertFalse(
+                set(prepared["env"]) & (AWS_KEYS - CLIENT_KEYS - {"SCCACHE_SERVER_UDS"})
+            )
             self.assertEqual(prepared["writable"], {cache_dir: "/cargo/sccache"})
-            self.assertNotIn("SCCACHE_SERVER_UDS", prepared["env"])
+            self.assertNotIn("sccache.sock", str(prepared["readonly"]))
+            self.assertNotIn("sccache.sock", str(prepared["writable"]))
+            for host_path in (*prepared["readonly"], *prepared["writable"]):
+                self.assertNotEqual(Path(host_path).name, "sccache.sock")
             self.assertEqual(stat.S_IMODE((scratch / "sccache-bin/sccache").stat().st_mode), 0o555)
 
     def test_sandbox_preparation_fails_closed_without_a_valid_local_cache(self):
@@ -989,6 +1053,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
                     "SCCACHE_DIR": "/cargo/sccache",
                     "SCCACHE_CACHE_SIZE": "2G",
                     "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                    "SCCACHE_SERVER_UDS": "/tmp/intcad-sccache.sock",
                 },
                 "readonly": {root / "wrapper": "/sccache-bin/sccache"},
                 "writable": {root / "restored": "/cargo/sccache"},
@@ -1009,10 +1074,19 @@ class SandboxBuildCacheTests(unittest.TestCase):
                 self.assertFalse(set(calls[phase][1]["env"]) & CLIENT_KEYS)
         for phase, (_, kwargs) in calls.items():
             with self.subTest(phase=phase):
-                self.assertFalse(set(kwargs.get("env", {})) & AWS_KEYS)
+                self.assertFalse(
+                    set(kwargs.get("env", {}))
+                    & (AWS_KEYS - CLIENT_KEYS - {"SCCACHE_SERVER_UDS"})
+                )
         build_env = calls["desktop build"][1]["env"]
         self.assertEqual(build_env["RUSTC_WRAPPER"], "/sccache-bin/sccache")
         self.assertEqual(build_env["SCCACHE_DIR"], "/cargo/sccache")
+        self.assertEqual(build_env["SCCACHE_SERVER_UDS"], "/tmp/intcad-sccache.sock")
+        self.assertTrue(build_env["SCCACHE_SERVER_UDS"].startswith("/tmp/"))
+        self.assertNotIn("SCCACHE_SERVER_UDS", calls["dependency fetch"][1]["env"])
+        self.assertNotIn("SCCACHE_SERVER_UDS", calls["cargo metadata"][1]["env"])
+        for path in (*calls["desktop build"][1]["readonly"], *calls["desktop build"][1]["writable"]):
+            self.assertNotEqual(Path(path).name, "sccache.sock")
         self.assertNotIn("env", calls["sccache wrapper probe"][1])
         self.assertEqual(calls["sccache wrapper probe"][0], ["/sccache-bin/sccache", "--version"])
         self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
