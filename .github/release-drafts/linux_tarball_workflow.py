@@ -2089,6 +2089,15 @@ def _bounded_runner(runner, install_root, work, binary, arguments, limit):
     protocol arguments and a credential-free minimal environment, and bounds
     its stdout and wall-clock time. It never executes an installed binary
     directly.
+
+    The controller deadline is the hard kill decision for this call. It is set
+    immediately after the launcher process is started and covers launcher
+    startup, the trusted runner's own isolation probe, the sandbox run and
+    controller-side waiting. A trusted runner's inner sandbox deadline starts
+    later and does not cover its probe or teardown, so it is only a backstop,
+    not the end-to-end bound. On expiry the controller kills the launcher's
+    process group and may spend a bounded time reaping it; the launcher must
+    tear down its own sandbox descendants.
     """
     command = [
         str(runner), "--protocol", str(SMOKE_RUNNER_PROTOCOL),
