@@ -153,12 +153,20 @@ def outputs(job):
 
 
 class DesktopReleaseWorkflowTests(unittest.TestCase):
-    def test_workflow_stays_dormant_and_reusable_only(self):
+    def test_draft_stays_dormant_next_to_the_thin_registered_caller(self):
         self.assertTrue(WORKFLOW.is_file())
-        self.assertFalse(REGISTERED.exists(), "draft must stay under release-drafts")
+        self.assertTrue(REGISTERED.is_file(), "the thin manual caller must be registered")
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("\non:\n  workflow_call:\n", text)
         self.assertNotIn("workflow_dispatch", text)
+        # The registered path is a thin same-revision caller, not this dormant
+        # eight-format draft graph moved into the registered directory.
+        registered = REGISTERED.read_text(encoding="utf-8")
+        self.assertNotEqual(registered, text)
+        self.assertIn("uses: ./.github/workflows/desktop-build.yml", registered)
+        for draft_only in ("windows_msi", "macos_dmg", "linux_deb", "steps: [*hold]"):
+            with self.subTest(draft_only=draft_only):
+                self.assertNotIn(draft_only, registered)
 
     def test_exactly_one_linux_build_producer(self):
         builders = [job for job in JOBS if field(job, "name").startswith("Build Linux")]

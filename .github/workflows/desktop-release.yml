@@ -1,0 +1,33 @@
+# Manual, protected, same-revision release qualification caller.
+#
+# This file is the only registered entry root for the release admission. It
+# adds no dispatch inputs, package lane, environment, write permission or
+# secret inheritance: it only reuses the reviewed desktop build at this same
+# revision and forwards the one read-only Platform evidence credential.
+name: Protected Client release qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Qualify the pinned Client with the protected desktop build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1'
+    # The nested payload verification reads uploaded artifacts by ID; that
+    # downstream read-only permission must be granted by the caller because a
+    # called workflow cannot elevate the token it receives.
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-build.yml
+    secrets:
+      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}

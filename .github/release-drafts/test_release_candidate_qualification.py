@@ -262,8 +262,12 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
         ))
         for ordinary in ("build", "windows", "macos"):
             with self.subTest(ordinary=ordinary):
-                self.assertIn("needs: admit\n", lanes[ordinary])
-                self.assertNotIn("release_admission", lanes[ordinary])
+                self.assertIn("needs: [admit, release_admission]\n", lanes[ordinary])
+                self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])
+                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[ordinary])
+                self.assertIn("github.workflow_ref == "
+                              "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                              lanes[ordinary])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
         self.assertIn(
             "secrets:\n"

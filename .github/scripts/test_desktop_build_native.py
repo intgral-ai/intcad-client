@@ -87,6 +87,12 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "on:\n"
             "  workflow_dispatch:\n"
             "  workflow_call:\n"
+            "    inputs:\n"
+            "      package_linux_tarball:\n"
+            "        description: Enable the held Linux tarball path (default off)\n"
+            "        required: false\n"
+            "        type: boolean\n"
+            "        default: false\n"
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN:\n"
             "        description: Read-only Platform evidence credential\n"
@@ -107,11 +113,18 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn("needs: admit\n", lanes[job])
+                self.assertIn("needs: [admit, release_admission]\n", lanes[job])
+                self.assertIn("!cancelled()", lanes[job])
                 self.assertIn("github.run_attempt == '1'", lanes[job])
+                self.assertIn("needs.release_admission.result == 'success'", lanes[job])
+                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[job])
+                self.assertIn(
+                    "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                    lanes[job],
+                )
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
-                self.assertNotIn("release_admission", lanes[job])
+                self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])
         self.assertIn("needs: admit\n", lanes["release_admission"])
         self.assertIn("github.workflow_ref == "
                       "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
@@ -149,6 +162,12 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         block = top.split("\n  workflow_call:\n", 1)[1]
         self.assertEqual(
             block,
+            "    inputs:\n"
+            "      package_linux_tarball:\n"
+            "        description: Enable the held Linux tarball path (default off)\n"
+            "        required: false\n"
+            "        type: boolean\n"
+            "        default: false\n"
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN:\n"
             "        description: Read-only Platform evidence credential\n"
@@ -170,11 +189,11 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "        description: Producer run attempt from the Jammy build job\n"
             "        value: ${{ jobs.build.outputs.run_attempt }}\n",
         )
+        outputs_block = block.split("    outputs:\n", 1)[1]
         self.assertEqual(
-            re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
+            re.findall(r"^      ([a-z0-9_]+):$", outputs_block, flags=re.M),
             ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id", "run_attempt"],
         )
-        self.assertNotIn("inputs:", top)
 
     def test_private_artifact_boundaries(self):
         text = WORKFLOW.read_text()
