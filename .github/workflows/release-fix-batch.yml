@@ -1,0 +1,170 @@
+name: Client release fix batches
+
+on:
+  pull_request:
+    branches: ['release-fix/[0-9]+.[0-9]+.[0-9]+']
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.99.1'
+  # Link the default-feature binaries without debug-symbol or incremental disk overhead.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_INCREMENTAL: 'false'
+
+jobs:
+  linux:
+    name: Client release fix Linux x64
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'mergify[bot]' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.head_ref, 'mergify/merge-queue/')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      RUST_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Mergify checks the queue branch head, not GitHub's test merge.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - &verify-source
+        name: Verify the checked-out queue head
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+        run: |
+          # Actions startsWith() ignores case; require the exact Git ref prefix.
+          [[ "$PR_HEAD_REF" == mergify/merge-queue/* ]]
+          head=$(git rev-parse HEAD | tr -d '\r')
+          [[ "$head" == "$PR_HEAD_SHA" ]]
+      - name: Verify the native Linux runner
+        shell: bash
+        run: '[[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]'
+      - name: Verify attribution and vendor notice provenance
+        run: |
+          python3 -B tests/test_product_attribution.py
+          python3 -B desktop/tools/verify_vendor_notices.py --check
+      - name: Install Linux desktop build dependencies
+        # Match the reviewed develop batch's Jammy build inputs.
+        run: |
+          sudo apt-get -o APT::Update::Error-Mode=any update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ca-certificates git \
+            libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxrender-dev \
+            libxext-dev libxcb1-dev libwayland-dev libegl1-mesa-dev libvulkan-dev \
+            libdbus-1-dev libssl-dev cmake clang zlib1g-dev
+      - &rust
+        name: Install pinned Rust and verify its native host
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustc +"$RUST_VERSION" -vV | tr -d '\r' | grep -Fx "host: $RUST_TARGET"
+      - &build
+        name: Link the locked Intcad app and CLI
+        shell: bash
+        working-directory: desktop
+        run: cargo +"$RUST_VERSION" build --locked --target "$RUST_TARGET" --target-dir target -p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli
+      - &smoke-unix
+        name: Smoke both linked binaries
+        shell: bash
+        working-directory: desktop
+        run: |
+          ./target/"$RUST_TARGET"/debug/intcad --version
+          ./target/"$RUST_TARGET"/debug/intcad-cli --version
+
+  windows:
+    name: Client release fix Windows x64
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'mergify[bot]' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.head_ref, 'mergify/merge-queue/')
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - *checkout
+      - *verify-source
+      - name: Verify the native Windows runner
+        shell: bash
+        run: '[[ "$RUNNER_OS" == Windows && "$RUNNER_ARCH" == X64 ]]'
+      - name: Verify preinstalled MSVC and Windows SDK
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msvc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $msvc) { throw 'Missing native MSVC tools' }
+          $rc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -File
+          if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
+      - *rust
+      - *build
+      - name: Smoke both linked binaries
+        shell: bash
+        working-directory: desktop
+        run: |
+          ./target/"$RUST_TARGET"/debug/intcad.exe --version
+          ./target/"$RUST_TARGET"/debug/intcad-cli.exe --version
+      - name: Check the embedded Windows app icon
+        shell: pwsh
+        working-directory: desktop
+        run: ./packaging/windows/check-icon.ps1 -Path "./target/$env:RUST_TARGET/debug/intcad.exe"
+
+  macos:
+    name: Client release fix macOS arm64
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'mergify[bot]' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.head_ref, 'mergify/merge-queue/')
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      RUST_TARGET: aarch64-apple-darwin
+    steps:
+      - *checkout
+      - *verify-source
+      - name: Verify the native macOS runner and Xcode SDK
+        shell: bash
+        run: |
+          [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == ARM64 ]]
+          xcrun --sdk macosx --find clang
+          test -d "$(xcrun --sdk macosx --show-sdk-path)"
+      - *rust
+      - *build
+      - *smoke-unix
+
+  batch:
+    name: Client release fix batch
+    needs: [linux, windows, macos]
+    if: >-
+      always() &&
+      github.repository_id == '1472230509' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'mergify[bot]' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.head_ref, 'mergify/merge-queue/')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Require success from all three native lanes
+        shell: bash
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+        run: |
+          printf 'Native lane results: Linux=%s Windows=%s macOS=%s\n' "$LINUX_RESULT" "$WINDOWS_RESULT" "$MACOS_RESULT"
+          [[ "$LINUX_RESULT" == success && "$WINDOWS_RESULT" == success && "$MACOS_RESULT" == success ]]
