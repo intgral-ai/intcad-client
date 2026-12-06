@@ -363,7 +363,7 @@ class ReleaseAdmissionTests(unittest.TestCase):
                 self.assertIsNone(opener.redirect.get_header("Authorization"))
                 self.assertLessEqual(opener.timeout, 30)
 
-    def test_provider_fetch_bounds_bytes_and_total_deadline(self):
+    def test_provider_fetch_bounds_bytes_and_refuses_a_late_response(self):
         route = admission._API + "artifacts/15988266976/zip"
         opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
         with patch.object(admission, "build_opener", return_value=opener):

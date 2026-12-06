@@ -2,11 +2,13 @@
 
 The historical producer snapshot is supplied by protected control, not by the
 current run or an offered artifact. --producer, pinned by
-RELEASE_PRODUCER_SHA256, pins the old repository, run, attempt, workflow, its
-validity window and the exact historical scheduler bytes in --scheduler. The
-separate --controller and RELEASE_CONTROLLER_SHA256 pin the admitted binding,
-release expectations and download observations. The scheduler, controller,
-binding, receipts and expected run all use that historical identity.
+RELEASE_PRODUCER_SHA256, pins the old repository, run, first attempt, workflow,
+its validity window and the exact historical scheduler bytes in --scheduler.
+The producer must be the first attempt independently of the later decision
+context. The separate --controller and RELEASE_CONTROLLER_SHA256 pin the
+admitted binding, release expectations and download observations. The
+scheduler, controller, binding, receipts and expected run all use that
+historical identity.
 
 The current protected final decision supplies its own repository, workflow ref,
 workflow SHA, run and attempt through RELEASE_* context. --authority, pinned by

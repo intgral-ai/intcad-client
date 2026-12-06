@@ -26,7 +26,11 @@ WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@r
 
 class DraftAggregateTests(unittest.TestCase):
     def setUp(self):
+        self.configure(attempt=1)
+
+    def configure(self, *, attempt):
         self.fixture = fixtures.ReleaseByteTests()
+        self.fixture.run_attempt = attempt
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         fixture = self.fixture
@@ -237,17 +241,41 @@ class DraftAggregateTests(unittest.TestCase):
         self.assertIn(reason, result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_old_producer_run_promotes_after_a_later_decision(self):
+    def test_old_first_attempt_producer_promotes_after_a_later_decision(self):
+        self.assertEqual(self.fixture.current, (9101, 1))
         self.assertNotEqual(self.fixture.current[0], self.decision["runId"])
         self.assertNotEqual(self.workflow, self.decision["workflowSha"])
         result = self.readback()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("8/8 producer receipts; 8 packages and 3 transports", result.stdout)
-        self.assertIn("producer run 9101/2", result.stdout)
+        self.assertIn("producer run 9101/1", result.stdout)
         self.assertIn("current decision run 9200/1", result.stdout)
         self.assertIn("promotion gate satisfied", result.stdout)
         self.assertIn("frozen source", result.stdout)
         self.assertIn("no signing, publication or release authorization", result.stdout)
+
+    def test_second_attempt_producer_blocks_even_with_coherent_metadata(self):
+        self.configure(attempt=2)
+        fixture = self.fixture
+        self.assertEqual(fixture.current, (9101, 2))
+        self.assertEqual(fixture.expected["run_attempt"], 2)
+        self.assertEqual(json.loads(fixture.independent.read_text())["run_attempt"], 2)
+        self.assertEqual(json.loads((self.stage / "inventory.json").read_text())["runAttempt"], 2)
+        downloads = json.loads(fixture.observations.read_text())
+        transport_name = "fixture-x86_64-pc-windows-msvc.zip"
+        self.assertEqual(downloads[transport_name]["metadata"]["name"],
+                         f"intcad-r9101-a2-{transport_name}")
+        self.assertEqual(self.producer_record["runAttempt"], 2)
+        self.assertEqual(self.admission["runAttempt"], 2)
+        self.assertEqual(self.promotion_record["producer"]["runAttempt"], 2)
+        self.assertEqual(json.loads(self.controller.read_text())["runAttempt"], 2)
+        scheduler = json.loads(self.scheduler.read_text())
+        self.assertEqual(scheduler["admit"]["outputs"]["run_attempt"], "2")
+        for needed in self.needs.values():
+            self.assertEqual(needed["outputs"]["run_attempt"], "2")
+            if "upload_receipt" in needed["outputs"]:
+                self.assertEqual(json.loads(needed["outputs"]["upload_receipt"])["runAttempt"], 2)
+        self.blocked("historical producer run attempt must be the first attempt")
 
     def test_arbitrary_release_needs_environment_is_not_the_scheduler_snapshot(self):
         result = self.readback(RELEASE_NEEDS='{"arbitrary":"environment"}')
@@ -265,14 +293,14 @@ class DraftAggregateTests(unittest.TestCase):
 
     def test_old_job_status_or_old_receipt_blocks_even_with_unchanged_zip(self):
         outputs = self.needs["windows_msi"]["outputs"]
-        outputs["run_attempt"] = "1"
-        self.blocked("windows_msi run_attempt mismatch")
         outputs["run_attempt"] = "2"
+        self.blocked("windows_msi run_attempt mismatch")
+        outputs["run_attempt"] = "1"
         receipt = json.loads(outputs["upload_receipt"])
         name = receipt["archiveName"]
         self.assertEqual(receipt["sha256"], fixtures.sha(self.fixture.transports.joinpath(name).read_bytes()))
         outputs["upload_receipt"] = json.dumps(self.fixture.fixture_receipt(
-            name, receipt["artifactId"], receipt["sha256"], receipt["runId"], 1,
+            name, receipt["artifactId"], receipt["sha256"], receipt["runId"], 2,
         ))
         self.blocked("upload receipt run/attempt mismatch")
 
@@ -346,13 +374,13 @@ class DraftAggregateTests(unittest.TestCase):
         self.blocked("admit binding does not match independent pin")
 
     def test_stale_controller_or_wrong_workflow_is_refused_even_with_correct_root_pin(self):
-        for env in ({"GITHUB_RUN_ATTEMPT": "1"}, {"GITHUB_WORKFLOW_SHA": "e" * 40}):
+        for env in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_WORKFLOW_SHA": "e" * 40}):
             with self.subTest(context=env):
                 self.issue_controller(**env)
                 self.blocked("controller context mismatch")
 
     def test_valid_pins_cannot_admit_a_different_binding_context_or_release(self):
-        self.admit_fixture(self.admission | {"runAttempt": 1})
+        self.admit_fixture(self.admission | {"runAttempt": 2})
         self.blocked("admission binding context mismatch")
         self.admit_fixture(self.admission | {"sourceRevision": "f" * 40})
         self.blocked("release expectations disagree with admission binding")
@@ -423,7 +451,8 @@ class DraftAggregateTests(unittest.TestCase):
         self.publish_producer()
         for key, value, reason in (
             ("runId", self.fixture.current[0] + 1, "admit run_id mismatch"),
-            ("runAttempt", self.fixture.current[1] + 1, "admit run_attempt mismatch"),
+            ("runAttempt", self.fixture.current[1] + 1,
+             "historical producer run attempt must be the first attempt"),
             ("workflowSha", "e" * 40, "controller context mismatch"),
         ):
             with self.subTest(identity=key):
@@ -592,7 +621,7 @@ class DraftAggregateTests(unittest.TestCase):
                 self.run_aggregate(clock)
 
     def test_final_authority_timestamp_equality_is_expired(self):
-        base = datetime.now(timezone.utc)
+        base = datetime.now(timezone.utc).replace(microsecond=0)
         boundary = base + timedelta(seconds=300)
         self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
         self.authority_record["expiresAt"] = self.iso(boundary)
@@ -619,7 +648,7 @@ class DraftAggregateTests(unittest.TestCase):
                 self.run_aggregate(clock)
 
     def test_final_producer_timestamp_equality_is_expired(self):
-        base = datetime.now(timezone.utc)
+        base = datetime.now(timezone.utc).replace(microsecond=0)
         boundary = base + timedelta(seconds=300)
         self.producer_record["capturedAt"] = self.iso(base - timedelta(seconds=60))
         self.producer_record["expiresAt"] = self.iso(boundary)
@@ -644,6 +673,27 @@ class DraftAggregateTests(unittest.TestCase):
                 aggregate_module.readback.Blocked, "producer snapshot has expired",
             ):
                 self.run_aggregate(clock)
+
+    def test_final_clock_is_sampled_once_after_promotion_read(self):
+        events = []
+        original = aggregate_module.readback.pinned_json
+
+        def pinned_json(path, digest, label):
+            result = original(path, digest, label)
+            events.append(("read", label))
+            return result
+
+        def clock():
+            events.append(("clock", None))
+            return datetime.now(timezone.utc)
+
+        with mock.patch.object(aggregate_module.readback, "pinned_json", new=pinned_json):
+            self.run_aggregate(clock)
+        self.assertEqual(events[-1], ("clock", None))
+        self.assertEqual(events.count(("clock", None)), 1)
+        self.assertGreater(
+            events.index(("clock", None)), events.index(("read", "promotion authorization")),
+        )
 
     def test_superseded_active_selection_refuses_old_authorization_even_if_unexpired(self):
         self.authority_record["activePromotionSha256"] = fixtures.sha(b"new active selection")

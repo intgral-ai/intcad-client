@@ -379,7 +379,13 @@ def admission_record(approved, binding, raw_binding, *, run_id, run_attempt, wor
 
 
 def provider_fetch(path, limit, token=None):
-    """Read one bounded fixed-host GitHub API route with only approved redirects."""
+    """Read one bounded fixed-host GitHub API route with only approved redirects.
+
+    The 30-second value bounds individual socket operations and rejects a
+    response whose read returns after that elapsed time. It is not an
+    interruptible total wall-clock deadline; the job timeout remains the outer
+    execution bound.
+    """
     _require(type(path) is str and path.startswith(_API) and type(limit) is int and limit > 0,
              "invalid Platform eligibility provider route")
     if token is None:

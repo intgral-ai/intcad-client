@@ -171,7 +171,11 @@ def _decision(value):
 
 
 def check_producer_snapshot(record, *, now=None):
-    """Return the historical producer context from a pinned snapshot record."""
+    """Return the historical producer context from a pinned snapshot record.
+
+    The accepted producer run must be its first attempt. This is a property of
+    the historical release run, not of the later promotion decision context.
+    """
     require(type(record) is dict and record.keys() == PRODUCER_FIELDS,
             "invalid producer snapshot fields")
     require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
@@ -180,6 +184,8 @@ def check_producer_snapshot(record, *, now=None):
             and type(record["workflowSha"]) is str
             and GIT_SHA.fullmatch(record["workflowSha"]) is not None,
             "invalid producer snapshot identity")
+    require(record["runAttempt"] == 1,
+            "historical producer run attempt must be the first attempt")
     require(_prefixed_digest(record["schedulerSha256"]),
             "invalid producer snapshot scheduler digest")
     captured = _promotion_time(record["capturedAt"], "producer snapshot capture time")
