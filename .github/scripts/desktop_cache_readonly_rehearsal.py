@@ -139,10 +139,34 @@ def trace_summary(trace, lanes):
     return summary
 
 
-def rehearse(context, reader):
+def _stage_progress(path):
+    """Publish only a fixed stage name, never a path, argv, or exception."""
+    def mark(value):
+        if path is not None:
+            try:
+                data = json.dumps({"schema": 1, "stage": value}, sort_keys=True).encode()
+                temp = path.with_name(path.name + ".tmp")
+                with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as stream:
+                    stream.write(data)
+                os.replace(temp, path)
+            except OSError:
+                pass
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            try:
+                with open(summary, "a", encoding="utf-8") as stream:
+                    stream.write(f"Cache rehearsal stage: {value}\n")
+            except OSError:
+                pass
+    return mark
+
+
+def rehearse(context, reader, stage_report=None):
     """Read and independently seal the old seed; never accept a writer factory."""
     result = {"schema": 1, "status": "failed", "stage": "setup", "isolated_exit": None,
               "strict_trace_verified": False}
+    mark = _stage_progress(stage_report)
+    mark("setup")
     trace = context.scratch / "rehearsal-control" / "desktop.trace"
     lanes = ()
     try:
@@ -154,40 +178,40 @@ def rehearse(context, reader):
         ledger = json.dumps({"schema": 1, "client_run": PREVIOUS_RUN, "private_prefix": PREFIX,
                              "objects": [{"suffix": QUALIFIED_SUFFIX, "bytes": SEED_BYTES,
                                           "sha256": SEED_SHA256}]}, sort_keys=True).encode()
-        result["stage"] = "seed-volume"
+        result["stage"] = "seed-volume"; mark("seed-volume")
         with seed_volume(context.scratch) as parent:
-            result["stage"] = "seed-read"
+            result["stage"] = "seed-read"; mark("seed-read")
             cache = import_seed(reader(), ledger, sha256(ledger), PREVIOUS_RUN, PREFIX, parent)
-            result["stage"] = "seed-seal"
+            result["stage"] = "seed-seal"; mark("seed-seal")
             mounts = protect_seed(cache, {pins.hit.key: SEED_SHA256})
             captured = None
             novel_cache = context.scratch / "cache-new"
 
             def release(sandbox, argv, offline):
                 nonlocal captured
-                result["stage"] = "release"
+                result["stage"] = "release"; mark("release")
                 launch_traced_release(sandbox, argv, offline, seed=SealedBuildSeed(cache, tuple(mounts.items())),
                                       inputs=pins, trace=trace, novel_cache=novel_cache)
                 captured = TracedDesktop(trace, argv, pins.hit, pins.novel, novel_cache)
-                result["stage"] = "native-checks"
+                result["stage"] = "native-checks"; mark("native-checks")
 
-            result["stage"] = "cargo-preparation"
+            result["stage"] = "cargo-preparation"; mark("cargo-preparation")
             build.build_and_test(context.sandbox, context.candidate, context.toolchain,
                                  context.scratch, None, release_runner=release)
-            result["stage"] = "seed-readback"
+            result["stage"] = "seed-readback"; mark("seed-readback")
             key = pins.hit.key
             content = read_regular(cache, f"{key[0]}/{key[1]}/{key}", limit=MAX_OBJECT)
             require(len(content) == SEED_BYTES and sha256(content) == SEED_SHA256, "sealed seed changed")
-            result["stage"] = "strict-trace"
+            result["stage"] = "strict-trace"; mark("strict-trace")
             try:
                 verify_trace_outcomes(captured)
             except Exception as error:
                 # Record the verifier refusal before seed-volume cleanup can raise.
                 result["strict_trace_reason"] = strict_trace_reason(error)
                 raise
-            result["stage"] = "seed-volume-cleanup"
+            result["stage"] = "seed-volume-cleanup"; mark("seed-volume-cleanup")
         result["strict_trace_verified"] = True
-        result["stage"] = "offline-build-completed"
+        result["stage"] = "offline-build-completed"; mark("offline-build-completed")
         result["status"] = "diagnostic-only"
     except Exception as error:
         if isinstance(error, PolicyError) and (match := RELEASE_EXIT.fullmatch(str(error))):
@@ -213,18 +237,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-admission", action="store_true")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--stage-report", type=Path)
     args = parser.parse_args()
+    mark = _stage_progress(args.stage_report)
     stage = "admission"
+    mark(stage)
     try:
         run = authorize_rehearsal(os.environ)
         if args.check_admission:
             return
         stage = "trusted-preparation"
+        mark(stage)
         context = prepare_desktop_context(Path(os.environ["GITHUB_WORKSPACE"]) / "candidate", {
             "run_id": run, "run_attempt": 1, "workflow_ref": WORKFLOW_REF, "workflow_sha": os.environ["GITHUB_SHA"],
         })
         policy = private_session_policy(PREFIX, (QUALIFIED_SUFFIX,), (), PREVIOUS_RUN)
-        result = rehearse(context, lambda: _store_with_policy(os.environ, run, "seed-read", policy))
+        result = rehearse(context, lambda: _store_with_policy(os.environ, run, "seed-read", policy),
+                          stage_report=args.stage_report)
     except Exception:
         result = {"schema": 1, "status": "failed", "stage": stage}
     if args.report is not None:

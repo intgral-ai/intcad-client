@@ -306,7 +306,11 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                       patch.object(rehearsal, "verify_trace_outcomes",
                                     side_effect=errors.get(case))
                       as verify):
-                    result = rehearsal.rehearse(context, lambda: object())
+                    result = rehearsal.rehearse(context, lambda: object(), stage_report=scratch / "stage.json")
+                progress = json.loads((scratch / "stage.json").read_text())
+                self.assertEqual(set(progress), {"schema", "stage"})
+                self.assertEqual(progress["stage"], result["stage"])
+                self.assertNotIn("private", json.dumps(progress))
                 self.assertEqual(result["status"], "diagnostic-only" if case == "exact" else "failed")
                 self.assertEqual(result["strict_trace_verified"], case == "exact")
                 self.assertEqual(result.get("strict_trace_reason"), reason_code)
@@ -459,7 +463,7 @@ class ReadonlyRehearsalTests(unittest.TestCase):
               patch.object(rehearsal, "authorize_rehearsal", return_value=45),
               patch.object(rehearsal, "prepare_desktop_context", return_value=context),
               patch.object(rehearsal, "_store_with_policy", return_value=client) as mint,
-              patch.object(rehearsal, "rehearse", side_effect=lambda ctx, reader:
+              patch.object(rehearsal, "rehearse", side_effect=lambda ctx, reader, **kwargs:
                            {"status": "diagnostic-only", "reader": reader() is client}),
               patch("builtins.print")):
             rehearsal.main()
