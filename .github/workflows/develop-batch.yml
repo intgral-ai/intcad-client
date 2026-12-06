@@ -1,0 +1,46 @@
+name: Client develop batches
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    name: Client develop batch
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event.pull_request.draft &&
+      startsWith(github.head_ref, 'mergify/merge-queue/') &&
+      github.event.pull_request.user.login == 'mergify[bot]' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Mergify checks the queue branch head, not GitHub's test merge.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify vendor notice provenance
+        run: python3 -B desktop/tools/verify_vendor_notices.py --check
+      - name: Install Linux desktop build dependencies
+        # Use the protected Client desktop controller's Jammy build inputs,
+        # without bubblewrap (the controller's isolation tool).
+        run: |
+          sudo apt-get -o APT::Update::Error-Mode=any update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ca-certificates git \
+            libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxrender-dev \
+            libxext-dev libxcb1-dev libwayland-dev libegl1-mesa-dev libvulkan-dev \
+            libdbus-1-dev libssl-dev cmake clang zlib1g-dev
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --no-self-update
+      - name: Check the locked desktop app and CLI
+        working-directory: desktop
+        run: cargo check --locked --target x86_64-unknown-linux-gnu -p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli
