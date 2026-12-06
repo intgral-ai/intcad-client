@@ -68,20 +68,43 @@ FACTS_FIELDS = {
 FACTS_LIMIT = 64 * 1024
 ELF_MAGIC = b"\x7fELF"
 AGENT = "lib/intcad/mastra-agent/"
-REQUIRED = BINARIES | {
-    "share/applications/ai.intgral.intcad.desktop",
-    "share/mime/packages/ai.intgral.intcad.xml",
-    "share/metainfo/ai.intgral.intcad.metainfo.xml",
-} | {
-    f"share/doc/intcad/{name}" for name in (
+# The packaged Agent minimum comes from the frozen
+# desktop/packaging/linux/package.sh preflight and
+# desktop/crates/ui-egui/src/agent_chat/acp_client.rs::packaged_agent. Within
+# the Agent bundle the Node runtime is the only executable; the two product
+# ELFs are also 0755. The Agent entry, manifests and licences are text
+# metadata. desktop/SOURCES.md also requires the product attribution and
+# vendor-notice bundle in usr/share/doc/intcad; the prior licence, notice and
+# Agent notice set is unchanged.
+AGENT_REQUIRED = {
+    f"{AGENT}node": "0755",
+    f"{AGENT}agent.json": "0644",
+    f"{AGENT}agent/main.mjs": "0644",
+    f"{AGENT}node_modules/@mastra/code-sdk/package.json": "0644",
+    f"{AGENT}node_modules/@agentclientprotocol/sdk/package.json": "0644",
+    f"{AGENT}licenses/THIRD-PARTY-LICENSES.txt": "0644",
+    f"{AGENT}licenses/NODE-LICENSE.txt": "0644",
+}
+DOC_REQUIRED = {
+    "share/doc/intcad/ATTRIBUTION.md": "0644",
+    "share/doc/intcad/NOTICE-BUNDLE.md": "0644",
+}
+REQUIRED_MODES = {
+    **{name: "0755" for name in BINARIES},
+    **{f"share/doc/intcad/{name}": "0644" for name in (
         "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES.txt",
         "ASSISTANT-THIRD-PARTY-NOTICES.txt", "WEB-VIEW-PLATFORM-NOTICES.txt",
         "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
-    )
-} | {
-    f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png"
-    for size in (16, 24, 32, 48, 64, 128, 256, 512)
+    )},
+    **DOC_REQUIRED,
+    **AGENT_REQUIRED,
+    "share/applications/ai.intgral.intcad.desktop": "0644",
+    "share/mime/packages/ai.intgral.intcad.xml": "0644",
+    "share/metainfo/ai.intgral.intcad.metainfo.xml": "0644",
+    **{f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png": "0644"
+       for size in (16, 24, 32, 48, 64, 128, 256, 512)},
 }
+REQUIRED = set(REQUIRED_MODES)
 
 
 class Refused(ValueError):
@@ -142,7 +165,7 @@ def _validate_binding(binding):
 
 def _validate_files(files):
     _require(type(files) is dict and len(files) <= 50_000, "invalid approved member inventory")
-    _require(REQUIRED <= files.keys() and any(name.startswith(AGENT) for name in files), "missing required members")
+    _require(REQUIRED <= files.keys(), "missing required members")
     _require({name for name in files if name.startswith("bin/")} == BINARIES,
              "unapproved binary member")
     for name, info in files.items():
@@ -150,8 +173,8 @@ def _validate_files(files):
                  and all(part not in ("", ".", "..") for part in name.split("/")), "invalid member path")
         _require(_fields(info, ("size", "mode", "sha256")) and type(info["size"]) is int and info["size"] >= 0
                  and info["mode"] in ("0644", "0755") and _matches(SHA, info["sha256"]), "invalid member metadata")
-        if name in REQUIRED:
-            _require(info["size"] > 0 and info["mode"] == ("0755" if name in BINARIES else "0644"),
+        if name in REQUIRED_MODES:
+            _require(info["size"] > 0 and info["mode"] == REQUIRED_MODES[name],
                      "invalid required member size or mode")
     directories = {str(parent) for name in files for parent in PurePosixPath(name).parents} - {"."}
     _require(not directories.intersection(files), "member is also a directory")

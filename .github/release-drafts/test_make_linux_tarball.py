@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import importlib.util
 import io
@@ -17,9 +18,22 @@ def sha(data):
 
 
 SOURCE = Path(__file__).resolve().parent.parent / "scripts/verify_linux_fanout.py"
-FILES = {
-    "bin/intcad": "0755", "bin/intcad-cli": "0755",
-    "lib/intcad/mastra-agent/fixture": "0644",
+AGENT_REQUIRED = {
+    "lib/intcad/mastra-agent/node": "0755",
+    "lib/intcad/mastra-agent/agent.json": "0644",
+    "lib/intcad/mastra-agent/agent/main.mjs": "0644",
+    "lib/intcad/mastra-agent/node_modules/@mastra/code-sdk/package.json": "0644",
+    "lib/intcad/mastra-agent/node_modules/@agentclientprotocol/sdk/package.json": "0644",
+    "lib/intcad/mastra-agent/licenses/THIRD-PARTY-LICENSES.txt": "0644",
+    "lib/intcad/mastra-agent/licenses/NODE-LICENSE.txt": "0644",
+}
+DOC_REQUIRED = {
+    "share/doc/intcad/ATTRIBUTION.md": "0644",
+    "share/doc/intcad/NOTICE-BUNDLE.md": "0644",
+}
+REQUIRED_AUX = {
+    **AGENT_REQUIRED,
+    **DOC_REQUIRED,
     "share/applications/ai.intgral.intcad.desktop": "0644",
     "share/mime/packages/ai.intgral.intcad.xml": "0644",
     "share/metainfo/ai.intgral.intcad.metainfo.xml": "0644",
@@ -31,29 +45,19 @@ FILES = {
         "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
     )},
 }
+REQUIRED_BINARIES = {"bin/intcad": "0755", "bin/intcad-cli": "0755"}
+FILES = {
+    **REQUIRED_BINARIES,
+    **REQUIRED_AUX,
+    "lib/intcad/mastra-agent/fixture": "0644",
+}
+AUX_FILES = dict(REQUIRED_AUX)
 
 PAYLOAD_KIND = "intcad-client-linux-build-payload"
 PAYLOAD_ARTIFACT = "intcad-desktop-build-jammy-x86_64"
 PAYLOAD_TARGET = "x86_64-unknown-linux-gnu"
 ENGINE_REVISION = "bf8988db47105666e33d29a5fad32d4d95d857db"
 REPOSITORY_ID = 1472230509
-AUX_FILES = {
-    "lib/intcad/mastra-agent/node": "0755",
-    "lib/intcad/mastra-agent/agent.json": "0644",
-    "lib/intcad/mastra-agent/agent/main.mjs": "0644",
-    "lib/intcad/mastra-agent/licenses/THIRD-PARTY-LICENSES.txt": "0644",
-    "lib/intcad/mastra-agent/licenses/NODE-LICENSE.txt": "0644",
-    "share/applications/ai.intgral.intcad.desktop": "0644",
-    "share/mime/packages/ai.intgral.intcad.xml": "0644",
-    "share/metainfo/ai.intgral.intcad.metainfo.xml": "0644",
-    **{f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png": "0644"
-       for size in (16, 24, 32, 48, 64, 128, 256, 512)},
-    **{f"share/doc/intcad/{name}": "0644" for name in (
-        "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES.txt",
-        "ASSISTANT-THIRD-PARTY-NOTICES.txt", "WEB-VIEW-PLATFORM-NOTICES.txt",
-        "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
-    )},
-}
 
 
 def fixture_bytes(label):
@@ -172,6 +176,47 @@ class TarProducerTests(unittest.TestCase):
         self.approved["tools"]["tar"] = sha(b"not Jammy tar")
         self.seal()
         self.rejects("tool approval")
+
+    def test_each_required_member_is_removed_from_low_level_manifest_and_stage(self):
+        originals = copy.deepcopy(self.approved["files"])
+        for name in (*REQUIRED_BINARIES, *REQUIRED_AUX):
+            with self.subTest(name=name):
+                self.approved["files"].pop(name)
+                path = self.stage / name
+                content = path.read_bytes()
+                path.unlink()
+                self.seal()
+                self.rejects("required members")
+                self.approved["files"] = copy.deepcopy(originals)
+                path.write_bytes(content)
+                path.chmod(int(originals[name]["mode"], 8))
+                self.seal()
+
+    def test_required_modes_and_nonempty_content_are_enforced_by_the_low_level_producer(self):
+        originals = copy.deepcopy(self.approved["files"])
+        for name in ("bin/intcad", "lib/intcad/mastra-agent/node"):
+            with self.subTest(name=name, check="executable-mode"):
+                self.approved["files"][name] = originals[name] | {"mode": "0644"}
+                self.seal()
+                self.rejects("invalid required member size or mode")
+                self.approved["files"] = copy.deepcopy(originals)
+                self.seal()
+        text = "share/doc/intcad/ATTRIBUTION.md"
+        with self.subTest(path=text, check="text-mode"):
+            self.approved["files"][text] = originals[text] | {"mode": "0755"}
+            self.seal()
+            self.rejects("invalid required member size or mode")
+            self.approved["files"] = copy.deepcopy(originals)
+            self.seal()
+        for name in (*REQUIRED_BINARIES, *REQUIRED_AUX):
+            with self.subTest(name=name, check="empty"):
+                self.approved["files"][name] = {
+                    "size": 0, "mode": originals[name]["mode"], "sha256": sha(b""),
+                }
+                self.seal()
+                self.rejects("invalid required member size or mode")
+                self.approved["files"] = copy.deepcopy(originals)
+                self.seal()
 
     def require_jammy(self):
         if not all(Path(f"/usr/bin/{tool}").is_file() and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
@@ -414,6 +459,210 @@ class VerifiedPayloadStageTests(unittest.TestCase):
         self.approved["tools"]["gzip"] = sha(b"not Jammy gzip")
         self.save()
         self.rejects("tool approval")
+
+    def test_each_required_member_is_removed_from_manifest_and_offered_source(self):
+        original_files = copy.deepcopy(self.approved["files"])
+        original_facts = copy.deepcopy(self.facts)
+        original_archive = self.archive
+        members = {
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": self.inventory,
+        }
+        for name in (*REQUIRED_BINARIES, *REQUIRED_AUX):
+            with self.subTest(name=name):
+                if name in REQUIRED_BINARIES:
+                    self.approved["files"].pop(name)
+                    payload_name = name.split("/", 1)[1]
+                    mutated = payload_zip({
+                        key: value for key, value in members.items() if key != payload_name
+                    })
+                    self.payload.write_bytes(mutated)
+                    self.facts["archiveSha256"] = sha(mutated)
+                    self.facts["archiveBytes"] = len(mutated)
+                else:
+                    self.approved["files"].pop(name)
+                    (self.aux / name).unlink()
+                self.save()
+                self.rejects("required members")
+                self.approved["files"] = copy.deepcopy(original_files)
+                self.facts = copy.deepcopy(original_facts)
+                self.payload.write_bytes(original_archive)
+                if name in REQUIRED_AUX:
+                    path = self.aux / name
+                    path.write_bytes(fixture_bytes(name))
+                    path.chmod(int(original_files[name]["mode"], 8))
+                self.save()
+
+    def test_each_required_auxiliary_member_is_required_in_the_offered_snapshot(self):
+        for name in sorted(REQUIRED_AUX):
+            with self.subTest(name=name):
+                path = self.aux / name
+                content = path.read_bytes()
+                path.unlink()
+                self.rejects("auxiliary snapshot")
+                path.write_bytes(content)
+                path.chmod(int(REQUIRED_AUX[name], 8))
+
+    def test_each_required_binary_is_required_in_the_offered_payload(self):
+        original_facts = copy.deepcopy(self.facts)
+        original_archive = self.archive
+        members = {
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": self.inventory,
+        }
+        for name in REQUIRED_BINARIES:
+            with self.subTest(name=name):
+                payload_name = name.split("/", 1)[1]
+                mutated = payload_zip({
+                    key: value for key, value in members.items() if key != payload_name
+                })
+                self.payload.write_bytes(mutated)
+                self.facts["archiveSha256"] = sha(mutated)
+                self.facts["archiveBytes"] = len(mutated)
+                self.save()
+                self.rejects("verified payload archive")
+                self.payload.write_bytes(original_archive)
+                self.facts = copy.deepcopy(original_facts)
+                self.save()
+
+    def test_required_executable_and_text_modes_are_enforced(self):
+        originals = copy.deepcopy(self.approved["files"])
+        for name in ("bin/intcad", "bin/intcad-cli", "lib/intcad/mastra-agent/node"):
+            with self.subTest(name=name, check="approval-executable-mode"):
+                self.approved["files"][name] = originals[name] | {"mode": "0644"}
+                self.save()
+                self.rejects("invalid required member size or mode")
+                self.approved["files"] = copy.deepcopy(originals)
+                self.save()
+        text = "share/doc/intcad/ATTRIBUTION.md"
+        with self.subTest(path=text, check="approval-text-mode"):
+            self.approved["files"][text] = originals[text] | {"mode": "0755"}
+            self.save()
+            self.rejects("invalid required member size or mode")
+            self.approved["files"] = copy.deepcopy(originals)
+            self.save()
+        node = self.aux / "lib/intcad/mastra-agent/node"
+        node.chmod(0o640)
+        self.rejects("auxiliary mode or link mismatch")
+        node.chmod(0o755)
+        attribution = self.aux / "share/doc/intcad/ATTRIBUTION.md"
+        attribution.chmod(0o755)
+        self.rejects("auxiliary mode or link mismatch")
+        attribution.chmod(0o644)
+
+    def test_each_required_file_must_be_nonempty_in_the_approval(self):
+        originals = copy.deepcopy(self.approved["files"])
+        for name in (*REQUIRED_BINARIES, *REQUIRED_AUX):
+            with self.subTest(name=name):
+                self.approved["files"][name] = {
+                    "size": 0, "mode": originals[name]["mode"], "sha256": sha(b""),
+                }
+                self.save()
+                self.rejects("invalid required member size or mode")
+                self.approved["files"] = copy.deepcopy(originals)
+                self.save()
+
+    def test_offered_snapshot_empty_content_is_refused(self):
+        path = self.aux / "lib/intcad/mastra-agent/agent.json"
+        path.write_bytes(b"")
+        self.rejects("auxiliary bytes differ")
+        path.write_bytes(fixture_bytes("lib/intcad/mastra-agent/agent.json"))
+
+    def test_actual_task2_verifier_output_feeds_the_staged_path(self):
+        self.require_jammy()
+        import linux_build_payload as linux_payload
+        import test_linux_build_payload as task2
+
+        binaries = {
+            "intcad": b"\x7fELF" + b"synthetic Task 2 intcad fixture only\n",
+            "intcad-cli": b"\x7fELF" + b"synthetic Task 2 intcad-cli fixture only\n",
+        }
+        inventory = task2.base_inventory()
+        inventory["binaries"] = {
+            name: row | {
+                "sha256": hashlib.sha256(binaries[name]).hexdigest(),
+                "bytes": len(binaries[name]),
+            }
+            for name, row in inventory["binaries"].items()
+        }
+        inventory_raw = task2.encode(inventory)
+        stream = io.BytesIO()
+        with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+            for name in linux_payload.MEMBERS:
+                content = inventory_raw if name == "inventory.json" else binaries[name]
+                archive.writestr(
+                    task2.provider_info(name), content, compress_type=ZIP_DEFLATED,
+                )
+        raw_archive = stream.getvalue()
+        pins = linux_payload.LinuxBuildPayloadPins(
+            artifact_id=task2.ARTIFACT, run_id=task2.RUN, run_attempt=1,
+            workflow_sha=task2.CONTROL, engine_revision=task2.ENGINE,
+            source_revision=task2.SOURCE, source_tree=task2.TREE,
+            lock_sha256=task2.digest(task2.LOCK),
+            archive_sha256=task2.digest(raw_archive),
+            inventory_sha256=task2.digest(inventory_raw),
+            inventory_bytes=len(inventory_raw),
+            binaries=tuple(
+                linux_payload.LinuxBinaryPin(
+                    name=name, sha256=task2.digest(binaries[name]),
+                    bytes=len(binaries[name]),
+                )
+                for name in linux_payload.BINARIES
+            ),
+        )
+        artifact = {
+            "id": task2.ARTIFACT, "name": linux_payload.ARTIFACT_NAME,
+            "expired": False, "size_in_bytes": len(raw_archive),
+            "digest": task2.digest(raw_archive),
+            "workflow_run": {
+                "id": task2.RUN, "repository_id": linux_payload.REPOSITORY_ID,
+                "head_repository_id": linux_payload.REPOSITORY_ID,
+                "head_branch": "main", "head_sha": task2.CONTROL,
+            },
+        }
+        producer = {
+            "schemaVersion": 1, "kind": linux_payload.PRODUCER_KIND,
+            "repositoryId": linux_payload.REPOSITORY_ID, "runId": task2.RUN,
+            "runAttempt": 1, "workflowSha": task2.CONTROL,
+            "artifactId": task2.ARTIFACT, "archiveSha256": task2.digest(raw_archive),
+        }
+        facts = linux_payload.verify_linux_build_payload(
+            artifact=artifact, producer=producer, raw_archive=raw_archive,
+            inventory_raw=inventory_raw, pins=pins,
+        )
+        bound = {
+            "repositoryId": linux_payload.REPOSITORY_ID,
+            "workflowSha": task2.CONTROL, "runId": task2.RUN, "runAttempt": 1,
+            "version": linux_payload.PRODUCT_VERSION,
+            "sourceRef": inventory["candidate"]["ref"],
+            "sourceRevision": task2.SOURCE, "sourceTree": task2.TREE,
+            "lockSha256": task2.digest(task2.LOCK),
+            "qualificationSha256": sha(b"fixture platform"),
+            "contractSha256": sha(b"fixture contract"),
+        }
+        self.payload.write_bytes(raw_archive)
+        self.archive = raw_archive
+        self.facts = facts
+        self.bound = bound
+        self.approved["binding"] = bound.copy()
+        for name in linux_payload.BINARIES:
+            row = facts["binaries"][name]
+            self.approved["files"][f"bin/{name}"] = {
+                "size": row["bytes"], "mode": "0755", "sha256": row["sha256"],
+            }
+        self.save()
+        tarball, handoff = self.produce()
+        self.assertEqual(tarball.name, "intcad-0.1.4-linux-x86_64.tar.gz")
+        result = subprocess.run(
+            [sys.executable, "-I", str(SOURCE), "--consumer", "flatpak",
+             "--expected-binding", str(self.binding_path),
+             "--expected-sha256", sha(tarball.read_bytes()),
+             "--handoff", str(handoff), "--tarball", str(tarball)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_jammy_staged_payload_produces_deterministic_tar(self):
         self.require_jammy()
