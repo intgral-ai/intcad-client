@@ -1,6 +1,6 @@
 """Default-closed Linux tarball policy, owner runtime pin and staged producer.
 
-The registered ``desktop-build.yml`` path uses four narrow modes:
+The registered ``desktop-build.yml`` path uses these narrow modes:
 
 ``policy``
     Reads the versioned ``linux_tarball_policy.json`` with no token and no
@@ -28,6 +28,18 @@ The registered ``desktop-build.yml`` path uses four narrow modes:
     artifact by ID through the same bounded reader, verifies the exact upload
     identity, archive digest/size, strict ZIP members, uploaded handoff and the
     tar member digest before emitting ``verified=true``.
+``intake``
+    One consumer's token-bearing read step. It re-reads the verified tar
+    artifact and the separate protected release admission by ID, verifies the
+    readback facts, exact ZIP members, handoff, binding and tar bytes through
+    ``verify_linux_fanout``, and stages them in the consumer's private
+    workspace. It writes an intake receipt whose ``inputVerified`` result is
+    explicitly not ``qualified`` and has no lifecycle or package acceptance.
+``track``
+    Token-free. It re-verifies the intake receipt and staged bytes, writes a
+    ``BLOCKED`` acceptance record and exits 78. The tar lifecycle, Arch and
+    Flatpak recipes, pinned tooling/runtime, rights and evidence do not exist;
+    no diagnostic, older package or provisional artifact is substituted.
 
 The versioned policy never carries a run-bound digest, approval or artifact ID.
 The environment-scoped owner pin supplies those exact values after the current
@@ -57,22 +69,34 @@ import linux_build_payload_github as transport
 import make_linux_tarball as producer
 from verify_release_bytes import Blocked, check_zip_members
 
+# The strict fan-out intake lives with the other registered workflow scripts.
+_SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+import verify_linux_fanout as fanout
+
 
 POLICY_KIND = "intcad-client-linux-tarball-policy"
 POLICY_ENVIRONMENT = "intcad-linux-tarball-approval"
 RUNTIME_PIN_KIND = "intcad-client-linux-tarball-runtime-pin"
 SELECTION_KIND = "intcad-client-linux-tarball-selection"
 ACQUISITION_KIND = "intcad-client-linux-tarball-acquisition"
+INTAKE_KIND = "intcad-client-linux-tarball-intake"
+ACCEPTANCE_KIND = "intcad-client-linux-tarball-acceptance"
 APPROVAL_ARTIFACT_NAME = "intcad-client-linux-tarball-approval"
 AUXILIARY_ARTIFACT_NAME = "intcad-client-linux-tarball-auxiliary"
 ADMISSION_ARTIFACT_NAME = "intcad-release-admission"
 TARBALL_ARTIFACT_NAME = "intcad-client-linux-tarball-x86_64"
 WORK_NAME = "intcad-linux-tarball"
+FANOUT_WORK_PREFIX = "intcad-linux-fanout"
 STAGING_NAME = "staging"
 PUBLISHED_NAME = "published"
 READBACK_NAME = "readback"
 SELECTION_NAME = "selection.json"
 MANIFEST_NAME = "acquisition.json"
+INTAKE_NAME = "intake.json"
+ACCEPTANCE_NAME = "acceptance.json"
+FANOUT_CONSUMERS = ("tar", "arch", "flatpak")
 TARBALL_FORMAT = producer.TARBALL_FORMAT
 TARGET = payload.TARGET
 REPOSITORY = payload.REPOSITORY
@@ -82,6 +106,8 @@ MAX_POLICY_BYTES = 64 * 1024
 MAX_SECRET_BYTES = 64 * 1024
 MAX_SELECTION_BYTES = 64 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
+MAX_INTAKE_BYTES = 16 * 1024
+MAX_ACCEPTANCE_BYTES = 16 * 1024
 MAX_BINDING_BYTES = 16 * 1024
 MAX_ADMISSION_BYTES = 64 * 1024
 MAX_APPROVAL_BYTES = 16 * 1024 * 1024
@@ -98,6 +124,9 @@ BARE_SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 POSITIVE = re.compile(r"[1-9][0-9]{0,19}")
 MEMBER = re.compile(r"(?:lib|share)/[^\\\x00-\x1f\x7f]+")
+TARBALL_NAME = re.compile(
+    r"intcad-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?-linux-x86_64\.tar\.gz"
+)
 POLICY_FIELDS = {"schemaVersion", "kind", "enabled", "environment"}
 RUNTIME_PIN_FIELDS = {
     "schemaVersion", "kind", "environment", "repositoryId", "runId",
@@ -111,6 +140,18 @@ SELECTION_FIELDS = {
 ACQUISITION_FIELDS = {
     "schemaVersion", "kind", "policySha256", "bindingSha256", "pin",
     "binding", "approval", "auxiliary", "payload", "facts",
+}
+INTAKE_FIELDS = {
+    "schemaVersion", "kind", "consumer", "inputVerified", "qualified",
+    "lifecycle", "productAcceptance", "repositoryId", "runId", "runAttempt",
+    "workflowSha", "bindingSha256", "artifact", "tarball", "handoff",
+}
+INTAKE_ARTIFACT_FIELDS = {"id", "archiveSha256", "archiveBytes"}
+INTAKE_TARBALL_FIELDS = {"name", "sha256", "bytes"}
+INTAKE_HANDOFF_FIELDS = {"sha256", "bytes"}
+ACCEPTANCE_FIELDS = {
+    "schemaVersion", "kind", "consumer", "status", "inputVerified", "qualified",
+    "lifecycle", "package", "bindingSha256", "blocked",
 }
 FILE_FIELDS = {"path", "sha256", "bytes"}
 AUXILIARY_FIELDS = {"path"}
@@ -129,6 +170,28 @@ POLICY_HELD = "Linux tarball policy is disabled."
 ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
 STAGED = "PASS: private tarball produced and local readback complete; no upload verification."
 PUBLISHED = "PASS: uploaded tar bytes, handoff and binding were read back; no release authorization."
+INTAKE = (
+    "PASS: exact remote tar bytes staged for one consumer; "
+    "input verification only, not qualified and no package acceptance."
+)
+
+# The recipes below do not exist in this repository. A consumer may stage the
+# exact verified tar input, but it must not substitute a diagnostic, an older
+# package or a provisional artifact for a real lifecycle or format build.
+FANOUT_BLOCKS = {
+    "tar": (
+        "tar lifecycle acceptance recipe, install/run/update/login/Agent "
+        "permissions and lifecycle evidence are not provisioned",
+    ),
+    "arch": (
+        "Arch packaging recipe, independently pinned tooling/runtime and "
+        "format approval are not provisioned",
+    ),
+    "flatpak": (
+        "Flatpak packaging recipe, independently pinned SDK/runtime, ABI "
+        "compatibility evidence and format approval are not provisioned",
+    ),
+}
 
 
 class Held(RuntimeError):
@@ -395,10 +458,10 @@ def _payload_contract(environ):
     return pins, facts, archive_bytes
 
 
-def _expected_release(environ, pins):
+def _release_context(environ):
     _require(environ.get("RELEASE_APPROVED") == "true",
              "release admission is not approved")
-    values = {
+    return {
         "binding_sha256": _environment_text(environ, "RELEASE_BINDING_SHA256", SHA),
         "qualification_sha256": _environment_text(
             environ, "RELEASE_QUALIFICATION_SHA256", SHA,
@@ -411,6 +474,10 @@ def _expected_release(environ, pins):
         "attempt": _environment_number(environ, "RELEASE_RUN_ATTEMPT"),
         "workflow_sha": _environment_text(environ, "RELEASE_WORKFLOW_SHA", COMMIT),
     }
+
+
+def _expected_release(environ, pins):
+    values = _release_context(environ)
     _require(values["attempt"] == 1
              and values["run_id"] == pins.run_id
              and values["attempt"] == pins.run_attempt
@@ -1128,6 +1195,370 @@ def _validate_upload_members(archive, *, name, expected_tar, expected_handoff, b
     return tarball
 
 
+def _fanout_work(environ, consumer_name, *, create):
+    runner_temp = environ.get("RUNNER_TEMP")
+    _require(type(runner_temp) is str and os.path.isabs(runner_temp),
+             "invalid RUNNER_TEMP")
+    root = Path(runner_temp)
+    _require(root.is_dir(), "RUNNER_TEMP is not a directory")
+    work = root / f"{FANOUT_WORK_PREFIX}-{consumer_name}"
+    if create:
+        try:
+            work.mkdir(mode=0o700)
+        except FileExistsError:
+            raise Refused("fan-out work directory already exists") from None
+        work.chmod(0o700)
+    else:
+        _require(work.is_dir() and not work.is_symlink(),
+                 "fan-out work directory is missing")
+    return work
+
+
+def _fanout_consumer(environ, consumer_name):
+    value = consumer_name if consumer_name is not None else environ.get(
+        "INTCAD_LINUX_TAR_CONSUMER",
+    )
+    _require(value in FANOUT_CONSUMERS, "invalid fan-out consumer")
+    return value
+
+
+def _fanout_expected(environ, context, consumer_name):
+    _require(environ.get("INTCAD_LINUX_TAR_VERIFIED") == "true",
+             "the same-run tar input is not verified")
+    binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
+    _require(_environment_text(environ, "INTCAD_LINUX_TAR_BINDING_SHA256", SHA)
+             == binding_sha256, "tar and release bindings differ")
+    release = _release_context(environ)
+    _require(release["run_id"] == context["run_id"]
+             and release["attempt"] == context["attempt"]
+             and release["workflow_sha"] == context["workflow_sha"],
+             "release admission is not from this protected run")
+    tar_run_id = _environment_number(environ, "INTCAD_LINUX_TAR_RUN_ID")
+    tar_attempt = _environment_number(environ, "INTCAD_LINUX_TAR_RUN_ATTEMPT")
+    tar_workflow = _environment_text(environ, "INTCAD_LINUX_TAR_WORKFLOW_SHA", COMMIT)
+    _require(tar_run_id == context["run_id"]
+             and tar_attempt == context["attempt"]
+             and tar_workflow == context["workflow_sha"],
+             "tar input is not from this protected run")
+    artifact = {
+        "id": _environment_number(environ, "INTCAD_LINUX_TAR_ARTIFACT_ID"),
+        "archiveSha256": _environment_text(
+            environ, "INTCAD_LINUX_TAR_ARCHIVE_SHA256", SHA,
+        ),
+        "archiveBytes": _environment_number(
+            environ, "INTCAD_LINUX_TAR_ARCHIVE_BYTES",
+        ),
+    }
+    _require(0 < artifact["archiveBytes"] <= MAX_UPLOAD_ARCHIVE_BYTES,
+             "remote tar archive is out of bounds")
+    tarball_name = _environment_text(
+        environ, "INTCAD_LINUX_TAR_TARBALL_NAME", TARBALL_NAME,
+    )
+    tarball = {
+        "name": tarball_name,
+        "sha256": _environment_text(
+            environ, "INTCAD_LINUX_TAR_TARBALL_SHA256", SHA,
+        ),
+        "bytes": _environment_number(environ, "INTCAD_LINUX_TAR_TARBALL_BYTES"),
+    }
+    _require(0 < tarball["bytes"] <= MAX_UPLOAD_ARCHIVE_BYTES,
+             "remote tar member is out of bounds")
+    handoff = {
+        "sha256": _environment_text(
+            environ, "INTCAD_LINUX_TAR_HANDOFF_SHA256", SHA,
+        ),
+        "bytes": _environment_number(environ, "INTCAD_LINUX_TAR_HANDOFF_BYTES"),
+    }
+    _require(0 < handoff["bytes"] <= MAX_INTAKE_BYTES,
+             "remote tar handoff is out of bounds")
+    admission_id = _environment_number(environ, "ADMISSION_ARTIFACT_ID")
+    _require(artifact["id"] != admission_id, "artifact IDs must be independent")
+    return {
+        "consumer": consumer_name,
+        "binding_sha256": binding_sha256,
+        "release": release,
+        "artifact": artifact,
+        "tarball": tarball,
+        "handoff": handoff,
+        "admission_id": admission_id,
+        "admission_digest": _environment_text(
+            environ, "ADMISSION_ARCHIVE_SHA256", SHA,
+        ),
+    }
+
+
+def _extract_upload_members(archive_path, expected, root):
+    root.mkdir(mode=0o700)
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            for name in sorted(expected):
+                _require("/" not in name and "\\" not in name and name not in (".", ".."),
+                         "unsafe tar artifact member")
+                digest, size = expected[name]
+                destination = root / name
+                measured = 0
+                hasher = hashlib.sha256()
+                with archive.open(name) as source, destination.open("xb") as target:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        measured += len(block)
+                        _require(measured <= size,
+                                 "tar artifact member differs from the verified size")
+                        hasher.update(block)
+                        target.write(block)
+                _require(measured == size
+                         and "sha256:" + hasher.hexdigest() == digest,
+                         "tar artifact member differs from the verified bytes")
+                destination.chmod(0o600)
+    except Refused:
+        raise
+    except Exception:
+        raise Refused("tar artifact cannot be extracted") from None
+    seen = {
+        candidate.relative_to(root).as_posix()
+        for candidate in root.rglob("*") if candidate.is_file()
+    }
+    _require(seen == set(expected), "tar artifact extraction is incomplete")
+    return root
+
+
+def intake_from_environment(environ=None, *, consumer_name=None):
+    """Token-bearing: authenticate and stage one consumer's verified tar input."""
+    environ = os.environ if environ is None else environ
+    try:
+        context = _current_context(environ)
+        consumer_name = _fanout_consumer(environ, consumer_name)
+        expected = _fanout_expected(environ, context, consumer_name)
+        work = _fanout_work(environ, consumer_name, create=True)
+        staging = work / "input"
+        staging.mkdir(mode=0o700)
+        extraction = work / "tar"
+        reader = transport.make_reader(
+            gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
+            token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
+        )
+
+        admission_zip = work / "admission.zip"
+        _download_artifact(
+            reader, expected["admission_id"], ADMISSION_ARTIFACT_NAME,
+            expected["admission_digest"], MAX_ADMISSION_ARCHIVE_BYTES,
+            admission_zip, same_run=context,
+        )
+        admission_members = _read_zip_entries(
+            admission_zip,
+            {"binding.json": MAX_BINDING_BYTES, "admission.json": MAX_ADMISSION_BYTES},
+        )
+        binding = _validate_admission(
+            admission_members["binding.json"], admission_members["admission.json"],
+            binding_sha256=expected["binding_sha256"], context=context,
+            expected=expected["release"],
+        )
+        binding_path = _write_input(
+            staging, "binding.json", admission_members["binding.json"],
+        )
+
+        tar_zip = work / "tar.zip"
+        _download_artifact(
+            reader, expected["artifact"]["id"], TARBALL_ARTIFACT_NAME,
+            expected["artifact"]["archiveSha256"], MAX_UPLOAD_ARCHIVE_BYTES,
+            tar_zip, same_run=context,
+            expected_size=expected["artifact"]["archiveBytes"],
+        )
+        _validate_upload_members(
+            tar_zip, name=expected["tarball"]["name"],
+            expected_tar=expected["tarball"], expected_handoff=expected["handoff"],
+            binding=binding,
+        )
+        _extract_upload_members(
+            tar_zip,
+            {
+                expected["tarball"]["name"]: (
+                    expected["tarball"]["sha256"], expected["tarball"]["bytes"],
+                ),
+                "tar-handoff.json": (
+                    expected["handoff"]["sha256"], expected["handoff"]["bytes"],
+                ),
+            },
+            extraction,
+        )
+        tarball_path = extraction / expected["tarball"]["name"]
+        handoff_path = extraction / "tar-handoff.json"
+        try:
+            fanout._verify_inputs(
+                binding_path, expected["tarball"]["sha256"],
+                handoff_path, tarball_path,
+            )
+        except fanout.IntakeError as error:
+            raise Refused(f"fan-out intake refused: {error}") from None
+        archive_bytes, archive_digest = _hash_path(tar_zip)
+        _require(archive_digest == expected["artifact"]["archiveSha256"]
+                 and archive_bytes == expected["artifact"]["archiveBytes"],
+                 "remote tar archive changed after validation")
+
+        receipt = {
+            "schemaVersion": 1,
+            "kind": INTAKE_KIND,
+            "consumer": consumer_name,
+            "inputVerified": True,
+            "qualified": False,
+            "lifecycle": "NOT_RUN",
+            "productAcceptance": "NOT_RUN",
+            "repositoryId": REPOSITORY_ID,
+            "runId": context["run_id"],
+            "runAttempt": context["attempt"],
+            "workflowSha": context["workflow_sha"],
+            "bindingSha256": expected["binding_sha256"],
+            "artifact": {
+                "id": expected["artifact"]["id"],
+                "archiveSha256": archive_digest,
+                "archiveBytes": archive_bytes,
+            },
+            "tarball": dict(expected["tarball"]),
+            "handoff": dict(expected["handoff"]),
+        }
+        receipt_path = work / INTAKE_NAME
+        receipt_raw = (
+            json.dumps(receipt, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode()
+        _write_private(receipt_path, receipt_raw)
+        values = {
+            "intake_verified": "true",
+            "consumer": consumer_name,
+            "receipt": str(receipt_path),
+            "receipt_sha256": _sha(receipt_raw),
+            "binding": str(binding_path),
+            "tarball": str(tarball_path),
+            "handoff": str(handoff_path),
+            "archive_sha256": archive_digest,
+            "archive_bytes": str(archive_bytes),
+            "tarball_name": expected["tarball"]["name"],
+            "tarball_sha256": expected["tarball"]["sha256"],
+            "tarball_bytes": str(expected["tarball"]["bytes"]),
+            "handoff_sha256": expected["handoff"]["sha256"],
+            "handoff_bytes": str(expected["handoff"]["bytes"]),
+        }
+        _write_output(environ, values)
+        return values
+    except (Held, Refused):
+        raise
+    except Exception:
+        raise Refused(REFUSED) from None
+
+
+def _load_intake(environ, consumer_name, context):
+    path = environ.get("INTCAD_LINUX_TAR_INTAKE")
+    _require(type(path) is str and os.path.isabs(path),
+             "missing fan-out intake receipt")
+    raw = _read_regular(path, MAX_INTAKE_BYTES, "fan-out intake receipt")
+    receipt = _json(raw, "fan-out intake receipt")
+    _require(type(receipt) is dict and set(receipt) == INTAKE_FIELDS,
+             "invalid fan-out intake fields")
+    _require(type(receipt["schemaVersion"]) is int and receipt["schemaVersion"] == 1
+             and receipt["kind"] == INTAKE_KIND,
+             "invalid fan-out intake header")
+    _require(receipt["consumer"] == consumer_name,
+             "intake receipt names another consumer")
+    _require(receipt["inputVerified"] is True and receipt["qualified"] is False
+             and receipt["lifecycle"] == "NOT_RUN"
+             and receipt["productAcceptance"] == "NOT_RUN",
+             "invalid fan-out intake result")
+    _require(receipt["repositoryId"] == REPOSITORY_ID
+             and receipt["runId"] == context["run_id"]
+             and receipt["runAttempt"] == context["attempt"]
+             and receipt["workflowSha"] == context["workflow_sha"],
+             "intake receipt is not from this protected run")
+    _require(_matches(SHA, receipt["bindingSha256"]), "invalid intake binding digest")
+    artifact = receipt["artifact"]
+    _require(type(artifact) is dict and set(artifact) == INTAKE_ARTIFACT_FIELDS
+             and _positive(artifact["id"])
+             and _matches(SHA, artifact["archiveSha256"])
+             and _positive(artifact["archiveBytes"]),
+             "invalid intake artifact record")
+    tarball = receipt["tarball"]
+    _require(type(tarball) is dict and set(tarball) == INTAKE_TARBALL_FIELDS
+             and _matches(TARBALL_NAME, tarball["name"])
+             and _matches(SHA, tarball["sha256"])
+             and _positive(tarball["bytes"]),
+             "invalid intake tarball record")
+    handoff = receipt["handoff"]
+    _require(type(handoff) is dict and set(handoff) == INTAKE_HANDOFF_FIELDS
+             and _matches(SHA, handoff["sha256"])
+             and _positive(handoff["bytes"]),
+             "invalid intake handoff record")
+
+    receipt_path = Path(path)
+    work = _fanout_work(environ, consumer_name, create=False)
+    _require(receipt_path.parent == work,
+             "intake receipt is outside the consumer workspace")
+    staging = work / "input"
+    extraction = work / "tar"
+    _require(staging.is_dir() and not staging.is_symlink(),
+             "fan-out input directory is missing")
+    _require(extraction.is_dir() and not extraction.is_symlink(),
+             "fan-out tar directory is missing")
+    binding_path = staging / "binding.json"
+    tarball_path = extraction / tarball["name"]
+    handoff_path = extraction / "tar-handoff.json"
+    _require(
+        {candidate.name for candidate in staging.iterdir()} == {"binding.json"},
+        "fan-out input directory contains unexpected members",
+    )
+    _require(
+        {candidate.name for candidate in extraction.iterdir()}
+        == {tarball["name"], "tar-handoff.json"},
+        "fan-out tar directory contains unexpected members",
+    )
+    for candidate, record, label in (
+        (binding_path, {"sha256": receipt["bindingSha256"]}, "binding"),
+        (tarball_path, tarball, "tarball"),
+        (handoff_path, handoff, "handoff"),
+    ):
+        measured, digest = _hash_path(candidate)
+        _require(digest == record["sha256"]
+                 and ("bytes" not in record or measured == record["bytes"]),
+                 f"staged {label} changed after intake")
+    try:
+        fanout._verify_inputs(
+            binding_path, tarball["sha256"], handoff_path, tarball_path,
+        )
+    except fanout.IntakeError as error:
+        raise Refused(f"fan-out intake refused: {error}") from None
+    return receipt, work
+
+
+def track_from_environment(environ=None, *, consumer_name=None):
+    """Token-free: hold the consumer before any lifecycle or format build."""
+    environ = os.environ if environ is None else environ
+    try:
+        context = _current_context(environ)
+        consumer_name = _fanout_consumer(environ, consumer_name)
+        receipt, work = _load_intake(environ, consumer_name, context)
+        acceptance = {
+            "schemaVersion": 1,
+            "kind": ACCEPTANCE_KIND,
+            "consumer": consumer_name,
+            "status": "BLOCKED",
+            "inputVerified": True,
+            "qualified": False,
+            "lifecycle": "NOT_RUN",
+            "package": "NOT_RUN",
+            "notAccepted": ["install", "run", "update", "login", "agent"],
+            "bindingSha256": receipt["bindingSha256"],
+            "blocked": list(FANOUT_BLOCKS[consumer_name]),
+        }
+        acceptance_path = work / ACCEPTANCE_NAME
+        _require(not os.path.lexists(acceptance_path),
+                 "fan-out acceptance was already recorded")
+        _write_private(
+            acceptance_path,
+            (json.dumps(acceptance, separators=(",", ":"), sort_keys=True) + "\n").encode(),
+        )
+        raise Held("BLOCKED: " + "; ".join(FANOUT_BLOCKS[consumer_name]))
+    except (Held, Refused):
+        raise
+    except Exception:
+        raise Refused(REFUSED) from None
+
+
 def readback_from_environment(environ=None):
     """Scoped token-bearing post-upload read of the actual uploaded bytes."""
     environ = os.environ if environ is None else environ
@@ -1141,8 +1572,7 @@ def readback_from_environment(environ=None):
         )
         upload_digest = "sha256:" + upload_digest
         tarball_name = _environment_text(
-            environ, "INTCAD_LINUX_TAR_TARBALL_NAME",
-            re.compile(r"intcad-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz"),
+            environ, "INTCAD_LINUX_TAR_TARBALL_NAME", TARBALL_NAME,
         )
         expected_tar = {
             "sha256": _environment_text(environ, "INTCAD_LINUX_TAR_TARBALL_SHA256", SHA),
@@ -1165,7 +1595,7 @@ def readback_from_environment(environ=None):
             token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
         )
         archive = readback / "uploaded.zip"
-        _download_artifact(
+        record, _ = _download_artifact(
             reader, upload_id, TARBALL_ARTIFACT_NAME, upload_digest,
             MAX_UPLOAD_ARCHIVE_BYTES, archive, same_run=context,
         )
@@ -1176,10 +1606,20 @@ def readback_from_environment(environ=None):
             archive, name=tarball_name, expected_tar=expected_tar,
             expected_handoff=expected_handoff, binding=binding,
         )
+        archive_bytes, archive_digest = _hash_path(archive)
+        _require(archive_bytes == record["size_in_bytes"]
+                 and archive_digest == upload_digest,
+                 "uploaded tar archive changed after validation")
         values = {
             "verified": "true",
             "artifact_id": str(upload_id),
+            "archive_sha256": archive_digest,
+            "archive_bytes": str(archive_bytes),
+            "tarball_name": tarball_name,
             "tarball_sha256": expected_tar["sha256"],
+            "tarball_bytes": str(expected_tar["bytes"]),
+            "handoff_sha256": expected_handoff["sha256"],
+            "handoff_bytes": str(expected_handoff["bytes"]),
         }
         _write_output(environ, values)
         return values
@@ -1192,8 +1632,12 @@ def readback_from_environment(environ=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "mode", choices=("policy", "authorize", "acquire", "stage", "readback"),
+        "mode",
+        choices=(
+            "policy", "authorize", "acquire", "stage", "readback", "intake", "track",
+        ),
     )
+    parser.add_argument("consumer", nargs="?", choices=FANOUT_CONSUMERS)
     arguments = parser.parse_args(argv)
     try:
         if arguments.mode == "policy":
@@ -1204,8 +1648,12 @@ def main(argv=None):
             acquire_from_environment()
         elif arguments.mode == "stage":
             stage_from_environment()
-        else:
+        elif arguments.mode == "readback":
             readback_from_environment()
+        elif arguments.mode == "intake":
+            intake_from_environment(consumer_name=arguments.consumer)
+        else:
+            track_from_environment(consumer_name=arguments.consumer)
     except Held as error:
         print(f"Linux tarball held: {error}", file=sys.stderr)
         return 78
@@ -1223,8 +1671,10 @@ def main(argv=None):
         print(ACQUIRED)
     elif arguments.mode == "stage":
         print(STAGED)
-    else:
+    elif arguments.mode == "readback":
         print(PUBLISHED)
+    else:
+        print(INTAKE)
     return 0
 
 

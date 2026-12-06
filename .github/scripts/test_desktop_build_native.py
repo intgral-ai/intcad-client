@@ -79,6 +79,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(set(lanes), {
             "admit", "release_admission", "build", "linux_build_payload", "windows",
             "macos", "linux_tar_policy", "linux_tar_input",
+            "linux_tar", "linux_arch", "linux_flatpak",
         })
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("cancel-in-progress: false", top)
