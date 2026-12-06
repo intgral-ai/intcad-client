@@ -3,10 +3,12 @@
 The owner-approved control file lists exact Client source pins, release
 identity and Platform evidence pins. It starts empty. An approval is not
 inferred from the uploaded record, a provider response or a candidate file.
-This release-only adapter reads one by-ID record through the bounded transport
-in ``release_qualification_readback``, resolves the exact Engine from the
-admitted checkout's raw manifest and lock, and emits a per-run release binding
-whose ``qualificationSha256`` is the verified raw record digest.
+This release-only adapter accepts only the exact protected
+``desktop-release.yml@main`` root; a direct ``desktop-build.yml@main`` dispatch
+remains an ordinary build. It reads one by-ID record through the bounded
+transport in ``release_qualification_readback``, resolves the exact Engine from
+the admitted checkout's raw manifest and lock, and emits a per-run release
+binding whose ``qualificationSha256`` is the verified raw record digest.
 
 The control file schema (all fields required, no extras)::
 
@@ -46,6 +48,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -69,6 +72,8 @@ KIND = "intcad-client-platform-eligibility-approvals"
 ADMISSION_KIND = "intcad-client-release-admission"
 SCHEMA_VERSION = 1
 REPOSITORY_ID = 1472230509
+RELEASE_CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+_PROVIDER_DEADLINE_SECONDS = 30
 MAX_APPROVAL_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -88,7 +93,13 @@ _ENGINE_SOURCE = re.compile(
     r"git\+https://github\.com/intgral-ai/intcad-platform\?rev=([0-9a-f]{40})#\1"
 )
 _API = "repos/intgral-ai/intcad-platform/actions/"
-_REDIRECT_HOSTS = frozenset({"pipelines.actions.githubusercontent.com"})
+# Exact GitHub signed-download hosts. pipelines is the documented download
+# host; productionresultssa0 is observed for the historical eligibility ZIP
+# and gate-job logs. No wildcard blob or regional alias is accepted.
+_REDIRECT_HOSTS = frozenset({
+    "pipelines.actions.githubusercontent.com",
+    "productionresultssa0.blob.core.windows.net",
+})
 _ACCEPT = "application/vnd.github+json"
 _USER_AGENT = "intcad-client-release-admission"
 
@@ -129,6 +140,17 @@ class ApprovedAdmission:
 def _require(condition, message):
     if not condition:
         raise AdmissionError(message)
+
+
+def require_release_caller(env, event, policy):
+    """Require the exact protected release root, not a direct desktop build."""
+    try:
+        facts = policy.admit_run(env, event)
+    except policy.PolicyError as error:
+        raise AdmissionError(str(error)) from error
+    _require(env.get("GITHUB_WORKFLOW_REF") == RELEASE_CALLER_REF,
+             "release admission requires the protected release caller")
+    return facts
 
 
 def _exact(value, fields, label):
@@ -371,8 +393,9 @@ def provider_fetch(path, limit, token=None):
     # A fixed empty ProxyHandler prevents ambient proxy state from choosing a
     # provider host. The redirect handler never forwards the bearer token.
     opener = build_opener(ProxyHandler({}), _BoundedGitHubRedirect())
+    started = time.monotonic()
     try:
-        with opener.open(request, timeout=30) as response:
+        with opener.open(request, timeout=_PROVIDER_DEADLINE_SECONDS) as response:
             try:
                 final = urlsplit(response.geturl())
                 final_port = final.port
@@ -387,6 +410,8 @@ def provider_fetch(path, limit, token=None):
             raw = response.read(limit + 1)
     except (HTTPError, URLError, http.client.HTTPException, OSError) as error:
         raise OSError("Platform eligibility provider read failed") from error
+    _require(time.monotonic() - started <= _PROVIDER_DEADLINE_SECONDS,
+             "Platform eligibility provider deadline exceeded")
     _require(0 < len(raw) <= limit, "Expected a bounded Platform eligibility provider response.")
     return raw
 
@@ -420,20 +445,10 @@ def _outputs(path, values):
             print(f"{key}={value}", file=output)
 
 
-def _parse_env(name):
-    value = os.environ.get(name, "")
-    _require(re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None, f"invalid {name}")
-    return int(value)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.parse_args()
     try:
-        run_id = _parse_env("GITHUB_RUN_ID")
-        run_attempt = _parse_env("GITHUB_RUN_ATTEMPT")
-        repository_id = _parse_env("GITHUB_REPOSITORY_ID")
-        workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA", "")
         source_revision = os.environ.get("RELEASE_SOURCE_COMMIT", "")
         candidate_value = os.environ.get("RELEASE_CANDIDATE", "")
         approvals_value = os.environ.get("RELEASE_APPROVALS", "")
@@ -446,6 +461,10 @@ def main():
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
         import desktop_build_policy as policy
 
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        caller = require_release_caller(os.environ, event, policy)
+        run_id, run_attempt = caller["run_id"], caller["run_attempt"]
+        repository_id, workflow_sha = caller["repository_id"], caller["workflow_sha"]
         approved = load_approved_admission(approvals, source_revision=source_revision)
         # Remove the read credential before any candidate checkout measurement so
         # ambient child Git processes cannot inherit it.
@@ -455,12 +474,13 @@ def main():
             approved, repository_id=repository_id, run_id=run_id,
             run_attempt=run_attempt, workflow_sha=workflow_sha,
         )
-        facts = checkout_facts(candidate, approved, policy)
+        checkout = checkout_facts(candidate, approved, policy)
         result = admit_from_provider(
             admissions=(ClientAdmission(
-                binding=binding, source_pins=approved.source, checkout=facts,
+                binding=binding, source_pins=approved.source, checkout=checkout,
             ),),
-            platform_pins=approved.platform_pins, now=datetime.now(timezone.utc),
+            platform_pins=approved.platform_pins,
+            now=lambda: datetime.now(timezone.utc),
             fetch=partial(provider_fetch, token=token),
         )
         _require(result.qualification_sha256 == binding["qualificationSha256"],

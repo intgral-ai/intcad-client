@@ -108,7 +108,10 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 self.assertNotIn("concurrency:", lanes[job])
                 self.assertNotIn("release_admission", lanes[job])
         self.assertIn("needs: admit\n", lanes["release_admission"])
-        self.assertIn("github.event_name == 'workflow_call'", lanes["release_admission"])
+        self.assertIn("github.workflow_ref == "
+                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                      lanes["release_admission"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
 
     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]

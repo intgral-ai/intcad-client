@@ -24,6 +24,38 @@ CLIENT_LOCK = "sha256:" + "3" * 64
 CONTRACT = "sha256:" + "4" * 64
 ARCHIVE = "sha256:" + "5" * 64
 RECORD = "sha256:" + "6" * 64
+RELEASE_CALLER = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+SIGNED_HOST = "productionresultssa0.blob.core.windows.net"
+
+
+def release_event():
+    return {
+        "inputs": None,
+        "repository": {
+            "id": 1472230509, "full_name": "intgral-ai/intcad-client",
+            "private": True, "default_branch": "main",
+        },
+        "sender": {"id": 61653609},
+    }
+
+
+def release_env():
+    return {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_REPOSITORY": "intgral-ai/intcad-client",
+        "GITHUB_REPOSITORY_ID": "1472230509",
+        "GITHUB_ACTOR_ID": "61653609",
+        "GITHUB_RUN_ID": "12345",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": CONTROL,
+        "GITHUB_WORKFLOW_SHA": CONTROL,
+        "GITHUB_WORKFLOW_REF": RELEASE_CALLER,
+        "CONTROL_JOB_CONTEXT": json.dumps({
+            "workflow_ref": policy.WORKFLOW_REF, "workflow_sha": CONTROL,
+        }),
+    }
 
 
 def approval(source_revision=SOURCE, **changes):
@@ -71,6 +103,42 @@ def cargo_lock(revision=SOURCE):
         'version = "1.0.0"\n'
         'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
     ).encode()
+
+
+class FakeResponse:
+    def __init__(self, url, payload):
+        self.url = url
+        self.payload = payload
+        self.status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def geturl(self):
+        return self.url
+
+    def read(self, _limit):
+        return self.payload
+
+
+class FakeOpener:
+    def __init__(self, final_url, payload):
+        self.final_url = final_url
+        self.payload = payload
+        self.request = None
+        self.timeout = None
+        self.redirect = None
+
+    def open(self, request, timeout):
+        self.request = request
+        self.timeout = timeout
+        self.redirect = admission._BoundedGitHubRedirect().redirect_request(
+            request, None, 302, "Found", {}, self.final_url,
+        )
+        return FakeResponse(self.final_url, self.payload)
 
 
 class ReleaseAdmissionTests(unittest.TestCase):
@@ -216,11 +284,12 @@ class ReleaseAdmissionTests(unittest.TestCase):
         script = Path(__file__).resolve().parent / "release_admission.py"
         approvals = Path(__file__).resolve().parent / "platform_eligibility_approvals.json"
         output = self.root / "output"
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps(release_event()), encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-B", str(script)],
-            env={
-                "GITHUB_REPOSITORY_ID": "1472230509", "GITHUB_RUN_ID": "1234",
-                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW_SHA": "a" * 40,
+            env=release_env() | {
+                "GITHUB_EVENT_PATH": str(event_path),
                 "RELEASE_SOURCE_COMMIT": SOURCE, "RELEASE_CANDIDATE": str(self.root),
                 "RELEASE_APPROVALS": str(approvals), "RUNNER_TEMP": str(self.root),
                 "GITHUB_OUTPUT": str(output),
@@ -231,22 +300,80 @@ class ReleaseAdmissionTests(unittest.TestCase):
         self.assertIn("no approved release admission", result.stderr)
         self.assertFalse(output.exists())
 
+    def test_release_caller_requires_the_exact_protected_release_root(self):
+        env, event = release_env(), release_event()
+        for event_name in ("workflow_dispatch", "workflow_call"):
+            with self.subTest(event_name=event_name):
+                facts = admission.require_release_caller(
+                    env | {"GITHUB_EVENT_NAME": event_name}, event, policy,
+                )
+                self.assertEqual(
+                    (facts["run_id"], facts["run_attempt"], facts["workflow_sha"]),
+                    (12345, 1, CONTROL),
+                )
+        for label, change in {
+            "ordinary desktop-build root": {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF},
+            "wrong actor": {"GITHUB_ACTOR_ID": "99"},
+            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
+            "unprotected ref": {"GITHUB_REF": "refs/tags/main"},
+            "wrong control sha": {"CONTROL_JOB_CONTEXT": json.dumps({
+                "workflow_ref": policy.WORKFLOW_REF, "workflow_sha": "b" * 40,
+            })},
+            "wrong event": {"GITHUB_EVENT_NAME": "push"},
+        }.items():
+            with self.subTest(label=label), self.assertRaises(admission.AdmissionError):
+                admission.require_release_caller(env | change, event, policy)
+        with self.assertRaises(admission.AdmissionError):
+            admission.require_release_caller(env, release_event() | {"inputs": {"source": SOURCE}}, policy)
+
     def test_provider_redirects_are_limited_and_drop_the_bearer_token(self):
         handler = admission._BoundedGitHubRedirect()
-        followed = handler.redirect_request(
-            None, None, 302, "Found", {},
-            "https://pipelines.actions.githubusercontent.com/signed/download",
-        )
-        self.assertIsNone(followed.get_header("Authorization"))
-        self.assertEqual(followed.get_header("User-agent"), admission._USER_AGENT)
+        for host in ("pipelines.actions.githubusercontent.com", SIGNED_HOST):
+            with self.subTest(host=host):
+                followed = handler.redirect_request(
+                    None, None, 302, "Found", {}, f"https://{host}/signed/download",
+                )
+                self.assertIsNone(followed.get_header("Authorization"))
+                self.assertEqual(followed.get_header("User-agent"), admission._USER_AGENT)
         for url in (
             "https://example.test/signed/download",
-            "http://pipelines.actions.githubusercontent.com/signed/download",
-            "https://user:secret@pipelines.actions.githubusercontent.com/signed/download",
-            "https://pipelines.actions.githubusercontent.com:8443/signed/download",
+            "http://productionresultssa0.blob.core.windows.net/signed/download",
+            "https://user:secret@productionresultssa0.blob.core.windows.net/signed/download",
+            "https://productionresultssa0.blob.core.windows.net:8443/signed/download",
+            "https://productionresultssa1.blob.core.windows.net/signed/download",
+            "https://productionresultssa0.blob.core.windows.net.evil.test/signed/download",
         ):
             with self.subTest(url=url), self.assertRaises(admission.AdmissionError):
                 handler.redirect_request(None, None, 302, "Found", {}, url)
+
+    def test_provider_fetch_accepts_the_observed_signed_host_for_both_routes(self):
+        for route, limit in (
+            ("artifacts/15988266976/zip", 64 * 1024),
+            ("jobs/146085786682/logs", 2 * 1024 * 1024),
+        ):
+            with self.subTest(route=route):
+                opener = FakeOpener(f"https://{SIGNED_HOST}/signed/{route}", b"bounded payload")
+                with patch.object(admission, "build_opener", return_value=opener):
+                    self.assertEqual(
+                        admission.provider_fetch(admission._API + route, limit, token="secret"),
+                        b"bounded payload",
+                    )
+                self.assertTrue(opener.request.full_url.startswith("https://api.github.com/"))
+                self.assertEqual(opener.request.get_header("Authorization"), "Bearer secret")
+                self.assertIsNone(opener.redirect.get_header("Authorization"))
+                self.assertLessEqual(opener.timeout, 30)
+
+    def test_provider_fetch_bounds_bytes_and_total_deadline(self):
+        route = admission._API + "artifacts/15988266976/zip"
+        opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
+        with patch.object(admission, "build_opener", return_value=opener):
+            with self.assertRaises(admission.AdmissionError):
+                admission.provider_fetch(route, 64 * 1024, token="secret")
+        opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"ok")
+        with patch.object(admission, "build_opener", return_value=opener), \
+                patch.object(admission.time, "monotonic", side_effect=[0.0, 31.0]):
+            with self.assertRaises(admission.AdmissionError):
+                admission.provider_fetch(route, 64 * 1024, token="secret")
 
     def test_admission_record_binds_the_binding_and_platform_identity(self):
         approved = self.load(control([approval()]))

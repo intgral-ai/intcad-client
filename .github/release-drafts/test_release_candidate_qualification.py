@@ -234,9 +234,16 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
         self.assertIn("release_admission", lanes)
         job = lanes["release_admission"]
         self.assertIn("needs: admit\n", job)
-        self.assertIn("github.event_name == 'workflow_call'", job)
-        self.assertNotIn("workflow_dispatch", job)
-        self.assertIn("github.run_attempt == '1'", job)
+        self.assertIn("github.event_name == 'workflow_dispatch'", job)
+        self.assertIn("github.workflow_ref == "
+                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'", job)
+        for guard in ("github.repository_id == '1472230509'", "github.ref == 'refs/heads/main'",
+                      "github.ref_protected", "github.actor_id == '61653609'",
+                      "github.run_attempt == '1'"):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, job)
+        self.assertNotIn("workflows/*", job)
+        self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", job)
         self.assertIn("permissions:\n      contents: read\n", job)
         self.assertIn("PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}", job)
         for output in ("binding_sha256", "qualification_sha256", "engine_revision"):
@@ -254,6 +261,7 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
         ))
         for ordinary in ("build", "windows", "macos"):
             with self.subTest(ordinary=ordinary):
+                self.assertIn("needs: admit\n", lanes[ordinary])
                 self.assertNotIn("release_admission", lanes[ordinary])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
         self.assertIn(
