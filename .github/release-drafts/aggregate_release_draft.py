@@ -16,7 +16,9 @@ That pin, not a current-run fallback, loads --promotion. The authorization binds
 the historical producer and the intended final decision context, including the
 current workflow/run/attempt, and is checked only after the exact-eight receipt
 and byte checks pass. A superseded or withdrawn active selection refuses an old
-authorization even if its own window has not expired.
+authorization even if its own window has not expired. After all retained bytes
+and authorization reads, one final clock instant is sampled and used for the
+producer snapshot, authority and authorization expiry checks together.
 
 The current frozen Client source/tree/lock, Engine and qualification come
 through RELEASE_SOURCE_REVISION, RELEASE_SOURCE_TREE, RELEASE_LOCK_SHA256,
@@ -34,6 +36,7 @@ current.
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -73,6 +76,10 @@ CONTROL_PATHS = (
     ("promotion authority", "authority"),
     ("promotion authorization", "promotion"),
 )
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
 
 
 def frozen_context(env):
@@ -129,7 +136,7 @@ def collect_receipts(needs, release):
 
 
 def aggregate(stage, producer_path, scheduler_path, controller_path, authority_path,
-              promotion_path, env):
+              promotion_path, env, *, clock=None):
     frozen = frozen_context(env)
     decision = decision_context(env)
     paths = {
@@ -191,10 +198,18 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
     receipts = collect_receipts(needs, release)
     packages, transports = readback.verify_release(args, release, receipts)
     promotion = readback.pinned_json(promotion_path, active_pin, "promotion authorization")
+    # Sample once after all retained bytes and authorization reads. The same
+    # instant must decide every independent expiry; an earlier fail-fast check
+    # cannot substitute for this final evaluation.
+    final_now = (clock or utcnow)()
+    final_producer = readback.check_producer_snapshot(producer, now=final_now)
+    readback.require(final_producer == producer_context, "producer snapshot changed during readback")
+    final_active_pin = readback.check_promotion_authority(authority, decision=decision, now=final_now)
+    readback.require(final_active_pin == active_pin, "promotion authority selection changed during readback")
     evidence = {job: needs[job]["outputs"]["evidence_sha256"] for job in scheduler.FORMATS}
     readback.check_promotion(
         promotion, producer_context=producer_context, decision=decision, frozen=frozen,
-        binding=binding, release=release, controller=controller, evidence=evidence,
+        binding=binding, release=release, controller=controller, evidence=evidence, now=final_now,
     )
     return packages, transports, producer_context, decision, promotion, frozen
 

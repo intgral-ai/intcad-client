@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import aggregate_release_draft as aggregate_module
 from test_release_controller import emit_controller
 import test_verify_release_bytes as fixtures
 
@@ -144,6 +146,10 @@ class DraftAggregateTests(unittest.TestCase):
     def stamp(offset):
         return (datetime.now(timezone.utc) + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    @staticmethod
+    def iso(value):
+        return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
     def publish_scheduler(self):
         self.scheduler.write_text(json.dumps(self.needs, sort_keys=True), encoding="utf-8")
         self.producer_record["schedulerSha256"] = fixtures.sha(self.scheduler.read_bytes())
@@ -186,6 +192,19 @@ class DraftAggregateTests(unittest.TestCase):
         self.controller.write_bytes(result.stdout.encode())
         self.controller_pin = fixtures.sha(self.controller.read_bytes())
 
+    def environment(self, **override):
+        return {
+            "RELEASE_REPOSITORY_ID": str(self.decision["repositoryId"]),
+            "RELEASE_RUN_ID": str(self.decision["runId"]),
+            "RELEASE_RUN_ATTEMPT": str(self.decision["runAttempt"]),
+            "RELEASE_WORKFLOW_SHA": self.decision["workflowSha"],
+            "RELEASE_WORKFLOW_REF": self.decision["workflowRef"],
+            "RELEASE_CONTROLLER_SHA256": self.controller_pin,
+            "RELEASE_PRODUCER_SHA256": self.producer_pin,
+            "RELEASE_AUTHORITY_SHA256": self.authority_pin,
+            **self.frozen,
+        } | override
+
     def readback(
         self, *, producer_path=None, scheduler_path=None, controller_path=None,
         authority_path=None, promotion_path=None, publish_scheduler=True, publish_authority=True,
@@ -195,7 +214,6 @@ class DraftAggregateTests(unittest.TestCase):
             self.publish_scheduler()
         if publish_authority:
             self.publish_authority()
-        fixture = self.fixture
         return subprocess.run(
             [sys.executable, "-B", str(AGGREGATE), "--stage", str(self.stage),
              "--producer", str(producer_path or self.producer),
@@ -203,18 +221,14 @@ class DraftAggregateTests(unittest.TestCase):
              "--controller", str(controller_path or self.controller),
              "--authority", str(authority_path or self.authority),
              "--promotion", str(promotion_path or self.promotion)],
-            env={
-                "RELEASE_REPOSITORY_ID": str(self.decision["repositoryId"]),
-                "RELEASE_RUN_ID": str(self.decision["runId"]),
-                "RELEASE_RUN_ATTEMPT": str(self.decision["runAttempt"]),
-                "RELEASE_WORKFLOW_SHA": self.decision["workflowSha"],
-                "RELEASE_WORKFLOW_REF": self.decision["workflowRef"],
-                "RELEASE_CONTROLLER_SHA256": self.controller_pin,
-                "RELEASE_PRODUCER_SHA256": self.producer_pin,
-                "RELEASE_AUTHORITY_SHA256": self.authority_pin,
-                **self.frozen,
-            } | override,
+            env=self.environment(**override),
             capture_output=True, text=True, timeout=5,
+        )
+
+    def run_aggregate(self, clock):
+        return aggregate_module.aggregate(
+            self.stage, self.producer, self.scheduler, self.controller,
+            self.authority, self.promotion, self.environment(), clock=clock,
         )
 
     def blocked(self, reason, **override):
@@ -544,6 +558,92 @@ class DraftAggregateTests(unittest.TestCase):
             with self.subTest(decision=name):
                 self.blocked("promotion authority decision differs from the current decision",
                              **{name: value})
+
+    def test_authority_expiry_during_byte_readback_blocks_selected_authorization(self):
+        base = datetime.now(timezone.utc)
+        authority_expiry = base + timedelta(seconds=300)
+        late = base + timedelta(seconds=600)
+        self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
+        self.authority_record["expiresAt"] = self.iso(authority_expiry)
+        self.publish_authority()
+        promotion_expiry = datetime.fromisoformat(
+            self.promotion_record["expiresAt"][:-1] + "+00:00"
+        )
+        self.assertGreater(promotion_expiry, late)
+
+        class Clock:
+            after_bytes = False
+
+            def __call__(self):
+                return late if self.after_bytes else base
+
+        clock = Clock()
+        original = aggregate_module.readback.verify_release
+
+        def verify(*args, **kwargs):
+            result = original(*args, **kwargs)
+            clock.after_bytes = True
+            return result
+
+        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+            with self.assertRaisesRegex(
+                aggregate_module.readback.Blocked, "promotion authority has expired",
+            ):
+                self.run_aggregate(clock)
+
+    def test_final_authority_timestamp_equality_is_expired(self):
+        base = datetime.now(timezone.utc)
+        boundary = base + timedelta(seconds=300)
+        self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
+        self.authority_record["expiresAt"] = self.iso(boundary)
+        self.publish_authority()
+
+        class Clock:
+            after_bytes = False
+
+            def __call__(self):
+                return boundary if self.after_bytes else base
+
+        clock = Clock()
+        original = aggregate_module.readback.verify_release
+
+        def verify(*args, **kwargs):
+            result = original(*args, **kwargs)
+            clock.after_bytes = True
+            return result
+
+        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+            with self.assertRaisesRegex(
+                aggregate_module.readback.Blocked, "promotion authority has expired",
+            ):
+                self.run_aggregate(clock)
+
+    def test_final_producer_timestamp_equality_is_expired(self):
+        base = datetime.now(timezone.utc)
+        boundary = base + timedelta(seconds=300)
+        self.producer_record["capturedAt"] = self.iso(base - timedelta(seconds=60))
+        self.producer_record["expiresAt"] = self.iso(boundary)
+        self.publish_producer()
+
+        class Clock:
+            after_bytes = False
+
+            def __call__(self):
+                return boundary if self.after_bytes else base
+
+        clock = Clock()
+        original = aggregate_module.readback.verify_release
+
+        def verify(*args, **kwargs):
+            result = original(*args, **kwargs)
+            clock.after_bytes = True
+            return result
+
+        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+            with self.assertRaisesRegex(
+                aggregate_module.readback.Blocked, "producer snapshot has expired",
+            ):
+                self.run_aggregate(clock)
 
     def test_superseded_active_selection_refuses_old_authorization_even_if_unexpired(self):
         self.authority_record["activePromotionSha256"] = fixtures.sha(b"new active selection")
