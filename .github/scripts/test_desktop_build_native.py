@@ -1,9 +1,13 @@
 import hashlib
 import importlib
+import json
 import os
 import re
+import stat
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,6 +49,20 @@ def pinned_source(repo):
                           LOCK_SHA256=policy.sha256(repo / "desktop/Cargo.lock"))
 
 
+def upload_receipt_script():
+    lines = WORKFLOW.read_text().splitlines()
+    try:
+        start = lines.index("          python3 -B - <<'PY'")
+    except ValueError:
+        raise AssertionError("producer receipt script is missing") from None
+    body = []
+    for line in lines[start + 1:]:
+        if line == "          PY":
+            return textwrap.dedent("\n".join(body)) + "\n"
+        body.append(line)
+    raise AssertionError("producer receipt script is unterminated")
+
+
 class DesktopBuildWorkflowTest(unittest.TestCase):
     def test_three_siblings_follow_the_one_protected_admission(self):
         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
@@ -82,6 +100,128 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertIn("persist-credentials: false", native[1])
         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
         self.assertNotRegex(native[1], r"actions/cache|id-token:|\.msi|\.dmg|GITHUB_TOKEN")
+
+    def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
+        text = WORKFLOW.read_text()
+        build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
+        self.assertEqual(build.count("id: evidence"), 1)
+        self.assertNotIn("permissions:", build)
+        self.assertNotIn("secrets.", build)
+        self.assertNotIn("continue-on-error", build)
+
+        start = build.index("      - name: Upload only the private build evidence\n")
+        middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
+        end = build.index("      - name: Upload only the private Jammy upload receipt\n")
+        self.assertLess(start, middle)
+        self.assertLess(middle, end)
+        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+        self.assertIn("        id: evidence\n", evidence)
+        self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
+        self.assertIn(
+            "          path: |\n"
+            "            ${{ runner.temp }}/intcad-desktop-evidence/intcad\n"
+            "            ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli\n"
+            "            ${{ runner.temp }}/intcad-desktop-evidence/inventory.json\n",
+            evidence,
+        )
+        self.assertIn("          retention-days: 7\n", evidence)
+        self.assertIn("          if-no-files-found: error\n", evidence)
+
+        self.assertIn(
+            "          EVIDENCE_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}\n", receipt)
+        self.assertIn(
+            "          EVIDENCE_ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}\n", receipt)
+        for rejected in ("github.event", "candidate/", "inventory", "secrets.", "continue-on-error"):
+            self.assertNotIn(rejected, receipt)
+        self.assertNotIn("if:", receipt)
+
+        self.assertIn(
+            "          name: intcad-desktop-build-jammy-x86_64-upload-receipt\n", upload)
+        self.assertIn(
+            "          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json\n", upload)
+        self.assertIn("          retention-days: 7\n", upload)
+        self.assertIn("          if-no-files-found: error\n", upload)
+        self.assertNotIn("if:", upload)
+        self.assertNotIn("github.event", upload)
+
+
+class DesktopBuildUploadReceiptTest(unittest.TestCase):
+    def run_receipt(self, temporary, **overrides):
+        env = {
+            "RUNNER_TEMP": temporary,
+            "EVIDENCE_ARTIFACT_ID": "3768310747",
+            # upload-artifact@ea165f8d... emits the bare lowercase hex digest.
+            "EVIDENCE_ARTIFACT_DIGEST": "a" * 64,
+            "GITHUB_REPOSITORY_ID": "1472230509",
+            "GITHUB_RUN_ID": "47414539506",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": "b" * 40,
+        }
+        env.update(overrides)
+        result = subprocess.run(
+            [sys.executable, "-B", "-"], input=upload_receipt_script(), text=True,
+            capture_output=True, env=env, cwd=temporary,
+        )
+        return result, Path(temporary) / "intcad-desktop-upload-receipt/receipt.json"
+
+    def test_receipt_uses_authenticated_facts_and_is_private(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result, path = self.run_receipt(temporary)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads(path.read_text())
+            self.assertEqual(receipt, {
+                "schemaVersion": 1,
+                "kind": "intcad-client-linux-build-upload",
+                "repositoryId": 1472230509,
+                "runId": 47414539506,
+                "runAttempt": 1,
+                "workflowSha": "b" * 40,
+                "artifactId": 3768310747,
+                "archiveSha256": "sha256:" + "a" * 64,
+            })
+            for key in ("repositoryId", "runId", "runAttempt", "artifactId"):
+                self.assertIs(type(receipt[key]), int)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            self.assertEqual(path.parent.name, "intcad-desktop-upload-receipt")
+            self.assertFalse(path.is_relative_to(Path(temporary) / "intcad-desktop-evidence"))
+
+    def test_receipt_refuses_missing_or_invalid_upload_facts(self):
+        cases = {
+            "missing artifact id": {"EVIDENCE_ARTIFACT_ID": ""},
+            "missing artifact digest": {"EVIDENCE_ARTIFACT_DIGEST": ""},
+            "prefixed artifact digest": {"EVIDENCE_ARTIFACT_DIGEST": "sha256:" + "a" * 64},
+            "uppercase artifact digest": {"EVIDENCE_ARTIFACT_DIGEST": "A" * 64},
+            "zero artifact id": {"EVIDENCE_ARTIFACT_ID": "0"},
+            "padded artifact id": {"EVIDENCE_ARTIFACT_ID": "01"},
+            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
+            "missing run attempt": {"GITHUB_RUN_ATTEMPT": ""},
+            "zero run id": {"GITHUB_RUN_ID": "0"},
+            "missing run id": {"GITHUB_RUN_ID": ""},
+            "wrong repository": {"GITHUB_REPOSITORY_ID": "1"},
+            "missing repository": {"GITHUB_REPOSITORY_ID": ""},
+            "short workflow sha": {"GITHUB_WORKFLOW_SHA": "b" * 39},
+            "missing workflow sha": {"GITHUB_WORKFLOW_SHA": ""},
+            "uppercase workflow sha": {"GITHUB_WORKFLOW_SHA": "B" * 40},
+            "relative runner temp": {"RUNNER_TEMP": "relative"},
+            "missing runner temp": {"RUNNER_TEMP": ""},
+        }
+        for label, override in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+                result, path = self.run_receipt(temporary, **override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Upload receipt refused:", result.stderr)
+                self.assertFalse(path.exists())
+
+    def test_receipt_refuses_to_overwrite_the_fixed_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "intcad-desktop-upload-receipt/receipt.json"
+            path.parent.mkdir(mode=0o700)
+            path.write_text("old\n")
+            result, _ = self.run_receipt(temporary)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(path.read_text(), "old\n")
 
 
 class DesktopBuildNativeTest(unittest.TestCase):

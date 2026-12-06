@@ -65,6 +65,7 @@ jobs:
         run: python3 -B control/.github/scripts/desktop_build_run.py
 
       - name: Upload only the private build evidence
+        id: evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-desktop-build-jammy-x86_64
@@ -72,6 +73,82 @@ jobs:
             ${{ runner.temp }}/intcad-desktop-evidence/intcad
             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
+          retention-days: 7
+          if-no-files-found: error
+
+      # Bind the exact uploaded evidence to this protected run. The receipt
+      # reads only the successful upload step's outputs and the runner's
+      # authenticated GitHub environment, never candidate files or inventory.
+      - name: Emit the authenticated producer upload receipt
+        env:
+          EVIDENCE_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          EVIDENCE_ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          KIND = "intcad-client-linux-build-upload"
+          REPOSITORY_ID = 1472230509
+          POSITIVE = re.compile(r"[1-9][0-9]{0,19}")
+          COMMIT = re.compile(r"[0-9a-f]{40}")
+          HEX64 = re.compile(r"[0-9a-f]{64}")
+
+          def refuse(message):
+              sys.exit(f"Upload receipt refused: {message}")
+
+          def number(name):
+              value = os.environ.get(name, "")
+              if POSITIVE.fullmatch(value) is None:
+                  refuse(f"invalid {name}")
+              return int(value)
+
+          # The pinned upload action emits artifact-id as a decimal string and
+          # artifact-digest as the bare lowercase SHA-256 hex digest.
+          artifact_id = number("EVIDENCE_ARTIFACT_ID")
+          artifact_digest = os.environ.get("EVIDENCE_ARTIFACT_DIGEST", "")
+          if HEX64.fullmatch(artifact_digest) is None:
+              refuse("invalid EVIDENCE_ARTIFACT_DIGEST")
+          repository_id = number("GITHUB_REPOSITORY_ID")
+          if repository_id != REPOSITORY_ID:
+              refuse("wrong repository")
+          run_id = number("GITHUB_RUN_ID")
+          run_attempt = number("GITHUB_RUN_ATTEMPT")
+          if run_attempt != 1:
+              refuse("receipt is not the first attempt")
+          workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA", "")
+          if COMMIT.fullmatch(workflow_sha) is None:
+              refuse("invalid GITHUB_WORKFLOW_SHA")
+          receipt = {
+              "schemaVersion": 1,
+              "kind": KIND,
+              "repositoryId": repository_id,
+              "runId": run_id,
+              "runAttempt": run_attempt,
+              "workflowSha": workflow_sha,
+              "artifactId": artifact_id,
+              "archiveSha256": "sha256:" + artifact_digest,
+          }
+          runner_temp = os.environ.get("RUNNER_TEMP", "")
+          if not os.path.isabs(runner_temp):
+              refuse("invalid RUNNER_TEMP")
+          root = Path(runner_temp) / "intcad-desktop-upload-receipt"
+          root.mkdir(mode=0o700)
+          descriptor = os.open(root / "receipt.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          os.fchmod(descriptor, 0o600)
+          with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+              json.dump(receipt, output, separators=(",", ":"), sort_keys=True)
+              output.write("\n")
+          PY
+
+      - name: Upload only the private Jammy upload receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-desktop-build-jammy-x86_64-upload-receipt
+          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
           retention-days: 7
           if-no-files-found: error
 
