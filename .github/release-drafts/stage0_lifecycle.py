@@ -103,6 +103,7 @@ def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, tru
         fields(package, PACKAGE_FIELDS, f"{fmt} package")
         verify_package(package, "package", fmt, context)
         require(package["artifactId"] not in package_ids, "package receipt reused")
+        require(package["producerJobId"] not in producer_ids, "package producer job reused")
         package_ids.add(package["artifactId"])
         producer_ids.add(package["producerJobId"])
     require(type(verified_tar_input) is tuple and len(verified_tar_input) == 2,
@@ -114,6 +115,8 @@ def verify_lifecycle_index(admitted_context, verified_packages, index_bytes, tru
             and tar_input["bindingSha256"] == admitted.sha256
             and all(same(tar_input[k], verified_packages["linux_tar"][k]) for k in ("size", "sha256")),
             "tar input does not match the admitted artifact bytes")
+    require(tar_input["artifactId"] not in package_ids, "tar input artifact aliases a package")
+    require(tar_input["producerJobId"] not in producer_ids, "tar input job aliases a package producer")
     _, tar_finish = verify_timing(tar_timing, context, tar_input["producerJobId"])
     producer_ids.add(tar_input["producerJobId"])
     package_ids.add(tar_input["artifactId"])

@@ -232,6 +232,11 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.verify()
         proof["checks"][2]["testedPredecessor"]["packageIdentity"] = "fixture-predecessor/linux_arch-0.1.3"
+        proof["checks"][2]["testedPredecessor"]["sha256"] = sha(b"unexpected tested bytes")
+        self.seal("linux_arch")
+        with self.assertRaises(Blocked):
+            self.verify()
+        proof["checks"][2]["testedPredecessor"]["sha256"] = old
         self.index["rows"]["linux_arch"] = self.index["rows"]["linux_tar"]
         with self.assertRaises(Blocked):
             self.verify()
@@ -254,6 +259,15 @@ class LifecycleTests(unittest.TestCase):
         self.index["rows"]["linux_rpm"]["receipt"] = self.retrieved["linux_rpm"][1].copy()
         self.proofs["linux_rpm"]["timing"]["runAttempt"] = 2
         self.seal("linux_rpm")
+        with self.assertRaises(Blocked):
+            self.verify()
+
+    def test_l10_distinct_format_jobs_cannot_claim_the_same_producer_id(self):
+        job = self.packages["linux_rpm"]["producerJobId"]
+        self.packages["linux_deb"]["producerJobId"] = job
+        self.proofs["linux_deb"]["package"]["producerJobId"] = job
+        self.proofs["linux_deb"]["timing"]["jobId"] = job
+        self.seal("linux_deb")
         with self.assertRaises(Blocked):
             self.verify()
 
@@ -310,6 +324,19 @@ class LifecycleTests(unittest.TestCase):
                     self.verify()
             proof["tarInput"] = self.tar_input()
             self.seal(fmt)
+
+    def test_l15_tar_input_cannot_alias_a_package_job_or_artifact(self):
+        package = self.packages["linux_arch"]
+        for field in ("producerJobId", "artifactId"):
+            before = self.tar[field]
+            self.tar[field] = package[field]
+            self.tar_timing["jobId"] = self.tar["producerJobId"]
+            for fmt in ("linux_arch", "linux_flatpak"):
+                self.proofs[fmt]["tarInput"] = self.tar_input()
+                self.seal(fmt)
+            with self.subTest(field=field), self.assertRaises(Blocked):
+                self.verify()
+            self.tar[field] = before
 
     def test_l16_fresh_decision_required_even_after_eight_proofs(self):
         prior_resolver = self.resolve
