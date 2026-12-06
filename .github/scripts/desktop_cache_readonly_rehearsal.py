@@ -14,6 +14,7 @@ import desktop_build_run as build
 from desktop_cache_capture_result import TracedDesktop, verify_trace_outcomes
 from desktop_cache_copy_runner import QUALIFIED_SUFFIX, WORKFLOW_REF, _store_with_policy, write_private_receipt
 from desktop_cache_live_trace import LINE_LIMIT, TRACE_LIMIT
+from desktop_cache_outcome_diagnostics import lane_outcome_summary
 from desktop_cache_pending_diagnostics import pending_trace_summary
 from desktop_cache_proof_sessions import private_session_policy
 from desktop_cache_qualification import SealedBuildSeed
@@ -196,6 +197,11 @@ def rehearse(context, reader):
             result["strict_trace_pending"] = pending_trace_summary(trace, lanes)
         except Exception:
             result["strict_trace_pending"] = None
+    elif result.get("strict_trace_reason") == "daemon-outcome-mismatch":
+        try:
+            result["strict_trace_lanes"] = lane_outcome_summary(trace, lanes)
+        except Exception:
+            result["strict_trace_lanes"] = None
     try:
         result.update(trace_summary(trace, lanes))
     except Exception:
