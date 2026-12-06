@@ -873,55 +873,37 @@ class DefaultOffTests(unittest.TestCase):
                     self.assertFalse(cache.restore_from_environment({}, platform))
                     self.assertFalse(cache.save_from_environment({}, platform))
 
-    def test_workflow_gates_cloud_steps_and_keeps_them_out_of_the_build(self):
+    def test_candidate_capable_jobs_have_no_oidc_or_snapshot_path(self):
+        # The three switches may be true in repository settings; no workflow
+        # branch may react to them, request an OIDC token, or invoke the
+        # credential-bearing helper from a job that builds candidate bytes.
         text = WORKFLOW.read_text(encoding="utf-8")
-        for platform, switch, job_name, build_step in (
-            ("linux", "INTCAD_DESKTOP_CACHE_LINUX", "build",
-             "Build and verify the exact staged Desktop and CLI"),
-            ("windows", "INTCAD_DESKTOP_CACHE_WINDOWS", "windows",
-             "Compile, link, and smoke both native release binaries"),
-            ("macos", "INTCAD_DESKTOP_CACHE_MACOS", "macos",
-             "Compile, link, and smoke both native release binaries"),
+        self.assertEqual(text.count("id-token"), 0)
+        for switch in cache.SWITCHES.values():
+            self.assertNotIn(switch, text)
+        for forbidden in (
+            "desktop_build_cache.py",
+            "Restore the private sccache snapshot",
+            "Save the private sccache snapshot",
+            "cache_restore",
+            "cache_save",
         ):
-            with self.subTest(platform=platform):
+            self.assertNotIn(forbidden, text)
+        for job_name, build_step in (
+            ("build", "Build and verify the exact staged Desktop and CLI"),
+            ("windows", "Compile, link, and smoke both native release binaries"),
+            ("macos", "Compile, link, and smoke both native release binaries"),
+        ):
+            with self.subTest(job=job_name):
                 job = workflow_job(text, job_name)
-                restore = workflow_step(job, "Restore the private sccache snapshot")
-                save = workflow_step(job, "Save the private sccache snapshot")
                 try:
                     build = workflow_step(job, build_step)
                 except (AssertionError, ValueError):
                     self.assertIn("- *native-build", job)
                     build = workflow_step(workflow_job(text, "windows"), build_step)
-                self.assertIn(f"if: vars.{switch} == 'true'", restore)
-                self.assertIn(f"vars.{switch} == 'true'", save)
-                self.assertIn("desktop_build_cache.py restore", restore)
-                self.assertIn("desktop_build_cache.py save", save)
-                self.assertIn("steps.build.outcome == 'success'", save)
-                self.assertIn("steps.cache_restore.outputs.enabled == 'true'", save)
-                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", restore)
-                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", save)
-                self.assertIn("continue-on-error: true", restore)
-                self.assertIn("continue-on-error: true", save)
-                self.assertRegex(restore, r"\n        timeout-minutes: [1-9][0-9]*\n")
-                self.assertRegex(save, r"\n        timeout-minutes: [1-9][0-9]*\n")
                 for forbidden in ("AWS_", "SCCACHE_", "RUSTC_WRAPPER",
                                   "ACTIONS_ID_TOKEN", "id-token"):
                     self.assertNotIn(forbidden, build)
-
-    def test_cache_save_runs_after_artifact_upload(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        for job_name, upload_name in (
-            ("build", "Upload only the private Jammy upload receipt"),
-            ("windows", "Upload only the private native scope receipt"),
-            ("macos", "Upload only the private native scope receipt"),
-        ):
-            with self.subTest(job=job_name):
-                job = workflow_job(text, job_name)
-                upload = job.index(upload_name) if upload_name in job else job.index("- *native-receipt")
-                self.assertLess(
-                    upload,
-                    job.index("name: Save the private sccache snapshot"),
-                )
 
 
 class ControllerAllowlistTests(unittest.TestCase):
@@ -1130,12 +1112,7 @@ class FallbackWorkflowTests(unittest.TestCase):
         ):
             self.assertEqual(text.count(f"          name: {name}\n"), 1)
         self.assertEqual(text.count("retention-days: 7"), 5)
-        for job_name in ("build", "windows", "macos"):
-            job = workflow_job(text, job_name)
-            self.assertIn("permissions:\n      contents: read\n      id-token: write", job)
-        for job_name in ("admit", "release_admission", "linux_build_payload",
-                         "linux_tar_policy", "linux_tar_input", "linux_tar"):
-            self.assertNotIn("id-token: write", workflow_job(text, job_name))
+        self.assertEqual(text.count("id-token"), 0)
 
     def test_helper_keeps_one_snapshot_object_and_no_listing_or_head(self):
         helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
@@ -1146,6 +1123,18 @@ class FallbackWorkflowTests(unittest.TestCase):
         self.assertEqual(helper.count("SNAPSHOT_ROOT = "), 1)
         self.assertIn('SNAPSHOTS = {', helper)
         self.assertIn('snapshot.tar.gz', helper)
+
+    def test_offline_helper_surface_is_retained_for_the_next_wiring(self):
+        helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
+        for function in (
+            "def provision_archive(",
+            "def verify_version(",
+            "def extract_snapshot(",
+            "def extract_snapshot_file(",
+            "def create_snapshot(",
+        ):
+            self.assertIn(function, helper, "offline helper function was removed")
+        self.assertNotIn("desktop_build_cache.py", WORKFLOW.read_text(encoding="utf-8"))
 
 
 def workflow_job(text, name):

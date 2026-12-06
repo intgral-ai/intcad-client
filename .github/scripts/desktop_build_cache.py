@@ -1,13 +1,19 @@
-"""Restore and save the private sccache snapshot without a cache daemon.
+"""Offline snapshot primitives and the unwired restore/save helper.
 
-The helper runs in two trusted workflow steps around the build. ``restore``
-provisions the pinned official sccache asset, assumes the Client cache role
-through GitHub OIDC, downloads one bounded snapshot object with the AWS CLI,
-and extracts it into a fresh local sccache directory. ``save`` re-assumes the
-role, writes one bounded tar.gz snapshot, and uploads it with a single
-PutObject. Credentials live only in this process and in the AWS CLI child
-environment; they are never written to a file, ``GITHUB_ENV``,
-``GITHUB_OUTPUT``, or argv, and no process outlives either step.
+The protected desktop workflow deliberately does not invoke this helper from
+``build``, ``windows``, or ``macos``: those jobs execute candidate build
+scripts, and a same-job OIDC/restore/save path is not approved. The offline
+provisioning, extraction, and snapshot code below stays reusable for an
+independently reviewed wiring in separate trusted jobs.
+
+When that wiring exists, ``restore`` provisions the pinned official sccache
+asset, assumes the Client cache role through GitHub OIDC, downloads one
+bounded snapshot object with the AWS CLI, and extracts it into a fresh local
+sccache directory. ``save`` re-assumes the role, writes one bounded tar.gz
+snapshot, and uploads it with a single PutObject. Credentials live only in
+this process and in the AWS CLI child environment; they are never written to
+a file, ``GITHUB_ENV``, ``GITHUB_OUTPUT``, or argv, and no process outlives
+either step.
 
 The build itself uses only local disk. On Linux the compiler and the sccache
 daemon both run inside the existing bwrap sandbox with the cache directory as

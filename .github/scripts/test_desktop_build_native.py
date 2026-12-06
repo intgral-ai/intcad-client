@@ -188,30 +188,30 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", native[1])
         self.assertIn("persist-credentials: false", native[1])
         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
-        self.assertNotRegex(native[1], r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN")
-        self.assertIn("permissions:\n      contents: read\n      id-token: write", native[1])
-        self.assertIn("desktop_build_cache.py restore", native[1])
-        self.assertIn("desktop_build_cache.py save", native[1])
+        self.assertNotRegex(
+            native[1],
+            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|desktop_build_cache\.py|"
+            r"INTCAD_DESKTOP_CACHE",
+        )
+        self.assertIn("permissions:\n      contents: read\n", native[1])
 
     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
         text = WORKFLOW.read_text()
         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
         self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
         self.assertEqual(build.count("id: evidence"), 1)
-        self.assertIn("permissions:\n      contents: read\n      id-token: write", build)
+        self.assertIn("permissions:\n      contents: read\n", build)
         self.assertNotIn("secrets.", build)
-        self.assertEqual(build.count("continue-on-error: true"), 2)
-        self.assertIn("desktop_build_cache.py restore --platform linux-x64", build)
-        self.assertIn("desktop_build_cache.py save --platform linux-x64", build)
+        self.assertNotIn("id-token", build)
+        self.assertNotIn("continue-on-error: true", build)
+        self.assertNotIn("desktop_build_cache.py", build)
 
         start = build.index("      - name: Upload only the private build evidence\n")
         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
-        save = build.index("      - name: Save the private sccache snapshot\n")
         self.assertLess(start, middle)
         self.assertLess(middle, end)
-        self.assertLess(end, save)
-        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:save]
+        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
         self.assertIn("        id: evidence\n", evidence)
         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
         self.assertIn(
@@ -276,16 +276,14 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
             "receipt upload step must expose its own upload identity",
         )
-        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 8)
+        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
         self.assertEqual(step_names, [
             "Check out the independently pinned candidate commit",
-            "Restore the private sccache snapshot",
             "Build and verify the exact staged Desktop and CLI",
             "Upload only the private build evidence",
             "Emit the authenticated producer upload receipt",
             "Upload only the private Jammy upload receipt",
-            "Save the private sccache snapshot",
         ])
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):

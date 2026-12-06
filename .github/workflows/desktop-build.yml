@@ -144,10 +144,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      id-token: write
-    # id-token is job-local and only the cache-enabled restore/save steps
-    # contact GitHub OIDC/STS. With the repository switch off, no token is
-    # requested and the build receives no cache variables.
+    # No OIDC identity or snapshot step is exposed here: candidate build
+    # scripts run in this job, so a cache restore/save must move to a separate
+    # trusted job before it can be wired again.
     # Pin the successful upload identities for a same-run downstream consumer.
     # A failed upload step fails this job, so an empty pin is never consumed.
     outputs:
@@ -175,15 +174,6 @@ jobs:
           ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
-
-      - name: Restore the private sccache snapshot
-        id: cache_restore
-        if: vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
-        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform linux-x64
 
       - name: Build and verify the exact staged Desktop and CLI
         id: build
@@ -280,29 +270,13 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      # Save runs only after every artifact upload. A hung or failed cache step
-      # is bounded by its own timeout and cannot block or fail the build.
-      - name: Save the private sccache snapshot
-        id: cache_save
-        if: >-
-          vars.INTCAD_DESKTOP_CACHE_LINUX == 'true' &&
-          steps.cache_restore.outputs.enabled == 'true' &&
-          steps.build.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
-        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform linux-x64
-
   windows:
     needs: admit
     if: github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 90
-    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
     permissions:
       contents: read
-      id-token: write
     env:
       INTCAD_NATIVE_LABEL: windows-2025
       INTCAD_NATIVE_PYTHON: python
@@ -319,15 +293,6 @@ jobs:
           ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
-      - name: Restore the private sccache snapshot
-        id: cache_restore
-        if: vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: bash
-        env:
-          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64'
       - &native-build
         name: Compile, link, and smoke both native release binaries
         id: build
@@ -344,57 +309,22 @@ jobs:
           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
           retention-days: 7
           if-no-files-found: error
-      - name: Save the private sccache snapshot
-        id: cache_save
-        if: >-
-          vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true' &&
-          steps.cache_restore.outputs.enabled == 'true' &&
-          steps.build.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: bash
-        env:
-          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64'
 
   macos:
     needs: admit
     if: github.run_attempt == '1'
     runs-on: macos-15
     timeout-minutes: 90
-    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
     permissions:
       contents: read
-      id-token: write
     env:
       INTCAD_NATIVE_LABEL: macos-15
       INTCAD_NATIVE_PYTHON: python3
     steps:
       - *control
       - *native-source
-      - name: Restore the private sccache snapshot
-        id: cache_restore
-        if: vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: bash
-        env:
-          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform macos-arm64'
       - *native-build
       - *native-receipt
-      - name: Save the private sccache snapshot
-        id: cache_save
-        if: >-
-          vars.INTCAD_DESKTOP_CACHE_MACOS == 'true' &&
-          steps.cache_restore.outputs.enabled == 'true' &&
-          steps.build.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 15
-        shell: bash
-        env:
-          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64'
 
   linux_build_payload:
     name: Verify the one Linux build payload
