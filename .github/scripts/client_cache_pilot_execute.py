@@ -3,6 +3,12 @@
 The caller owns admission, session scoping, tool installation and pinning,
 trusted Cargo configuration, and teardown of the runner and its private
 scratch directory. Environment separation is not a same-user sandbox.
+
+The pinned stock compiler client can attempt to auto-start a server if it
+loses the socket. It has no session credentials. A replaced or lost socket
+cannot qualify or fall back after unconfirmed shutdown. We only stop or reap
+our owned foreground process; any detached replacement is the disposable
+runner's teardown responsibility.
 """
 
 from collections.abc import Mapping

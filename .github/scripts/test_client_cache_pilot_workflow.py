@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from textwrap import dedent
@@ -60,12 +61,107 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
             "persist-credentials: false",
             "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
             "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89",
-            "python3 -B .github/scripts/client_cache_pilot_remote.py",
         ):
             self.assertIn(expected, remote)
         self.assertNotIn("actions/cache", remote)
         self.assertNotIn("upload-artifact", remote)
         self.assertNotIn("environment:", remote)
+
+    def test_remote_installs_and_checks_sdk_in_the_cli_venv(self):
+        remote = WORKFLOW.read_text().split("\n  remote-cache:\n", 1)[1]
+        steps = re.split(r"\n      - name: ", remote)
+        installers = [step for step in steps if "cache-copy-requirements.txt" in step]
+        self.assertEqual(len(installers), 1, "remote SDK installer is missing")
+        install = installers[0]
+        measure = next(step for step in steps if "Run one scoped cache measurement" in step)
+        self.assertLess(steps.index(install), steps.index(measure))
+        with TemporaryDirectory() as root:
+            temporary = Path(root)
+            cli = temporary / ".github/scripts/client_cache_pilot_remote.py"
+            cli.parent.mkdir(parents=True)
+            cli.with_name("sibling.py").write_text("value = 'local sibling'\n")
+            cli.write_text(dedent("""\
+                import os
+                import sys
+                import botocore
+                from sibling import value
+
+                print(sys.executable, botocore.__version__, value,
+                      bool(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")), sep="|")
+                """))
+            # Replace only the external package install; execute the actual
+            # workflow with a real venv, Python imports and Bash environment.
+            pip_stub = temporary / "pip.py"
+            pip_stub.write_text(dedent("""\
+                import json
+                import os
+                from pathlib import Path
+                import sys
+
+                print(json.dumps([sys.executable, sys.argv[1:], sorted(os.environ)]))
+                Path(__file__).with_name("botocore.py").write_text("__version__ = '1.43.79'\\n")
+                """))
+            bootstrap = temporary / "python3"
+            bootstrap.write_text(f"#!{sys.executable} -I\n" + dedent(f"""\
+                from pathlib import Path
+                import shutil
+                import subprocess
+                import sys
+
+                flags, target = sys.argv[1:-1], Path(sys.argv[-1])
+                assert flags == ["-Im", "venv"], flags
+                subprocess.run([sys.executable, *flags, "--without-pip", target], check=True)
+                site = subprocess.check_output(
+                    [target / "bin/python", "-Ic", 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+                    text=True,
+                ).strip()
+                shutil.copyfile({str(pip_stub)!r}, Path(site) / "pip.py")
+                """))
+            bootstrap.chmod(0o700)
+            foreign_modules = temporary / "foreign"
+            foreign_modules.mkdir()
+            (foreign_modules / "botocore.py").write_text("raise RuntimeError('foreign SDK loaded')\n")
+            env = {
+                "PATH": f"{temporary}:{os.environ['PATH']}",
+                "RUNNER_TEMP": root,
+                "AWS_ACCESS_KEY_ID": "not-for-pip",
+                "AWS_SECRET_ACCESS_KEY": "not-for-pip",
+                "AWS_SESSION_TOKEN": "not-for-pip",
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "not-for-pip",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "not-for-pip",
+                "PIP_EXTRA_INDEX_URL": "not-for-pip",
+                "PYTHONPATH": str(foreign_modules),
+            }
+
+            def run(step):
+                script = dedent(step.split("        run: |\n", 1)[1])
+                return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
+                                      cwd=temporary, env=env, capture_output=True, text=True)
+
+            installed = run(install)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            interpreter, args, env_keys = json.loads(installed.stdout)
+            self.assertTrue(Path(interpreter).is_relative_to(temporary))
+            self.assertIn("--isolated", args[:args.index("install")])
+            self.assertIn("--require-hashes", args)
+            self.assertIn("--only-binary=:all:", args)
+            self.assertEqual(args[args.index("-r") + 1], ".github/scripts/cache-copy-requirements.txt")
+            self.assertTrue(set(env_keys) <= {"HOME", "LC_CTYPE", "PATH", "PIP_CONFIG_FILE"}, env_keys)
+
+            measured = run(measure)
+            self.assertEqual(measured.returncode, 0, measured.stderr)
+            self.assertEqual(measured.stdout, f"{interpreter}|1.43.79|local sibling|True\n")
+
+            botocore = next(temporary.glob("*/lib/python*/site-packages/botocore.py"))
+            for contents in ("__version__ = '9.9.99'\n", None):
+                with self.subTest(sdk=contents):
+                    if contents is None:
+                        botocore.unlink()
+                    else:
+                        botocore.write_text(contents)
+                    denied = run(measure)
+                    self.assertNotEqual(denied.returncode, 0)
+                    self.assertEqual(denied.stdout, "", "CLI ran without a verified SDK")
 
     def test_remote_step_emits_binding_only_for_exact_approval(self):
         after_step_id = WORKFLOW.read_text().split("        id: admission\n", 1)[1]
@@ -156,9 +252,60 @@ class ClientCachePilotWorkflowTest(unittest.TestCase):
             self.assertIn(guard, control)
         for forbidden in ("id-token:", "actions/cache", "rust-cache", "upload-artifact", "aws "):
             self.assertNotIn(forbidden, control)
-        exact_ref = 'test "$GITHUB_REF" = refs/heads/main'
-        self.assertIn(exact_ref, control)
-        self.assertLess(control.index(exact_ref), control.index("uses: actions/checkout@"))
+
+    def test_cold_control_validates_exact_metadata_before_checkout(self):
+        control = WORKFLOW.read_text().split("\n  cold-control:\n", 1)[1].split("\n  admit-cache:\n", 1)[0]
+        first_step = control.split("\n      - name: ", 2)[1]
+        self.assertNotIn("uses:", first_step)
+        self.assertNotIn("if:", first_step)
+        self.assertNotIn("token", first_step.lower())
+        self.assertIn("REQUEST_ARM: ${{ inputs.arm }}", first_step)
+        for key in ("CLIENT_CACHE_PILOT_ENABLED", "CLIENT_CACHE_PILOT_SHA", "CLIENT_CACHE_PILOT_ACTOR_ID"):
+            self.assertIn(key + ": ${{ vars." + key + " }}", first_step)
+        script = dedent(first_step.split("        run: ", 1)[1].removeprefix("|\n"))
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_REPOSITORY": "intgral-ai/intcad-client",
+            "GITHUB_REPOSITORY_ID": "1472230509",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/client-cache-pilot.yml@refs/heads/main",
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_WORKFLOW_SHA": "a" * 40,
+            "GITHUB_ACTOR_ID": "11",
+            "CLIENT_CACHE_PILOT_ENABLED": "true",
+            "CLIENT_CACHE_PILOT_SHA": "a" * 40,
+            "CLIENT_CACHE_PILOT_ACTOR_ID": "11",
+            "REQUEST_ARM": "cold-control",
+        }
+        # No checkout is needed to evaluate these raw values.
+        with TemporaryDirectory() as root:
+            admitted = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env,
+                                      capture_output=True, text=True)
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            for changes in (
+                {"CLIENT_CACHE_PILOT_ENABLED": "TRUE"},
+                {"CLIENT_CACHE_PILOT_SHA": "A" * 40},
+                {key: "A" * 40 for key in ("CLIENT_CACHE_PILOT_SHA", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA")},
+                {"GITHUB_SHA": "A" * 40},
+                {"GITHUB_WORKFLOW_SHA": "b" * 40},
+                {"GITHUB_WORKFLOW_SHA": "A" * 40},
+                {"GITHUB_WORKFLOW_REF": env["GITHUB_WORKFLOW_REF"].replace("main", "MAIN")},
+                {"GITHUB_REPOSITORY": "Intgral-ai/intcad-client"},
+                {"GITHUB_REPOSITORY_ID": "01472230509"},
+                {"GITHUB_REF": "refs/heads/Main"},
+                {"GITHUB_REF_PROTECTED": "TRUE"},
+                {"GITHUB_EVENT_NAME": "push"},
+                {"GITHUB_RUN_ATTEMPT": "2"},
+                {"GITHUB_ACTOR_ID": "12"},
+                {"REQUEST_ARM": "COLD-CONTROL"},
+            ):
+                with self.subTest(changes=changes):
+                    denied = subprocess.run(["bash", "-e", "-c", script], cwd=root,
+                                            env=env | changes, capture_output=True, text=True)
+                    self.assertNotEqual(denied.returncode, 0)
 
     def test_cold_control_builds_and_checks_fresh_diagnostic_bytes(self):
         self.assertTrue(WORKFLOW.is_file(), "Missing Client cache control workflow")

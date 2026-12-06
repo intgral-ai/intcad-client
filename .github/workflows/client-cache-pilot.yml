@@ -38,10 +38,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Check the exact ref before checkout
+      - name: Check exact cold-control approval before checkout
         # GitHub Actions expression string comparisons ignore case.
         shell: bash
-        run: test "$GITHUB_REF" = refs/heads/main
+        env:
+          REQUEST_ARM: ${{ inputs.arm }}
+          CLIENT_CACHE_PILOT_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_ENABLED }}
+          CLIENT_CACHE_PILOT_SHA: ${{ vars.CLIENT_CACHE_PILOT_SHA }}
+          CLIENT_CACHE_PILOT_ACTOR_ID: ${{ vars.CLIENT_CACHE_PILOT_ACTOR_ID }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -u nocasematch
+          [[ "$REQUEST_ARM" == cold-control ]]
+          [[ "$CLIENT_CACHE_PILOT_ENABLED" == true ]]
+          [[ "$CLIENT_CACHE_PILOT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CLIENT_CACHE_PILOT_ACTOR_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$GITHUB_REPOSITORY" == intgral-ai/intcad-client ]]
+          [[ "$GITHUB_REPOSITORY_ID" == 1472230509 ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_REF_PROTECTED" == true ]]
+          [[ "$GITHUB_WORKFLOW_REF" == intgral-ai/intcad-client/.github/workflows/client-cache-pilot.yml@refs/heads/main ]]
+          [[ "$GITHUB_SHA" == "$CLIENT_CACHE_PILOT_SHA" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$CLIENT_CACHE_PILOT_SHA" ]]
+          [[ "$GITHUB_ACTOR_ID" == "$CLIENT_CACHE_PILOT_ACTOR_ID" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
       - name: Check out the approved source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -174,7 +196,22 @@ jobs:
           tar -xOzf "$tools/sccache.tar.gz" "$release/sccache" > "$tools/sccache"
           chmod 500 "$tools/sccache"
           test "$(env -i PATH=/usr/bin:/bin "$tools/sccache" --version)" = 'sccache 0.18.0'
+      - name: Install the pinned cache SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sdk="$RUNNER_TEMP/client-cache-sdk"
+          sdk_home=$(mktemp -d "$RUNNER_TEMP/client-cache-sdk-home.XXXXXXXX")
+          python=$(command -v python3)
+          # The job can request OIDC, but dependency installation cannot.
+          clean=(env -i PATH=/usr/bin:/bin HOME="$sdk_home" PIP_CONFIG_FILE=/dev/null)
+          "${clean[@]}" "$python" -Im venv "$sdk"
+          "${clean[@]}" "$sdk/bin/python" -Im pip --isolated --disable-pip-version-check \
+            install --no-cache-dir --index-url https://pypi.org/simple --require-hashes \
+            --only-binary=:all: -r .github/scripts/cache-copy-requirements.txt
       - name: Run one scoped cache measurement
+        shell: bash
         env:
           REQUEST_ARM: ${{ inputs.arm }}
           REQUEST_LABEL: ${{ inputs.request_label }}
@@ -192,4 +229,13 @@ jobs:
           CLIENT_CACHE_PILOT_WRITER_ENABLED: ${{ vars.CLIENT_CACHE_PILOT_WRITER_ENABLED }}
           CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER: ${{ vars.CLIENT_CACHE_PILOT_WRITER_RUN_NUMBER }}
           CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL: ${{ vars.CLIENT_CACHE_PILOT_WRITER_REQUEST_LABEL }}
-        run: python3 -B .github/scripts/client_cache_pilot_remote.py
+        run: |
+          set -euo pipefail
+          python="$RUNNER_TEMP/client-cache-sdk/bin/python"
+          "$python" -IB - <<'PY'
+          import botocore
+
+          if botocore.__version__ != "1.43.79":
+              raise SystemExit("Unexpected cache SDK version.")
+          PY
+          "$python" -EB .github/scripts/client_cache_pilot_remote.py

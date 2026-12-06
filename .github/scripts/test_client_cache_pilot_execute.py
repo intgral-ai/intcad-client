@@ -65,6 +65,10 @@ class PilotExecutionTest(unittest.TestCase):
         self.assertIs(daemon, self.daemon)
         self.assertEqual(address, Path(self.calls[0][1]["SCCACHE_SERVER_UDS"]))
         self.assertGreater(timeout, 0)
+        if "socket-replaced-during-build" in self.failing and any(
+            argv[0] == "cargo" for argv, _, _ in self.calls
+        ):
+            raise PilotExecutionError("Pilot cache socket is not owned.")
         return self.daemon_returncode is None and "socket" not in self.failing
 
     def kill(self):
@@ -208,6 +212,16 @@ class PilotExecutionTest(unittest.TestCase):
         with self.assertRaisesRegex(PilotExecutionError, "shutdown"):
             self.execute(allow_fallback=True)
         self.assertEqual([argv[0] for argv, _, _ in self.calls], [str(self.sccache), "cargo"])
+
+    def test_replacement_socket_does_not_get_stats_stop_or_fallback(self):
+        self.failing.add("socket-replaced-during-build")
+        with self.assertRaisesRegex(PilotExecutionError, "shutdown"):
+            self.execute(mode="writer", allow_fallback=True)
+        (_, _, _), (cargo, compiler_env, _) = self.calls
+        self.assertEqual(cargo[0], "cargo")
+        self.assertFalse(self.session.keys() & compiler_env.keys())
+        self.assertTrue(self.daemon_killed)  # Only the originally owned process.
+        self.assertFalse(self.stop_attempted)
 
     def test_nonzero_daemon_exit_after_native_stop_never_earns_receipt(self):
         self.daemon_exit_code = 1
