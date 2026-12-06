@@ -1,0 +1,33 @@
+name: Private synthetic RPM follow-up
+
+on:
+  push:
+    branches: [rehearsal/int1501-rpm-only]
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    if: ${{ github.run_attempt == '1' && github.repository == 'intgral-ai/intcad-client' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and read back only the synthetic RPM
+        shell: bash
+        run: |
+          sha=$(python3 .github/rehearsal/rehearsal.py seed synthetic-input)
+          python3 .github/rehearsal/rehearsal.py check synthetic-input/payload.txt "$sha"
+          mkdir synthetic-output
+          bash .github/rehearsal/linux/build.sh rpm "$PWD/synthetic-input" "$PWD/synthetic-output/fixture.rpm"
+          python3 .github/rehearsal/rehearsal.py record rpm synthetic-output "$sha"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rpm-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

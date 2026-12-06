@@ -84,9 +84,8 @@ case "$format" in
   deb|rpm)
     if [[ "$format" == deb ]]; then
       command -v dpkg-deb >/dev/null || apt_tools dpkg
-    elif ! command -v rpm >/dev/null || ! command -v rpm2cpio >/dev/null ||
-         ! command -v cpio >/dev/null; then
-      apt_tools rpm rpm2cpio cpio
+    elif ! command -v rpm >/dev/null || ! command -v bsdtar >/dev/null; then
+      apt_tools rpm libarchive-tools
     fi
     github_asset goreleaser/nfpm/releases/assets/453316748 \
       0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783 "$work/nfpm.tar.gz"
@@ -110,7 +109,11 @@ EOF
     else
       mkdir "$work/rpmdb"
       [[ "$(rpm --dbpath "$work/rpmdb" -qp --qf '%{NAME}' "$artifact")" == "$package" ]]
-      rpm2cpio "$artifact" | cpio --extract --to-stdout --quiet "./$shared" | cmp "$payload" -
+      # Noble's rpm2cpio returns 1 even for this digest-valid fixture.
+      # Use libarchive to read the one exact member without writing any files.
+      member=$(bsdtar -tf "$artifact")
+      [[ "$member" == "/$shared" || "$member" == "./$shared" ]]
+      bsdtar -xOf "$artifact" "$member" | cmp "$payload" -
     fi
     ;;
 
