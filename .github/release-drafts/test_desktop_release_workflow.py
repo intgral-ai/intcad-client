@@ -1,0 +1,289 @@
+"""Static wiring contract for the dormant Linux payload release fan-out.
+
+The workflow is not registered. These checks only read its text and fixed job
+structure; they do not run GitHub Actions, download artifacts, build, package,
+publish, or authorize a release.
+"""
+
+from pathlib import Path
+import re
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+WORKFLOW = HERE / "desktop-release.yml"
+REGISTERED = HERE.parent / "workflows" / "desktop-release.yml"
+
+FORMATS = (
+    "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
+    "linux_tar", "linux_arch", "linux_flatpak",
+)
+LINUX_CONSUMERS = ("linux_deb", "linux_rpm", "linux_appimage", "linux_tar_input")
+HELD_JOBS = (
+    "windows_x64", "macos_arm64", "linux_build_payload",
+    "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
+    "linux_tar_input", "linux_tar", "linux_arch", "linux_flatpak",
+)
+
+
+def load_jobs():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    marker = "\njobs:\n"
+    if marker not in text:
+        raise AssertionError("jobs mapping is missing")
+    body = text.split(marker, 1)[1]
+    jobs, current = {}, None
+    for line in body.splitlines():
+        match = re.fullmatch(r"  ([a-z][a-z0-9_]*):", line)
+        if match:
+            current = match.group(1)
+            jobs[current] = []
+        elif current is not None:
+            if line and not line.startswith(" "):
+                break
+            jobs[current].append(line)
+    if not jobs:
+        raise AssertionError("no jobs parsed")
+    return {name: "\n".join(lines).rstrip() for name, lines in jobs.items()}
+
+
+JOBS = load_jobs()
+
+
+def field(job, name):
+    lines = JOBS[job].splitlines()
+    pattern = re.compile(rf"    {re.escape(name)}: ?(.*)")
+    for index, line in enumerate(lines):
+        match = pattern.fullmatch(line)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if value and not value.endswith((">", ">-", "|", "|-")):
+            return value
+        parts = []
+        for follow in lines[index + 1:]:
+            if not follow.strip():
+                continue
+            if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", follow):
+                break
+            if not follow.startswith("      "):
+                break
+            parts.append(follow.strip())
+        prefix = value if value.startswith("&") else ""
+        return " ".join([prefix, *parts]).strip()
+    raise AssertionError(f"{job}.{name} is missing")
+
+
+def optional_needs(job):
+    try:
+        value = field(job, "needs")
+    except AssertionError:
+        return []
+    if value.startswith("[") and value.endswith("]"):
+        return [item.strip() for item in value[1:-1].split(",") if item.strip()]
+    return [value]
+
+
+def needs(job):
+    if job not in JOBS:
+        raise AssertionError(f"job {job} is missing")
+    result = optional_needs(job)
+    if not result:
+        raise AssertionError(f"{job}.needs is missing")
+    return result
+
+
+def expression(job):
+    value = field(job, "if")
+    if not value.startswith("*"):
+        return value
+    anchor = value[1:]
+    for candidate in JOBS:
+        try:
+            resolved = field(candidate, "if")
+        except AssertionError:
+            continue
+        if resolved.startswith("&" + anchor):
+            return resolved
+    raise AssertionError(f"undefined if anchor {anchor}")
+
+
+def parse_outputs(lines, index):
+    result = {}
+    for line in lines[index + 1:]:
+        if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", line):
+            break
+        match = re.fullmatch(r"      ([a-z][a-z0-9_]*): (.*)", line)
+        if match:
+            result[match.group(1)] = match.group(2).strip()
+    return result
+
+
+def anchored_outputs(anchor):
+    for job in JOBS:
+        lines = JOBS[job].splitlines()
+        for index, line in enumerate(lines):
+            if line == f"    outputs: &{anchor}":
+                return parse_outputs(lines, index)
+    raise AssertionError(f"undefined outputs anchor {anchor}")
+
+
+def outputs(job):
+    lines = JOBS[job].splitlines()
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r"    outputs: ?(.*)", line)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if value.startswith("*"):
+            return anchored_outputs(value[1:])
+        return parse_outputs(lines, index)
+    return {}
+
+
+class DesktopReleaseWorkflowTests(unittest.TestCase):
+    def test_workflow_stays_dormant_and_reusable_only(self):
+        self.assertTrue(WORKFLOW.is_file())
+        self.assertFalse(REGISTERED.exists(), "draft must stay under release-drafts")
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("\non:\n  workflow_call:\n", text)
+        self.assertNotIn("workflow_dispatch", text)
+
+    def test_exactly_one_linux_build_producer(self):
+        builders = [job for job in JOBS if field(job, "name").startswith("Build Linux")]
+        self.assertEqual(builders, ["linux_x64"])
+        self.assertEqual(needs("linux_x64"), ["admit"])
+        # No downstream node may start a second Linux build.
+        self.assertEqual(
+            [job for job in JOBS if "linux_x64" in optional_needs(job)],
+            ["linux_build_payload"],
+        )
+
+    def test_four_linux_consumers_wait_only_on_payload_verification(self):
+        self.assertEqual(needs("linux_build_payload"), ["linux_x64"])
+        for job in LINUX_CONSUMERS:
+            with self.subTest(job=job):
+                self.assertEqual(needs(job), ["linux_build_payload"])
+                self.assertNotIn("linux_x64", needs(job))
+
+    def test_payload_verifier_gates_on_exact_scope_and_nonempty_producer_facts(self):
+        gate = expression("linux_build_payload")
+        for token in (
+            "needs.linux_x64.result == 'success'",
+            "needs.linux_x64.outputs.run_id == github.run_id",
+            "needs.linux_x64.outputs.run_attempt == github.run_attempt",
+            "needs.linux_x64.outputs.artifact_id != ''",
+            "needs.linux_x64.outputs.receipt_artifact_id != ''",
+            "needs.linux_x64.outputs.archive_sha256 != ''",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, gate)
+
+    def test_payload_verifier_exposes_only_held_verified_facts(self):
+        payload = outputs("linux_build_payload")
+        for key in (
+            "verified", "artifact_id", "archive_sha256", "inventory_sha256",
+            "intcad_sha256", "intcad_cli_sha256", "run_id", "run_attempt",
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(payload.get(key), f"${{{{ steps.held.outputs.{key} }}}}")
+
+    def test_each_linux_consumer_requires_the_verified_payload_facts(self):
+        for job in LINUX_CONSUMERS:
+            gate = expression(job)
+            for token in (
+                "needs.linux_build_payload.result == 'success'",
+                "needs.linux_build_payload.outputs.verified == 'true'",
+                "needs.linux_build_payload.outputs.run_id == github.run_id",
+                "needs.linux_build_payload.outputs.run_attempt == github.run_attempt",
+                "needs.linux_build_payload.outputs.artifact_id != ''",
+                "needs.linux_build_payload.outputs.archive_sha256 != ''",
+                "needs.linux_build_payload.outputs.inventory_sha256 != ''",
+                "needs.linux_build_payload.outputs.intcad_sha256 != ''",
+                "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
+            ):
+                with self.subTest(job=job, token=token):
+                    self.assertIn(token, gate)
+
+    def test_one_linux_producer_is_the_called_protected_build(self):
+        producer = JOBS["linux_x64"]
+        self.assertIn("uses: ./.github/workflows/desktop-build.yml", producer)
+        self.assertIn("permissions:\n      contents: read", producer)
+        self.assertNotIn("runs-on:", producer)
+        self.assertNotIn("steps:", producer)
+        self.assertNotIn("outputs:", producer)
+        # The called workflow returns these through needs.linux_x64.outputs.
+        for consumer in ("linux_build_payload",):
+            for fact in ("artifact_id", "archive_sha256", "receipt_artifact_id",
+                         "run_id", "run_attempt"):
+                with self.subTest(consumer=consumer, fact=fact):
+                    self.assertIn(f"needs.linux_x64.outputs.{fact}", JOBS[consumer])
+
+    def test_tar_input_consumes_verified_payload_without_claiming_a_tarball(self):
+        tar_input = outputs("linux_tar_input")
+        for key in (
+            "verified", "artifact_id", "tarball_sha256", "binding_sha256",
+            "run_id", "run_attempt",
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(tar_input.get(key), f"${{{{ steps.held.outputs.{key} }}}}")
+        for value in tar_input.values():
+            self.assertNotIn("linux_build_payload", value)
+        self.assertIn("does not claim", JOBS["linux_tar_input"].lower())
+
+    def test_arch_and_flatpak_still_consume_verified_tarball_input(self):
+        for job in ("linux_arch", "linux_flatpak"):
+            with self.subTest(job=job):
+                self.assertEqual(needs(job), ["linux_tar_input"])
+                gate = expression(job)
+                for token in (
+                    "needs.linux_tar_input.result == 'success'",
+                    "needs.linux_tar_input.outputs.verified == 'true'",
+                    "needs.linux_tar_input.outputs.run_id == github.run_id",
+                    "needs.linux_tar_input.outputs.run_attempt == github.run_attempt",
+                    "needs.linux_tar_input.outputs.artifact_id != ''",
+                    "needs.linux_tar_input.outputs.tarball_sha256 != ''",
+                    "needs.linux_tar_input.outputs.binding_sha256 != ''",
+                ):
+                    self.assertIn(token, gate)
+
+    def test_windows_and_macos_graph_is_unchanged(self):
+        self.assertEqual(needs("windows_x64"), ["admit"])
+        self.assertEqual(needs("macos_arm64"), ["admit"])
+        self.assertEqual(needs("windows_msi"), ["windows_x64"])
+        self.assertEqual(needs("macos_dmg"), ["macos_arm64"])
+
+    def test_all_build_package_and_verification_nodes_stay_fail_closed(self):
+        self.assertIn("- &hold", JOBS["admit"])
+        self.assertIn("id: held", JOBS["admit"])
+        self.assertIn("exit 78", JOBS["admit"])
+        for job in HELD_JOBS:
+            with self.subTest(job=job):
+                self.assertEqual(field(job, "steps"), "[*hold]")
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("- &hold", text)
+        self.assertIn("exit 78", text)
+        for command in ("dpkg-deb", "rpmbuild", "appimagetool", "makepkg", "flatpak-builder"):
+            self.assertNotIn(command, text)
+
+    def test_aggregate_still_needs_exactly_the_eight_formats(self):
+        self.assertEqual(set(needs("aggregate")), {"admit", *FORMATS})
+        self.assertEqual(len(needs("aggregate")), len(FORMATS) + 1)
+        self.assertIn("RELEASE_NEEDS: ${{ toJSON(needs) }}", JOBS["aggregate"])
+
+    def test_no_new_permissions_secrets_or_oidc(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("\npermissions: {}\n", text)
+        self.assertIn("permissions:\n      contents: read\n", JOBS["aggregate"])
+        self.assertNotIn("id-token", text)
+        self.assertNotIn("secrets:", text)
+        self.assertNotIn("secrets.", text)
+        self.assertIsNone(re.search(
+            r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+            r"statuses|deployments|issues|discussions|attestations):\s*write\b",
+            text,
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

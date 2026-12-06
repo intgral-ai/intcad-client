@@ -1,0 +1,221 @@
+# Dormant graph: GitHub registers workflows only under .github/workflows.
+# Do not move or call this file. Reusable syntax permits standalone linting.
+# Held nodes emit no approval, artifact, or evidence values.
+name: Desktop release graph (dormant draft)
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  admit:
+    name: Admit one protected release binding
+    runs-on: ubuntu-24.04
+    outputs:
+      approved: ${{ steps.held.outputs.approved }}
+      run_id: ${{ steps.held.outputs.run_id }}
+      run_attempt: ${{ steps.held.outputs.run_attempt }}
+      binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
+    steps:
+      - &hold
+        id: held
+        name: Refuse unadmitted operation
+        shell: bash
+        run: |-
+          echo "::error::Release draft: node is not admitted."
+          exit 78
+
+  windows_x64:
+    name: Build Windows x64
+    needs: admit
+    if: &admitted >-
+      ${{ needs.admit.result == 'success' && needs.admit.outputs.approved == 'true' &&
+      needs.admit.outputs.run_id == github.run_id &&
+      needs.admit.outputs.run_attempt == github.run_attempt &&
+      needs.admit.outputs.binding_sha256 != '' }}
+    runs-on: windows-2025
+    steps: [*hold]
+
+  macos_arm64:
+    name: Build macOS ARM64
+    needs: admit
+    if: *admitted
+    runs-on: macos-15
+    steps: [*hold]
+
+  linux_x64:
+    name: Build Linux x64 desktop and CLI once
+    needs: admit
+    if: *admitted
+    # Call the protected desktop build in this same run so the one Linux payload
+    # and its separate upload receipt carry this run ID and first attempt. The
+    # called workflow's admission checks the exact caller, source and actor;
+    # it exposes artifact_id, archive_sha256, receipt_artifact_id, run_id and
+    # run_attempt as this job's outputs. No package right is granted here.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-build.yml
+
+  linux_build_payload:
+    name: Verify the one Linux build payload
+    needs: linux_x64
+    if: >-
+      ${{ needs.linux_x64.result == 'success' &&
+      needs.linux_x64.outputs.run_id == github.run_id &&
+      needs.linux_x64.outputs.run_attempt == github.run_attempt &&
+      needs.linux_x64.outputs.artifact_id != '' &&
+      needs.linux_x64.outputs.receipt_artifact_id != '' &&
+      needs.linux_x64.outputs.archive_sha256 != '' }}
+    runs-on: ubuntu-22.04
+    # Future trusted job: download the exact payload artifact and its separate
+    # receipt artifact by ID for this attempt, authenticate both, then call
+    # linux_build_payload.verify_linux_build_payload with the bounded archive,
+    # exact inventory bytes and independent pins. No live download, receipt
+    # authentication or pin wiring exists yet; the held step refuses.
+    # Only small verified facts cross this boundary; raw payload bytes and
+    # receipt contents stay inside the verifier.
+    outputs:
+      verified: ${{ steps.held.outputs.verified }}
+      artifact_id: ${{ steps.held.outputs.artifact_id }}
+      archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
+      inventory_sha256: ${{ steps.held.outputs.inventory_sha256 }}
+      intcad_sha256: ${{ steps.held.outputs.intcad_sha256 }}
+      intcad_cli_sha256: ${{ steps.held.outputs.intcad_cli_sha256 }}
+      run_id: ${{ steps.held.outputs.run_id }}
+      run_attempt: ${{ steps.held.outputs.run_attempt }}
+    steps: [*hold]
+
+  windows_msi:
+    name: Package and qualify MSI
+    needs: windows_x64
+    runs-on: windows-2025
+    outputs: &format_evidence
+      qualified: ${{ steps.held.outputs.qualified }}
+      run_id: ${{ steps.held.outputs.run_id }}
+      run_attempt: ${{ steps.held.outputs.run_attempt }}
+      binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
+      evidence_sha256: ${{ steps.held.outputs.evidence_sha256 }}
+      upload_receipt: ${{ steps.held.outputs.upload_receipt }}
+    steps: [*hold]
+
+  macos_dmg:
+    name: Package and qualify DMG
+    needs: macos_arm64
+    runs-on: macos-15
+    outputs: *format_evidence
+    steps: [*hold]
+
+  linux_deb:
+    name: Package and qualify DEB
+    needs: linux_build_payload
+    if: &verified_payload >-
+      ${{ needs.linux_build_payload.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.linux_build_payload.outputs.run_id == github.run_id &&
+      needs.linux_build_payload.outputs.run_attempt == github.run_attempt &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' }}
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    # Future trusted job: download that payload artifact ID for this attempt and
+    # stage the DEB from the verified intcad and intcad-cli facts.
+    steps: [*hold]
+
+  linux_rpm:
+    name: Package and qualify RPM
+    needs: linux_build_payload
+    if: *verified_payload
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    # Same verified payload and staging boundary as DEB, with RPM evidence.
+    steps: [*hold]
+
+  linux_appimage:
+    name: Package and qualify AppImage
+    needs: linux_build_payload
+    if: *verified_payload
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    # Same verified payload and staging boundary as DEB, with AppImage evidence.
+    steps: [*hold]
+
+  linux_tar_input:
+    name: Produce and verify the immutable Linux tarball
+    needs: linux_build_payload
+    if: *verified_payload
+    runs-on: ubuntu-22.04
+    # Consumes only the verified payload facts above. This held node does not claim
+    # that any tarball exists: every tarball output stays empty until a future
+    # trusted step stages, publishes, checks and verifies the exact file.
+    outputs:
+      verified: ${{ steps.held.outputs.verified }}
+      artifact_id: ${{ steps.held.outputs.artifact_id }}
+      tarball_sha256: ${{ steps.held.outputs.tarball_sha256 }}
+      binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
+      run_id: ${{ steps.held.outputs.run_id }}
+      run_attempt: ${{ steps.held.outputs.run_attempt }}
+    steps: [*hold]
+
+  linux_tar:
+    name: Qualify the tarball lifecycle
+    needs: linux_tar_input
+    if: &verified_tarball >-
+      ${{ needs.linux_tar_input.result == 'success' && needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.binding_sha256 != '' }}
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    steps: [*hold]
+
+  linux_arch:
+    name: Package and qualify Arch
+    needs: linux_tar_input
+    if: *verified_tarball
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    # Future job: download that artifact ID for this attempt and call
+    # verify_linux_fanout.py with independently trusted binding and digest.
+    steps: [*hold]
+
+  linux_flatpak:
+    name: Package and qualify Flatpak
+    needs: linux_tar_input
+    if: *verified_tarball
+    runs-on: ubuntu-22.04
+    outputs: *format_evidence
+    # Same verified file as Arch, separate staging and lifecycle evidence.
+    steps: [*hold]
+
+  aggregate:
+    name: Check exact-eight receipts and bytes (held draft)
+    needs: [admit, windows_msi, macos_dmg, linux_deb, linux_rpm, linux_appimage, linux_tar, linux_arch, linux_flatpak]
+    # Evaluate failed and skipped predecessors rather than skipping the check.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check qualified outputs and independently pinned bytes
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+          RELEASE_REPOSITORY_ID: ${{ github.repository_id }}
+          RELEASE_RUN_ID: ${{ github.run_id }}
+          RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RELEASE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          # No source of an independent controller pin is admitted here.
+          RELEASE_CONTROLLER_SHA256: ''
+        run: >-
+          python3 -B .github/release-drafts/aggregate_release_draft.py
+          --controller "$RUNNER_TEMP/intcad-release-control/controller.json"
+          --stage "$RUNNER_TEMP/intcad-release-readback"
