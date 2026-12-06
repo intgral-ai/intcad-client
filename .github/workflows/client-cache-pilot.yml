@@ -1,0 +1,58 @@
+name: Client compiler cache pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      arm:
+        description: Pilot comparison arm
+        type: choice
+        required: true
+        options:
+          - cold-control
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-cache-pilot
+  cancel-in-progress: false
+
+jobs:
+  cold-control:
+    if: >-
+      github.repository_id == '1472230509' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.run_attempt == '1' &&
+      vars.CLIENT_CACHE_PILOT_ENABLED == 'true' &&
+      github.sha == vars.CLIENT_CACHE_PILOT_SHA &&
+      github.actor_id == vars.CLIENT_CACHE_PILOT_ACTOR_ID &&
+      inputs.arm == 'cold-control'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check the exact ref before checkout
+        # GitHub Actions expression string comparisons ignore case.
+        shell: bash
+        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Check out the approved source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal
+      - name: Build and verify a fresh diagnostic without compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+          target=$(mktemp -d "$RUNNER_TEMP/client-cache-control.XXXXXXXX")
+          start=$SECONDS
+          cargo +1.99.1 build --release --locked --target-dir "$target"
+          build_seconds=$((SECONDS - start))
+          "$target/release/intcad-client-diagnostic"
+          self_test=$("$target/release/intcad-client-diagnostic" --self-test-save-reopen)
+          test "$self_test" = 'PASS design_save_formats_reopen_and_preserve_atomic_backups'
+          printf 'INTCAD_CLIENT_CACHE_PILOT {"schema":1,"arm":"cold-control","build_seconds":%d}\n' "$build_seconds"
