@@ -77,7 +77,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
         lanes = dict(zip(parts[1::2], parts[2::2]))
         self.assertEqual(set(lanes), {
-            "admit", "release_admission", "build", "linux_build_payload", "windows", "macos",
+            "admit", "release_admission", "build", "linux_build_payload", "windows",
+            "macos", "linux_tar_input",
         })
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("cancel-in-progress: false", top)

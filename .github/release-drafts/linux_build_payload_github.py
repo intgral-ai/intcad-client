@@ -718,6 +718,7 @@ def _write_facts(path, facts):
         "source_revision": facts["sourceRevision"],
         "source_tree": facts["sourceTree"],
         "lock_sha256": facts["lockSha256"],
+        "workflow_sha": facts["workflowSha"],
         "run_id": facts["runId"],
         "run_attempt": facts["runAttempt"],
     }

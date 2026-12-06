@@ -267,6 +267,16 @@ class TransportAcceptanceTests(GitHubPayloadTests):
             "sourceRevision", "sourceTree", "lockSha256", "target", "binaries",
         })
 
+    def test_facts_output_exposes_the_verified_workflow_sha(self):
+        path = self.directory / "facts.txt"
+        bridge._write_facts(path, self.expected_facts())
+        values = dict(
+            line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertEqual(values["verified"], "true")
+        self.assertEqual(values["workflow_sha"], fixture.CONTROL)
+        self.assertEqual(values["run_id"], str(fixture.RUN))
+
     def test_prepared_caller_inputs_drive_the_by_id_verifier(self):
         runner = self.directory / "prepare-runner"
         runner.mkdir()
