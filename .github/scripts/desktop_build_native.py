@@ -30,6 +30,13 @@ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
 
 
 REGULAR_MODES = {b"100644", b"100755"}
+CLIENT_CACHE_KEYS = (
+    "RUSTC_WRAPPER",
+    "SCCACHE_SERVER_UDS",
+    "SCCACHE_SERVER_PORT",
+    "SCCACHE_IDLE_TIMEOUT",
+    "SCCACHE_CLIENT_SIDE",
+)
 
 
 def _git_bytes(candidate, *args, input=None):
@@ -127,9 +134,11 @@ def verify_source(candidate, admitted):
     verify_raw_tree(candidate)
 
 
-def child_environment(scratch):
+def child_environment(scratch, environ=None):
     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
     # paths, inherited wrappers or credentials from the normal home directory.
+    # The cache allowlist names only the credential-free local server client.
+    environ = os.environ if environ is None else environ
     home = scratch / "home"
     temporary = scratch / "tmp"
     home.mkdir()
@@ -139,14 +148,14 @@ def child_environment(scratch):
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
         "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
     )
-    return {key: os.environ[key] for key in native_keys if key in os.environ} | {
+    return {key: environ[key] for key in native_keys if key in environ} | {
         "HOME": str(home), "USERPROFILE": str(home),
         "APPDATA": str(home / "appdata"), "LOCALAPPDATA": str(home / "localappdata"),
         "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
         "CARGO_HOME": str(scratch / "cargo"), "RUSTUP_HOME": str(scratch / "rustup"),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(home / "empty.gitconfig"),
         "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
-    }
+    } | {key: environ[key] for key in CLIENT_CACHE_KEYS if key in environ}
 
 
 def run(*args, cwd, env, capture=False):

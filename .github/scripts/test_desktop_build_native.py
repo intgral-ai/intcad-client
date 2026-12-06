@@ -188,16 +188,21 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", native[1])
         self.assertIn("persist-credentials: false", native[1])
         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
-        self.assertNotRegex(native[1], r"actions/cache|id-token:|\.msi|\.dmg|GITHUB_TOKEN")
+        self.assertNotRegex(native[1], r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN")
+        self.assertIn("permissions:\n      contents: read\n      id-token: write", native[1])
+        self.assertIn("desktop_build_cache.py start", native[1])
+        self.assertIn("desktop_build_cache.py report", native[1])
 
     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
         text = WORKFLOW.read_text()
         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
         self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
         self.assertEqual(build.count("id: evidence"), 1)
-        self.assertNotIn("permissions:", build)
+        self.assertIn("permissions:\n      contents: read\n      id-token: write", build)
         self.assertNotIn("secrets.", build)
-        self.assertNotIn("continue-on-error", build)
+        self.assertEqual(build.count("continue-on-error: true"), 2)
+        self.assertIn("desktop_build_cache.py start --platform linux-x64", build)
+        self.assertIn("desktop_build_cache.py report --platform linux-x64", build)
 
         start = build.index("      - name: Upload only the private build evidence\n")
         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
@@ -269,11 +274,13 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
             "receipt upload step must expose its own upload identity",
         )
-        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 8)
         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
         self.assertEqual(step_names, [
             "Check out the independently pinned candidate commit",
+            "Start the isolated sccache S3 server",
             "Build and verify the exact staged Desktop and CLI",
+            "Report and stop the sccache server",
             "Upload only the private build evidence",
             "Emit the authenticated producer upload receipt",
             "Upload only the private Jammy upload receipt",
@@ -607,15 +614,23 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 with self.assertRaisesRegex(policy.PolicyError, "non-regular"):
                     self.native.verify_source(repo, policy.SOURCE_COMMIT)
 
-    def test_child_environment_excludes_credentials_and_workflow_commands(self):
+    def test_child_environment_excludes_credentials_and_forwards_only_cache_client(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
             "GH_TOKEN": "private", "GITHUB_TOKEN": "private", "GITHUB_OUTPUT": "/output",
             "ACTIONS_RUNTIME_TOKEN": "private", "CARGO_TARGET_DIR": "/foreign",
-            "RUSTC_WRAPPER": "/foreign", "GIT_CONFIG_COUNT": "1",
+            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+            "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_BUCKET": "bucket",
+            "AWS_SECRET_ACCESS_KEY": "private", "AWS_SESSION_TOKEN": "private",
+            "GIT_CONFIG_COUNT": "1",
         }):
             env = self.native.child_environment(Path(temporary))
             self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GIT_CONFIG_COUNT",
-                             "ACTIONS_RUNTIME_TOKEN", "CARGO_TARGET_DIR", "RUSTC_WRAPPER"}.isdisjoint(env))
+                             "ACTIONS_RUNTIME_TOKEN", "CARGO_TARGET_DIR", "SCCACHE_BUCKET",
+                             "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}.isdisjoint(env))
+            self.assertEqual({key: env[key] for key in self.native.CLIENT_CACHE_KEYS if key in env}, {
+                "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+                "SCCACHE_IDLE_TIMEOUT": "0",
+            })
             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
             self.assertEqual(Path(env["CARGO_HOME"]).parent, Path(temporary))
 

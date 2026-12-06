@@ -142,6 +142,11 @@ jobs:
     if: github.run_attempt == '1'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    # id-token is job-local and only the cache-enabled start step contacts
+    # GitHub OIDC/STS. With the repository switch off, no token is requested.
     # Pin the successful upload identities for a same-run downstream consumer.
     # A failed upload step fails this job, so an empty pin is never consumed.
     outputs:
@@ -170,11 +175,22 @@ jobs:
           path: candidate
           persist-credentials: false
 
+      - name: Start the isolated sccache S3 server
+        id: cache
+        if: vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+        continue-on-error: true
+        run: python3 -B control/.github/scripts/desktop_build_cache.py start --platform linux-x64
+
       - name: Build and verify the exact staged Desktop and CLI
         id: build
         env:
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_run.py
+
+      - name: Report and stop the sccache server
+        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
+        continue-on-error: true
+        run: python3 -B control/.github/scripts/desktop_build_cache.py report --platform linux-x64
 
       - name: Upload only the private build evidence
         id: evidence
@@ -270,6 +286,10 @@ jobs:
     if: github.run_attempt == '1'
     runs-on: windows-2025
     timeout-minutes: 90
+    # Cache-enabled lane; OIDC is requested only by the gated start step.
+    permissions:
+      contents: read
+      id-token: write
     env:
       INTCAD_NATIVE_LABEL: windows-2025
       INTCAD_NATIVE_PYTHON: python
@@ -286,6 +306,12 @@ jobs:
           ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
+      - name: Start the isolated sccache S3 server
+        id: cache
+        if: vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
+        continue-on-error: true
+        shell: bash
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py start --platform windows-x64'
       - &native-build
         name: Compile, link, and smoke both native release binaries
         shell: bash
@@ -293,6 +319,11 @@ jobs:
           INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
+      - name: Report and stop the sccache server
+        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
+        continue-on-error: true
+        shell: bash
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py report --platform windows-x64'
       - &native-receipt
         name: Upload only the private native scope receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -307,13 +338,28 @@ jobs:
     if: github.run_attempt == '1'
     runs-on: macos-15
     timeout-minutes: 90
+    # Cache-enabled lane; OIDC is requested only by the gated start step.
+    permissions:
+      contents: read
+      id-token: write
     env:
       INTCAD_NATIVE_LABEL: macos-15
       INTCAD_NATIVE_PYTHON: python3
     steps:
       - *control
       - *native-source
+      - name: Start the isolated sccache S3 server
+        id: cache
+        if: vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
+        continue-on-error: true
+        shell: bash
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py start --platform macos-arm64'
       - *native-build
+      - name: Report and stop the sccache server
+        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
+        continue-on-error: true
+        shell: bash
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py report --platform macos-arm64'
       - *native-receipt
 
   linux_build_payload:

@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 
 import desktop_build_policy as policy
+import desktop_build_cache as desktop_cache
 from desktop_build_fetch import dependency_proxy
 from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
 
@@ -38,6 +40,8 @@ CARGO_ENV = {
     "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
 }
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
+CACHE_BINARY_MOUNT = "/sccache/bin/sccache"
+CACHE_SOCKET_MOUNT = "/sccache/run/sccache.sock"
 # Fixed controller phase IDs; producer text never names or fills a timing line.
 PHASES = (
     "native-dependencies",
@@ -88,6 +92,75 @@ def timed_phase(name):
     if name not in PHASES:
         raise ValueError("unknown build phase")
     return _TimedPhase(name)
+
+
+def cache_environment(environ=None):
+    """Forward only the credential-free client fields an outer server needs."""
+    environ = os.environ if environ is None else environ
+    return {key: environ[key] for key in desktop_cache.CLIENT_KEYS if key in environ}
+
+
+def _is_beneath(path, root):
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def prepare_sandbox_cache(scratch, environ=None):
+    """Bind only the wrapper and the already-started local socket into bwrap.
+
+    The host sccache server owns the S3 session. The sandbox receives no
+    SCCACHE_DIR, bucket, region, prefix, or AWS variable. Any malformed or
+    unprovable setup returns ``None`` and the build runs without a wrapper.
+    """
+    environ = os.environ if environ is None else environ
+    values = cache_environment(environ)
+    if not values.get("RUSTC_WRAPPER"):
+        return None
+    try:
+        runner_temp = Path(environ.get("RUNNER_TEMP", ""))
+        policy.require(runner_temp.is_absolute() and runner_temp.is_dir()
+                       and not runner_temp.is_symlink(), "invalid cache runner temp")
+        runner_temp = runner_temp.resolve()
+        wrapper = Path(values.get("RUSTC_WRAPPER", ""))
+        policy.require(wrapper.is_absolute() and not wrapper.is_symlink()
+                       and wrapper.is_file(), "invalid cache wrapper")
+        policy.require(wrapper.resolve(strict=True) == wrapper and _is_beneath(wrapper, runner_temp),
+                       "cache wrapper is outside the runner temp")
+        desktop_cache.verify_version(wrapper)
+        socket_path = Path(values.get("SCCACHE_SERVER_UDS", ""))
+        policy.require(socket_path.is_absolute() and socket_path.name == "sccache.sock"
+                       and "SCCACHE_SERVER_PORT" not in values, "invalid cache socket")
+        socket_dir = socket_path.parent
+        policy.require(not socket_dir.is_symlink()
+                       and socket_dir.resolve(strict=True) == socket_dir
+                       and _is_beneath(socket_dir, Path("/tmp").resolve()),
+                       "cache socket is outside the sandbox-visible temp")
+        policy.require(stat.S_ISSOCK(socket_path.lstat().st_mode), "cache socket is not a socket")
+        policy.require(values.get("SCCACHE_IDLE_TIMEOUT") == "0", "cache server is not persistent")
+        policy.require(values.get("SCCACHE_CLIENT_SIDE") == "1",
+                       "cache is not in client-side compiler mode")
+        binary_dir = scratch / "sccache-bin"
+        binary_dir.mkdir(mode=0o755)
+        binary_dir.chmod(0o755)
+        binary = binary_dir / "sccache"
+        shutil.copyfile(wrapper, binary)
+        binary.chmod(0o555)
+        policy.require(policy.sha256(binary) == policy.sha256(wrapper), "cache wrapper changed")
+        return {
+            "env": {
+                "RUSTC_WRAPPER": CACHE_BINARY_MOUNT,
+                "SCCACHE_SERVER_UDS": CACHE_SOCKET_MOUNT,
+                "SCCACHE_IDLE_TIMEOUT": "0",
+                "SCCACHE_CLIENT_SIDE": "1",
+            },
+            "readonly": {binary: CACHE_BINARY_MOUNT, socket_dir: CACHE_SOCKET_MOUNT.rsplit("/", 1)[0]},
+        }
+    except Exception:
+        print(desktop_cache.FALLBACK_LINE, flush=True)
+        return None
 
 
 def output(*argv, **kwargs):
@@ -289,14 +362,41 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
             limit=32 * 1024 * 1024, timeout=180, **offline,
         )
     engine = policy.resolved_engine(json.loads(metadata))
+    sandbox_cache = prepare_sandbox_cache(scratch)
     with timed_phase("cargo-release-build"):
         argv = policy.DESKTOP_RELEASE_ARGV
-        if release_runner is None:
-            sandbox.run("desktop build", argv, timeout=3900, **offline)
-        else:
+        if release_runner is not None:
             # Controller-only seam: this is not a candidate setting. The
             # native binary and CLI checks below still run for traced builds.
             release_runner(sandbox, argv, offline)
+        else:
+            if sandbox_cache is not None:
+                try:
+                    probe = sandbox.run(
+                        "sccache wrapper probe",
+                        [CACHE_BINARY_MOUNT, "--show-stats", "--stats-format=json"],
+                        readonly=public | sandbox_cache["readonly"],
+                        env=sandbox_cache["env"] | {"SCCACHE_NO_DAEMON": "1"},
+                        limit=65536, timeout=30,
+                    )
+                    policy.require(json.loads(probe).get("version") == desktop_cache.VERSION,
+                                   "sandbox sccache wrapper is not 0.18.0")
+                except Exception:
+                    print(desktop_cache.FALLBACK_LINE, flush=True)
+                    sandbox_cache = None
+            if sandbox_cache is None:
+                sandbox.run("desktop build", argv, timeout=3900, **offline)
+            else:
+                # The outer server performs all S3 I/O. The sandbox gets only
+                # the executable and the local Unix socket. Never SCCACHE_DIR,
+                # bucket, region, prefix, or an AWS/session variable.
+                sandbox.run(
+                    "desktop build", argv, timeout=3900,
+                    readonly=public | sandbox_cache["readonly"],
+                    writable=offline["writable"],
+                    cwd=offline["cwd"],
+                    env=offline["env"] | sandbox_cache["env"],
+                )
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.
