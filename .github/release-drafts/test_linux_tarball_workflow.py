@@ -6,6 +6,7 @@ a GitHub environment, or authorizes a release.
 """
 
 from copy import deepcopy
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -445,6 +446,14 @@ class ConsumerFixture(unittest.TestCase):
                 values[key] = value
         return status, values
 
+    def install_upload(self, record, archive, *, route_id=UPLOAD_ARTIFACT):
+        extra = {
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}": encode(record),
+            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}/zip": archive,
+        }
+        self.install_reader(extra=extra)
+        self.artifacts[route_id] = record
+
     def make_upload(self, stage_values, **changes):
         tar = Path(stage_values["tarball"]).read_bytes()
         handoff = Path(stage_values["handoff"]).read_bytes()
@@ -837,14 +846,6 @@ class ReadbackTests(ConsumerFixture):
         self.assertEqual(status, 0)
         return values
 
-    def install_upload(self, record, archive, *, route_id=UPLOAD_ARTIFACT):
-        extra = {
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}": encode(record),
-            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}/zip": archive,
-        }
-        self.install_reader(extra=extra)
-        self.artifacts[route_id] = record
-
     def test_readback_verifies_the_actual_uploaded_bytes_by_id(self):
         stage_values = self.fake_stage()
         record, archive = self.make_upload(stage_values)
@@ -946,6 +947,66 @@ class JammyAuthorizedHandoffTests(ConsumerFixture):
                 capture_output=True, text=True,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
+
+
+class PhaseOutputTests(ConsumerFixture):
+    def run_main(self, mode, environment):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, environment, clear=True), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            status = consumer.main([mode])
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def assert_no_remote_claim(self, stdout):
+        self.assertNotIn(consumer.PUBLISHED, stdout)
+        for forbidden in ("uploaded", "read back"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, stdout.lower())
+
+    def test_acquire_stdout_never_claims_post_upload_readback(self):
+        environment = self.authorized_environment()
+        status, stdout, stderr = self.run_main("acquire", environment)
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("acquired and measured", stdout.lower())
+        self.assert_no_remote_claim(stdout)
+
+    def test_stage_stdout_never_claims_post_upload_readback(self):
+        environment, acquisition = self.successful_acquisition()
+        calls = []
+        with patch.object(
+            producer, "produce_from_verified_payload",
+            side_effect=StageAcceptanceTests.fake_producer(self, calls),
+        ):
+            status, stdout, stderr = self.run_main(
+                "stage", self.stage_environment(acquisition),
+            )
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("local readback", stdout.lower())
+        self.assert_no_remote_claim(stdout)
+
+    def test_policy_and_authorize_stdout_never_claims_remote_verification(self):
+        status, stdout, stderr = self.run_main("policy", self.policy_environment())
+        self.assertEqual(status, 0, stderr)
+        self.assert_no_remote_claim(stdout)
+        self.authorization_output.unlink(missing_ok=True)
+        environment = self.environment()
+        environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.authorization_output)
+        status, stdout, stderr = self.run_main("authorize", environment)
+        self.assertEqual(status, 0, stderr)
+        self.assert_no_remote_claim(stdout)
+
+    def test_only_readback_stdout_claims_uploaded_bytes(self):
+        stage_values = ReadbackTests.fake_stage(self)
+        record, archive = self.make_upload(stage_values)
+        self.install_upload(record, archive)
+        status, stdout, stderr = self.run_main(
+            "readback", self.readback_environment(stage_values, record),
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(stdout.strip(), consumer.PUBLISHED)
+        self.assertIn("uploaded", stdout.lower())
+        self.assertIn("read back", stdout.lower())
 
 
 class RegisteredWorkflowContractTests(unittest.TestCase):
@@ -1087,6 +1148,18 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         ):
             with self.subTest(readback=name):
                 self.assertIn(f"          {name}: ${{{{ {source} }}}}", readback)
+
+    def test_verified_identity_comes_only_from_the_post_upload_readback(self):
+        job = JOBS["linux_tar_input"]
+        outputs = job.split("    outputs:\n", 1)[1].split("    steps:\n", 1)[0]
+        self.assertIn("verified: ${{ steps.readback.outputs.verified }}", outputs)
+        self.assertIn("artifact_id: ${{ steps.readback.outputs.artifact_id }}", outputs)
+        self.assertIn(
+            "tarball_sha256: ${{ steps.readback.outputs.tarball_sha256 }}",
+            outputs,
+        )
+        self.assertNotIn("steps.upload.outputs.artifact-id", outputs)
+        self.assertNotIn("steps.stage.outputs.tarball_sha256", outputs)
 
     def test_release_admission_exposes_the_authoritative_upload_artifact(self):
         job = JOBS["release_admission"]

@@ -126,6 +126,8 @@ ADMISSION_PLATFORM_FIELDS = {
 
 REFUSED = "Linux tarball staging refused."
 POLICY_HELD = "Linux tarball policy is disabled."
+ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
+STAGED = "PASS: private tarball produced and local readback complete; no upload verification."
 PUBLISHED = "PASS: uploaded tar bytes, handoff and binding were read back; no release authorization."
 
 
@@ -1217,6 +1219,10 @@ def main(argv=None):
         print("PASS: default-closed tarball policy read; no artifact or secret access.")
     elif arguments.mode == "authorize":
         print("PASS: owner runtime pin selected; no artifact or token access.")
+    elif arguments.mode == "acquire":
+        print(ACQUIRED)
+    elif arguments.mode == "stage":
+        print(STAGED)
     else:
         print(PUBLISHED)
     return 0

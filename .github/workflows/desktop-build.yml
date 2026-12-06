@@ -514,8 +514,8 @@ jobs:
       INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_TAR_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      tarball_sha256: ${{ steps.stage.outputs.tarball_sha256 }}
+      artifact_id: ${{ steps.readback.outputs.artifact_id }}
+      tarball_sha256: ${{ steps.readback.outputs.tarball_sha256 }}
       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
       run_id: ${{ needs.linux_build_payload.outputs.run_id }}
       run_attempt: ${{ needs.linux_build_payload.outputs.run_attempt }}
