@@ -111,17 +111,24 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs.count("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}"), 1)
         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
+        self.assertIn("needs: [admit, release_admission]\n", lanes["build"])
+        self.assertIn("if: &build_gate >-", lanes["build"])
+        for token in (
+            "!cancelled()",
+            "github.run_attempt == '1'",
+            "needs.release_admission.result == 'success'",
+            "needs.release_admission.outputs.approved == 'true'",
+            "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+        ):
+            with self.subTest(shared_gate=token):
+                self.assertIn(token, lanes["build"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
                 self.assertIn("needs: [admit, release_admission]\n", lanes[job])
-                self.assertIn("!cancelled()", lanes[job])
-                self.assertIn("github.run_attempt == '1'", lanes[job])
-                self.assertIn("needs.release_admission.result == 'success'", lanes[job])
-                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[job])
-                self.assertIn(
-                    "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
-                    lanes[job],
-                )
+                if job == "build":
+                    self.assertIn("if: &build_gate >-", lanes[job])
+                else:
+                    self.assertIn("if: *build_gate", lanes[job])
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])

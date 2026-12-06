@@ -1,7 +1,9 @@
-"""Static contract for the manual protected release caller and build gate.
+"""Contract for the manual release caller and the shared build gate.
 
-These checks read workflow text only. They do not dispatch, call, package,
-upload, or read a credential.
+These checks read and evaluate workflow text only. They do not run GitHub
+Actions, enforce hosted permissions or the hosted scheduler, dispatch, upload,
+package, or read a credential. Concurrency configuration is inspected only;
+its live queueing behavior is a hosted property.
 """
 
 from pathlib import Path
@@ -18,9 +20,20 @@ REPOSITORY_ID = "1472230509"
 ACTOR_ID = "61653609"
 BUILD_REF = f"{REPOSITORY}/.github/workflows/desktop-build.yml@refs/heads/main"
 CALLER_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@refs/heads/main"
-SOURCE = "628ad5cf3336213f5859f098e184078a6e1da869"
+SOURCE = "c" * 40
 WORKFLOW_SHA = "a" * 40
+RUN_ID = "17"
 BUILDERS = ("build", "windows", "macos")
+INVALID_FACT = {
+    "event_name": "push",
+    "workflow_ref": BUILD_REF,
+    "repository": "fork/intcad-client",
+    "repository_id": "42",
+    "ref": "refs/tags/main",
+    "ref_protected": False,
+    "actor_id": "99",
+    "run_attempt": "2",
+}
 
 
 def split_workflow(path):
@@ -30,43 +43,60 @@ def split_workflow(path):
     return text, top, dict(zip(parts[1::2], parts[2::2]))
 
 
-def folded_field(block, name, indent="    "):
+def _field_parts(block, name):
     lines = block.splitlines()
-    pattern = re.compile(rf"{re.escape(indent)}{re.escape(name)}: ?(.*)")
     for index, line in enumerate(lines):
-        match = pattern.fullmatch(line)
-        if not match:
+        match = re.fullmatch(rf"    {name}: ?(.*)", line)
+        if match is None:
             continue
         value = match.group(1).strip()
-        if value not in (">", ">-", "|", "|-"):
-            return value
-        parts = []
-        for follow in lines[index + 1:]:
-            if not follow.strip():
-                continue
-            if re.fullmatch(rf"{re.escape(indent)}[A-Za-z_][A-Za-z0-9_]*:.*", follow):
-                break
-            if not follow.startswith(indent + "  "):
-                break
-            parts.append(follow.strip())
-        return " ".join(parts)
+        anchor = None
+        anchored = re.fullmatch(r"&([A-Za-z0-9_-]+)(?: +(.*))?", value)
+        if anchored:
+            anchor = anchored.group(1)
+            value = (anchored.group(2) or "").strip()
+        if value in (">", ">-", "|", "|-"):
+            parts = []
+            for follow in lines[index + 1:]:
+                if not follow.strip():
+                    continue
+                if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", follow):
+                    break
+                if not follow.startswith("      "):
+                    break
+                parts.append(follow.strip())
+            value = " ".join(parts)
+        return anchor, value
     raise AssertionError(f"missing field {name}")
 
 
+def field(block, name):
+    return _field_parts(block, name)[1]
+
+
 def needs(job):
-    value = folded_field(job, "needs")
+    value = field(job, "needs")
     if value.startswith("[") and value.endswith("]"):
         return [item.strip() for item in value[1:-1].split(",") if item.strip()]
     return [value]
 
 
-class _EmptyOutputs:
-    def __getattr__(self, _name):
-        return ""
+def gate_value(jobs, name):
+    anchor, value = _field_parts(jobs[name], "if")
+    if anchor is not None:
+        return value
+    if not value.startswith("*"):
+        return value
+    target = value[1:].strip()
+    for candidate in jobs.values():
+        candidate_anchor, candidate_value = _field_parts(candidate, "if")
+        if candidate_anchor == target:
+            return candidate_value
+    raise AssertionError(f"undefined if anchor {target}")
 
 
 def translate(expression):
-    """Translate the GitHub expression subset used by the build gates."""
+    """Translate the GitHub expression subset used by these gates."""
     chunks = re.split(r"('(?:[^']*)')", expression)
     translated = []
     for chunk in chunks:
@@ -81,17 +111,39 @@ def translate(expression):
     return "".join(translated)
 
 
-def evaluate(condition, github, contexts, *, cancelled=False):
+def evaluate(condition, github, contexts=None, *, cancelled=False):
     namespace = {
         "github": SimpleNamespace(**github),
-        "needs": SimpleNamespace(**contexts),
+        "needs": SimpleNamespace(**(contexts or {})),
         "cancelled": lambda: cancelled,
         "__builtins__": {},
     }
     return bool(eval(translate(condition), namespace))
 
 
-def admission(*, result="success", approved="true", run_id="17",
+def github_context(**overrides):
+    values = {
+        "event_name": "workflow_dispatch",
+        "workflow_ref": CALLER_REF,
+        "repository": REPOSITORY,
+        "repository_id": REPOSITORY_ID,
+        "ref": "refs/heads/main",
+        "ref_protected": True,
+        "actor_id": ACTOR_ID,
+        "run_attempt": "1",
+        "run_id": RUN_ID,
+        "workflow_sha": WORKFLOW_SHA,
+    }
+    values.update(overrides)
+    return values
+
+
+class _EmptyOutputs:
+    def __getattr__(self, _name):
+        return ""
+
+
+def admission(*, result="success", approved="true", run_id=RUN_ID,
               run_attempt="1", workflow_sha=WORKFLOW_SHA,
               source_revision=SOURCE):
     return SimpleNamespace(result=result, outputs=SimpleNamespace(
@@ -103,9 +155,9 @@ def admission(*, result="success", approved="true", run_id="17",
     ))
 
 
-def contexts(*, release, result="success", approved="true", run_id="17",
-             run_attempt="1", workflow_sha=WORKFLOW_SHA,
-             source_revision=SOURCE):
+def build_contexts(*, release, result="success", approved="true", run_id=RUN_ID,
+                   run_attempt="1", workflow_sha=WORKFLOW_SHA,
+                   source_revision=SOURCE):
     admitted = SimpleNamespace(
         result="success", outputs=SimpleNamespace(source_commit=SOURCE),
     )
@@ -130,22 +182,6 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
         self.assertNotIn("inputs:", self.top)
         self.assertNotIn("${{ inputs.", self.text)
         self.assertNotIn("with:", self.text)
-
-    def test_caller_is_the_exact_protected_main_identity(self):
-        self.assertEqual(set(self.jobs), {"qualify"})
-        gate = folded_field(self.jobs["qualify"], "if")
-        for expected in (
-            "github.event_name == 'workflow_dispatch'",
-            f"github.workflow_ref == '{CALLER_REF}'",
-            f"github.repository == '{REPOSITORY}'",
-            f"github.repository_id == '{REPOSITORY_ID}'",
-            "github.ref == 'refs/heads/main'",
-            "github.ref_protected",
-            f"github.actor_id == '{ACTOR_ID}'",
-            "github.run_attempt == '1'",
-        ):
-            with self.subTest(guard=expected):
-                self.assertIn(expected, gate)
 
     def test_caller_makes_one_same_revision_local_call(self):
         uses = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
@@ -191,6 +227,70 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
                 self.assertNotIn(forbidden, self.text)
 
 
+class RootCallerGuardTests(unittest.TestCase):
+    def setUp(self):
+        _, _, self.jobs = split_workflow(CALLER)
+        self.gate = gate_value(self.jobs, "qualify")
+
+    def test_accepts_the_inherited_workflow_dispatch_root_context(self):
+        self.assertTrue(evaluate(self.gate, github_context(event_name="workflow_dispatch")))
+
+    def test_rejects_each_single_failing_fact(self):
+        for name, invalid in INVALID_FACT.items():
+            with self.subTest(field=name):
+                self.assertFalse(evaluate(self.gate, github_context(**{name: invalid})))
+
+    def test_accidental_or_would_be_caught(self):
+        invalid = github_context(actor_id="99")
+        self.assertFalse(evaluate(self.gate, invalid))
+        mutated = self.gate.replace(" && ", " || ")
+        self.assertNotEqual(mutated, self.gate)
+        self.assertTrue(
+            evaluate(mutated, invalid),
+            "the single-fact rejection would not catch an accidental OR gate",
+        )
+
+
+class NestedGuardTests(unittest.TestCase):
+    def setUp(self):
+        _, _, self.jobs = split_workflow(BUILD)
+        self.gates = {
+            "admit": gate_value(self.jobs, "admit"),
+            "release_admission": gate_value(self.jobs, "release_admission"),
+        }
+        self.fields = {
+            "admit": tuple(name for name in INVALID_FACT if name != "workflow_ref"),
+            "release_admission": tuple(INVALID_FACT),
+        }
+
+    def test_accept_same_event_that_the_caller_root_inherits(self):
+        # github.* in a called workflow follows the caller, so the inherited
+        # event is workflow_dispatch and workflow_ref is the release root.
+        context = github_context(event_name="workflow_dispatch")
+        for name, gate in self.gates.items():
+            with self.subTest(guard=name):
+                self.assertTrue(evaluate(gate, context))
+
+    def test_reject_each_single_failing_fact(self):
+        for name, gate in self.gates.items():
+            for field_name in self.fields[name]:
+                with self.subTest(guard=name, field=field_name):
+                    invalid = github_context(**{field_name: INVALID_FACT[field_name]})
+                    self.assertFalse(evaluate(gate, invalid))
+
+    def test_accidental_or_would_be_caught(self):
+        for name, gate in self.gates.items():
+            with self.subTest(guard=name):
+                invalid = github_context(actor_id="99")
+                self.assertFalse(evaluate(gate, invalid))
+                mutated = gate.replace(" && ", " || ")
+                self.assertNotEqual(mutated, gate)
+                self.assertTrue(
+                    evaluate(mutated, invalid),
+                    "the single-fact rejection would not catch an accidental OR gate",
+                )
+
+
 class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
@@ -205,111 +305,91 @@ class ProtectedBuildGateTests(unittest.TestCase):
                     with self.subTest(builder=builder, sibling=sibling):
                         self.assertNotIn(f"needs: {sibling}", self.jobs[builder])
 
-    def test_builder_gate_names_both_flows_and_the_approved_same_run(self):
-        for builder in BUILDERS:
-            gate = folded_field(self.jobs[builder], "if")
+    def test_all_three_builder_gates_share_one_yaml_anchor(self):
+        anchor, build_gate = _field_parts(self.jobs["build"], "if")
+        self.assertEqual(anchor, "build_gate")
+        for builder in ("windows", "macos"):
             with self.subTest(builder=builder):
-                for expected in (
-                    "!cancelled()",
-                    "needs.admit.result == 'success'",
-                    "github.run_attempt == '1'",
-                    f"github.workflow_ref == '{BUILD_REF}'",
-                    "needs.release_admission.result == 'skipped'",
-                    f"github.workflow_ref == '{CALLER_REF}'",
-                    "needs.release_admission.result == 'success'",
-                    "needs.release_admission.outputs.approved == 'true'",
-                    "needs.release_admission.outputs.run_id == github.run_id",
-                    "needs.release_admission.outputs.run_attempt == github.run_attempt",
-                    "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
-                    "needs.release_admission.outputs.source_revision == "
-                    "needs.admit.outputs.source_commit",
-                ):
-                    self.assertIn(expected, gate)
+                sibling_anchor, value = _field_parts(self.jobs[builder], "if")
+                self.assertIsNone(sibling_anchor)
+                self.assertEqual(value, "*build_gate")
+                self.assertEqual(gate_value(self.jobs, builder), build_gate)
+        self.assertIn("!cancelled()", build_gate)
 
     def test_direct_dispatch_keeps_its_ordinary_build_without_admission(self):
-        github = {
-            "event_name": "workflow_dispatch",
-            "workflow_ref": BUILD_REF,
-            "run_attempt": "1",
-            "run_id": "17",
-            "workflow_sha": WORKFLOW_SHA,
-        }
+        context = github_context(workflow_ref=BUILD_REF)
         for builder in BUILDERS:
             with self.subTest(builder=builder):
                 self.assertTrue(evaluate(
-                    folded_field(self.jobs[builder], "if"), github,
-                    contexts(release=False),
+                    gate_value(self.jobs, builder), context, build_contexts(release=False),
                 ))
 
     def test_release_builder_requires_the_same_run_approved_admission(self):
-        github = {
-            "event_name": "workflow_call",
-            "workflow_ref": CALLER_REF,
-            "run_attempt": "1",
-            "run_id": "17",
-            "workflow_sha": WORKFLOW_SHA,
-        }
+        context = github_context(event_name="workflow_dispatch")
         for builder in BUILDERS:
             with self.subTest(builder=builder):
                 self.assertTrue(evaluate(
-                    folded_field(self.jobs[builder], "if"), github,
-                    contexts(release=True),
+                    gate_value(self.jobs, builder), context, build_contexts(release=True),
                 ))
 
     def test_builders_fail_closed_on_missing_failed_or_mismatched_admission(self):
-        release_github = {
-            "event_name": "workflow_call",
-            "workflow_ref": CALLER_REF,
-            "run_attempt": "1",
-            "run_id": "17",
-            "workflow_sha": WORKFLOW_SHA,
-        }
+        context = github_context(event_name="workflow_dispatch")
         scenarios = {
-            "skipped admission": (release_github, contexts(release=False)),
-            "failed admission": (release_github, contexts(release=True, result="failure")),
-            "unapproved admission": (release_github, contexts(release=True, approved="false")),
-            "different run": (release_github, contexts(release=True, run_id="18")),
-            "different attempt": (release_github, contexts(release=True, run_attempt="2")),
-            "different workflow revision": (
-                release_github, contexts(release=True, workflow_sha="b" * 40),
-            ),
-            "different source revision": (
-                release_github, contexts(release=True, source_revision="b" * 40),
-            ),
-            "failed base admission": (
-                release_github,
-                {"admit": SimpleNamespace(
+            "skipped admission": build_contexts(release=False),
+            "failed admission": build_contexts(release=True, result="failure"),
+            "unapproved admission": build_contexts(release=True, approved="false"),
+            "different run": build_contexts(release=True, run_id="18"),
+            "different attempt": build_contexts(release=True, run_attempt="2"),
+            "different workflow revision": build_contexts(release=True, workflow_sha="b" * 40),
+            "different source revision": build_contexts(release=True, source_revision="b" * 40),
+            "failed base admission": {
+                "admit": SimpleNamespace(
                     result="failure", outputs=SimpleNamespace(source_commit=SOURCE),
-                ), "release_admission": admission()},
-            ),
-            "second attempt": (
-                release_github | {"run_attempt": "2"}, contexts(release=True),
-            ),
-            "cancelled": (release_github, contexts(release=True)),
+                ),
+                "release_admission": admission(),
+            },
+            "second attempt": build_contexts(release=True),
+            "cancelled": build_contexts(release=True),
         }
         for builder in BUILDERS:
-            gate = folded_field(self.jobs[builder], "if")
-            for name, (github, gate_contexts) in scenarios.items():
+            gate = gate_value(self.jobs, builder)
+            for name, gate_contexts in scenarios.items():
                 with self.subTest(builder=builder, scenario=name):
                     self.assertFalse(evaluate(
-                        gate, github, gate_contexts,
+                        gate,
+                        context | ({"run_attempt": "2"} if name == "second attempt" else {}),
+                        gate_contexts,
                         cancelled=name == "cancelled",
                     ))
 
+    def test_accidental_or_would_be_caught_in_the_build_gate(self):
+        context = github_context(event_name="workflow_dispatch")
+        invalid = build_contexts(release=True, approved="false")
+        for builder in BUILDERS:
+            gate = gate_value(self.jobs, builder)
+            with self.subTest(builder=builder):
+                self.assertFalse(evaluate(gate, context, invalid))
+                mutated = gate.replace(" && ", " || ")
+                self.assertNotEqual(mutated, gate)
+                self.assertTrue(
+                    evaluate(mutated, context, invalid),
+                    "the failing-admission case would not catch an accidental OR gate",
+                )
+
     def test_direct_builds_never_reuse_a_successful_release_admission(self):
-        github = {
-            "event_name": "workflow_dispatch",
-            "workflow_ref": BUILD_REF,
-            "run_attempt": "1",
-            "run_id": "17",
-            "workflow_sha": WORKFLOW_SHA,
-        }
+        context = github_context(workflow_ref=BUILD_REF)
         for builder in BUILDERS:
             with self.subTest(builder=builder):
                 self.assertFalse(evaluate(
-                    folded_field(self.jobs[builder], "if"), github,
-                    contexts(release=True),
+                    gate_value(self.jobs, builder), context, build_contexts(release=True),
                 ))
+
+    def test_concurrency_keeps_pending_runs_in_one_serialized_group(self):
+        # Configuration only: the hosted scheduler is not enforced locally.
+        concurrency = self.top.split("\nconcurrency:\n", 1)[1]
+        self.assertIn("queue: max", concurrency)
+        self.assertIn("cancel-in-progress: false", concurrency)
+        self.assertEqual(concurrency.count("'int1501-protected-desktop-build'"), 1)
 
     def test_tarball_path_is_default_off_and_never_enabled_by_the_caller(self):
         call = self.top.split("\n  workflow_call:\n", 1)[1]
@@ -320,11 +400,10 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertIn("        default: false\n", inputs)
         for job in ("linux_tar_policy", "linux_tar_input"):
             with self.subTest(job=job):
-                gate = folded_field(self.jobs[job], "if")
-                self.assertIn("inputs.package_linux_tarball == true", gate)
+                self.assertIn("inputs.package_linux_tarball == true", gate_value(self.jobs, job))
         self.assertIn(
             "needs.linux_tar_policy.outputs.enabled == 'true'",
-            folded_field(self.jobs["linux_tar_input"], "if"),
+            gate_value(self.jobs, "linux_tar_input"),
         )
         self.assertNotIn("vars.", self.text)
         caller_text = CALLER.read_text(encoding="utf-8")
