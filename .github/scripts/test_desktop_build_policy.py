@@ -1,5 +1,6 @@
 """Exercise the actual gates with synthetic provider facts and evidence files."""
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +66,61 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             policy.admit_run({}, self.event)
         with self.assertRaises(policy.PolicyError):
             policy.admit_run(self.env | {"GITHUB_RUN_ID": []}, self.event)
+
+    def test_admits_workflow_call_with_the_same_protected_facts(self):
+        called = self.env | {"GITHUB_EVENT_NAME": "workflow_call"}
+        run = policy.admit_run(called, self.event)
+        self.assertEqual((run["run_id"], run["run_attempt"], run["workflow_sha"]),
+                         (12345, 1, CONTROL))
+        for field, value in {
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/tags/main",
+            "GITHUB_REF_PROTECTED": "false",
+            "GITHUB_REPOSITORY": "fork/intcad-client",
+            "GITHUB_REPOSITORY_ID": "42",
+            "GITHUB_ACTOR_ID": "99",
+            "GITHUB_RUN_ATTEMPT": "2",
+        }.items():
+            with self.subTest(field=field), self.assertRaises(policy.PolicyError):
+                policy.admit_run(called | {field: value}, self.event)
+        for event in (
+            self.event | {"inputs": {"source": SOURCE}},
+            self.event | {"repository": self.event["repository"] | {"private": False}},
+            self.event | {"repository": self.event["repository"] | {"id": 42}},
+            self.event | {"sender": {"id": 99}},
+        ):
+            with self.subTest(event=event), self.assertRaises(policy.PolicyError):
+                policy.admit_run(called, event)
+
+    def test_reusable_caller_must_pin_the_reviewed_control_file(self):
+        caller = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+        called = self.env | {
+            "GITHUB_WORKFLOW_REF": caller,
+            "CONTROL_WORKFLOW_REF": policy.WORKFLOW_REF,
+            "CONTROL_WORKFLOW_SHA": CONTROL,
+        }
+        for event_name in ("workflow_dispatch", "workflow_call"):
+            with self.subTest(event_name=event_name):
+                self.assertEqual(
+                    policy.admit_run(called | {"GITHUB_EVENT_NAME": event_name}, self.event)["workflow_ref"],
+                    policy.WORKFLOW_REF,
+                )
+        context = {"workflow_ref": policy.WORKFLOW_REF, "workflow_sha": CONTROL}
+        self.assertEqual(
+            policy.admit_run(called | {"CONTROL_JOB_CONTEXT": json.dumps(context)}, self.event)["workflow_ref"],
+            policy.WORKFLOW_REF,
+        )
+        with self.assertRaises(policy.PolicyError):
+            policy.admit_run(called | {"CONTROL_JOB_CONTEXT": "{"}, self.event)
+        for field, value in {
+            "CONTROL_WORKFLOW_REF": caller,
+            "CONTROL_WORKFLOW_SHA": "b" * 40,
+            "GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/dev",
+        }.items():
+            with self.subTest(field=field), self.assertRaises(policy.PolicyError):
+                policy.admit_run(called | {field: value}, self.event)
+        with self.assertRaises(policy.PolicyError):
+            policy.admit_run(called | {"CONTROL_WORKFLOW_REF": None}, self.event)
 
     def test_rejects_wrong_or_malformed_event_facts(self):
         for key, value in [
