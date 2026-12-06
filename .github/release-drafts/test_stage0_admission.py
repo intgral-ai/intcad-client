@@ -49,6 +49,8 @@ class AdmissionFixture:
         self.policy = {
             "source": copy.deepcopy(self.source), "workflow": copy.deepcopy(self.workflow),
             "contractSha256": sha(self.contract),
+            "clientPayloads": {target: sha(f"v0.1.4-payload/{target}".encode()) for target in
+                               ("linux_x64", "windows_x64", "macos_arm64")},
         }
         self.provider = dict(self.workflow, runId=9010, runAttempt=1, actorId=71)
         self.records = {}
@@ -70,8 +72,10 @@ class AdmissionFixture:
                 body.update(recipeSha256=sha(b"recipe"), toolsSha256=sha(b"tool archive"),
                             environmentSha256=sha(b"environment"))
             if role == "client":
-                body["targetOutcomes"] = {target: "PASS" for target in
-                                          ("linux_x64", "windows_x64", "macos_arm64")}
+                body["targetOutcomes"] = {
+                    target: {"status": "PASS", "testedPayloadSha256": digest}
+                    for target, digest in self.policy["clientPayloads"].items()
+                }
             if role == "platform":
                 body["scope"] = "release-eligibility"
                 body["fullWorkspaceSuite"] = "excluded"
@@ -97,6 +101,7 @@ class AdmissionFixture:
             "purpose": "private-first-attempt-baseline", "version": "0.1.4",
             "source": self.source, "workflow": self.workflow,
             "contractSha256": sha(self.contract), "evidence": self.roles,
+            "clientPayloads": self.policy["clientPayloads"].copy(),
         }
         self.admission = {
             "schemaVersion": 1, "kind": "intcad-client-stage0-run-admission",
@@ -153,6 +158,7 @@ class AdmissionTests(unittest.TestCase):
     def test_s01_accept_prerequisites_only_for_offline_validation(self):
         accepted = self.prerequisites()
         self.assertEqual(accepted.status, "OFFLINE_ONLY")
+        self.assertEqual(dict(accepted.client_payloads), self.f.policy["clientPayloads"])
         self.assertEqual(accepted.predecessors["linux_tar"], sha(b"old/predecessor/linux_tar"))
         self.assertEqual(accepted.checks["linux_tar"]["upgrade"], "PASS")
 
@@ -222,6 +228,25 @@ class AdmissionTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertNotEqual(self.f.records[role][1]["runId"], self.f.provider["runId"])
         self.assertEqual(accepted.status, "OFFLINE_ONLY")
+
+    def test_s07_earlier_client_acceptance_must_match_each_selected_payload(self):
+        baseline = json.loads(self.f.records["client"][0])["targetOutcomes"]
+        for target in baseline:
+            for changed in ({"status": "PASS"}, {"status": "PASS", "testedPayloadSha256": sha(b"other payload")}):
+                with self.subTest(target=target, changed=changed):
+                    self.f.replace_evidence("client", targetOutcomes=dict(baseline, **{target: changed}))
+                    with self.assertRaises(self.v.Blocked):
+                        self.prerequisites()
+
+    def test_s07_record_and_evidence_cannot_reselect_the_trusted_payload(self):
+        target = "windows_x64"
+        substitute = sha(b"alternate product package")
+        self.f.prerequisites["clientPayloads"][target] = substitute
+        outcomes = json.loads(self.f.records["client"][0])["targetOutcomes"]
+        outcomes[target]["testedPayloadSha256"] = substitute
+        self.f.replace_evidence("client", targetOutcomes=outcomes)
+        with self.assertRaises(self.v.Blocked):
+            self.prerequisites()
 
     def test_s08_evidence_must_match_exact_approved_bytes(self):
         for role in ("tools/linux_tar", "predecessor/linux_tar"):

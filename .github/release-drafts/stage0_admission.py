@@ -107,6 +107,7 @@ class Prerequisites:
     sha256: str
     source: Mapping
     workflow: Mapping
+    client_payloads: Mapping
     predecessors: Mapping
     predecessor_identities: Mapping
     checks: Mapping
@@ -137,7 +138,7 @@ def verify_identity(source, workflow):
             "invalid workflow identity")
 
 
-def verify_role(proof, role, source):
+def verify_role(proof, role, source, client_payloads):
     family = role.split("/", 1)[0]
     extra = {
         "client": {"targetOutcomes"},
@@ -156,8 +157,11 @@ def verify_role(proof, role, source):
         require(same(proof["source"], source), f"{role} source mismatch")
     if family == "client":
         fields(proof["targetOutcomes"], TARGETS, "product acceptance targets")
-        require(all(outcome == "PASS" for outcome in proof["targetOutcomes"].values()),
-                "product acceptance incomplete")
+        for target, outcome in proof["targetOutcomes"].items():
+            fields(outcome, {"status", "testedPayloadSha256"}, f"{target} acceptance")
+            require(outcome["status"] == "PASS"
+                    and outcome["testedPayloadSha256"] == client_payloads[target],
+                    f"{target} product acceptance does not match the selected payload")
     elif family == "platform":
         require(proof["scope"] == "release-eligibility" and proof["fullWorkspaceSuite"] == "excluded",
                 "the selected Platform scope was substituted")
@@ -187,15 +191,19 @@ def verify_role(proof, role, source):
 def verify_prerequisites(record_bytes, trusted_prerequisite_pin, resolve_evidence, approval_policy):
     record = pinned_record(record_bytes, trusted_prerequisite_pin, "prerequisites")
     fields(record, {"schemaVersion", "kind", "purpose", "version", "source", "workflow",
-                   "contractSha256", "evidence"}, "prerequisites")
+                   "contractSha256", "clientPayloads", "evidence"}, "prerequisites")
     require(same(record["schemaVersion"], 1) and record["kind"] == "intcad-client-stage0-prerequisites"
             and record["purpose"] == "private-first-attempt-baseline" and record["version"] == "0.1.4",
             "unsupported prerequisite record")
-    fields(approval_policy, {"source", "workflow", "contractSha256"}, "offline approval policy")
+    fields(approval_policy, {"source", "workflow", "contractSha256", "clientPayloads"},
+           "offline approval policy")
     for key in approval_policy:
         require(same(record[key], approval_policy[key]), f"prerequisites {key} mismatch")
     verify_identity(record["source"], record["workflow"])
     require(valid_digest(record["contractSha256"]), "invalid format contract pin")
+    client_payloads = record["clientPayloads"]
+    fields(client_payloads, TARGETS, "selected Client payload targets")
+    require(all(valid_digest(pin) for pin in client_payloads.values()), "invalid selected Client payload pin")
     fields(record["evidence"], ROLE_KINDS.keys(), "evidence roles")
     predecessors, predecessor_identities, checks, notices = {}, {}, {}, {}
     for role in ROLE_KINDS:
@@ -215,7 +223,7 @@ def verify_prerequisites(record_bytes, trusted_prerequisite_pin, resolve_evidenc
             raise Blocked(f"{role} evidence unavailable") from exc
         require(same(receipt, expected_receipt), f"{role} evidence provenance mismatch")
         proof = pinned_record(raw, fixture_pin(expected_digest), role)
-        verify_role(proof, role, record["source"])
+        verify_role(proof, role, record["source"], client_payloads)
         if role.startswith("predecessor/"):
             fmt = role.split("/")[1]
             predecessors[fmt] = proof["packageSha256"]
@@ -238,7 +246,7 @@ def verify_prerequisites(record_bytes, trusted_prerequisite_pin, resolve_evidenc
             checks[role.split("/")[1]] = MappingProxyType(vetted)
     return Prerequisites(
         digest_bytes(record_bytes), MappingProxyType(record["source"]),
-        MappingProxyType(record["workflow"]), MappingProxyType(predecessors),
+        MappingProxyType(record["workflow"]), MappingProxyType(client_payloads), MappingProxyType(predecessors),
         MappingProxyType(predecessor_identities), MappingProxyType(checks), MappingProxyType(notices),
     )
 
