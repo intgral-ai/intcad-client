@@ -32,10 +32,9 @@ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
 REGULAR_MODES = {b"100644", b"100755"}
 CLIENT_CACHE_KEYS = (
     "RUSTC_WRAPPER",
-    "SCCACHE_SERVER_UDS",
-    "SCCACHE_SERVER_PORT",
-    "SCCACHE_IDLE_TIMEOUT",
-    "SCCACHE_CLIENT_SIDE",
+    "SCCACHE_DIR",
+    "SCCACHE_CACHE_SIZE",
+    "SCCACHE_IGNORE_SERVER_IO_ERROR",
 )
 
 
@@ -137,7 +136,7 @@ def verify_source(candidate, admitted):
 def child_environment(scratch, environ=None):
     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
     # paths, inherited wrappers or credentials from the normal home directory.
-    # The cache allowlist names only the credential-free local server client.
+    # The cache allowlist names only credential-free local-disk client values.
     environ = os.environ if environ is None else environ
     home = scratch / "home"
     temporary = scratch / "tmp"
@@ -193,6 +192,21 @@ def release_command(cargo, target, target_dir):
 
 def release_binaries(target_dir, target, suffix):
     return tuple(target_dir / target / "release" / (name + suffix) for name in policy.BINARIES)
+
+
+def stop_compiler_cache(env):
+    """Stop the local sccache daemon so the save step sees a complete cache."""
+    wrapper = env.get("RUSTC_WRAPPER")
+    if not wrapper:
+        return
+    try:
+        subprocess.run(
+            [wrapper, "--stop-server"], cwd=env["TEMP"], env=env | {"SCCACHE_NO_DAEMON": "1"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def receipt(facts, runner, target, durations):
@@ -271,6 +285,7 @@ def main():
         timed("binary-smoke", smoke)
     finally:
         print(f"::{marker}::", flush=True)
+        stop_compiler_cache(env)
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:

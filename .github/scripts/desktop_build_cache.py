@@ -1,14 +1,18 @@
-"""Provision pinned sccache and isolate its S3 credentials from build steps.
+"""Restore and save the private sccache snapshot without a cache daemon.
 
-The helper runs in two dedicated workflow steps. ``start`` downloads and
-verifies the official sccache 0.18.0 asset, obtains a short-lived GitHub OIDC
-session for the Client cache role, starts the cache server with that session
-only in the server process, and writes only client-side server location
-variables to ``GITHUB_ENV``. Clients run in client-side mode, so the compiler
-stays in the build (and Linux bwrap) process while the daemon is only an S3
-storage gateway. ``report`` uses those client variables to print JSON
-statistics and stop the server. No credential is ever written to a file,
-``GITHUB_OUTPUT``, ``GITHUB_ENV``, or a build child environment.
+The helper runs in two trusted workflow steps around the build. ``restore``
+provisions the pinned official sccache asset, assumes the Client cache role
+through GitHub OIDC, downloads one bounded snapshot object with the AWS CLI,
+and extracts it into a fresh local sccache directory. ``save`` re-assumes the
+role, writes one bounded tar.gz snapshot, and uploads it with a single
+PutObject. Credentials live only in this process and in the AWS CLI child
+environment; they are never written to a file, ``GITHUB_ENV``,
+``GITHUB_OUTPUT``, or argv, and no process outlives either step.
+
+The build itself uses only local disk. On Linux the compiler and the sccache
+daemon both run inside the existing bwrap sandbox with the cache directory as
+a writable bind. No socket is mounted and no network access is needed. The
+role trusts the protected ``main`` branch, not a specific workflow file.
 """
 
 from __future__ import annotations
@@ -26,10 +30,8 @@ import shutil
 import ssl
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
-import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import (
@@ -46,13 +48,17 @@ VERSION = "0.18.0"
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_BINARY_BYTES = 128 * 1024 * 1024
 MAX_PROBE_BYTES = 4096
-MAX_STATS_BYTES = 1024 * 1024
 MAX_OIDC_BYTES = 32 * 1024
 MAX_STS_BYTES = 64 * 1024
-TIMEOUT_SECONDS = 30
-SERVER_READY_SECONDS = 15
+MAX_AWS_OUTPUT_BYTES = 64 * 1024
+MAX_SNAPSHOT_MEMBERS = 250_000
+MAX_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = 3 * 1024 * 1024 * 1024
 CACHE_SIZE = "2G"
-SERVER_PORT = "4226"
+CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_CACHE_BYTES = CACHE_SIZE_BYTES + 256 * 1024 * 1024
+TIMEOUT_SECONDS = 30
+TRANSFER_TIMEOUT_SECONDS = 600
 
 BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
 REGION = "eu-west-2"
@@ -60,6 +66,7 @@ ROLE = "arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache"
 ROLE_DURATION = 3600
 STS_ENDPOINT = "https://sts.eu-west-2.amazonaws.com/"
 AUDIENCE = "sts.amazonaws.com"
+REPOSITORY = "intgral-ai/intcad-client"
 SUBJECT = "repo:intgral-ai@317688259/intcad-client@1472230509:ref:refs/heads/main"
 WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
 CALLER_WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
@@ -71,16 +78,24 @@ FALLBACK_LINE = (
     "INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; "
     "building without compiler cache"
 )
-STATS_PREFIX = "INTCAD_SCCACHE_STATS "
+SNAPSHOT_FALLBACK_LINE = (
+    "INTCAD_SCCACHE_FALLBACK snapshot restore failed; "
+    "continuing with an empty local cache"
+)
+SAVE_FALLBACK_LINE = (
+    "INTCAD_SCCACHE_FALLBACK snapshot save skipped; this build stays local-only"
+)
 CLIENT_KEYS = (
     "RUSTC_WRAPPER",
-    "SCCACHE_SERVER_UDS",
-    "SCCACHE_SERVER_PORT",
-    "SCCACHE_IDLE_TIMEOUT",
-    # Client-side mode runs the compiler in the build (and Linux sandbox)
-    # process; the credentialed daemon is only an S3 storage gateway.
-    "SCCACHE_CLIENT_SIDE",
+    "SCCACHE_DIR",
+    "SCCACHE_CACHE_SIZE",
+    "SCCACHE_IGNORE_SERVER_IO_ERROR",
 )
+SWITCHES = {
+    "linux-x64": "INTCAD_DESKTOP_CACHE_LINUX",
+    "windows-x64": "INTCAD_DESKTOP_CACHE_WINDOWS",
+    "macos-arm64": "INTCAD_DESKTOP_CACHE_MACOS",
+}
 _CREDENTIAL_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 _SAFE_ENV_KEYS = (
     "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
@@ -93,6 +108,8 @@ _OIDC_HOST = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*actions\.githubusercontent\.com",
     re.ASCII,
 )
+_CONTENT_RANGE = re.compile(r"bytes 0-([0-9]{1,20})/([0-9]{1,20})")
+AWS_CLI = "aws"
 
 
 @dataclass(frozen=True)
@@ -124,24 +141,14 @@ ASSETS = {
         "tar.gz",
     ),
 }
-PREFIXES = {
-    "linux-x64": (
-        "client-private/d2/sccache/release-v1/"
-        "linux-x86_64-ubuntu2204-rust1.99.1-sccache0.18.0/"
-    ),
-    "windows-x64": (
-        "client-private/d2/sccache/release-v1/"
-        "windows-x86_64-windows2025-rust1.99.1-sccache0.18.0/"
-    ),
-    "macos-arm64": (
-        "client-private/d2/sccache/release-v1/"
-        "macos-aarch64-macos15-rust1.99.1-sccache0.18.0/"
-    ),
+SNAPSHOT_ROOT = "client-private/d2/sccache/release-v1/"
+SNAPSHOTS = {
+    platform: f"{SNAPSHOT_ROOT}{platform}/snapshot.tar.gz" for platform in ASSETS
 }
 
 
 class CacheError(ValueError):
-    """The pinned cache could not be provisioned or started safely."""
+    """The pinned cache could not be provisioned, restored, or saved safely."""
 
 
 def _require(condition, message="sccache cache unavailable"):
@@ -213,81 +220,132 @@ def download_archive(platform, opener=None):
 def _safe_member_name(name):
     if type(name) is not str or not name or "\\" in name or "\x00" in name:
         raise CacheError("invalid sccache member")
-    relative = PurePosixPath(name)
+    _require(not name.startswith("/"), "unsafe sccache member")
+    parts = name.split("/")
     _require(
-        relative.parts
-        and not relative.is_absolute()
-        and all(part not in ("", ".", "..") for part in relative.parts),
+        all(part not in ("", ".", "..") for part in parts)
+        and all(":" not in part for part in parts),
         "unsafe sccache member",
     )
+    relative = PurePosixPath(name)
+    _require(relative.parts and not relative.is_absolute(), "unsafe sccache member")
 
 
-def _tar_member(raw, member_name):
-    _safe_member_name(member_name)
+def _archive_root(asset):
+    return asset.member.split("/", 1)[0]
+
+
+def _benign_archive_member(asset, name):
+    root = _archive_root(asset)
+    prefix = root + "/"
+    if not name.startswith(prefix):
+        return False
+    base = name[len(prefix):]
+    if "/" in base:
+        return False
+    return base == "README.md" or base.startswith("LICENSE")
+
+
+def _tar_binary(raw, asset):
     found = None
+    seen = set()
+    root = _archive_root(asset)
     try:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
             members = archive.getmembers()
-            _require(len(members) == 1, "sccache archive must contain exactly one member")
-            member = members[0]
-            _require(member.name == member_name, "sccache archive member differs")
-            _safe_member_name(member.name)
-            _require(
-                member.isreg()
-                and not member.isdir()
-                and not member.issym()
-                and not member.islnk(),
-                "sccache member is not a regular file",
-            )
-            _require(0 < member.size <= MAX_BINARY_BYTES, "invalid sccache member size")
-            source = archive.extractfile(member)
+            _require(0 < len(members) <= 256, "unexpected sccache archive members")
+            for member in members:
+                _require(not member.issym() and not member.islnk() and not member.issparse(),
+                         "sccache member is a link")
+                if member.isdir():
+                    name = member.name[:-1] if member.name.endswith("/") else member.name
+                    _require(member.size == 0, "invalid sccache directory member")
+                    kind = "dir"
+                elif member.isreg():
+                    name = member.name
+                    kind = "file"
+                else:
+                    raise CacheError("sccache member is not a regular file")
+                _safe_member_name(name)
+                _require(name.casefold() not in seen, "duplicate sccache archive member")
+                seen.add(name.casefold())
+                if kind == "dir":
+                    _require(name == root, "unexpected sccache archive directory")
+                    continue
+                _require(0 <= member.size <= MAX_ARCHIVE_BYTES, "invalid sccache member size")
+                if name == asset.member:
+                    _require(member.size <= MAX_BINARY_BYTES, "invalid sccache binary size")
+                    found = member
+                else:
+                    _require(_benign_archive_member(asset, name),
+                             "unexpected sccache archive member")
+            _require(found is not None, "missing sccache binary member")
+            source = archive.extractfile(found)
             _require(source is not None)
             with source:
                 content = source.read(MAX_BINARY_BYTES + 1)
-            _require(0 < len(content) == member.size <= MAX_BINARY_BYTES)
-            found = content
+            _require(0 < len(content) == found.size <= MAX_BINARY_BYTES)
     except CacheError:
         raise
     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
         raise CacheError("invalid sccache archive") from None
-    _require(found is not None)
-    return found
+    return content
 
 
-def _zip_member(raw, member_name):
-    _safe_member_name(member_name)
+def _zip_binary(raw, asset):
     found = None
+    seen = set()
+    root = _archive_root(asset)
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             members = archive.infolist()
-            _require(len(members) == 1, "sccache archive must contain exactly one member")
-            member = members[0]
-            _require(member.filename == member_name, "sccache archive member differs")
-            _safe_member_name(member.filename)
-            mode = member.external_attr >> 16
-            _require(not member.is_dir(), "sccache member is a directory")
-            _require(stat.S_IFMT(mode) not in (stat.S_IFLNK, stat.S_IFDIR),
-                     "sccache member is not a regular file")
-            _require(not member.flag_bits & 1, "encrypted sccache member")
-            _require(0 < member.file_size <= MAX_BINARY_BYTES, "invalid sccache member size")
-            content = archive.read(member)
-            _require(0 < len(content) == member.file_size <= MAX_BINARY_BYTES)
-            found = content
+            _require(0 < len(members) <= 256, "unexpected sccache archive members")
+            for member in members:
+                _require(not member.flag_bits & 1, "encrypted sccache member")
+                mode = member.external_attr >> 16
+                file_type = stat.S_IFMT(mode)
+                _require(file_type not in (stat.S_IFLNK, stat.S_IFCHR, stat.S_IFBLK,
+                                           stat.S_IFIFO, stat.S_IFSOCK),
+                         "sccache member is a link or special file")
+                if member.is_dir():
+                    name = member.filename[:-1] if member.filename.endswith("/") else member.filename
+                    _require(file_type in (0, stat.S_IFDIR) and member.file_size == 0,
+                             "invalid sccache directory member")
+                    kind = "dir"
+                else:
+                    name = member.filename
+                    _require(file_type in (0, stat.S_IFREG),
+                             "sccache member is not a regular file")
+                    kind = "file"
+                _safe_member_name(name)
+                _require(name.casefold() not in seen, "duplicate sccache archive member")
+                seen.add(name.casefold())
+                if kind == "dir":
+                    _require(name == root, "unexpected sccache archive directory")
+                    continue
+                _require(0 <= member.file_size <= MAX_ARCHIVE_BYTES, "invalid sccache member size")
+                if name == asset.member:
+                    _require(member.file_size <= MAX_BINARY_BYTES, "invalid sccache binary size")
+                    found = member
+                else:
+                    _require(_benign_archive_member(asset, name),
+                             "unexpected sccache archive member")
+            _require(found is not None, "missing sccache binary member")
+            content = archive.read(found)
+            _require(0 < len(content) == found.file_size <= MAX_BINARY_BYTES)
     except CacheError:
         raise
     except (zipfile.BadZipFile, EOFError, OSError, ValueError, UnicodeError):
         raise CacheError("invalid sccache archive") from None
-    _require(found is not None)
-    return found
+    return content
 
 
-def _archive_member(raw, platform, member_name=None):
+def _archive_member(raw, platform):
     _require(platform in ASSETS)
     asset = ASSETS[platform]
-    expected = asset.member if member_name is None else member_name
     if asset.kind == "zip":
-        return _zip_member(raw, expected)
-    return _tar_member(raw, expected)
+        return _zip_binary(raw, asset)
+    return _tar_binary(raw, asset)
 
 
 def _safe_environment():
@@ -317,8 +375,7 @@ def _probe_version(path):
     )
 
 
-def provision_archive(raw, root, platform, *, archive_sha256=None, member_name=None,
-                      version_probe=None):
+def provision_archive(raw, root, platform, *, archive_sha256=None, version_probe=None):
     """Verify one exact member and write it into a new private directory."""
     _require(platform in ASSETS)
     _require(type(raw) is bytes and 0 < len(raw) <= MAX_ARCHIVE_BYTES)
@@ -326,7 +383,7 @@ def provision_archive(raw, root, platform, *, archive_sha256=None, member_name=N
     _require(type(expected_digest) is str and _SHA256.fullmatch(expected_digest) is not None)
     # Verify the complete archive before any parser sees it.
     _require(sha256(raw).hexdigest() == expected_digest, "wrong sccache archive digest")
-    content = _archive_member(raw, platform, member_name)
+    content = _archive_member(raw, platform)
     path = Path(root)
     _require(path.is_absolute() and not path.is_symlink())
     if os.path.lexists(path):
@@ -369,140 +426,237 @@ def provision(platform, parent):
         raise
 
 
-def _runtime_directory(platform, runner_temp):
-    if platform == "windows-x64":
-        return Path(tempfile.mkdtemp(prefix=f"intcad-sccache-run-{platform}-", dir=runner_temp))
-    # The Linux sandbox source path must be traversable by the unprivileged
-    # bwrap process; a private RUNNER_TEMP parent is not.
-    return Path(tempfile.mkdtemp(prefix=f"intcad-sccache-run-{platform}-", dir="/tmp"))
+def _new_cache_directory(platform, runner_temp):
+    root = Path(tempfile.mkdtemp(prefix=f"intcad-sccache-cache-{platform}-", dir=runner_temp))
+    root.chmod(0o711)
+    cache = root / "cache"
+    cache.mkdir(mode=0o700)
+    # The unprivileged bwrap user must read and write the Linux cache bind.
+    cache.chmod(0o777 if platform == "linux-x64" else 0o700)
+    return cache
 
 
-def _location(platform, runtime):
-    if platform == "windows-x64":
-        return {"SCCACHE_SERVER_PORT": SERVER_PORT}
-    return {"SCCACHE_SERVER_UDS": str(Path(runtime) / "sccache.sock")}
+def _empty_directory(path):
+    path = Path(path)
+    _require(path.is_dir() and not path.is_symlink())
+    for child in path.iterdir():
+        if child.is_symlink() or child.is_file():
+            child.unlink()
+        else:
+            shutil.rmtree(child)
+    _require(not any(path.iterdir()))
 
 
-def server_environment(platform, credentials, wrapper, runtime):
-    """Build the server-only environment; this is the only credential holder."""
+def _client_environment(platform, wrapper, cache):
     _require(platform in ASSETS)
-    _require(set(credentials) == set(_CREDENTIAL_KEYS))
-    _require(all(_PRINTABLE.fullmatch(value) for value in credentials.values()))
-    runtime = Path(runtime)
-    wrapper = Path(wrapper)
-    _require(runtime.is_absolute() and wrapper.is_absolute())
-    return _safe_environment() | {
-        "HOME": str(runtime / "home"),
-        "USERPROFILE": str(runtime / "home"),
-        "TMPDIR": str(runtime / "tmp"),
-        "TEMP": str(runtime / "tmp"),
-        "TMP": str(runtime / "tmp"),
-        "AWS_ACCESS_KEY_ID": credentials["AWS_ACCESS_KEY_ID"],
-        "AWS_SECRET_ACCESS_KEY": credentials["AWS_SECRET_ACCESS_KEY"],
-        "AWS_SESSION_TOKEN": credentials["AWS_SESSION_TOKEN"],
-        "AWS_REGION": REGION,
-        "AWS_DEFAULT_REGION": REGION,
-        "AWS_CONFIG_FILE": os.devnull,
-        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
-        "AWS_EC2_METADATA_DISABLED": "true",
-        "SCCACHE_BUCKET": BUCKET,
-        "SCCACHE_REGION": REGION,
-        "SCCACHE_S3_USE_SSL": "true",
-        "SCCACHE_S3_KEY_PREFIX": PREFIXES[platform],
-        "SCCACHE_S3_RW_MODE": "READ_WRITE",
-        "SCCACHE_DIR": str(runtime / "cache"),
-        "SCCACHE_CACHE_SIZE": CACHE_SIZE,
-        "SCCACHE_IDLE_TIMEOUT": "0",
-        "RUSTC_WRAPPER": str(wrapper),
-    } | _location(platform, runtime)
-
-
-def client_environment(platform, wrapper, runtime):
-    """Build the credential-free environment that later steps may receive."""
-    _require(platform in ASSETS)
-    runtime = Path(runtime)
-    _require(runtime.is_absolute() and Path(wrapper).is_absolute())
+    wrapper, cache = Path(wrapper), Path(cache)
+    _require(wrapper.is_absolute() and cache.is_absolute())
+    _require(wrapper.is_file() and not wrapper.is_symlink() and cache.is_dir()
+             and not cache.is_symlink())
     return {
         "RUSTC_WRAPPER": str(wrapper),
-        "SCCACHE_IDLE_TIMEOUT": "0",
-        "SCCACHE_CLIENT_SIDE": "1",
-    } | _location(platform, runtime)
+        "SCCACHE_DIR": str(cache),
+        "SCCACHE_CACHE_SIZE": CACHE_SIZE,
+        "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+    }
 
 
-def _subprocess_environment(extra):
-    return _safe_environment() | dict(extra)
+def _snapshot_parts(name):
+    _safe_member_name(name)
+    return name.split("/")
 
 
-def _stats_payload(client_env, cwd=None):
-    wrapper = client_env.get("RUSTC_WRAPPER")
-    _require(type(wrapper) is str and Path(wrapper).is_absolute())
-    env = _subprocess_environment(client_env) | {"SCCACHE_NO_DAEMON": "1"}
-    try:
-        result = subprocess.run(
-            [wrapper, "--show-stats", "--stats-format=json"],
-            cwd=cwd or tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=TIMEOUT_SECONDS, check=False,
+def _validate_snapshot_member(member):
+    _require(not member.issym() and not member.islnk() and not member.issparse(),
+             "snapshot member is a link")
+    if member.isdir():
+        _require(member.size == 0, "invalid snapshot directory member")
+        return "dir"
+    _require(member.isreg(), "snapshot member is not a regular file")
+    _require(0 <= member.size <= MAX_MEMBER_BYTES, "snapshot member size outside limit")
+    return "file"
+
+
+def _snapshot_members(archive):
+    members = []
+    for member in archive:
+        members.append(member)
+        _require(len(members) <= MAX_SNAPSHOT_MEMBERS,
+                 "snapshot member count outside limit")
+    _require(members, "snapshot has no members")
+    return members
+
+
+def _snapshot_paths(members):
+    seen, directories, files, total = set(), set(), {}, 0
+    for member in members:
+        name = member.name
+        kind = _validate_snapshot_member(member)
+        _snapshot_parts(name)
+        _require(name.casefold() not in seen, "duplicate snapshot member")
+        seen.add(name.casefold())
+        if kind == "dir":
+            directories.add(name)
+            continue
+        total += member.size
+        _require(total <= MAX_CACHE_BYTES, "snapshot expands beyond the cache budget")
+        files[name] = member
+    for name in files:
+        parts = name.split("/")
+        for parent in ("/".join(parts[:index]) for index in range(1, len(parts))):
+            _require(parent not in files, "snapshot file is used as a directory")
+    return directories, files
+
+
+def _extract_snapshot_archive(archive, cache):
+    directories, files = _snapshot_paths(_snapshot_members(archive))
+    directory_mode = 0o777 if cache.stat().st_mode & 0o002 else 0o700
+    file_mode = 0o666 if directory_mode == 0o777 else 0o600
+    for name in sorted(directories, key=lambda value: value.count("/")):
+        path = cache.joinpath(*_snapshot_parts(name))
+        path.mkdir(mode=directory_mode, parents=True, exist_ok=True)
+        _require(path.is_dir() and not path.is_symlink())
+    for name, member in sorted(files.items()):
+        path = cache.joinpath(*_snapshot_parts(name))
+        path.parent.mkdir(mode=directory_mode, parents=True, exist_ok=True)
+        _require(path.parent.is_dir() and not path.parent.is_symlink())
+        descriptor = os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0), file_mode,
         )
-    except (OSError, subprocess.SubprocessError):
-        raise CacheError("sccache stats unavailable") from None
-    _require(result.returncode == 0 and 0 < len(result.stdout) <= MAX_STATS_BYTES)
-    try:
-        payload = json.loads(result.stdout.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise CacheError("invalid sccache stats") from None
-    _require(type(payload) is dict)
-    return payload
-
-
-def _stop_server(client_env):
-    wrapper = client_env.get("RUSTC_WRAPPER")
-    if type(wrapper) is not str:
-        return
-    try:
-        subprocess.run(
-            [wrapper, "--stop-server"],
-            cwd=tempfile.gettempdir(),
-            env=_subprocess_environment(client_env) | {"SCCACHE_NO_DAEMON": "1"},
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=TIMEOUT_SECONDS, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def _prepare_socket(runtime, platform):
-    if platform == "windows-x64":
-        return
-    runtime = Path(runtime)
-    socket_path = runtime / "sccache.sock"
-    info = socket_path.lstat()
-    _require(stat.S_ISSOCK(info.st_mode), "missing sccache server socket")
-    # The outer server stays outside the bwrap sandbox. The sandbox reaches
-    # only this local socket; it never receives S3 credentials.
-    runtime.chmod(0o755)
-    socket_path.chmod(0o666)
-
-
-def _start_server(wrapper, server_env, client_env, runtime):
-    try:
-        result = subprocess.run(
-            [str(wrapper), "--start-server"], cwd=Path(runtime), env=server_env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=TIMEOUT_SECONDS, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise CacheError("sccache server did not start") from None
-    _require(result.returncode == 0, "sccache server did not start")
-    deadline = time.monotonic() + SERVER_READY_SECONDS
-    while True:
         try:
-            _stats_payload(client_env, cwd=runtime)
-            return
-        except CacheError:
-            if time.monotonic() >= deadline:
-                raise CacheError("sccache server did not answer") from None
-            time.sleep(0.2)
+            with os.fdopen(descriptor, "wb") as output:
+                descriptor = None
+                source = archive.extractfile(member)
+                _require(source is not None)
+                written = 0
+                with source:
+                    while written < member.size:
+                        chunk = source.read(min(1024 * 1024, member.size - written))
+                        _require(bool(chunk), "truncated snapshot member")
+                        output.write(chunk)
+                        written += len(chunk)
+                    _require(not source.read(1), "snapshot member has trailing bytes")
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        if os.name == "posix":
+            path.chmod(file_mode)
+    expected = directories | set(files)
+    actual = set()
+    for path in cache.rglob("*"):
+        _require(not path.is_symlink(), "snapshot created a link")
+        actual.add(path.relative_to(cache).as_posix())
+    _require(actual == expected, "snapshot contains unexpected entries")
+
+
+def extract_snapshot(raw, cache):
+    """Extract one private cache snapshot with no links or unexpected entries."""
+    _require(type(raw) is bytes and 0 < len(raw) <= MAX_SNAPSHOT_BYTES,
+             "snapshot size outside limit")
+    cache = Path(cache)
+    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
+    _require(not any(cache.iterdir()), "cache directory is not empty")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+            _extract_snapshot_archive(archive, cache)
+    except CacheError:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
+        raise CacheError("invalid snapshot archive") from None
+
+
+def extract_snapshot_file(path, cache):
+    """Stream one bounded snapshot file into an empty private cache directory."""
+    path, cache = Path(path), Path(cache)
+    info = path.lstat()
+    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
+             "snapshot file is not a bounded regular file")
+    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
+    _require(not any(cache.iterdir()), "cache directory is not empty")
+    try:
+        with tarfile.open(path, mode="r:gz") as archive:
+            _extract_snapshot_archive(archive, cache)
+    except CacheError:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
+        raise CacheError("invalid snapshot archive") from None
+
+
+class _BoundedWriter:
+    def __init__(self, stream, limit):
+        self._stream = stream
+        self._limit = limit
+        self.bytes = 0
+
+    def write(self, data):
+        if self.bytes + len(data) > self._limit:
+            raise CacheError("snapshot exceeds its byte budget")
+        self.bytes += len(data)
+        return self._stream.write(data)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _cache_entries(cache):
+    cache = Path(cache)
+    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
+    entries, total = [], 0
+    for path in sorted(cache.rglob("*")):
+        relative = path.relative_to(cache).as_posix()
+        _snapshot_parts(relative)
+        info = path.lstat()
+        _require(not stat.S_ISLNK(info.st_mode), "cache contains a link")
+        if stat.S_ISDIR(info.st_mode):
+            entries.append((relative, "dir", 0))
+        elif stat.S_ISREG(info.st_mode):
+            _require(0 <= info.st_size <= MAX_MEMBER_BYTES, "cache member size outside limit")
+            total += info.st_size
+            _require(total <= MAX_CACHE_BYTES, "cache exceeds its byte budget")
+            entries.append((relative, "file", info.st_size))
+        else:
+            raise CacheError("cache contains a special file")
+        _require(len(entries) <= MAX_SNAPSHOT_MEMBERS, "cache member count outside limit")
+    return entries
+
+
+def create_snapshot(cache, parent):
+    """Write one bounded tar.gz snapshot of the local cache directory."""
+    cache, parent = Path(cache), Path(parent)
+    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
+    _require(parent.is_absolute() and parent.is_dir() and not parent.is_symlink())
+    entries = _cache_entries(cache)
+    _require(any(kind == "file" for _, kind, _ in entries), "cache is empty")
+    root = Path(tempfile.mkdtemp(prefix="intcad-sccache-snapshot-", dir=parent))
+    destination = root / "snapshot.tar.gz"
+    try:
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            writer = _BoundedWriter(stream, MAX_SNAPSHOT_BYTES)
+            with tarfile.open(fileobj=writer, mode="w:gz",
+                              format=tarfile.USTAR_FORMAT) as archive:
+                for relative, kind, size in entries:
+                    info = tarfile.TarInfo(relative + ("/" if kind == "dir" else ""))
+                    info.mode = 0o755 if kind == "dir" else 0o600
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    info.mtime = 0
+                    if kind == "dir":
+                        info.type = tarfile.DIRTYPE
+                        archive.addfile(info)
+                    else:
+                        info.size = size
+                        with (cache / relative).open("rb") as source:
+                            archive.addfile(info, source)
+        info = destination.lstat()
+        _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
+                 "snapshot file is not a bounded regular file")
+        return destination
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
 
 
 def _oidc_request(environ):
@@ -548,6 +702,43 @@ def _https_opener():
     return build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(context=context))
 
 
+def _validate_claims(claims, environ):
+    run_id = environ.get("GITHUB_RUN_ID")
+    sha = environ.get("GITHUB_SHA")
+    actor = environ.get("GITHUB_ACTOR_ID")
+    attempt = environ.get("GITHUB_RUN_ATTEMPT")
+    _require(_DECIMAL.fullmatch(run_id or "") is not None
+             and _SHA40.fullmatch(sha or "") is not None
+             and _DECIMAL.fullmatch(actor or "") is not None
+             and attempt == "1")
+    workflow_ref = claims.get("workflow_ref")
+    _require(workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected workflow_ref claim")
+    # A direct workflow_dispatch may omit job_workflow_ref; the reviewed pilot
+    # treats an absent claim as the workflow_ref. The role itself trusts the
+    # protected main branch, not one workflow file.
+    job_workflow_ref = claims.get("job_workflow_ref", workflow_ref)
+    _require(job_workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected job_workflow_ref claim")
+    expected = {
+        "iss": "https://token.actions.githubusercontent.com",
+        "aud": AUDIENCE,
+        "sub": SUBJECT,
+        "repository": REPOSITORY,
+        "repository_id": REPOSITORY_ID,
+        "ref": MAIN_REF,
+        "sha": sha,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "actor_id": actor,
+    }
+    _require(
+        "environment" not in claims
+        and all(claims.get(name) == value for name, value in expected.items())
+        and claims.get("ref_protected") is True
+        and claims.get("event_name") in EVENTS,
+        "GitHub OIDC claims do not match the protected Client run",
+    )
+
+
 def _oidc_token(request, environ):
     opener = _https_opener()
     try:
@@ -568,33 +759,7 @@ def _oidc_token(request, environ):
         _require(base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == segment)
         segments.append(raw)
     claims = _json_unique(segments[1])
-    run_id = environ.get("GITHUB_RUN_ID")
-    sha = environ.get("GITHUB_SHA")
-    actor = environ.get("GITHUB_ACTOR_ID")
-    attempt = environ.get("GITHUB_RUN_ATTEMPT")
-    _require(_DECIMAL.fullmatch(run_id or "") is not None
-             and _SHA40.fullmatch(sha or "") is not None
-             and _DECIMAL.fullmatch(actor or "") is not None
-             and attempt == "1")
-    expected = {
-        "iss": "https://token.actions.githubusercontent.com",
-        "aud": AUDIENCE,
-        "sub": SUBJECT,
-        "repository_id": REPOSITORY_ID,
-        "ref": MAIN_REF,
-        "sha": sha,
-        "run_id": run_id,
-        "run_attempt": attempt,
-        "actor_id": actor,
-    }
-    _require(
-        "environment" not in claims
-        and all(claims.get(name) == value for name, value in expected.items())
-        and claims.get("event_name") in EVENTS
-        and claims.get("workflow_ref") in ALLOWED_WORKFLOW_REFS
-        and claims.get("job_workflow_ref") in ALLOWED_WORKFLOW_REFS,
-        "GitHub OIDC claims do not match the protected Client run",
-    )
+    _validate_claims(claims, environ)
     return token
 
 
@@ -652,6 +817,97 @@ def _exchange_session(environ, platform):
     return _sts_credentials(_oidc_token(request, environ), environ, platform)
 
 
+def _aws_environment(credentials):
+    _require(set(credentials) == set(_CREDENTIAL_KEYS))
+    _require(all(_PRINTABLE.fullmatch(value) for value in credentials.values()))
+    return _safe_environment() | {
+        "AWS_ACCESS_KEY_ID": credentials["AWS_ACCESS_KEY_ID"],
+        "AWS_SECRET_ACCESS_KEY": credentials["AWS_SECRET_ACCESS_KEY"],
+        "AWS_SESSION_TOKEN": credentials["AWS_SESSION_TOKEN"],
+        "AWS_REGION": REGION,
+        "AWS_DEFAULT_REGION": REGION,
+        "AWS_CONFIG_FILE": os.devnull,
+        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+        "AWS_EC2_METADATA_DISABLED": "true",
+    }
+
+
+def _aws(arguments, credentials, *, timeout):
+    try:
+        result = subprocess.run(
+            [AWS_CLI, *arguments], env=_aws_environment(credentials),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise CacheError("AWS CLI invocation failed") from None
+    _require(0 < len(result.stdout) <= MAX_AWS_OUTPUT_BYTES
+             and len(result.stderr) <= MAX_AWS_OUTPUT_BYTES,
+             "AWS CLI output outside limit")
+    _require(result.returncode == 0, "AWS CLI command failed")
+    return result.stdout
+
+
+def download_snapshot(platform, destination, credentials):
+    """Download exactly one bounded snapshot object through the AWS CLI."""
+    _require(platform in SNAPSHOTS)
+    destination = Path(destination)
+    _require(destination.is_absolute() and destination.parent.is_dir()
+             and not os.path.lexists(destination))
+    try:
+        output = _aws(
+            (
+                "s3api", "get-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
+                "--range", f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}", str(destination),
+            ),
+            credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
+        )
+        payload = _json_unique(output)
+        content_range = payload.get("ContentRange")
+        if content_range is not None:
+            match = _CONTENT_RANGE.fullmatch(content_range)
+            _require(match is not None, "invalid snapshot content range")
+            expected = int(match.group(1)) + 1
+            _require(int(match.group(2)) <= MAX_SNAPSHOT_BYTES,
+                     "snapshot object exceeds its byte budget")
+        else:
+            expected = payload.get("ContentLength")
+        _require(type(expected) is int and 0 < expected <= MAX_SNAPSHOT_BYTES,
+                 "invalid snapshot content length")
+        info = destination.lstat()
+        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                 and info.st_size == expected, "snapshot download is not a complete file")
+        return destination
+    except Exception:
+        if os.path.lexists(destination):
+            destination.unlink()
+        raise
+
+
+def upload_snapshot(snapshot, platform, credentials):
+    """Upload one bounded snapshot object with a single PutObject."""
+    _require(platform in SNAPSHOTS)
+    snapshot = Path(snapshot)
+    info = snapshot.lstat()
+    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES, "invalid snapshot file")
+    output = _aws(
+        (
+            "s3api", "put-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
+            "--body", str(snapshot), "--server-side-encryption", "AES256",
+        ),
+        credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
+    )
+    payload = _json_unique(output)
+    etag = payload.get("ETag")
+    _require(type(etag) is str and bool(etag), "snapshot upload was not confirmed")
+
+
+def _switch_enabled(environ, platform):
+    _require(platform in SWITCHES)
+    return environ.get(SWITCHES[platform]) == "true"
+
+
 def _absolute_directory(value, label):
     _require(type(value) is str and os.path.isabs(value))
     path = Path(value)
@@ -673,24 +929,22 @@ def _append_line(path, line):
 
 
 def _write_client_environment(env_file, client_env):
-    _require(set(client_env) <= set(CLIENT_KEYS))
+    _require(set(client_env) == set(CLIENT_KEYS))
     lines = []
     # Wrapper last: a partial write must leave the build unwrapped rather than
-    # pointing it at an unreachable server.
+    # pointing it at a binary that the other client variables do not match.
     order = [key for key in CLIENT_KEYS if key != "RUSTC_WRAPPER"] + ["RUSTC_WRAPPER"]
     for key in order:
-        if key in client_env:
-            value = client_env[key]
-            _require(type(value) is str and value and not any(c in value for c in "\r\n\0"))
-            lines.append(f"{key}={value}")
-    _require(lines)
+        value = client_env[key]
+        _require(type(value) is str and value and not any(c in value for c in "\r\n\0"))
+        lines.append(f"{key}={value}")
     with env_file.open("a", encoding="utf-8") as output:
         for line in lines:
             print(line, file=output)
 
 
-def _fallback(output_path):
-    print(FALLBACK_LINE, flush=True)
+def _fallback(output_path, line=FALLBACK_LINE):
+    print(line, flush=True)
     if output_path is not None:
         try:
             _append_line(output_path, "enabled=false")
@@ -699,76 +953,93 @@ def _fallback(output_path):
     return False
 
 
-def start_from_environment(environ=None, platform=None):
-    """Provision, assume the fixed role, and start one credential-held server.
+def _valid_cache(environ, platform):
+    cache = Path(environ.get("SCCACHE_DIR", ""))
+    runner_temp = Path(environ.get("RUNNER_TEMP", ""))
+    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink()
+             and cache.resolve(strict=True) == cache)
+    _require(runner_temp.is_absolute() and runner_temp.is_dir()
+             and not runner_temp.is_symlink()
+             and cache.is_relative_to(runner_temp.resolve(strict=True)))
+    _require(environ.get("SCCACHE_CACHE_SIZE") == CACHE_SIZE
+             and environ.get("SCCACHE_IGNORE_SERVER_IO_ERROR") == "1")
+    return cache, runner_temp
 
-    Any failure is a fallback: the build step receives no wrapper and runs
-    normally. The function never raises for an expected cache failure.
-    """
+
+def restore_from_environment(environ=None, platform=None):
+    """Provision the wrapper and restore one snapshot into an empty cache."""
     environ = os.environ if environ is None else environ
     output_path = None
+    cache = None
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
+        if not _switch_enabled(environ, platform):
+            return False
         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
         env_file = _absolute_output(environ.get("GITHUB_ENV"), "GITHUB_ENV")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         wrapper = provision(platform, runner_temp)
-        runtime = _runtime_directory(platform, runner_temp)
-        for name in ("cache", "home", "tmp"):
-            (runtime / name).mkdir(mode=0o700)
-        client_env = None
+        cache = _new_cache_directory(platform, runner_temp)
+        snapshot = cache.parent / "snapshot.tar.gz"
         try:
             credentials = _exchange_session(environ, platform)
-            client_env = client_environment(platform, wrapper, runtime)
-            server_env = server_environment(platform, credentials, wrapper, runtime)
-            _start_server(wrapper, server_env, client_env, runtime)
-            _prepare_socket(runtime, platform)
-            _append_line(output_path, "enabled=true")
-            _write_client_environment(env_file, client_env)
-            return True
+            download_snapshot(platform, snapshot, credentials)
+            extract_snapshot_file(snapshot, cache)
         except Exception:
-            if client_env is not None:
-                _stop_server(client_env)
-            shutil.rmtree(runtime, ignore_errors=True)
-            raise
+            _empty_directory(cache)
+            print(SNAPSHOT_FALLBACK_LINE, flush=True)
+        finally:
+            if os.path.lexists(snapshot):
+                snapshot.unlink()
+        _write_client_environment(env_file, _client_environment(platform, wrapper, cache))
+        _append_line(output_path, "enabled=true")
+        return True
     except Exception:
+        if cache is not None:
+            try:
+                _empty_directory(cache)
+            except Exception:
+                pass
         return _fallback(output_path)
 
 
-def report_from_environment(environ=None):
-    """Print one JSON stats line, then stop the server, with no credentials."""
+def save_from_environment(environ=None, platform=None):
+    """Snapshot the local cache and upload it after a successful build."""
     environ = os.environ if environ is None else environ
-    client_env = {key: environ[key] for key in CLIENT_KEYS if key in environ}
-    if (
-        type(client_env.get("RUSTC_WRAPPER")) is not str
-        or not Path(client_env["RUSTC_WRAPPER"]).is_absolute()
-        or not ({"SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT"} & set(client_env))
-    ):
-        return True
+    snapshot = None
     try:
-        payload = _stats_payload(client_env)
-        print(STATS_PREFIX + json.dumps(payload, separators=(",", ":"), sort_keys=True), flush=True)
+        platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
+        _require(platform in ASSETS)
+        if not _switch_enabled(environ, platform):
+            return False
+        cache, runner_temp = _valid_cache(environ, platform)
+        wrapper = Path(environ.get("RUSTC_WRAPPER", ""))
+        _require(wrapper.is_absolute() and wrapper.is_file() and not wrapper.is_symlink())
+        credentials = _exchange_session(environ, platform)
+        snapshot = create_snapshot(cache, runner_temp)
+        upload_snapshot(snapshot, platform, credentials)
+        return True
     except Exception:
-        pass
+        return _fallback(None, SAVE_FALLBACK_LINE)
     finally:
-        _stop_server(client_env)
-    return True
+        if snapshot is not None:
+            shutil.rmtree(snapshot.parent, ignore_errors=True)
 
 
 def main(argv=None):
     import argparse
 
-    parser = argparse.ArgumentParser(description="Pinned isolated sccache cache lifecycle")
+    parser = argparse.ArgumentParser(description="Private local sccache snapshot lifecycle")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for command in ("start", "report"):
+    for command in ("restore", "save"):
         subparser = subparsers.add_parser(command)
         subparser.add_argument("--platform", choices=tuple(ASSETS), required=True)
     args = parser.parse_args(argv)
-    if args.command == "start":
-        start_from_environment(platform=args.platform)
+    if args.command == "restore":
+        restore_from_environment(platform=args.platform)
     else:
-        report_from_environment()
+        save_from_environment(platform=args.platform)
     return 0
 
 
