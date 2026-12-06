@@ -42,6 +42,17 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
     lifecycle, Arch and Flatpak recipes, pinned tooling/runtime, rights and
     evidence do not exist; no diagnostic, older package or provisional
     artifact is substituted.
+``smoke``
+    Token-free local subset for the tar consumer only. It reloads the exact
+    receipt, binding and staged bytes through ``_load_intake``, installs only
+    the canonical regular files and directories into a fresh disposable prefix
+    under ``RUNNER_TEMP`` with a bounded audited extractor, and runs the
+    installed ``intcad``/``intcad-cli`` versions plus the existing offline CLI
+    save/reopen check through a separately pinned trusted runner. It writes
+    partial smoke evidence only after every check passes. GUI, login, Agent,
+    update, recovery and formal acceptance remain NOT_RUN, and version/CLI
+    evidence is never complete package qualification. No package or
+    third-party build hook runs.
 
 The versioned policy never carries a run-bound digest, approval or artifact ID.
 The environment-scoped owner pin supplies those exact values after the current
@@ -63,7 +74,10 @@ from pathlib import Path
 from pathlib import PurePosixPath
 import re
 import stat
+import subprocess
 import sys
+import tarfile
+import tempfile
 import zipfile
 
 import linux_build_payload as payload
@@ -75,6 +89,7 @@ from verify_release_bytes import Blocked, check_zip_members
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
+import desktop_build_policy as build_policy
 import verify_linux_fanout as fanout
 
 
@@ -120,6 +135,22 @@ MAX_ADMISSION_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_AUXILIARY_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_PAYLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_UPLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+MAX_SMOKE_CONTROL_BYTES = 64 * 1024
+MAX_SMOKE_RUNNER_BYTES = 64 * 1024 * 1024
+MAX_INSTALL_MEMBERS = 50_000
+MAX_INSTALL_BYTES = payload.MAX_ARCHIVE_BYTES
+MAX_INSTALL_FILE_BYTES = payload.MAX_ARCHIVE_BYTES
+MAX_INSTALL_PATH = 1024
+MAX_INSTALL_DEPTH = 32
+MAX_VERSION_OUTPUT = 1024
+MAX_CLI_OUTPUT = 16 * 1024
+MAX_CLI_JSON_BYTES = 64 * 1024
+MAX_CLI_MODEL_BYTES = 64 * 1024 * 1024
+SMOKE_TIMEOUT = 60
+SMOKE_RUNNER_PROTOCOL = 1
+INSTALL_NAME = "intcad-linux-tar-install"
+SMOKE_NAME = "smoke"
+SMOKE_EVIDENCE_NAME = "smoke-evidence.json"
 
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
 BARE_SHA = re.compile(r"[0-9a-f]{64}")
@@ -166,6 +197,18 @@ ADMISSION_SOURCE_FIELDS = {"ref", "revision", "tree", "lockSha256"}
 ADMISSION_PLATFORM_FIELDS = {
     "workflowId", "runId", "gateJobId", "artifactId", "archiveSha256",
 }
+SMOKE_CONTROL_KIND = "intcad-client-linux-tarball-smoke-control"
+SMOKE_EVIDENCE_KIND = "intcad-client-linux-tarball-smoke-evidence"
+SMOKE_CONTROL_FIELDS = {
+    "schemaVersion", "kind", "target", "runnerProtocol", "runner",
+}
+SMOKE_RUNNER_FIELDS = {"path", "sha256", "bytes"}
+SMOKE_NOT_RUN = ("gui", "login", "agent", "update", "recovery", "formal-acceptance")
+REMOTE_CREDENTIALS = (
+    "INTCAD_LINUX_TAR_GH_TOKEN", "INTCAD_LINUX_TAR_GH_PATH",
+    "GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+)
 
 REFUSED = "Linux tarball staging refused."
 POLICY_HELD = "Linux tarball policy is disabled."
@@ -175,6 +218,11 @@ PUBLISHED = "PASS: uploaded tar bytes, handoff and binding were read back; no re
 INTAKE = (
     "PASS: exact remote tar bytes staged for one consumer; "
     "input verification only, not qualified and no package acceptance."
+)
+SMOKE = (
+    "PASS: exact installed tar bytes staged and offline version/save-reopen "
+    "checks passed; not qualified; GUI, login, Agent, update, recovery and "
+    "formal acceptance remain NOT_RUN."
 )
 
 # The recipes below do not exist in this repository. A consumer may stage the
@@ -1537,6 +1585,623 @@ def _load_intake(environ, consumer_name, context):
     return receipt, work
 
 
+def _beneath(path, root):
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _refuse_remote_credentials(environ):
+    for name in REMOTE_CREDENTIALS:
+        _require(not environ.get(name), f"smoke step must not receive {name}")
+
+
+def _load_smoke_control(environ):
+    path = _environment_text(environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL")
+    _require(os.path.isabs(path), "invalid smoke control path")
+    digest = _environment_text(
+        environ, "INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256", SHA,
+    )
+    raw = _read_regular(path, MAX_SMOKE_CONTROL_BYTES, "smoke control")
+    _require(_sha(raw) == digest, "smoke control digest mismatch")
+    document = _json(raw, "smoke control")
+    _require(type(document) is dict and set(document) == SMOKE_CONTROL_FIELDS,
+             "invalid smoke control fields")
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1
+             and document["kind"] == SMOKE_CONTROL_KIND,
+             "invalid smoke control header")
+    _require(document["target"] == payload.TARGET,
+             "smoke target differs from the pinned Linux ABI")
+    _require(type(document["runnerProtocol"]) is int
+             and document["runnerProtocol"] == SMOKE_RUNNER_PROTOCOL,
+             "unsupported smoke runner protocol")
+    runner = document["runner"]
+    _require(type(runner) is dict and set(runner) == SMOKE_RUNNER_FIELDS
+             and type(runner["bytes"]) is int
+             and 0 < runner["bytes"] <= MAX_SMOKE_RUNNER_BYTES
+             and _matches(SHA, runner["sha256"])
+             and type(runner["path"]) is str
+             and os.path.isabs(runner["path"]),
+             "invalid trusted runner record")
+    runner_path = Path(runner["path"])
+    runner_raw = _read_regular(
+        runner_path, MAX_SMOKE_RUNNER_BYTES, "trusted smoke runner",
+    )
+    _require(len(runner_raw) == runner["bytes"]
+             and _sha(runner_raw) == runner["sha256"],
+             "trusted runner bytes do not match the pinned control")
+    return digest, document, runner_path, runner_raw
+
+
+def _smoke_install_root(environ):
+    runner_temp = environ.get("RUNNER_TEMP")
+    _require(type(runner_temp) is str and os.path.isabs(runner_temp),
+             "invalid RUNNER_TEMP")
+    root = Path(runner_temp)
+    _require(root.is_dir() and not root.is_symlink(),
+             "RUNNER_TEMP is not a directory")
+    canonical = root.resolve(strict=True)
+    value = _environment_text(environ, "INTCAD_LINUX_TAR_INSTALL_ROOT")
+    _require(os.path.isabs(value), "install root must be absolute")
+    install = Path(value)
+    _require(install == canonical / INSTALL_NAME,
+             "install root must be the canonical disposable prefix under RUNNER_TEMP")
+    _require(not os.path.lexists(install), "install root must not exist")
+    return install
+
+
+def _smoke_workspace(work):
+    # The trusted runner may drop to a dedicated sandbox UID. Match the
+    # existing isolated build pattern: the controller-owned smoke directory is
+    # traversable, while only the disposable runner work directories are
+    # world-writable and are re-measured/re-bounded after every check.
+    smoke = work / SMOKE_NAME
+    try:
+        smoke.mkdir(mode=0o755)
+    except FileExistsError:
+        raise Refused("smoke workspace already exists") from None
+    smoke.chmod(0o755)
+    for name in ("work", "home", "tmp"):
+        child = smoke / name
+        child.mkdir(mode=0o700)
+        child.chmod(0o777)
+    return smoke
+
+
+def _write_runner_copy(path, raw):
+    descriptor = os.open(
+        path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700,
+    )
+    try:
+        os.fchmod(descriptor, 0o700)
+        with os.fdopen(descriptor, "wb", closefd=False) as output:
+            output.write(raw)
+            output.flush()
+    finally:
+        os.close(descriptor)
+    measured, digest = _hash_path(path)
+    _require(measured == len(raw) and digest == _sha(raw),
+             "trusted runner copy changed")
+
+
+def _open_install_dirs(root_fd, parts, created):
+    descriptor = os.dup(root_fd)
+    prefix = []
+    try:
+        for part in parts:
+            prefix.append(part)
+            try:
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=descriptor,
+                )
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=descriptor)
+                except FileExistsError:
+                    raise Refused(
+                        "installed directory changed during extraction",
+                    ) from None
+                created.add("/".join(prefix))
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=descriptor,
+                )
+            os.fchmod(child, 0o755)
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except Refused:
+        os.close(descriptor)
+        raise
+    except OSError:
+        os.close(descriptor)
+        raise Refused("unsafe installed directory") from None
+
+
+def _measure_installed(root):
+    info = root.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode),
+             "installed prefix is not a directory")
+    _require(stat.S_IMODE(info.st_mode) == 0o755,
+             "installed prefix has an unexpected mode")
+    files, directories = {}, set()
+
+    def fail(error):
+        raise error
+
+    for parent, names, filenames in os.walk(
+            root, onerror=fail, followlinks=False,
+    ):
+        current = Path(parent)
+        relative_parent = current.relative_to(root).as_posix()
+        for name in names:
+            path = current / name
+            entry = path.lstat()
+            _require(stat.S_ISDIR(entry.st_mode)
+                     and not stat.S_ISLNK(entry.st_mode),
+                     "non-directory installed directory")
+            _require(stat.S_IMODE(entry.st_mode) == 0o755,
+                     "unexpected installed directory mode")
+            relative = name if relative_parent == "." else f"{relative_parent}/{name}"
+            directories.add(relative)
+        for name in filenames:
+            path = current / name
+            entry = path.lstat()
+            _require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1,
+                     "non-regular installed file")
+            _require(stat.S_IMODE(entry.st_mode) in (0o644, 0o755),
+                     "unexpected installed file mode")
+            relative = name if relative_parent == "." else f"{relative_parent}/{name}"
+            size, digest = _hash_path(path)
+            _require(size == entry.st_size,
+                     "installed file changed while measuring")
+            files[relative] = {
+                "path": relative, "size": size,
+                "mode": f"{stat.S_IMODE(entry.st_mode):04o}",
+                "sha256": digest,
+            }
+    return files, directories
+
+
+def _inventory_hash(record):
+    raw = json.dumps(
+        {"files": record["files"], "directories": record["directories"]},
+        separators=(",", ":"), sort_keys=True,
+    ).encode()
+    return _sha(raw)
+
+
+class _HashedReader:
+    """Hash and count every byte the streaming tar reader consumes."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.hasher = hashlib.sha256()
+        self.size = 0
+
+    def read(self, size=-1):
+        block = self.stream.read(size)
+        self.hasher.update(block)
+        self.size += len(block)
+        return block
+
+
+def _install_tarball(
+        tarball, install_root, root_name, *, expected_sha256=None,
+        expected_bytes=None,
+):
+    """Install only canonical regular files/directories from the verified tar."""
+    try:
+        os.mkdir(install_root, 0o755)
+    except FileExistsError:
+        raise Refused("install prefix already exists") from None
+    except OSError:
+        raise Refused("cannot create the install prefix") from None
+    try:
+        os.chmod(install_root, 0o755)
+    except OSError:
+        raise Refused("cannot secure the install prefix") from None
+    files, directories, created = {}, set(), set()
+    total = 0
+    root_seen = False
+    try:
+        descriptor = os.open(
+            tarball, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        )
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                     "tarball is not a regular single-link file")
+            reader = _HashedReader(stream)
+            root_fd = os.open(
+                install_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            )
+            try:
+                with tarfile.open(fileobj=reader, mode="r|gz") as archive:
+                    for count, row in enumerate(archive, 1):
+                        _require(count <= MAX_INSTALL_MEMBERS,
+                                 "installed archive has too many members")
+                        name = row.name
+                        if row.isdir() and name.endswith("/"):
+                            name = name[:-1]
+                        _require(type(name) is str
+                                 and 0 < len(name) <= MAX_INSTALL_PATH,
+                                 "invalid installed member path")
+                        _require(not name.startswith(("/", "\\")),
+                                 "absolute installed member")
+                        parts = name.split("/")
+                        _require(all(part not in ("", ".", "..")
+                                     for part in parts),
+                                 "unsafe installed member path")
+                        _require(
+                            all("\\" not in part
+                                and all(ord(char) >= 32 and ord(char) != 127
+                                        for char in part)
+                                for part in parts),
+                            "unsafe installed member path",
+                        )
+                        _require(len(parts) <= MAX_INSTALL_DEPTH,
+                                 "installed member path is too deep")
+                        _require(parts[0] == root_name,
+                                 "archive root differs from the verified tarball")
+                        relative = parts[1:]
+                        _require((row.uid, row.gid, row.mtime) == (0, 0, 0),
+                                 "unexpected archive ownership or time")
+                        if not relative:
+                            _require(row.isdir() and not root_seen,
+                                     "invalid archive root")
+                            _require(row.mode == 0o755 and row.size == 0,
+                                     "unexpected archive root")
+                            root_seen = True
+                            continue
+                        text = "/".join(relative)
+                        _require(text not in files and text not in directories,
+                                 "duplicate archive member")
+                        _require(relative[0] in {"bin", "lib", "share"},
+                                 "unexpected installed member branch")
+                        if row.isdir():
+                            _require(row.mode == 0o755 and row.size == 0,
+                                     "unexpected archive directory")
+                            directories.add(text)
+                            child = _open_install_dirs(
+                                root_fd, relative, created,
+                            )
+                            os.close(child)
+                            continue
+                        _require(row.isreg(), "unsupported archive member type")
+                        _require(row.mode in (0o644, 0o755),
+                                 "unexpected archive file mode")
+                        _require(0 <= row.size <= MAX_INSTALL_FILE_BYTES,
+                                 "installed file exceeds its size limit")
+                        total += row.size
+                        _require(total <= MAX_INSTALL_BYTES,
+                                 "installed archive exceeds its size limit")
+                        parent = _open_install_dirs(
+                            root_fd, relative[:-1], created,
+                        )
+                        try:
+                            entry = os.open(
+                                relative[-1],
+                                os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                | os.O_NOFOLLOW,
+                                row.mode, dir_fd=parent,
+                            )
+                        except OSError:
+                            os.close(parent)
+                            raise Refused(
+                                "cannot create an installed file",
+                            ) from None
+                        os.close(parent)
+                        try:
+                            os.fchmod(entry, row.mode)
+                            source = archive.extractfile(row)
+                            _require(source is not None,
+                                     "installed file payload is missing")
+                            measured = 0
+                            hasher = hashlib.sha256()
+                            with source, os.fdopen(
+                                    entry, "wb", closefd=False,
+                            ) as target:
+                                for block in iter(
+                                        lambda: source.read(1024 * 1024), b"",
+                                ):
+                                    measured += len(block)
+                                    _require(
+                                        measured <= row.size,
+                                        "installed file differs from its archive size",
+                                    )
+                                    hasher.update(block)
+                                    target.write(block)
+                                target.flush()
+                            _require(measured == row.size,
+                                     "installed file differs from its archive size")
+                        finally:
+                            os.close(entry)
+                        files[text] = {
+                            "path": text, "size": row.size,
+                            "mode": f"{row.mode:04o}",
+                            "sha256": "sha256:" + hasher.hexdigest(),
+                        }
+                for _ in iter(lambda: reader.read(1024 * 1024), b""):
+                    pass
+                if expected_bytes is not None:
+                    _require(reader.size == expected_bytes,
+                             "installed archive differs from the verified size")
+                if expected_sha256 is not None:
+                    _require(
+                        "sha256:" + reader.hasher.hexdigest() == expected_sha256,
+                        "installed archive differs from the verified digest",
+                    )
+            finally:
+                os.close(root_fd)
+        _require(root_seen, "archive root directory is missing")
+        _require({"bin/intcad", "bin/intcad-cli"} <= files.keys(),
+                 "required installed binaries are missing")
+        _require(files["bin/intcad"]["mode"] == "0755"
+                 and files["bin/intcad-cli"]["mode"] == "0755",
+                 "installed product binaries are not executable")
+        _require(created == directories,
+                 "archive directories differ from installed files")
+        _require(
+            directories
+            == {str(parent) for name in files
+                for parent in PurePosixPath(name).parents} - {"."},
+            "archive directories do not match the installed file set",
+        )
+        measured_files, measured_dirs = _measure_installed(install_root)
+        _require(measured_files == files and measured_dirs == directories,
+                 "installed bytes differ from the verified archive")
+    except Refused:
+        raise
+    except (OSError, tarfile.TarError, EOFError, UnicodeError, ValueError):
+        raise Refused("invalid installed tar archive") from None
+    record = {
+        "root": root_name,
+        "files": [files[name] for name in sorted(files)],
+        "directories": sorted(directories),
+        "bytes": total,
+    }
+    record["inventorySha256"] = _inventory_hash(record)
+    return record
+
+
+def _bounded_runner(runner, install_root, work, binary, arguments, limit):
+    """Run one installed check through the separately pinned trusted runner.
+
+    Protocol 1 is exactly::
+
+        RUNNER --protocol 1 --root INSTALL_ROOT --work WORK -- RELATIVE_BINARY ARG...
+
+    The runner must execute ``RELATIVE_BINARY`` (relative to the install root)
+    inside its own isolated Linux boundary with the install prefix read-only,
+    the work directory writable, no network and no inherited credentials. It
+    must create its work outputs readable by this controller with a normal
+    umask. This controller verifies the runner bytes, passes only the fixed
+    protocol arguments and a credential-free minimal environment, and bounds
+    its stdout and wall-clock time. It never executes an installed binary
+    directly.
+    """
+    command = [
+        str(runner), "--protocol", str(SMOKE_RUNNER_PROTOCOL),
+        "--root", str(install_root), "--work", str(work),
+        "--", binary, *arguments,
+    ]
+    environment = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(work.parent / "home"),
+        "TMPDIR": str(work.parent / "tmp"),
+        "LANG": "C.UTF-8",
+    }
+    with tempfile.TemporaryFile() as captured:
+        try:
+            completed = subprocess.run(
+                command, cwd=str(work), env=environment,
+                stdin=subprocess.DEVNULL, stdout=captured,
+                stderr=subprocess.DEVNULL, timeout=SMOKE_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            raise Refused("trusted runner timed out") from None
+        except OSError:
+            raise Refused("trusted runner cannot be started") from None
+        _require(completed.returncode == 0,
+                 f"installed check failed for {binary}")
+        captured.seek(0)
+        data = captured.read(limit + 1)
+    _require(len(data) <= limit,
+             f"installed check output exceeds its size limit for {binary}")
+    return data
+
+
+def _installed_version(runner, install_root, work, binary, expected):
+    raw = _bounded_runner(
+        runner, install_root, work, binary, ("--version",), MAX_VERSION_OUTPUT,
+    )
+    try:
+        text = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise Refused(f"invalid version output from {binary}") from None
+    _require("\n" not in text and text == expected,
+             f"wrong version from {binary}")
+    return expected
+
+
+def _cli_volumes(raw, label):
+    document = _json(raw, label)
+    try:
+        return build_policy.measured_volumes(
+            document, payload.CLI_VOLUMES["cli-native-save-reopen"],
+        )
+    except build_policy.PolicyError as error:
+        raise Refused(str(error)) from None
+
+
+def _cli_save_reopen(runner, install_root, work):
+    fixture = work / "box.json"
+    _write_private(
+        fixture,
+        b'{"commands":[{"command":"solid.box","params":'
+        b'{"length":10,"width":20,"height":30}}]}\n',
+    )
+    fixture.chmod(0o644)
+    _bounded_runner(
+        runner, install_root, work, "bin/intcad-cli",
+        ("run", "box.json", "--save", "part.solidcraft",
+         "--json-out", "first.json"),
+        MAX_CLI_OUTPUT,
+    )
+    saved_measurement = _read_regular(
+        work / "first.json", MAX_CLI_JSON_BYTES, "CLI save measurement",
+    )
+    save_volumes = _cli_volumes(saved_measurement, "CLI save measurement")
+    model = work / "part.solidcraft"
+    saved_info = model.lstat()
+    _require(stat.S_ISREG(saved_info.st_mode) and saved_info.st_nlink == 1,
+             "saved model is not a regular single-link file")
+    saved_size, saved_digest = _hash_path(model)
+    _require(0 < saved_size <= MAX_CLI_MODEL_BYTES,
+             "saved model is out of bounds")
+    _bounded_runner(
+        runner, install_root, work, "bin/intcad-cli",
+        ("eval", "part.solidcraft", "--json-out", "reopened.json"),
+        MAX_CLI_OUTPUT,
+    )
+    reopened = _read_regular(
+        work / "reopened.json", MAX_CLI_JSON_BYTES, "CLI reopen measurement",
+    )
+    reopen_volumes = _cli_volumes(reopened, "CLI reopen measurement")
+    reopened_info = model.lstat()
+    _require(stat.S_ISREG(reopened_info.st_mode) and reopened_info.st_nlink == 1,
+             "saved model is not a regular single-link file after reopen")
+    measured, digest = _hash_path(model)
+    _require(measured == saved_size and digest == saved_digest,
+             "saved model changed during reopen")
+    return {
+        "id": "cli-save-reopen", "status": "PASS",
+        "saveVolumesMm3": save_volumes,
+        "reopenVolumesMm3": reopen_volumes,
+        "savedBytes": saved_size, "savedSha256": saved_digest,
+    }
+
+
+def smoke_from_environment(environ=None, *, consumer_name=None):
+    """Token-free: install exact tar bytes and run the bounded installed smoke."""
+    environ = os.environ if environ is None else environ
+    try:
+        context = _current_context(environ)
+        consumer_name = _fanout_consumer(environ, consumer_name)
+        _require(consumer_name == "tar",
+                 "installed smoke is defined only for the tar consumer")
+        _refuse_remote_credentials(environ)
+        control_digest, control, runner_path, runner_raw = _load_smoke_control(
+            environ,
+        )
+        install_root = _smoke_install_root(environ)
+        receipt, work = _load_intake(environ, consumer_name, context)
+        _require(
+            not _beneath(
+                runner_path.resolve(strict=True), work.resolve(strict=True),
+            ),
+            "trusted runner is inside the consumer workspace",
+        )
+        name = receipt["tarball"]["name"]
+        root_name = name[:-len(".tar.gz")]
+        _require(
+            root_name == f"intcad-{payload.PRODUCT_VERSION}-linux-x86_64",
+            "tarball name does not match the pinned Linux ABI and version",
+        )
+        tarball = work / "tar" / name
+        smoke = _smoke_workspace(work)
+        runner = smoke / "runner"
+        _write_runner_copy(runner, runner_raw)
+        workdir = smoke / "work"
+        installed = _install_tarball(
+            tarball, install_root, root_name,
+            expected_sha256=receipt["tarball"]["sha256"],
+            expected_bytes=receipt["tarball"]["bytes"],
+        )
+        checks = []
+        desktop = _installed_version(
+            runner, install_root, workdir, "bin/intcad",
+            f"intcad {payload.PRODUCT_VERSION}",
+        )
+        checks.append({
+            "id": "desktop-version", "status": "PASS", "value": desktop,
+        })
+        cli = _installed_version(
+            runner, install_root, workdir, "bin/intcad-cli",
+            f"intcad-cli {payload.PRODUCT_VERSION}",
+        )
+        checks.append({
+            "id": "cli-version", "status": "PASS", "value": cli,
+        })
+        checks.append(_cli_save_reopen(runner, install_root, workdir))
+        measured_files, measured_dirs = _measure_installed(install_root)
+        _require(
+            measured_files == {row["path"]: row for row in installed["files"]}
+            and measured_dirs == set(installed["directories"]),
+            "installed bytes changed during the smoke checks",
+        )
+        evidence = {
+            "schemaVersion": 1,
+            "kind": SMOKE_EVIDENCE_KIND,
+            "consumer": consumer_name,
+            "inputVerified": True,
+            "qualified": False,
+            "lifecycle": "PARTIAL",
+            "productAcceptance": "NOT_RUN",
+            "repositoryId": receipt["repositoryId"],
+            "runId": receipt["runId"],
+            "runAttempt": receipt["runAttempt"],
+            "workflowSha": receipt["workflowSha"],
+            "bindingSha256": receipt["bindingSha256"],
+            "tarball": dict(receipt["tarball"]),
+            "target": payload.TARGET,
+            "controlSha256": control_digest,
+            "runner": {
+                "protocol": SMOKE_RUNNER_PROTOCOL,
+                "sha256": control["runner"]["sha256"],
+            },
+            "install": {
+                "verified": True,
+                "root": installed["root"],
+                "files": len(installed["files"]),
+                "directories": len(installed["directories"]),
+                "bytes": installed["bytes"],
+                "inventorySha256": installed["inventorySha256"],
+            },
+            "checks": checks,
+            "notRun": list(SMOKE_NOT_RUN),
+        }
+        evidence_path = work / SMOKE_EVIDENCE_NAME
+        _require(not os.path.lexists(evidence_path),
+                 "smoke evidence was already recorded")
+        evidence_raw = (
+            json.dumps(evidence, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode()
+        _write_private(evidence_path, evidence_raw)
+        values = {
+            "install_verified": "true",
+            "smoke_verified": "true",
+            "qualified": "false",
+            "lifecycle": "PARTIAL",
+            "product_acceptance": "NOT_RUN",
+            "evidence": str(evidence_path),
+            "evidence_sha256": _sha(evidence_raw),
+            "installed_files": str(len(installed["files"])),
+            "installed_bytes": str(installed["bytes"]),
+        }
+        _write_output(environ, values)
+        return values
+    except (Held, Refused):
+        raise
+    except Exception:
+        raise Refused(REFUSED) from None
+
+
 def track_from_environment(environ=None, *, consumer_name=None):
     """Token-free: hold the consumer before any lifecycle or format build."""
     environ = os.environ if environ is None else environ
@@ -1650,7 +2315,8 @@ def main(argv=None):
     parser.add_argument(
         "mode",
         choices=(
-            "policy", "authorize", "acquire", "stage", "readback", "intake", "track",
+            "policy", "authorize", "acquire", "stage", "readback", "intake",
+            "track", "smoke",
         ),
     )
     parser.add_argument("consumer", nargs="?", choices=FANOUT_CONSUMERS)
@@ -1668,8 +2334,10 @@ def main(argv=None):
             readback_from_environment()
         elif arguments.mode == "intake":
             intake_from_environment(consumer_name=arguments.consumer)
-        else:
+        elif arguments.mode == "track":
             track_from_environment(consumer_name=arguments.consumer)
+        else:
+            smoke_from_environment(consumer_name=arguments.consumer)
     except Held as error:
         print(f"Linux tarball held: {error}", file=sys.stderr)
         return 78
@@ -1689,8 +2357,12 @@ def main(argv=None):
         print(STAGED)
     elif arguments.mode == "readback":
         print(PUBLISHED)
-    else:
+    elif arguments.mode == "intake":
         print(INTAKE)
+    elif arguments.mode == "track":
+        print(INTAKE)
+    else:
+        print(SMOKE)
     return 0
 
 
