@@ -115,12 +115,15 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         for field, value in {
             "CONTROL_WORKFLOW_REF": caller,
             "CONTROL_WORKFLOW_SHA": "b" * 40,
+            "GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main",
             "GITHUB_WORKFLOW_REF": "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/dev",
         }.items():
             with self.subTest(field=field), self.assertRaises(policy.PolicyError):
                 policy.admit_run(called | {field: value}, self.event)
         with self.assertRaises(policy.PolicyError):
             policy.admit_run(called | {"CONTROL_WORKFLOW_REF": None}, self.event)
+        direct = self.env | {"CONTROL_JOB_CONTEXT": json.dumps(context)}
+        self.assertEqual(policy.admit_run(direct, self.event)["workflow_ref"], policy.WORKFLOW_REF)
 
     def test_rejects_wrong_or_malformed_event_facts(self):
         for key, value in [

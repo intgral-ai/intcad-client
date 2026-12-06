@@ -17,9 +17,8 @@ ACTOR_ID = 61653609
 MAIN_REF = "refs/heads/main"
 WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-build.yml@{MAIN_REF}"
 ADMITTED_EVENTS = ("workflow_dispatch", "workflow_call")
-CALLER_WORKFLOW_REF = re.compile(
-    rf"{re.escape(REPOSITORY)}/\.github/workflows/[A-Za-z0-9_.-]+\.yml@{re.escape(MAIN_REF)}"
-)
+CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@{MAIN_REF}"
+ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF)
 SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
 SOURCE_COMMIT = "628ad5cf3336213f5859f098e184078a6e1da869"
 SOURCE_TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
@@ -102,8 +101,7 @@ def admit_run(env, event):
         require(control_ref == WORKFLOW_REF, "wrong CONTROL_WORKFLOW_REF")
         require(control_sha == sha, "wrong CONTROL_WORKFLOW_SHA")
         caller_ref = env.get("GITHUB_WORKFLOW_REF")
-        require(type(caller_ref) is str and CALLER_WORKFLOW_REF.fullmatch(caller_ref) is not None,
-                "wrong GITHUB_WORKFLOW_REF")
+        require(caller_ref in ALLOWED_WORKFLOW_REFS, "wrong GITHUB_WORKFLOW_REF")
     require(type(event) is dict, "event must be an object")
     require(event.get("inputs") in (None, {}), "inputs are not allowed")
     require_fields(event.get("repository"), {

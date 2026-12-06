@@ -90,6 +90,8 @@ jobs:
           persist-credentials: false
 
       - name: Build and verify the exact staged Desktop and CLI
+        env:
+          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_run.py
 
       - name: Upload only the private build evidence
@@ -207,6 +209,7 @@ jobs:
         shell: bash
         env:
           INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
       - &native-receipt
         name: Upload only the private native scope receipt
