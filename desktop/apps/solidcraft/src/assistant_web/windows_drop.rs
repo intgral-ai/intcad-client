@@ -55,8 +55,12 @@ pub(super) fn register(
                     else {
                         continue;
                     };
-                    let mut path = CoTaskMemPWSTR::default();
-                    file.Path(path.as_mut().as_pwstr())?;
+                    let mut raw_path = PWSTR::null();
+                    let result = file.Path(&mut raw_path);
+                    let path = CoTaskMemPWSTR::from(raw_path);
+                    if result.is_err() {
+                        continue;
+                    }
                     let path_ref = path.as_ref();
                     let path = path_ref.as_pcwstr();
                     if !path.is_null() {

@@ -1,8 +1,8 @@
 //! Files a person adds to a message (the + button, a drop on the chat, a paste): pictures go to the
-//! agent with it, text files go in as text, PDFs go as documents to agents that take them, CAD
-//! files are imported into the design, and any other file is named by reference (its type, size
-//! and place on this machine) for the agent to read with its own tools. The agent is told what
-//! arrived. Each file is checked and bounded before it is kept; a refused one says why.
+//! agent with it, text files and selected excerpts go in as text, and PDFs go as documents to
+//! agents that take them. The file picker and external drops can import CAD files into the design.
+//! CAD files dragged from Files and other file types go by reference for the agent to read with
+//! its tools. Each attachment is checked and bounded before it is kept.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
