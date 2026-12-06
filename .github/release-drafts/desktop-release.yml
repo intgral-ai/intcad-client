@@ -48,22 +48,14 @@ jobs:
     name: Build Linux x64 desktop and CLI once
     needs: admit
     if: *admitted
-    runs-on: ubuntu-22.04
-    # The one protected Linux producer. This held node must be admitted in the
-    # same run as the protected desktop-build workflow. That workflow must
-    # expose its payload artifact intcad-desktop-build-jammy-x86_64 and the
-    # separate intcad-desktop-build-jammy-x86_64-upload-receipt artifact for
-    # this attempt. The receipt is not a payload member or package input.
-    # archive_sha256 is the receipt's normalized sha256:<64 hex> archive digest.
-    # The desktop-build upload receipt exists on the parallel-native branch,
-    # not yet in this draft's base; no live download or pin wiring exists here.
-    outputs:
-      artifact_id: ${{ steps.held.outputs.artifact_id }}
-      archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
-      receipt_artifact_id: ${{ steps.held.outputs.receipt_artifact_id }}
-      run_id: ${{ steps.held.outputs.run_id }}
-      run_attempt: ${{ steps.held.outputs.run_attempt }}
-    steps: [*hold]
+    # Call the protected desktop build in this same run so the one Linux payload
+    # and its separate upload receipt carry this run ID and first attempt. The
+    # called workflow's admission checks the exact caller, source and actor;
+    # it exposes artifact_id, archive_sha256, receipt_artifact_id, run_id and
+    # run_attempt as this job's outputs. No package right is granted here.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-build.yml
 
   linux_build_payload:
     name: Verify the one Linux build payload

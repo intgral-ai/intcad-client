@@ -2,26 +2,55 @@ name: Protected Client desktop build
 
 on:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact_id:
+        description: Jammy build evidence artifact ID
+        value: ${{ jobs.build.outputs.artifact_id }}
+      archive_sha256:
+        description: Normalized SHA-256 of the Jammy build evidence archive
+        value: ${{ jobs.build.outputs.archive_sha256 }}
+      receipt_artifact_id:
+        description: Separate authenticated upload receipt artifact ID
+        value: ${{ jobs.build.outputs.receipt_artifact_id }}
+      run_id:
+        description: Producer run ID from the Jammy build job
+        value: ${{ jobs.build.outputs.run_id }}
+      run_attempt:
+        description: Producer run attempt from the Jammy build job
+        value: ${{ jobs.build.outputs.run_attempt }}
 
 permissions:
   contents: read
 
+concurrency:
+  # Hold the existing group across admission and all three builds. Ineligible
+  # dispatches and calls must not replace an eligible pending run in that group.
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+        github.repository == 'intgral-ai/intcad-client' &&
+        github.repository_id == '1472230509' &&
+        github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.actor_id == '61653609' && github.run_attempt == '1' &&
+        'int1501-protected-desktop-build' || format('int1501-ineligible-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  admit:
     # The reviewed default-branch workflow is the control plane, not the candidate ref.
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    concurrency:
-      group: int1501-protected-desktop-build
-      cancel-in-progress: false
+    timeout-minutes: 5
+    outputs:
+      source_commit: ${{ steps.admission.outputs.source_commit }}
     steps:
-      - name: Check out the trusted workflow revision
+      - &control
+        name: Check out the trusted workflow revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.workflow_sha }}
@@ -32,12 +61,31 @@ jobs:
         id: admission
         env:
           GH_TOKEN: ${{ github.token }}
+          # github.* stays the caller context. toJSON(job) carries this reviewed
+          # file's workflow_ref/workflow_sha; actionlint 1.7.12 predates them.
+          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_policy.py
 
+  build:
+    needs: admit
+    # A failed-job rerun must not reuse a successful admission from attempt 1.
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    # Pin the successful upload identities for a same-run downstream consumer.
+    # A failed upload step fails this job, so an empty pin is never consumed.
+    outputs:
+      artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
+      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+      run_id: ${{ github.run_id }}
+      run_attempt: ${{ github.run_attempt }}
+    steps:
+      - *control
       - name: Check out the independently pinned candidate commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ steps.admission.outputs.source_commit }}
+          ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
 
@@ -45,6 +93,7 @@ jobs:
         run: python3 -B control/.github/scripts/desktop_build_run.py
 
       - name: Upload only the private build evidence
+        id: evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-desktop-build-jammy-x86_64
@@ -54,3 +103,130 @@ jobs:
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
           retention-days: 7
           if-no-files-found: error
+
+      # Bind the exact uploaded evidence to this protected run. The receipt
+      # reads only the successful upload step's outputs and the runner's
+      # authenticated GitHub environment, never candidate files or inventory.
+      - name: Emit the authenticated producer upload receipt
+        env:
+          EVIDENCE_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+          EVIDENCE_ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          KIND = "intcad-client-linux-build-upload"
+          REPOSITORY_ID = 1472230509
+          POSITIVE = re.compile(r"[1-9][0-9]{0,19}")
+          COMMIT = re.compile(r"[0-9a-f]{40}")
+          HEX64 = re.compile(r"[0-9a-f]{64}")
+
+          def refuse(message):
+              sys.exit(f"Upload receipt refused: {message}")
+
+          def number(name):
+              value = os.environ.get(name, "")
+              if POSITIVE.fullmatch(value) is None:
+                  refuse(f"invalid {name}")
+              return int(value)
+
+          # The pinned upload action emits artifact-id as a decimal string and
+          # artifact-digest as the bare lowercase SHA-256 hex digest.
+          artifact_id = number("EVIDENCE_ARTIFACT_ID")
+          artifact_digest = os.environ.get("EVIDENCE_ARTIFACT_DIGEST", "")
+          if HEX64.fullmatch(artifact_digest) is None:
+              refuse("invalid EVIDENCE_ARTIFACT_DIGEST")
+          repository_id = number("GITHUB_REPOSITORY_ID")
+          if repository_id != REPOSITORY_ID:
+              refuse("wrong repository")
+          run_id = number("GITHUB_RUN_ID")
+          run_attempt = number("GITHUB_RUN_ATTEMPT")
+          if run_attempt != 1:
+              refuse("receipt is not the first attempt")
+          workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA", "")
+          if COMMIT.fullmatch(workflow_sha) is None:
+              refuse("invalid GITHUB_WORKFLOW_SHA")
+          receipt = {
+              "schemaVersion": 1,
+              "kind": KIND,
+              "repositoryId": repository_id,
+              "runId": run_id,
+              "runAttempt": run_attempt,
+              "workflowSha": workflow_sha,
+              "artifactId": artifact_id,
+              "archiveSha256": "sha256:" + artifact_digest,
+          }
+          runner_temp = os.environ.get("RUNNER_TEMP", "")
+          if not os.path.isabs(runner_temp):
+              refuse("invalid RUNNER_TEMP")
+          root = Path(runner_temp) / "intcad-desktop-upload-receipt"
+          root.mkdir(mode=0o700)
+          descriptor = os.open(root / "receipt.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          os.fchmod(descriptor, 0o600)
+          with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+              json.dump(receipt, output, separators=(",", ":"), sort_keys=True)
+              output.write("\n")
+          PY
+
+      - name: Upload only the private Jammy upload receipt
+        id: receipt_upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-desktop-build-jammy-x86_64-upload-receipt
+          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    needs: admit
+    if: github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      INTCAD_NATIVE_LABEL: windows-2025
+      INTCAD_NATIVE_PYTHON: python
+    steps:
+      - *control
+      - &native-source
+        name: Check out the admitted candidate without CRLF conversion
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - &native-build
+        name: Compile, link, and smoke both native release binaries
+        shell: bash
+        env:
+          INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
+      - &native-receipt
+        name: Upload only the private native scope receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+          path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    needs: admit
+    if: github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      INTCAD_NATIVE_LABEL: macos-15
+      INTCAD_NATIVE_PYTHON: python3
+    steps:
+      - *control
+      - *native-source
+      - *native-build
+      - *native-receipt

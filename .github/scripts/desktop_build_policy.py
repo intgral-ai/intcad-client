@@ -16,6 +16,10 @@ REPOSITORY_ID = 1472230509
 ACTOR_ID = 61653609
 MAIN_REF = "refs/heads/main"
 WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-build.yml@{MAIN_REF}"
+ADMITTED_EVENTS = ("workflow_dispatch", "workflow_call")
+CALLER_WORKFLOW_REF = re.compile(
+    rf"{re.escape(REPOSITORY)}/\.github/workflows/[A-Za-z0-9_.-]+\.yml@{re.escape(MAIN_REF)}"
+)
 SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
 SOURCE_COMMIT = "628ad5cf3336213f5859f098e184078a6e1da869"
 SOURCE_TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
@@ -62,15 +66,14 @@ def require_fields(actual, expected, label):
 
 
 def admit_run(env, event):
+    require(env.get("GITHUB_EVENT_NAME") in ADMITTED_EVENTS, "wrong GITHUB_EVENT_NAME")
     expected = {
-        "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REF": MAIN_REF,
         "GITHUB_REF_PROTECTED": "true",
         "GITHUB_REPOSITORY": REPOSITORY,
         "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
         "GITHUB_ACTOR_ID": str(ACTOR_ID),
         "GITHUB_RUN_ATTEMPT": "1",
-        "GITHUB_WORKFLOW_REF": WORKFLOW_REF,
     }
     for key, value in expected.items():
         require(env.get(key) == value, f"wrong {key}")
@@ -79,8 +82,30 @@ def admit_run(env, event):
     require(type(run_id) is str and re.fullmatch(r"[1-9][0-9]{0,19}", run_id), "invalid run ID")
     require(type(sha) is str and re.fullmatch(r"[0-9a-f]{40}", sha) and env.get("GITHUB_SHA") == sha,
             "invalid workflow SHA")
-    require(type(event) is dict, "dispatch event must be an object")
-    require(event.get("inputs") in (None, {}), "dispatch inputs are not allowed")
+    # A called run keeps the caller's github.* identity. job.workflow_ref names
+    # the reviewed file above, so a caller ref is trusted only through that pin.
+    control_ref = env.get("CONTROL_WORKFLOW_REF")
+    control_sha = env.get("CONTROL_WORKFLOW_SHA")
+    control_context = env.get("CONTROL_JOB_CONTEXT")
+    if control_context is not None:
+        require(type(control_context) is str, "invalid CONTROL_JOB_CONTEXT")
+        try:
+            control = json.loads(control_context)
+        except json.JSONDecodeError as error:
+            raise PolicyError("invalid CONTROL_JOB_CONTEXT") from error
+        require(type(control) is dict, "invalid CONTROL_JOB_CONTEXT")
+        control_ref = control.get("workflow_ref")
+        control_sha = control.get("workflow_sha")
+    if control_ref is None:
+        require(env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF, "wrong GITHUB_WORKFLOW_REF")
+    else:
+        require(control_ref == WORKFLOW_REF, "wrong CONTROL_WORKFLOW_REF")
+        require(control_sha == sha, "wrong CONTROL_WORKFLOW_SHA")
+        caller_ref = env.get("GITHUB_WORKFLOW_REF")
+        require(type(caller_ref) is str and CALLER_WORKFLOW_REF.fullmatch(caller_ref) is not None,
+                "wrong GITHUB_WORKFLOW_REF")
+    require(type(event) is dict, "event must be an object")
+    require(event.get("inputs") in (None, {}), "inputs are not allowed")
     require_fields(event.get("repository"), {
         "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
     }, "event repository")

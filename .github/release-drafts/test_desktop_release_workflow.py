@@ -20,7 +20,7 @@ FORMATS = (
 )
 LINUX_CONSUMERS = ("linux_deb", "linux_rpm", "linux_appimage", "linux_tar_input")
 HELD_JOBS = (
-    "windows_x64", "macos_arm64", "linux_x64", "linux_build_payload",
+    "windows_x64", "macos_arm64", "linux_build_payload",
     "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
     "linux_tar_input", "linux_tar", "linux_arch", "linux_flatpak",
 )
@@ -205,22 +205,19 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
                 with self.subTest(job=job, token=token):
                     self.assertIn(token, gate)
 
-    def test_producer_exposes_payload_and_separate_receipt_artifact(self):
-        producer = outputs("linux_x64")
-        self.assertEqual(producer.get("artifact_id"), "${{ steps.held.outputs.artifact_id }}")
-        self.assertEqual(
-            producer.get("receipt_artifact_id"),
-            "${{ steps.held.outputs.receipt_artifact_id }}",
-        )
-        self.assertEqual(producer.get("run_id"), "${{ steps.held.outputs.run_id }}")
-        self.assertEqual(producer.get("run_attempt"), "${{ steps.held.outputs.run_attempt }}")
-        self.assertEqual(
-            producer.get("archive_sha256"),
-            "${{ steps.held.outputs.archive_sha256 }}",
-        )
-        # The receipt artifact is a separate private transport, not a payload member.
-        self.assertIn("intcad-desktop-build-jammy-x86_64-upload-receipt", JOBS["linux_x64"])
-        self.assertIn("separate", JOBS["linux_x64"])
+    def test_one_linux_producer_is_the_called_protected_build(self):
+        producer = JOBS["linux_x64"]
+        self.assertIn("uses: ./.github/workflows/desktop-build.yml", producer)
+        self.assertIn("permissions:\n      contents: read", producer)
+        self.assertNotIn("runs-on:", producer)
+        self.assertNotIn("steps:", producer)
+        self.assertNotIn("outputs:", producer)
+        # The called workflow returns these through needs.linux_x64.outputs.
+        for consumer in ("linux_build_payload",):
+            for fact in ("artifact_id", "archive_sha256", "receipt_artifact_id",
+                         "run_id", "run_attempt"):
+                with self.subTest(consumer=consumer, fact=fact):
+                    self.assertIn(f"needs.linux_x64.outputs.{fact}", JOBS[consumer])
 
     def test_tar_input_consumes_verified_payload_without_claiming_a_tarball(self):
         tar_input = outputs("linux_tar_input")
