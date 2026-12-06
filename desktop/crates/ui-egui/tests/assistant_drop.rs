@@ -9,6 +9,7 @@ use solidcraft_ui_egui::{
 #[test]
 fn dropped_text_waits_as_a_removable_attachment() {
     let mut app = SolveApp::new(Default::default(), Default::default());
+    app.preferences.language = "en".into();
     let ctx = egui::Context::default();
     let drop_text = |app: &mut SolveApp, text: &str| {
         web::act(
