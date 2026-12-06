@@ -255,16 +255,23 @@ class ReadonlyRehearsalTests(unittest.TestCase):
         errors = {
             "incomplete-trace": TransferError("controller trace ended inside a syscall"),
             "verify-and-cleanup": TransferError("controller trace ended inside a syscall"),
+            "summary-failure": TransferError("controller trace ended inside a syscall"),
             "unknown-trace": TransferError("private path or payload must not be copied"),
             "file-policy": rehearsal.PolicyError("cannot open private path or payload"),
         }
         for case, reason_code in (("exact", None), ("incomplete-trace", "unfinished-syscall"),
                                   ("verify-and-cleanup", "unfinished-syscall"), ("unknown-trace", "unknown"),
+                                  ("summary-failure", "unfinished-syscall"),
                                   ("file-policy", "evidence-file-policy"), ("changed-seed", None)):
             with self.subTest(case=case), TemporaryDirectory() as root:
                 scratch = Path(root)
                 context = SimpleNamespace(scratch=scratch, candidate=scratch / "src", toolchain=scratch / "tools",
                                           sandbox=object(), sccache=Path("/unused"))
+
+                def capture(*_, trace, **__):
+                    trace.write_text('987654 ???( <unfinished ...>\n987654 +++ killed by SIGKILL +++\n'
+                                     + ('4 <... write resumed>) = 0\n' if case == "summary-failure" else ""))
+
                 with (patch.object(rehearsal, "verify_release_sandbox"),
                       patch.object(rehearsal.build.policy, "verify_checkout"),
                       patch.object(rehearsal, "seed_volume",
@@ -273,7 +280,7 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                       patch.object(rehearsal, "protect_seed", return_value={}),
                       patch.object(rehearsal.build, "build_and_test", side_effect=lambda *a, release_runner:
                                    release_runner(None, DESKTOP_RELEASE_ARGV, {})),
-                      patch.object(rehearsal, "launch_traced_release"),
+                      patch.object(rehearsal, "launch_traced_release", side_effect=capture),
                       patch.object(rehearsal, "SEED_BYTES", 4),
                       patch.object(rehearsal, "SEED_SHA256", sha256(b"seed")),
                       patch.object(rehearsal, "read_regular",
@@ -285,9 +292,95 @@ class ReadonlyRehearsalTests(unittest.TestCase):
                 self.assertEqual(result["status"], "diagnostic-only" if case == "exact" else "failed")
                 self.assertEqual(result["strict_trace_verified"], case == "exact")
                 self.assertEqual(result.get("strict_trace_reason"), reason_code)
+                pending = [{"syscall_family": "undecoded", "terminal": "signaled",
+                            "relationship": "unattributed", "count": 1}]
+                self.assertEqual(result.get("strict_trace_pending"),
+                                 pending if reason_code == "unfinished-syscall" and case != "summary-failure" else None)
                 self.assertNotIn("private path or payload", json.dumps(result))
+                self.assertNotIn("987654", json.dumps(result))
                 if case != "changed-seed":
                     verify.assert_called_once()
+
+    def test_pending_summary_uses_fixed_categories_for_build_and_daemon(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        argv = json.dumps(list(DESKTOP_RELEASE_ARGV))
+        startup = f"sccache::server] start_server: {pins.novel.socket}\n"
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            trace.write_text(
+                '11 clone(child_stack=NULL) = 21\n'
+                '11 clone(child_stack=NULL) = 41\n'
+                '21 execve("/inputs/sccache", ["/inputs/sccache", "--start-server"], 0x1) = 0\n'
+                '21 clone(child_stack=NULL) = 22\n'
+                f'22 write(2<{pins.novel.daemon_log}>, {json.dumps(startup)}, {len(startup)}) = {len(startup)}\n'
+                '22 clone(child_stack=NULL, flags=CLONE_THREAD) = 23\n'
+                '23 accept4(4, private-payload <unfinished ...>\n'
+                '23 +++ exited with 0 +++\n'
+                f'41 execve("/tools/bin/cargo", {argv}, 0x1) = 0\n'
+                '41 clone(child_stack=NULL) = 42\n'
+                '42 write(1, "private-payload", 15 <unfinished ...>\n'
+                '11 ????( <unfinished ...>\n'
+                '11 +++ exited with 1 +++\n'
+            )
+            summary = rehearsal.pending_trace_summary(trace, (pins.hit, pins.novel))
+            self.assertEqual(summary, [
+                {"syscall_family": "socket", "terminal": "exited-zero", "relationship": "cache-tree", "count": 1},
+                {"syscall_family": "storage", "terminal": "no-direct-terminal", "relationship": "build-tree", "count": 1},
+                {"syscall_family": "undecoded", "terminal": "exited-nonzero", "relationship": "supervisor", "count": 1},
+            ])
+            self.assertNotIn("private-payload", json.dumps(summary))
+
+    def test_pending_terminal_does_not_belong_to_a_previous_task(self):
+        rehearsal = self.module()
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            trace.write_text('21 +++ exited with 0 +++\n'
+                             '11 clone(child_stack=NULL) = 21\n'
+                             '21 ???( <unfinished ...>\n')
+            self.assertEqual(rehearsal.pending_trace_summary(trace, ()), [
+                {"syscall_family": "undecoded", "terminal": "no-direct-terminal",
+                 "relationship": "unattributed", "count": 1},
+            ])
+
+    def test_pending_child_can_run_before_its_fork_resume(self):
+        rehearsal = self.module()
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            trace.write_text('11 clone(child_stack=NULL <unfinished ...>\n'
+                             '21 ???( <unfinished ...>\n'
+                             '11 <... clone resumed>) = 21\n'
+                             '21 +++ killed by SIGKILL +++\n')
+            self.assertEqual(rehearsal.pending_trace_summary(trace, ()), [
+                {"syscall_family": "undecoded", "terminal": "signaled",
+                 "relationship": "unattributed", "count": 1},
+            ])
+
+    def test_pending_daemon_relationship_requires_order_and_unique_lane_ownership(self):
+        rehearsal = self.module()
+        pins = pinned_release_inputs(Path("/unused"))
+        lanes = (pins.hit, pins.novel)
+
+        def announce(lane):
+            marker = f"sccache::server] start_server: {lane.socket}\n"
+            return f'22 write(2<{lane.daemon_log}>, {json.dumps(marker)}, {len(marker)}) = {len(marker)}\n'
+
+        start = '21 execve("/inputs/sccache", ["/inputs/sccache", "--start-server"], 0x1) = 0\n'
+        fork = '21 clone(child_stack=NULL) = 22\n'
+        partial = '22 accept4(4, 0x0 <unfinished ...>\n'
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "trace"
+            for case, body in {
+                "starter after announcement": fork + announce(lanes[0]) + start,
+                "starter after fork": fork + start + announce(lanes[0]),
+                "same task claims both lanes": start + fork + "".join(map(announce, lanes)),
+            }.items():
+                with self.subTest(case=case):
+                    trace.write_text(body + partial)
+                    self.assertEqual(rehearsal.pending_trace_summary(trace, lanes), [
+                        {"syscall_family": "socket", "terminal": "no-direct-terminal",
+                         "relationship": "ambiguous", "count": 1},
+                    ])
 
     def test_main_mints_one_reader_even_if_all_build_checks_pass(self):
         rehearsal = self.module()

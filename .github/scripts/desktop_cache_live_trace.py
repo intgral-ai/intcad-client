@@ -10,7 +10,7 @@ not unobserved environment variables or checkout identity.
 
 import ast
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import posixpath
@@ -45,6 +45,14 @@ class TraceLane:
     cache_directory: str
     outcome: str
     codegen_argv: tuple = ()
+
+
+@dataclass
+class TracePositions:
+    """Optional private ordering observations for the read-only diagnostic."""
+
+    pending: dict = field(default_factory=dict)
+    births: dict = field(default_factory=lambda: defaultdict(list))
 
 
 def _one(items, reason):
@@ -118,7 +126,7 @@ def _executed_tool(text, crate_flags):
     return None
 
 
-def _events(path, lanes, legacy):
+def _events(path, lanes, legacy, *, positions=None):
     parents, threads, pending = defaultdict(list), defaultdict(list), {}
     execs, connections, touches, logs = [], [], [], defaultdict(list)
     exits, namespace_children, notices = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -147,14 +155,19 @@ def _events(path, lanes, legacy):
             if not stamp:
                 continue
             pid, text = int(stamp[1]), stamp[2]
+            entered = sequence
             if text.endswith(" <unfinished ...>"):
                 require(pid not in pending, "ambiguous unfinished trace syscall")
                 reserve()
                 pending[pid] = text.removesuffix("<unfinished ...>")
+                if positions is not None:
+                    positions.pending[pid] = sequence
                 continue
             if text.startswith("<... ") and " resumed>" in text:
                 require(pid in pending, "unpaired resumed trace syscall")
                 text = pending.pop(pid) + text.split(" resumed>", 1)[1]
+                if positions is not None:
+                    entered = positions.pending.pop(pid)
             for witness in store_witnesses.values():
                 witness.observe(sequence, pid, text)
             fork = FORK.match(text)
@@ -162,6 +175,8 @@ def _events(path, lanes, legacy):
                 child = int(fork[2] or fork[1])
                 reserve()
                 parents[child].append(pid)
+                if positions is not None:
+                    positions.births[child].append((entered, sequence))
                 if legacy:
                     reserve()
                     namespace_children[pid, int(fork[1])].append(child)
