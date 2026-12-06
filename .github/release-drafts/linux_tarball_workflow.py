@@ -48,10 +48,12 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
     the canonical regular files and directories into a fresh disposable prefix
     under ``RUNNER_TEMP`` with a bounded audited extractor, and runs the
     installed ``intcad``/``intcad-cli`` versions plus the existing offline CLI
-    save/reopen check through a separately pinned trusted runner. It writes
-    partial smoke evidence only after every check passes. GUI, login, Agent,
-    update, recovery and formal acceptance remain NOT_RUN, and version/CLI
-    evidence is never complete package qualification. No package or
+    save/reopen check through a separately pinned trusted runner. The tracked
+    protocol-1 implementation is the self-contained
+    ``linux_tar_smoke_runner.py``; its control pins the exact launcher bytes.
+    It writes partial smoke evidence only after every check passes. GUI, login,
+    Agent, update, recovery and formal acceptance remain NOT_RUN, and
+    version/CLI evidence is never complete package qualification. No package or
     third-party build hook runs.
 
 The versioned policy never carries a run-bound digest, approval or artifact ID.
