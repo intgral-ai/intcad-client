@@ -1,0 +1,247 @@
+name: Private synthetic eight-format rehearsal
+
+on:
+  push:
+    branches: [rehearsal/int1501-synthetic-eight]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Create first-attempt synthetic input
+        id: pin
+        run: |
+          test "$GITHUB_REPOSITORY" = intgral-ai/intcad-client
+          test "$GITHUB_REF" = refs/heads/rehearsal/int1501-synthetic-eight
+          sha=$(python3 .github/rehearsal/rehearsal.py seed .synthetic/input)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .synthetic/input/payload.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  msi:
+    needs: seed
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: synthetic-input
+      - name: Build and inspect synthetic MSI
+        shell: pwsh
+        env:
+          SEED_SHA: ${{ needs.seed.outputs.sha }}
+        run: |
+          python .github/rehearsal/rehearsal.py check synthetic-input/payload.txt $env:SEED_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path synthetic-output | Out-Null
+          $inputFile = (Resolve-Path synthetic-input/payload.txt).Path
+          $outputFile = Join-Path (Resolve-Path synthetic-output).Path fixture.msi
+          pwsh -NoProfile -File .github/rehearsal/native/msi.ps1 -InputPath $inputFile -OutputPath $outputFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .github/rehearsal/rehearsal.py record msi synthetic-output $env:SEED_SHA
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-msi
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  dmg:
+    needs: seed
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: synthetic-input
+      - name: Build, attach and detach synthetic DMG
+        env:
+          SEED_SHA: ${{ needs.seed.outputs.sha }}
+        run: |
+          test "$(uname -m)" = arm64
+          python3 .github/rehearsal/rehearsal.py check synthetic-input/payload.txt "$SEED_SHA"
+          mkdir synthetic-output
+          bash .github/rehearsal/native/dmg.sh "$PWD/synthetic-input/payload.txt" "$PWD/synthetic-output/fixture.dmg"
+          python3 .github/rehearsal/rehearsal.py record dmg synthetic-output "$SEED_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-dmg
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  linux_direct:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {format: deb, extension: deb}
+          - {format: rpm, extension: rpm}
+          - {format: appimage, extension: AppImage}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: synthetic-input
+      - name: Build direct Linux fixture
+        env:
+          SEED_SHA: ${{ needs.seed.outputs.sha }}
+          FORMAT: ${{ matrix.format }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          python3 .github/rehearsal/rehearsal.py check synthetic-input/payload.txt "$SEED_SHA"
+          mkdir synthetic-output
+          bash .github/rehearsal/linux/build.sh "$FORMAT" "$PWD/synthetic-input" "$PWD/synthetic-output/fixture.$EXTENSION"
+          python3 .github/rehearsal/rehearsal.py record "$FORMAT" synthetic-output "$SEED_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.format }}
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  tar:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: synthetic-input
+      - name: Build and pin synthetic tar input
+        id: pin
+        env:
+          SEED_SHA: ${{ needs.seed.outputs.sha }}
+        run: |
+          python3 .github/rehearsal/rehearsal.py check synthetic-input/payload.txt "$SEED_SHA"
+          mkdir synthetic-output
+          bash .github/rehearsal/linux/build.sh tar "$PWD/synthetic-input" "$PWD/synthetic-output/fixture.tar.gz"
+          sha=$(python3 .github/rehearsal/rehearsal.py record tar synthetic-output "$SEED_SHA")
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-tar
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  linux_fanout:
+    needs: tar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {format: arch, extension: pkg.tar.zst}
+          - {format: flatpak, extension: flatpak}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require the exact tar artifact ID before download
+        env:
+          TAR_ARTIFACT_ID: ${{ needs.tar.outputs.artifact-id }}
+        run: '[[ "$TAR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.tar.outputs.artifact-id }}
+          merge-multiple: true
+          path: synthetic-input
+      - name: Verify exact same-attempt tar and build fixture
+        env:
+          TAR_SHA: ${{ needs.tar.outputs.sha }}
+          FORMAT: ${{ matrix.format }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          python3 .github/rehearsal/rehearsal.py check synthetic-input/fixture.tar.gz "$TAR_SHA"
+          mkdir synthetic-output
+          bash .github/rehearsal/linux/build.sh "$FORMAT" "$PWD/synthetic-input/fixture.tar.gz" "$PWD/synthetic-output/fixture.$EXTENSION"
+          python3 .github/rehearsal/rehearsal.py record "$FORMAT" synthetic-output "$TAR_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.format }}
+          path: synthetic-output/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  verify:
+    if: ${{ always() }}
+    needs: [seed, msi, dmg, linux_direct, tar, linux_fanout]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Refuse incomplete scheduler results
+        env:
+          SEED: ${{ needs.seed.result }}
+          MSI: ${{ needs.msi.result }}
+          DMG: ${{ needs.dmg.result }}
+          DIRECT: ${{ needs.linux_direct.result }}
+          TAR: ${{ needs.tar.result }}
+          FANOUT: ${{ needs.linux_fanout.result }}
+        run: |
+          for job in SEED MSI DMG DIRECT TAR FANOUT; do
+            if [[ "${!job}" != success ]]; then
+              printf '%s did not succeed; no synthetic PASS\n' "$job" >&2
+              exit 1
+            fi
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch only artifact names for this run and attempt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: synthetic-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: synthetic-readback
+      - name: Independent exact-eight byte readback
+        env:
+          SEED_SHA: ${{ needs.seed.outputs.sha }}
+          TAR_SHA: ${{ needs.tar.outputs.sha }}
+        run: |
+          python3 .github/rehearsal/rehearsal.py verify synthetic-readback "$SEED_SHA" "$TAR_SHA" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="INT-1501 Synthetic Eight MSI" Manufacturer="INT-1501 Rehearsal Only"
+           Version="99.0.0" Scope="perMachine" UpgradeStrategy="none"
+           ProductCode="E5705DD8-FACF-4B23-88B5-CC1A9066F41F"
+           UpgradeCode="DF692FC1-3C1E-480F-AE93-C8427F5C5BC2">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="FixtureDir" Name="INT1501-Synthetic-Eight-MSI">
+        <Component Id="FixturePayload" Guid="204E53DE-6B7D-424E-81CC-07CF6B201D9E"
+                   Bitness="always64">
+          <File Id="FixtureText" Name="fixture.txt" Source="fixture.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="FixtureFeature" Title="Synthetic text payload">
+      <ComponentRef Id="FixturePayload" />
+    </Feature>
+  </Package>
+</Wix>
