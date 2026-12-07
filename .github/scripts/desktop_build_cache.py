@@ -75,6 +75,11 @@ TRANSFER_TIMEOUT_SECONDS = 600
 # this helper's fixed fallback instead of a canceling step timeout. Byte and
 # member budgets are unchanged.
 SNAPSHOT_WALL_SECONDS = 300
+# One command-wide budget for materialize, covering the fingerprint, the
+# provision archive download, and extraction. It stays below the 8-minute
+# materialize step timeout (480 s) even when every per-phase cap is hit; each
+# phase keeps its own cap and also checks this shared deadline.
+MATERIALIZE_WALL_SECONDS = 420
 # One total wall-clock budget per helper invocation. It stays below the
 # 60-minute cache-job timeout so this helper always reaches its fixed
 # fallback line and exits 0 before GitHub can fail the job. The per-phase caps
@@ -221,16 +226,28 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _read_bounded(response, limit):
-    raw = response.read(limit + 1)
+def _read_bounded(response, limit, check=None):
+    chunks, total = [], 0
+    while True:
+        if check is not None:
+            check()
+        chunk = response.read(min(1024 * 1024, limit + 1 - total))
+        if not chunk:
+            break
+        _require(type(chunk) is bytes, "bounded response returned non-bytes")
+        chunks.append(chunk)
+        total += len(chunk)
+        _require(total <= limit)
+    raw = b"".join(chunks)
     _require(type(raw) is bytes and 0 < len(raw) <= limit)
     return raw
 
 
-def download_archive(platform, opener=None):
+def download_archive(platform, opener=None, check=None):
     """Return the exact public release archive without any credential."""
     asset = ASSETS.get(platform)
     _require(asset is not None)
+    check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
     if opener is None:
         opener = build_opener(ProxyHandler({}), _HttpsRedirect())
     request = Request(asset.url, headers={
@@ -238,10 +255,12 @@ def download_archive(platform, opener=None):
         "User-Agent": "intcad-client-sccache-provisioner",
     })
     try:
+        check()
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             _require(response.status == 200)
             _require(_approved_download_url(response.geturl()))
-            raw = _read_bounded(response, MAX_ARCHIVE_BYTES)
+            raw = _read_bounded(response, MAX_ARCHIVE_BYTES, check)
+            check()
     except CacheError:
         raise
     except (HTTPError, URLError, http.client.HTTPException, OSError, ValueError):
@@ -457,12 +476,12 @@ def provision_archive(raw, root, platform, *, archive_sha256=None, version_probe
         raise
 
 
-def provision(platform, parent):
+def provision(platform, parent, check=None):
     """Download, verify, and extract one platform binary under ``parent``."""
     _require(platform in ASSETS)
     root = Path(tempfile.mkdtemp(prefix=f"intcad-sccache-{platform}-", dir=parent))
     try:
-        return provision_archive(download_archive(platform), root, platform)
+        return provision_archive(download_archive(platform, check=check), root, platform)
     except Exception:
         shutil.rmtree(root, ignore_errors=True)
         raise
@@ -630,14 +649,14 @@ def _extract_snapshot_archive(archive, cache, check):
     _require(actual == expected, "snapshot contains unexpected entries")
 
 
-def extract_snapshot(raw, cache):
+def extract_snapshot(raw, cache, check=None):
     """Extract one private cache snapshot with no links or unexpected entries."""
     _require(type(raw) is bytes and 0 < len(raw) <= MAX_SNAPSHOT_BYTES,
              "snapshot size outside limit")
     cache = Path(cache)
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(not any(cache.iterdir()), "cache directory is not empty")
-    check = _snapshot_deadline()
+    check = _phase_check(SNAPSHOT_WALL_SECONDS, check)
     try:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
             _extract_snapshot_archive(archive, cache, check)
@@ -647,7 +666,7 @@ def extract_snapshot(raw, cache):
         raise CacheError("invalid snapshot archive") from None
 
 
-def extract_snapshot_file(path, cache):
+def extract_snapshot_file(path, cache, check=None):
     """Stream one bounded snapshot file into an empty private cache directory."""
     path, cache = Path(path), Path(cache)
     info = path.lstat()
@@ -656,7 +675,7 @@ def extract_snapshot_file(path, cache):
              "snapshot file is not a bounded regular file")
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(not any(cache.iterdir()), "cache directory is not empty")
-    check = _snapshot_deadline()
+    check = _phase_check(SNAPSHOT_WALL_SECONDS, check)
     try:
         with tarfile.open(path, mode="r:gz") as archive:
             _extract_snapshot_archive(archive, cache, check)
@@ -1358,6 +1377,7 @@ def materialize_from_environment(environ=None, platform=None):
         _require(platform in ASSETS)
         if not _switch_enabled(environ, platform):
             return False
+        check = _wall_clock(MATERIALIZE_WALL_SECONDS)
         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
         env_file = _absolute_output(environ.get("GITHUB_ENV"), "GITHUB_ENV")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
@@ -1383,16 +1403,16 @@ def materialize_from_environment(environ=None, platform=None):
         _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
                  and info.st_size == expected,
                  "snapshot is not the complete downloaded file")
-        digest_value, size = _file_fingerprint(snapshot)
+        digest_value, size = _file_fingerprint(snapshot, check)
         _require(digest_value == expected_digest and size == expected,
                  "snapshot does not match the restore facts")
         cache = _new_cache_directory(platform, runner_temp)
         cache_root = cache.parent
-        wrapper = provision(platform, runner_temp)
+        wrapper = provision(platform, runner_temp, check)
         wrapper_root = wrapper.parent
         _require(wrapper.is_relative_to(runner_temp.resolve(strict=True)),
                  "wrapper is outside the runner temp")
-        extract_snapshot_file(snapshot, cache)
+        extract_snapshot_file(snapshot, cache, check)
         client_env = _client_environment(platform, wrapper, cache)
         _write_client_environment(env_file, client_env)
         _append_line(output_path, "enabled=true")

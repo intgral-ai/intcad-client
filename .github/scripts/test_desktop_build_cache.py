@@ -101,6 +101,7 @@ CACHE_STEP_JOBS = {
     "download_save": "save",
 }
 BUILD_COMPILE_MINUTES = 65
+CACHE_CONTROL_CHECKOUT_MINUTES = 5
 DOC_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE"
 DOC_SECRET_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 DOC_SESSION_TOKEN = "documented-session-token"
@@ -1808,6 +1809,90 @@ class HelperTotalDeadlineTests(unittest.TestCase):
             self.assertEqual(connection.requests, [])
 
 
+class MaterializeDeadlineTests(unittest.TestCase):
+    """One command-wide deadline covers every materialize phase."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.root = root
+        source = make_cache(root)
+        self.snapshot = write_snapshot(
+            root, cache.create_snapshot(source, root).read_bytes(),
+        )
+        self.output = root / "output"
+        self.output.write_text("", encoding="utf-8")
+        self.env_file = root / "env"
+        self.env_file.write_text("", encoding="utf-8")
+        self.environ = snapshot_environ(root, output=self.output, env_file=self.env_file)
+        self.environ.update({
+            "INTCAD_CACHE_SNAPSHOT": str(self.snapshot),
+            "INTCAD_CACHE_SNAPSHOT_SHA256": digest(self.snapshot.read_bytes()),
+            "INTCAD_CACHE_SNAPSHOT_BYTES": str(self.snapshot.stat().st_size),
+        })
+
+    def test_materialize_passes_one_deadline_to_every_phase(self):
+        seen = []
+
+        def deadline():
+            pass
+
+        expected = (digest(self.snapshot.read_bytes()), self.snapshot.stat().st_size)
+
+        def fingerprint(path, check=None):
+            seen.append(check)
+            return expected
+
+        def provision(platform, parent, check=None):
+            seen.append(check)
+            return fake_wrapper(self.root)
+
+        def extract(path, destination, check=None):
+            seen.append(check)
+
+        with patch.object(cache, "_wall_clock", return_value=deadline) as clock, \
+                patch.object(cache, "_file_fingerprint", side_effect=fingerprint), \
+                patch.object(cache, "provision", side_effect=provision), \
+                patch.object(cache, "extract_snapshot_file", side_effect=extract), \
+                redirect_stdout(io.StringIO()):
+            self.assertTrue(
+                cache.materialize_from_environment(self.environ, "linux-x64"),
+            )
+        clock.assert_called_once_with(cache.MATERIALIZE_WALL_SECONDS)
+        self.assertEqual(seen, [deadline, deadline, deadline])
+
+    def test_archive_download_checks_the_shared_deadline_before_network(self):
+        calls = []
+
+        def check():
+            calls.append(True)
+            raise cache.CacheError("shared deadline expired")
+
+        opener = Mock()
+        with self.assertRaises(cache.CacheError):
+            cache.download_archive("linux-x64", opener=opener, check=check)
+        self.assertEqual(calls, [True])
+        opener.open.assert_not_called()
+
+    def test_extraction_checks_the_shared_deadline(self):
+        destination = self.root / "extract"
+        destination.mkdir(mode=0o700)
+
+        def check():
+            raise cache.CacheError("shared deadline expired")
+
+        with self.assertRaises(cache.CacheError):
+            cache.extract_snapshot_file(self.snapshot, destination, check)
+
+    def test_fingerprint_checks_the_shared_deadline(self):
+        def check():
+            raise cache.CacheError("shared deadline expired")
+
+        with self.assertRaises(cache.CacheError):
+            cache._file_fingerprint(self.snapshot, check)
+
+
 class WorkflowCacheBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text(encoding="utf-8")
@@ -1966,6 +2051,54 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
                         cache.SNAPSHOT_WALL_SECONDS,
                         workflow_step_timeout(workflow_step(job, name)) * 60,
                     )
+
+    def test_materialize_deadline_is_below_its_step_timeout(self):
+        self.assertIs(type(cache.MATERIALIZE_WALL_SECONDS), int)
+        self.assertGreater(cache.MATERIALIZE_WALL_SECONDS, 0)
+        self.assertLess(cache.MATERIALIZE_WALL_SECONDS, cache.HELPER_WALL_SECONDS)
+        for lane in ("build", "windows", "macos"):
+            job = self.jobs[lane]
+            step = workflow_step(job, "Materialize the local sccache cache")
+            with self.subTest(lane=lane):
+                self.assertLess(
+                    cache.MATERIALIZE_WALL_SECONDS,
+                    workflow_step_timeout(step) * 60,
+                )
+
+    def test_fail_soft_cache_checkout_has_an_integer_timeout_below_its_job(self):
+        first = self.jobs["cache_restore_linux_x64"]
+        anchor = "      - &control_failsoft\n"
+        self.assertIn("steps:\n" + anchor, first)
+        start = first.index(anchor)
+        end = first.index("\n      - ", start + 1)
+        checkout = first[start:end]
+        self.assertEqual(checkout.count("timeout-minutes:"), 1)
+        self.assertEqual(
+            workflow_step_timeout(checkout), CACHE_CONTROL_CHECKOUT_MINUTES,
+        )
+        for platform, values in CACHE_JOBS.items():
+            for job_name in (values["restore"], values["save"]):
+                job = self.jobs[job_name]
+                with self.subTest(platform=platform, job=job_name):
+                    self.assertTrue(
+                        "steps:\n      - *control_failsoft\n" in job
+                        or "steps:\n      - &control_failsoft\n" in job,
+                    )
+                    self.assertLess(
+                        CACHE_CONTROL_CHECKOUT_MINUTES, workflow_job_timeout(job),
+                    )
+
+    def test_strict_admit_and_build_checkouts_keep_no_step_timeout(self):
+        admit = self.jobs["admit"]
+        start = admit.index("      - &control\n")
+        end = admit.index("\n      - ", start + 1)
+        self.assertNotIn("timeout-minutes:", admit[start:end])
+        for builder in ("build", "windows", "macos"):
+            job = self.jobs[builder]
+            start = job.index("      - *control\n")
+            end = job.index("\n      - ", start + 1)
+            with self.subTest(builder=builder):
+                self.assertNotIn("timeout-minutes:", job[start:end])
 
     def test_cache_checkout_is_fail_soft_but_build_checkout_is_not(self):
         first = self.jobs["cache_restore_linux_x64"]
