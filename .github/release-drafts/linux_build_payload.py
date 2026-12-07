@@ -25,8 +25,10 @@ The archive must contain exactly ``intcad``, ``intcad-cli`` and
 ``inventory.json`` as regular root members. Provider-created ZIPs may use normal
 mode 0644 entries and streamed data descriptors; other modes, symlinks,
 directories, encryption, unsupported compression, extra or missing members are
-refused. Size is bounded before ZIP parsing, and every member is decompressed
-and checked against its independent digest with
+refused. The authenticated by-ID metadata, bound to the job-output archive
+digest, is the only archive length authority; the offered ZIP never supplies or
+overrides that length. The metadata size is bounded before ZIP parsing, and
+every member is decompressed and checked against its independent digest with
 ``verify_release_bytes.check_zip_members``.
 
 The inventory's ``qualification`` object is only the persistence-only Platform
@@ -120,7 +122,9 @@ class LinuxBuildPayloadPins:
     must obtain the attempt from the authenticated producer receipt; this
     verifier only accepts the approved first attempt. ``engine_revision`` is
     independent of the archive and must name the trusted producer's one
-    Platform revision; inventory text never supplies it.
+    Platform revision; inventory text never supplies it. The archive length is
+    deliberately not a pin: it comes only from the authenticated by-ID metadata
+    and is bound to the job-output ``archive_sha256``.
     """
 
     artifact_id: int
@@ -132,8 +136,8 @@ class LinuxBuildPayloadPins:
     source_tree: str
     lock_sha256: str
     archive_sha256: str
-    archive_bytes: int
     inventory_sha256: str
+    inventory_bytes: int
     binaries: tuple[LinuxBinaryPin, ...]
 
 
@@ -173,8 +177,9 @@ def _validated_binaries(pins):
     _require(_matches(SHA256, pins.lock_sha256), "invalid pinned lock digest")
     _require(_matches(SHA256, pins.archive_sha256), "invalid pinned archive digest")
     _require(_matches(SHA256, pins.inventory_sha256), "invalid pinned inventory digest")
-    _require(type(pins.archive_bytes) is int and 0 < pins.archive_bytes <= MAX_ARCHIVE_BYTES,
-             "pinned archive size exceeds the bound")
+    _require(type(pins.inventory_bytes) is int
+             and 0 < pins.inventory_bytes <= MAX_INVENTORY_BYTES,
+             "invalid pinned inventory size")
     _require(type(pins.binaries) is tuple and len(pins.binaries) == len(BINARIES),
              "invalid pinned binary evidence")
     by_name = {}
@@ -220,8 +225,8 @@ def _validate_artifact(artifact, pins):
     _require(type(artifact.get("name")) is str and artifact["name"] == ARTIFACT_NAME,
              "artifact metadata name mismatch")
     _require(artifact.get("expired") is False, "artifact metadata is expired")
-    _require(type(artifact.get("size_in_bytes")) is int
-             and artifact["size_in_bytes"] == pins.archive_bytes,
+    size = artifact.get("size_in_bytes")
+    _require(type(size) is int and 0 < size <= MAX_ARCHIVE_BYTES,
              "artifact metadata size mismatch")
     _require(type(artifact.get("digest")) is str and artifact["digest"] == pins.archive_sha256,
              "artifact metadata digest mismatch")
@@ -238,13 +243,14 @@ def _validate_artifact(artifact, pins):
              "artifact metadata branch mismatch")
     _require(type(run.get("head_sha")) is str and run["head_sha"] == pins.workflow_sha,
              "artifact metadata controller mismatch")
+    return size
 
 
-def _validate_archive(raw_archive, pins):
+def _validate_archive(raw_archive, pins, archive_bytes):
     _require(type(raw_archive) is bytes, "expected bounded Linux build archive bytes")
     _require(0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
              "Linux build archive exceeds the size bound")
-    _require(len(raw_archive) == pins.archive_bytes, "Linux build archive size mismatch")
+    _require(len(raw_archive) == archive_bytes, "Linux build archive size mismatch")
     _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
              "Linux build archive digest mismatch")
 
@@ -253,6 +259,8 @@ def _validate_inventory_bytes(raw, pins):
     _require(type(raw) is bytes, "expected bounded Linux build inventory bytes")
     _require(0 < len(raw) <= MAX_INVENTORY_BYTES,
              "Linux build inventory exceeds the size bound")
+    _require(len(raw) == pins.inventory_bytes,
+             "Linux build inventory size mismatch")
     _require("sha256:" + sha256(raw).hexdigest() == pins.inventory_sha256,
              "Linux build inventory digest mismatch")
 
@@ -463,10 +471,10 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
     """
     by_name = _validated_binaries(pins)
     _validate_receipt(producer, pins)
-    _validate_artifact(artifact, pins)
+    archive_bytes = _validate_artifact(artifact, pins)
     _validate_inventory_bytes(inventory_raw, pins)
-    _validate_archive(raw_archive, pins)
-    _inspect_zip(raw_archive, pins, by_name, len(inventory_raw))
+    _validate_archive(raw_archive, pins, archive_bytes)
+    _inspect_zip(raw_archive, pins, by_name, pins.inventory_bytes)
     document = _parse_inventory(inventory_raw)
     _validate_inventory(document, pins, by_name)
     return {
@@ -480,8 +488,9 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
         "artifactId": pins.artifact_id,
         "artifactName": ARTIFACT_NAME,
         "archiveSha256": pins.archive_sha256,
-        "archiveBytes": pins.archive_bytes,
+        "archiveBytes": archive_bytes,
         "inventorySha256": pins.inventory_sha256,
+        "inventoryBytes": pins.inventory_bytes,
         "sourceRevision": pins.source_revision,
         "sourceTree": pins.source_tree,
         "lockSha256": pins.lock_sha256,

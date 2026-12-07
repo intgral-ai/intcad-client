@@ -22,8 +22,10 @@ jobs:
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
-    # The step-free caller permits OIDC only so trusted cache jobs can use it.
+    # The step-free caller grants read-only Actions evidence access for payload
+    # and tar verification, plus OIDC for the trusted cache jobs. No write scope.
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/desktop-build.yml

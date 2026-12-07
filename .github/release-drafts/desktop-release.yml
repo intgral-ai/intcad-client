@@ -17,6 +17,11 @@ jobs:
       run_id: ${{ steps.held.outputs.run_id }}
       run_attempt: ${{ steps.held.outputs.run_attempt }}
       binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
+      qualification_sha256: ${{ steps.held.outputs.qualification_sha256 }}
+      engine_revision: ${{ steps.held.outputs.engine_revision }}
+      source_revision: ${{ steps.held.outputs.source_revision }}
+      source_tree: ${{ steps.held.outputs.source_tree }}
+      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
     steps:
       - &hold
         id: held
@@ -44,46 +49,78 @@ jobs:
     runs-on: macos-15
     steps: [*hold]
 
-  linux_x64:
+  build:
     name: Build Linux x64 desktop and CLI once
     needs: admit
     if: *admitted
-    # Call the protected desktop build in this same run so the one Linux payload
-    # and its separate upload receipt carry this run ID and first attempt. The
-    # called workflow's admission checks the exact caller, source and actor;
-    # it exposes artifact_id, archive_sha256, receipt_artifact_id, run_id and
-    # run_attempt as this job's outputs. No package right is granted here.
-    permissions:
-      contents: read
-    uses: ./.github/workflows/desktop-build.yml
+    runs-on: ubuntu-22.04
+    # The registered protected desktop build is the one Jammy Linux producer.
+    # This dormant held node mirrors its fixed job outputs; it never calls the
+    # reusable workflow, so Linux package paths cannot wait on a whole reusable
+    # result. No package right is granted here.
+    outputs:
+      artifact_id: ${{ steps.held.outputs.artifact_id }}
+      archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
+      receipt_artifact_id: ${{ steps.held.outputs.receipt_artifact_id }}
+      workflow_sha: ${{ steps.held.outputs.workflow_sha }}
+      engine_revision: ${{ steps.held.outputs.engine_revision }}
+      source_revision: ${{ steps.held.outputs.source_revision }}
+      source_tree: ${{ steps.held.outputs.source_tree }}
+      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
+      inventory_sha256: ${{ steps.held.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.held.outputs.inventory_bytes }}
+      intcad_sha256: ${{ steps.held.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.held.outputs.intcad_bytes }}
+      intcad_cli_sha256: ${{ steps.held.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.held.outputs.intcad_cli_bytes }}
+      run_id: ${{ steps.held.outputs.run_id }}
+      run_attempt: ${{ steps.held.outputs.run_attempt }}
+    steps: [*hold]
 
   linux_build_payload:
     name: Verify the one Linux build payload
-    needs: linux_x64
+    needs: [build, admit]
     if: >-
-      ${{ needs.linux_x64.result == 'success' &&
-      needs.linux_x64.outputs.run_id == github.run_id &&
-      needs.linux_x64.outputs.run_attempt == github.run_attempt &&
-      needs.linux_x64.outputs.artifact_id != '' &&
-      needs.linux_x64.outputs.receipt_artifact_id != '' &&
-      needs.linux_x64.outputs.archive_sha256 != '' }}
+      ${{ needs.build.result == 'success' && needs.admit.result == 'success' &&
+      needs.admit.outputs.approved == 'true' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.admit.outputs.run_id == github.run_id &&
+      needs.admit.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_cli_sha256 != '' }}
     runs-on: ubuntu-22.04
-    # Future trusted job: download the exact payload artifact and its separate
-    # receipt artifact by ID for this attempt, authenticate both, then call
-    # linux_build_payload.verify_linux_build_payload with the bounded archive,
-    # exact inventory bytes and independent pins. No live download, receipt
-    # authentication or pin wiring exists yet; the held step refuses.
+    # Future trusted job: verify the exact payload and separate receipt by ID
+    # for this first attempt using the registered by-ID verifier. Release
+    # identity comes from admission; inventory and binary pins come from the
+    # trusted controller's staged output before upload. No live download,
+    # receipt authentication or pin wiring exists yet; the held step refuses.
     # Only small verified facts cross this boundary; raw payload bytes and
     # receipt contents stay inside the verifier.
     outputs:
       verified: ${{ steps.held.outputs.verified }}
       artifact_id: ${{ steps.held.outputs.artifact_id }}
       archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
+      archive_bytes: ${{ steps.held.outputs.archive_bytes }}
       inventory_sha256: ${{ steps.held.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.held.outputs.inventory_bytes }}
       intcad_sha256: ${{ steps.held.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.held.outputs.intcad_bytes }}
       intcad_cli_sha256: ${{ steps.held.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.held.outputs.intcad_cli_bytes }}
+      engine_revision: ${{ steps.held.outputs.engine_revision }}
+      qualification_sha256: ${{ steps.held.outputs.qualification_sha256 }}
+      source_revision: ${{ steps.held.outputs.source_revision }}
+      source_tree: ${{ steps.held.outputs.source_tree }}
+      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
       run_id: ${{ steps.held.outputs.run_id }}
       run_attempt: ${{ steps.held.outputs.run_attempt }}
+      binding_sha256: ${{ needs.admit.outputs.binding_sha256 }}
     steps: [*hold]
 
   windows_msi:
@@ -117,8 +154,14 @@ jobs:
       needs.linux_build_payload.outputs.artifact_id != '' &&
       needs.linux_build_payload.outputs.archive_sha256 != '' &&
       needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
       needs.linux_build_payload.outputs.intcad_sha256 != '' &&
-      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' }}
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.linux_build_payload.outputs.engine_revision != '' &&
+      needs.linux_build_payload.outputs.qualification_sha256 != '' &&
+      needs.linux_build_payload.outputs.source_revision != '' &&
+      needs.linux_build_payload.outputs.source_tree != '' &&
+      needs.linux_build_payload.outputs.lock_sha256 != '' }}
     runs-on: ubuntu-22.04
     outputs: *format_evidence
     # Future trusted job: download that payload artifact ID for this attempt and
@@ -208,14 +251,22 @@ jobs:
           persist-credentials: false
       - name: Check qualified outputs and independently pinned bytes
         env:
-          RELEASE_NEEDS: ${{ toJSON(needs) }}
           RELEASE_REPOSITORY_ID: ${{ github.repository_id }}
           RELEASE_RUN_ID: ${{ github.run_id }}
           RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
           RELEASE_WORKFLOW_SHA: ${{ github.workflow_sha }}
-          # No source of an independent controller pin is admitted here.
+          RELEASE_WORKFLOW_REF: ${{ github.workflow_ref }}
+          # No historical producer, active authority selection or frozen
+          # candidate pin is admitted here. The held graph still exits on the
+          # first controlled refusal, not an argparse error.
+          RELEASE_PRODUCER_SHA256: ''
           RELEASE_CONTROLLER_SHA256: ''
+          RELEASE_AUTHORITY_SHA256: ''
         run: >-
           python3 -B .github/release-drafts/aggregate_release_draft.py
+          --producer "$RUNNER_TEMP/intcad-release-control/producer.json"
+          --scheduler "$RUNNER_TEMP/intcad-release-control/scheduler.json"
           --controller "$RUNNER_TEMP/intcad-release-control/controller.json"
+          --authority "$RUNNER_TEMP/intcad-release-control/authority.json"
+          --promotion "$RUNNER_TEMP/intcad-release-control/promotion.json"
           --stage "$RUNNER_TEMP/intcad-release-readback"

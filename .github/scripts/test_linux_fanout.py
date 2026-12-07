@@ -72,17 +72,17 @@ class FanoutIntake(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn(reason, result.stderr)
 
-    def test_both_consumers_accept_the_same_tarball_without_sibling_artifacts(self):
+    def test_all_consumers_accept_the_same_tarball_without_sibling_artifacts(self):
         self.assertEqual(sorted(path.name for path in self.stage.iterdir()),
                          sorted((self.binding.name, self.handoff.name, self.tarball.name)))
-        for consumer in ("arch", "flatpak"):
+        for consumer in ("tar", "arch", "flatpak"):
             with self.subTest(consumer=consumer):
                 result = self.verify(consumer)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"{consumer} tarball input verified", result.stdout)
                 self.assertIn(self.expected_digest, result.stdout)
 
-    def test_both_consumers_refuse_a_different_candidate_run_or_attempt(self):
+    def test_all_consumers_refuse_a_different_candidate_run_or_attempt(self):
         for field, value in (
             ("runId", 47414539507), ("runAttempt", 2), ("repositoryId", 1472230510),
             ("workflowSha", "1" * 40), ("version", "0.1.5"), ("sourceRef", "refs/heads/other"),
@@ -91,7 +91,7 @@ class FanoutIntake(unittest.TestCase):
             ("contractSha256", "sha256:" + "1" * 64),
         ):
             self.write_handoff(binding=BINDING | {field: value})
-            for consumer in ("arch", "flatpak"):
+            for consumer in ("tar", "arch", "flatpak"):
                 with self.subTest(consumer=consumer, field=field):
                     self.assert_refused(self.verify(consumer), f"binding mismatch: {field}")
 

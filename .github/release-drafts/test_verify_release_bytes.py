@@ -1,6 +1,7 @@
 """CLI readback tests using only synthetic bytes and provenance."""
 
 from copy import copy
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -41,6 +42,8 @@ def fixture_zip(members, compression=ZIP_DEFLATED, *, streaming=False):
 
 
 class ReleaseByteTests(unittest.TestCase):
+    run_attempt = 2
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -54,7 +57,7 @@ class ReleaseByteTests(unittest.TestCase):
         self.receipts = root / "upload-receipts.json"
         self.observations = root / "downloads.json"
 
-        release = expected(run_attempt=2)
+        release = expected(run_attempt=self.run_attempt)
         self.current = release.run_id, release.run_attempt
         self.repository_id = 8765
         # Shared Linux transports and distinct Windows/macOS transports.
@@ -297,7 +300,7 @@ class ReleaseByteTests(unittest.TestCase):
         self.save()
         self.refuses("upload receipt repository mismatch")
 
-    def test_inventory_and_expectations_cannot_be_a_coherent_old_attempt(self):
+    def test_inventory_and_expectations_cannot_be_a_coherent_other_attempt(self):
         self.refuses("expected run/attempt mismatch", attempt=3)
         self.inventory["runAttempt"] = 1
         self.save()
@@ -372,3 +375,31 @@ class PayloadReadbackTests(unittest.TestCase):
             read(io.BytesIO(raw[:-1]), len(raw) - 1, ZIP_DEFLATED, len(content))
         with self.assertRaisesRegex(verifier.Blocked, "trailing transport ZIP stream data"):
             read(io.BytesIO(raw + b"more"), len(raw) + 4, ZIP_DEFLATED, len(content))
+
+
+class ProducerSnapshotTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 6, 0, 1, tzinfo=timezone.utc)
+
+    def record(self, **changes):
+        return {
+            "schemaVersion": 1,
+            "kind": verifier.PRODUCER_KIND,
+            "repositoryId": 8765,
+            "runId": 9101,
+            "runAttempt": 1,
+            "workflowSha": "a" * 40,
+            "capturedAt": "2026-12-06T00:00:00Z",
+            "expiresAt": "2026-12-06T00:05:00Z",
+            "schedulerSha256": sha(b"historical scheduler"),
+        } | changes
+
+    def test_producer_must_be_the_first_attempt_without_a_promotion_context(self):
+        record = self.record()
+        self.assertEqual(verifier.check_producer_snapshot(record, now=self.NOW), {
+            "repositoryId": 8765, "runId": 9101, "runAttempt": 1, "workflowSha": "a" * 40,
+        })
+        for attempt in (2, 3):
+            with self.subTest(attempt=attempt), self.assertRaisesRegex(
+                verifier.Blocked, "historical producer run attempt must be the first attempt",
+            ):
+                verifier.check_producer_snapshot(self.record(runAttempt=attempt), now=self.NOW)

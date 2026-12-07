@@ -240,8 +240,8 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
 
     def test_only_step_free_caller_can_delegate_oidc(self):
         self.assertIn("permissions:\n  contents: read\n", self.top)
-        self.assertIn("permissions:\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
-        self.assertNotIn("actions: read", self.text)
+        self.assertIn("permissions:\n      actions: read\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
+        self.assertEqual(self.text.count("actions: read"), 1)
         self.assertEqual(self.text.count("id-token:"), 1)
         self.assertNotIn("environment:", self.text)
         self.assertIsNone(re.search(
@@ -513,17 +513,16 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertEqual(resolve(mutated, direct), SHARED_GROUP)
         self.assertNotEqual(resolve(mutated, release), SHARED_GROUP)
 
-    def test_no_packaging_path_is_wired_into_the_shared_build(self):
+    def test_only_default_off_tar_path_is_wired_into_the_shared_build(self):
         call = self.top.split("\n  workflow_call:\n", 1)[1]
         self.assertNotIn("inputs:", call)
         self.assertNotIn("package_linux_tarball", self.text)
         for job in ("linux_tar_policy", "linux_tar_input", "linux_build_payload",
                     "linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
-                self.assertNotIn(job, self.jobs)
+                self.assertIn(job, self.jobs)
         for forbidden in (
-            "package_linux_tarball", "linux_tar", "make_linux_tarball",
-            "linux_tarball_workflow", "cargo package", "cargo publish",
+            "package_linux_tarball", "cargo package", "cargo publish",
             "dpkg-deb", "rpmbuild", "appimagetool", "makepkg", "flatpak-builder",
             "upload release", "gh release", "softprops/action-gh-release",
             "aws-actions",

@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "kind": "intcad-client-linux-tarball-policy",
+  "enabled": false,
+  "environment": "intcad-linux-tarball-approval"
+}

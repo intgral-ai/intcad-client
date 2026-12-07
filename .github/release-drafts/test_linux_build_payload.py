@@ -1,7 +1,7 @@
 """Synthetic offline tests for the one-Linux-build payload handoff."""
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import fields, replace
 import hashlib
 import io
 import json
@@ -135,8 +135,9 @@ class PayloadFixture(unittest.TestCase):
             artifact_id=ARTIFACT, run_id=RUN, run_attempt=1, workflow_sha=CONTROL,
             engine_revision=ENGINE,
             source_revision=SOURCE, source_tree=TREE, lock_sha256=digest(LOCK),
-            archive_sha256=digest(archive), archive_bytes=len(archive),
+            archive_sha256=digest(archive),
             inventory_sha256=digest(inventory_raw),
+            inventory_bytes=len(inventory_raw),
             binaries=tuple(
                 payload.LinuxBinaryPin(name=name, sha256=digest(binaries[name]), bytes=len(binaries[name]))
                 for name in payload.BINARIES
@@ -218,6 +219,7 @@ class PayloadAcceptanceTests(PayloadFixture):
             "artifactName": payload.ARTIFACT_NAME,
             "archiveSha256": digest(self.archive), "archiveBytes": len(self.archive),
             "inventorySha256": digest(self.inventory_raw),
+            "inventoryBytes": len(self.inventory_raw),
             "sourceRevision": SOURCE, "sourceTree": TREE, "lockSha256": digest(LOCK),
             "engineRevision": ENGINE,
             "target": payload.TARGET,
@@ -229,6 +231,21 @@ class PayloadAcceptanceTests(PayloadFixture):
         serialized = json.dumps(facts).lower()
         for forbidden in ("qualification", "eligibility", "rights", "accepted", "authorization"):
             self.assertNotIn(forbidden, serialized)
+
+    def test_archive_length_is_not_a_caller_supplied_pin(self):
+        self.assertNotIn(
+            "archive_bytes",
+            {item.name for item in fields(payload.LinuxBuildPayloadPins)},
+        )
+
+    def test_authenticated_artifact_metadata_is_the_archive_length_authority(self):
+        # The by-ID metadata, bound to the job-output archive digest, is the
+        # only length authority. A caller cannot supply a separate length, and
+        # an offered body shorter or longer than that metadata is refused.
+        self.assertEqual(self.verify()["archiveBytes"], len(self.archive))
+        for size in (len(self.archive) + 1, 0, True, "1"):
+            with self.subTest(size=size):
+                self.assert_refused("size", artifact=self.artifact | {"size_in_bytes": size})
 
     def test_accepts_actual_provider_zip_mode_and_streamed_data_descriptor(self):
         with ZipFile(io.BytesIO(self.archive)) as archive:
@@ -327,7 +344,7 @@ class PayloadMetadataRefusalTests(PayloadFixture):
         with patch.object(payload, "MAX_ARCHIVE_BYTES", len(self.archive) - 1), patch.object(
             payload, "check_zip_members", side_effect=AssertionError("must not stream")
         ):
-            self.assert_refused("archive", raw=self.archive)
+            self.assert_refused("size", raw=self.archive)
 
     def test_archive_body_or_digest_swap_cannot_reuse_the_approved_identity(self):
         other_inventory = base_inventory(run_id=RUN + 1)
@@ -354,6 +371,12 @@ class PayloadMetadataRefusalTests(PayloadFixture):
         bundle = self.bundle(self.archive, self.inventory_raw)
         bundle["pins"] = replace(bundle["pins"], inventory_sha256=digest(other_raw))
         self.assert_refused("inventory", **bundle)
+
+        bundle = self.bundle(self.archive, self.inventory_raw)
+        bundle["pins"] = replace(
+            bundle["pins"], inventory_bytes=len(self.inventory_raw) + 1,
+        )
+        self.assert_refused("inventory size", **bundle)
 
         for inventory in (bytearray(self.inventory_raw), "not bytes", b""):
             with self.subTest(inventory=type(inventory).__name__):
@@ -522,6 +545,7 @@ class PayloadZipRefusalTests(PayloadFixture):
             (replace(self.pins, source_revision="x"), "revision"),
             (replace(self.pins, archive_sha256="sha256:0"), "archive"),
             (replace(self.pins, inventory_sha256="sha256:0"), "inventory"),
+            (replace(self.pins, inventory_bytes=0), "inventory size"),
             (replace(self.pins, binaries=self.pins.binaries[:1]), "binary"),
         ):
             with self.subTest(reason=reason):
