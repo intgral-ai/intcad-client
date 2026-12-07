@@ -240,8 +240,8 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
 
     def test_only_step_free_caller_can_delegate_oidc(self):
         self.assertIn("permissions:\n  contents: read\n", self.top)
-        self.assertIn("permissions:\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
-        self.assertNotIn("actions: read", self.text)
+        self.assertIn("permissions:\n      actions: read\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
+        self.assertEqual(self.text.count("actions: read"), 1)
         self.assertEqual(self.text.count("id-token:"), 1)
         self.assertNotIn("environment:", self.text)
         self.assertIsNone(re.search(
