@@ -23,6 +23,7 @@ CALLER_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@refs/heads/mai
 SOURCE = "c" * 40
 WORKFLOW_SHA = "a" * 40
 RUN_ID = "17"
+SHARED_GROUP = "int1501-protected-desktop-build"
 BUILDERS = ("build", "windows", "macos")
 INVALID_FACT = {
     "event_name": "push",
@@ -116,9 +117,43 @@ def evaluate(condition, github, contexts=None, *, cancelled=False):
         "github": SimpleNamespace(**github),
         "needs": SimpleNamespace(**(contexts or {})),
         "cancelled": lambda: cancelled,
+        "format": gh_format,
         "__builtins__": {},
     }
     return bool(eval(translate(condition), namespace))
+
+
+def gh_format(template, *args):
+    return template.format(*args)
+
+
+def resolve(expression, github):
+    namespace = {
+        "github": SimpleNamespace(**github),
+        "format": gh_format,
+        "__builtins__": {},
+    }
+    return eval(translate(expression), namespace)
+
+
+def concurrency_group(top):
+    section = top.split("\nconcurrency:\n", 1)[1]
+    lines = section.splitlines()
+    for index, line in enumerate(lines):
+        if line != "  group: >-":
+            continue
+        parts = []
+        for follow in lines[index + 1:]:
+            if not follow.strip():
+                continue
+            if not follow.startswith("    "):
+                break
+            parts.append(follow.strip())
+        value = " ".join(parts)
+        if not (value.startswith("${{") and value.endswith("}}")):
+            raise AssertionError("concurrency group is not an expression")
+        return value[3:-2].strip()
+    raise AssertionError("concurrency group is missing")
 
 
 def github_context(**overrides):
@@ -386,6 +421,43 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertIn("queue: max", concurrency)
         self.assertIn("cancel-in-progress: false", concurrency)
         self.assertEqual(concurrency.count("'int1501-protected-desktop-build'"), 1)
+
+    def test_concurrency_group_behavior_keeps_both_roots_in_one_shared_group(self):
+        group = concurrency_group(self.top)
+        context = github_context(event_name="workflow_dispatch")
+        self.assertEqual(
+            resolve(group, context | {"workflow_ref": BUILD_REF}), SHARED_GROUP,
+        )
+        self.assertEqual(
+            resolve(group, context | {"workflow_ref": CALLER_REF}), SHARED_GROUP,
+        )
+        for field_name in (
+            "event_name", "repository", "repository_id", "ref", "ref_protected",
+            "actor_id", "run_attempt",
+        ):
+            with self.subTest(field=field_name):
+                invalid = context | {field_name: INVALID_FACT[field_name]}
+                self.assertEqual(
+                    resolve(group, invalid),
+                    f"int1501-ineligible-{RUN_ID}-{invalid['run_attempt']}",
+                )
+
+    def test_concurrency_group_regression_catches_split_with_same_literal_count(self):
+        group = concurrency_group(self.top)
+        literal = "'int1501-protected-desktop-build'"
+        self.assertEqual(group.count(literal), 1)
+        context = github_context(event_name="workflow_dispatch")
+        direct = context | {"workflow_ref": BUILD_REF}
+        release = context | {"workflow_ref": CALLER_REF}
+        mutated = group.replace(
+            literal,
+            f"(github.workflow_ref == '{BUILD_REF}' && {literal} || "
+            "'int1501-protected-desktop-build-release')",
+        )
+        # A literal-count check still passes for this split regression.
+        self.assertEqual(mutated.count(literal), 1)
+        self.assertEqual(resolve(mutated, direct), SHARED_GROUP)
+        self.assertNotEqual(resolve(mutated, release), SHARED_GROUP)
 
     def test_no_packaging_path_is_wired_into_the_shared_build(self):
         call = self.top.split("\n  workflow_call:\n", 1)[1]
