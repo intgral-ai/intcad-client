@@ -346,6 +346,30 @@ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
 }
 
 #[test]
+fn an_action_does_not_overwrite_a_later_edit_before_installation() {
+    let (repo, git) = project("action-later-edit");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    let base = writer.base().to_string();
+    repo.write("README.md", b"external edit before installation\n");
+
+    let result = writer.commit("pending", &[("README.md".into(), Some(b"candidate\n".to_vec()))]);
+
+    assert!(result.is_err());
+    assert_eq!(repo.read("README.md"), b"external edit before installation\n");
+    assert_eq!(git.resolve("HEAD").unwrap(), base);
+}
+
+#[test]
+fn a_pending_journal_prevents_new_actions_until_recovery() {
+    let (_repo, git) = project("action-pending-gate");
+    interrupted_action_at_its_original_base(&git);
+
+    let error = action::Writer::begin(&git).unwrap_err();
+
+    assert!(error.to_string().contains("unfinished action"));
+}
+
+#[test]
 fn recovery_does_not_replace_a_later_worktree_edit_when_head_matches_the_journal() {
     let (repo, git) = project("recovery-later-edit");
     let writer = interrupted_action_at_its_original_base(&git);

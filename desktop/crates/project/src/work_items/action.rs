@@ -137,6 +137,7 @@ impl<'a> Writer<'a> {
     /// Take the lock and verify that the repository may record an action right now.
     pub fn begin(git: &'a Git) -> Result<Self, ActionError> {
         let lock = Lock::acquire(git)?;
+        require_no_unfinished_action(git)?;
         if !git.has_head()? {
             return Err(ActionError::Io(
                 "the project has no baseline commit; commit its files before recording Work Items"
@@ -190,6 +191,7 @@ impl<'a> Writer<'a> {
         message: &str,
         changes: &[(String, Option<Vec<u8>>)],
     ) -> Result<ActionResult, ActionError> {
+        require_no_unfinished_action(self.git)?;
         if changes.is_empty() {
             return Err(ActionError::Io(
                 "an action with no file changes cannot be recorded".into(),
@@ -258,6 +260,20 @@ impl<'a> Writer<'a> {
         write_json(&journal_path, &journal)?;
 
         let outcome = (|| -> Result<ActionResult, ActionError> {
+            let dirty: Vec<_> = self
+                .git
+                .status()?
+                .into_iter()
+                .filter(|entry| !self.git.runtime_only(&entry.path))
+                .collect();
+            if !dirty.is_empty() {
+                return Err(ActionError::Dirty(dirty));
+            }
+            if !can_restore_original(self.git, &journal, &backups)? {
+                return Err(ActionError::Verification(
+                    "the project no longer matches the captured branch and index; inspect the pending action before retrying".into(),
+                ));
+            }
             install(&staged)?;
             let mut add_args: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
             for (path, _) in changes {
@@ -292,8 +308,8 @@ impl<'a> Writer<'a> {
                 new: commit.clone(),
                 old: self.base.clone(),
             };
-            self.git.update_ref(&update)?;
             self.verify(&commit, changes)?;
+            self.git.update_ref(&update)?;
             if self.git.resolve(&format!("refs/heads/{}", self.branch))? != commit {
                 return Err(ActionError::Verification(format!(
                     "the branch `{}` did not advance to {commit}",
@@ -316,10 +332,9 @@ impl<'a> Writer<'a> {
                 let _ = std::fs::remove_dir_all(&backups);
                 Ok(result)
             }
-            Err(error) => {
-                self.restore_after_failure(&staged, &backups);
-                Err(error)
-            }
+            // External Git does not hold our lock. Do not overwrite worktree files or the index
+            // in an error handler: leave the complete journal for explicit recovery.
+            Err(error) => Err(error),
         }
     }
 
@@ -350,20 +365,19 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn restore_after_failure(&self, staged: &[Staged], backups: &Path) {
-        // Put every destination back to its old bytes; a created file is removed. The index is
-        // reset to the captured base (the work tree was required clean, so nothing else is lost).
-        for entry in staged {
-            let backup = backups.join(&entry.path);
-            if let Ok(bytes) = std::fs::read(&backup) {
-                let _ = write_synced(&entry.destination, &bytes);
-            } else {
-                let _ = std::fs::remove_file(&entry.destination);
-            }
+}
+
+fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
+    let path = git.private("journal")?;
+    for entry in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))? {
+        let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+        if entry.path().extension().is_some_and(|extension| extension == "json") {
+            return Err(ActionError::Verification(
+                "an unfinished action needs recovery before recording more work".into(),
+            ));
         }
-        let _ = self.git.output(&["read-tree", &self.base]);
-        // Leave the journal, backups and durable pending bytes for recovery.
     }
+    Ok(())
 }
 
 /// One staged change.
