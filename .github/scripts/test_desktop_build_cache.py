@@ -23,6 +23,9 @@ from unittest.mock import Mock, patch
 import zipfile
 
 import desktop_build_cache as cache
+import desktop_build_native as native
+import desktop_build_run as build
+
 PLATFORMS = ("linux-x64", "windows-x64", "macos-arm64")
 CLIENT_KEYS = {
     "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE", "SCCACHE_IGNORE_SERVER_IO_ERROR",
@@ -1913,3 +1916,182 @@ class MaterializeDeadlineTests(unittest.TestCase):
 
         with self.assertRaises(cache.CacheError):
             cache._file_fingerprint(self.snapshot, check)
+
+
+class ControllerAllowlistTests(unittest.TestCase):
+    def test_native_child_environment_forwards_only_local_cache_variables(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
+            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
+            "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+            "SCCACHE_SERVER_UDS": "/cache/sccache.sock", "SCCACHE_BUCKET": "bucket",
+            "AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "session",
+            "GH_TOKEN": "token",
+        }, clear=False):
+            env = native.child_environment(Path(temporary))
+            self.assertEqual(
+                {key: env[key] for key in CLIENT_KEYS if key in env},
+                {"RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
+                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+            )
+            self.assertFalse(set(env) & (AWS_KEYS - CLIENT_KEYS))
+            self.assertNotIn("GH_TOKEN", env)
+
+    def test_run_controller_uses_a_sandbox_local_socket_without_a_host_mount(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            wrapper = runner_temp / "intcad-sccache-bin" / "sccache"
+            wrapper.parent.mkdir()
+            wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
+            wrapper.chmod(0o700)
+            cache_dir = runner_temp / "cache"
+            cache_dir.mkdir(mode=0o700)
+            (cache_dir / "0").mkdir()
+            environ = {
+                "RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+                "SCCACHE_DIR": str(cache_dir), "SCCACHE_CACHE_SIZE": "2G",
+                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                "SCCACHE_BUCKET": "bucket", "AWS_SECRET_ACCESS_KEY": "secret",
+            }
+            self.assertEqual(
+                build.cache_environment(environ),
+                {"RUSTC_WRAPPER": str(wrapper), "SCCACHE_DIR": str(cache_dir),
+                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+            )
+            scratch = root / "scratch"
+            scratch.mkdir()
+            (scratch / "cache").mkdir()
+            prepared = build.prepare_sandbox_cache(scratch, environ=environ)
+            self.assertIsNotNone(prepared)
+            self.assertEqual(prepared["env"], {
+                "RUSTC_WRAPPER": "/sccache-bin/sccache",
+                "SCCACHE_DIR": "/cargo/sccache",
+                "SCCACHE_CACHE_SIZE": "2G",
+                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                # The sccache socket lives in the sandbox's own /tmp tmpfs; no
+                # host socket path is passed or bind-mounted.
+                "SCCACHE_SERVER_UDS": "/tmp/intcad-sccache.sock",
+            })
+            self.assertTrue(prepared["env"]["SCCACHE_SERVER_UDS"].startswith("/tmp/"))
+            self.assertFalse(
+                set(prepared["env"]) & (AWS_KEYS - CLIENT_KEYS - {"SCCACHE_SERVER_UDS"})
+            )
+            self.assertEqual(prepared["writable"], {cache_dir: "/cargo/sccache"})
+            self.assertNotIn("sccache.sock", str(prepared["readonly"]))
+            self.assertNotIn("sccache.sock", str(prepared["writable"]))
+            for host_path in (*prepared["readonly"], *prepared["writable"]):
+                self.assertNotEqual(Path(host_path).name, "sccache.sock")
+            self.assertEqual(stat.S_IMODE((scratch / "sccache-bin/sccache").stat().st_mode), 0o555)
+
+    def test_sandbox_preparation_fails_closed_without_a_valid_local_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir()
+            wrapper = runner_temp / "sccache"
+            wrapper.write_text("#!/bin/sh\necho sccache 0.18.1\n")
+            wrapper.chmod(0o700)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            (scratch / "cache").mkdir()
+            for environ in (
+                {"RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+                 "SCCACHE_DIR": str(runner_temp / "cache"), "SCCACHE_CACHE_SIZE": "2G",
+                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+                {"RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+                 "SCCACHE_DIR": str(root / "outside"), "SCCACHE_CACHE_SIZE": "2G",
+                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+            ):
+                (runner_temp / "cache").mkdir(exist_ok=True)
+                (root / "outside").mkdir(exist_ok=True)
+                with self.subTest(environ=environ), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertIsNone(build.prepare_sandbox_cache(scratch, environ=environ))
+
+
+class SandboxBuildCacheTests(unittest.TestCase):
+    def run_build(self, probe_fails=False):
+        from contextlib import nullcontext
+
+        class FakeSandbox:
+            def __init__(self, release):
+                self.release = release
+                self.calls = []
+
+            def run(self, phase, argv, **kwargs):
+                self.calls.append((phase, argv, kwargs))
+                if phase == "sccache wrapper probe":
+                    if probe_fails:
+                        raise build.policy.PolicyError("probe failed")
+                    return b"sccache 0.18.0"
+                if phase == "desktop build":
+                    self.release.mkdir(parents=True)
+                    for name in build.policy.BINARIES:
+                        (self.release / name).write_bytes(b"trusted fixture")
+                if phase == "cargo metadata":
+                    return b'{"version": "1"}'
+                return b"{}"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidate = root / "candidate"
+            candidate.mkdir()
+            scratch = root / "scratch"
+            scratch.mkdir()
+            out = root / "out"
+            sandbox = FakeSandbox(scratch / f"target/{build.TARGET}/release")
+            context = {
+                "env": {
+                    "RUSTC_WRAPPER": "/sccache-bin/sccache",
+                    "SCCACHE_DIR": "/cargo/sccache",
+                    "SCCACHE_CACHE_SIZE": "2G",
+                    "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                    "SCCACHE_SERVER_UDS": "/tmp/intcad-sccache.sock",
+                },
+                "readonly": {root / "wrapper": "/sccache-bin/sccache"},
+                "writable": {root / "restored": "/cargo/sccache"},
+            }
+            with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
+                    patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                    patch.object(build, "prepare_sandbox_cache", return_value=context), \
+                    patch.object(build, "binary_evidence", return_value={}), \
+                    patch.object(build, "test_native_save", return_value=[]):
+                build.build_and_test(sandbox, candidate, root / "toolchain", scratch, out)
+            return sandbox
+
+    def test_cache_environment_reaches_only_the_probe_and_release_build(self):
+        sandbox = self.run_build()
+        calls = {phase: (argv, kwargs) for phase, argv, kwargs in sandbox.calls}
+        for phase in ("dependency fetch", "cargo metadata"):
+            with self.subTest(phase=phase):
+                self.assertFalse(set(calls[phase][1]["env"]) & CLIENT_KEYS)
+        for phase, (_, kwargs) in calls.items():
+            with self.subTest(phase=phase):
+                self.assertFalse(
+                    set(kwargs.get("env", {}))
+                    & (AWS_KEYS - CLIENT_KEYS - {"SCCACHE_SERVER_UDS"})
+                )
+        build_env = calls["desktop build"][1]["env"]
+        self.assertEqual(build_env["RUSTC_WRAPPER"], "/sccache-bin/sccache")
+        self.assertEqual(build_env["SCCACHE_DIR"], "/cargo/sccache")
+        self.assertEqual(build_env["SCCACHE_SERVER_UDS"], "/tmp/intcad-sccache.sock")
+        self.assertTrue(build_env["SCCACHE_SERVER_UDS"].startswith("/tmp/"))
+        self.assertNotIn("SCCACHE_SERVER_UDS", calls["dependency fetch"][1]["env"])
+        self.assertNotIn("SCCACHE_SERVER_UDS", calls["cargo metadata"][1]["env"])
+        for path in (*calls["desktop build"][1]["readonly"], *calls["desktop build"][1]["writable"]):
+            self.assertNotEqual(Path(path).name, "sccache.sock")
+        self.assertNotIn("env", calls["sccache wrapper probe"][1])
+        self.assertEqual(calls["sccache wrapper probe"][0], ["/sccache-bin/sccache", "--version"])
+        self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
+        self.assertIn("/cargo/sccache", calls["desktop build"][1]["writable"].values())
+        self.assertNotIn("/cargo/sccache", calls["dependency fetch"][1].get("writable", {}).values())
+
+    def test_failed_probe_runs_the_build_without_any_cache_environment(self):
+        sandbox = self.run_build(probe_fails=True)
+        calls = {phase: (argv, kwargs) for phase, argv, kwargs in sandbox.calls}
+        self.assertFalse(set(calls["desktop build"][1]["env"]) & CLIENT_KEYS)
+        self.assertEqual(
+            {phase for phase, _, _ in sandbox.calls},
+            {"dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build"},
+        )

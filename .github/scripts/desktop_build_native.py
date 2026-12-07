@@ -30,6 +30,12 @@ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
 
 
 REGULAR_MODES = {b"100644", b"100755"}
+CLIENT_CACHE_KEYS = (
+    "RUSTC_WRAPPER",
+    "SCCACHE_DIR",
+    "SCCACHE_CACHE_SIZE",
+    "SCCACHE_IGNORE_SERVER_IO_ERROR",
+)
 
 
 def _git_bytes(candidate, *args, input=None):
@@ -127,9 +133,11 @@ def verify_source(candidate, admitted):
     verify_raw_tree(candidate)
 
 
-def child_environment(scratch):
+def child_environment(scratch, environ=None):
     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
     # paths, inherited wrappers or credentials from the normal home directory.
+    # The cache allowlist names only credential-free local-disk client values.
+    environ = os.environ if environ is None else environ
     home = scratch / "home"
     temporary = scratch / "tmp"
     home.mkdir()
@@ -139,14 +147,21 @@ def child_environment(scratch):
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
         "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
     )
-    return {key: os.environ[key] for key in native_keys if key in os.environ} | {
+    # Do not revive an ambient RUSTC_WRAPPER on an uncached build. Only the
+    # complete local-disk configuration installed by materialize is useful.
+    cache_env = {key: environ[key] for key in CLIENT_CACHE_KEYS if environ.get(key)}
+    if (len(cache_env) != len(CLIENT_CACHE_KEYS) or
+            cache_env.get("SCCACHE_CACHE_SIZE") != "2G" or
+            cache_env.get("SCCACHE_IGNORE_SERVER_IO_ERROR") != "1"):
+        cache_env = {}
+    return {key: environ[key] for key in native_keys if key in environ} | {
         "HOME": str(home), "USERPROFILE": str(home),
         "APPDATA": str(home / "appdata"), "LOCALAPPDATA": str(home / "localappdata"),
         "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
         "CARGO_HOME": str(scratch / "cargo"), "RUSTUP_HOME": str(scratch / "rustup"),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(home / "empty.gitconfig"),
         "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
-    }
+    } | cache_env
 
 
 def run(*args, cwd, env, capture=False):
@@ -184,6 +199,21 @@ def release_command(cargo, target, target_dir):
 
 def release_binaries(target_dir, target, suffix):
     return tuple(target_dir / target / "release" / (name + suffix) for name in policy.BINARIES)
+
+
+def stop_compiler_cache(env):
+    """Stop the local sccache daemon so the save step sees a complete cache."""
+    wrapper = env.get("RUSTC_WRAPPER")
+    if not wrapper:
+        return
+    try:
+        subprocess.run(
+            [wrapper, "--stop-server"], cwd=env["TEMP"], env=env | {"SCCACHE_NO_DAEMON": "1"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def receipt(facts, runner, target, durations):
@@ -262,6 +292,7 @@ def main():
         timed("binary-smoke", smoke)
     finally:
         print(f"::{marker}::", flush=True)
+        stop_compiler_cache(env)
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
