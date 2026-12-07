@@ -42,9 +42,12 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.init", "Initialize Work Items", |s, host, p| init(s, host, p))
         .doc_only()
         .params("path?; additionalPaths?; confirmation from work_item.init_preview → commit; creates only the reviewed baseline"),
+    CommandSpec::new("work_item.migrate_preview", "Preview the Legacy Ticket Import", |s, host, p| migrate_preview(s, host, p))
+        .doc_only()
+        .params("path? → baseline, confirmation, schemaVersions, counts, refs, unresolved links, missing attachments, estimatedBytes; read-only"),
     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
-        .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
+        .params("confirmation from work_item.migrate_preview; path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
         .params("source + target, or integrationId; item? (set at start for task publication or delivery); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, review and expectedTarget, or conflicts and integrationId"),
@@ -382,9 +385,18 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     )
 }
 
+fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.migrate_preview";
+    let root = root(s, host, p, ID)?;
+    let preview = work_items::migrate::preview(&root).map_err(|error| bad(ID, error.to_string()))?;
+    reply(serde_json::to_value(preview).map_err(|error| bad(ID, error.to_string()))?, ID)
+}
+
 fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.migrate")?;
-    let report = work_items::migrate::import(&root)
+    let confirmation = str_(p, "confirmation")
+        .ok_or_else(|| bad("work_item.migrate", "review work_item.migrate_preview first and supply its confirmation"))?;
+    let report = work_items::migrate::import_reviewed(&root, confirmation)
         .map_err(|error| bad("work_item.migrate", error.to_string()))?;
     reply(
         json!({

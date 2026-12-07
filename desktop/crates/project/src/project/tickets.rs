@@ -1005,7 +1005,31 @@ impl Line {
 }
 
 /// Write the ticket, then its record line. The line names the revision the ticket now has.
+fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Lock>, TicketError> {
+    use crate::work_items::{Git, lock::Lock, migrate};
+    let refused = |error: &dyn std::fmt::Display| TicketError::Refused(format!("could not check the legacy Tickets writer: {error}"));
+    // A non-Git project still uses the original store. A project with a Git marker
+    // must never fall back to legacy writes after an error opening that repository.
+    match fs::symlink_metadata(root.join(".git")) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(refused(&error)),
+    }
+    let git = Git::open(root).map_err(|error| refused(&error))?.exact_local_objects();
+    let lock = Lock::acquire(&git).map_err(|error| refused(&error))?;
+    if git.has_head().map_err(|error| refused(&error))? {
+        let head = git.resolve("HEAD").map_err(|error| refused(&error))?;
+        for path in [migrate::LEGACY_READ_ONLY, migrate::RECEIPT_DIR] {
+            if git.tree_entry(&head, path).map_err(|error| refused(&error))?.is_some() {
+                return Err(TicketError::Refused("legacy Tickets are read-only after Work Items migration; use the versioned task instead".into()));
+            }
+        }
+    }
+    Ok(Some(lock))
+}
+
 fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
+    let _writer = begin_legacy_write(root)?;
     check_event_destination(root)?;
     write(root, &ticket.uid, ticket)?;
     let mut event = line.event(&ticket.updated, &ticket.id, &ticket.uid, ticket.revision);
@@ -1018,6 +1042,7 @@ fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Resu
 
 /// Write the goal, then its record line.
 fn commit_goal(root: &Path, goal: &Goal, from: Option<GoalState>, line: Line) -> Result<(), TicketError> {
+    let _writer = begin_legacy_write(root)?;
     check_event_destination(root)?;
     write(root, &goal.uid, goal)?;
     let mut event = line.event(&goal.updated, &goal.id, &goal.uid, goal.revision);
@@ -1194,6 +1219,7 @@ fn store_file(root: &Path, name: &str, bytes: &[u8]) -> Result<String, TicketErr
 /// Write `bytes` as a new file under `<project>/<folder>` (`folder`: names joined by `/`), as
 /// [`store_file`] does under `attachments/`; its path in the project.
 fn store_in(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
+    let _writer = begin_legacy_write(root)?;
     let name = file_name(name);
     let dir = folder.split('/').fold(root.to_path_buf(), |dir, part| dir.join(part));
     fs::create_dir_all(&dir).map_err(|error| io(&dir, &error))?;
@@ -1693,6 +1719,7 @@ pub fn purge(root: &Path, id: &str, seen: u64, by: &Who) -> Result<Vec<String>, 
             Ok(())
         })?;
     }
+    let _writer = begin_legacy_write(root)?;
     for gone in &gone {
         let path = folder(root).join(format!("{}.json", gone.uid));
         if !uid_ok(&gone.uid) {
@@ -2114,6 +2141,7 @@ fn comment_files(root: &Path, paths: &[String]) -> Result<Vec<String>, TicketErr
 /// a person's save made on that revision is still taken. `view`: the agent asks the app to add a
 /// picture of the 3D view to it ([`comment_view`]).
 pub fn comment(root: &Path, id: &str, by: &Who, text: &str, files: &[String], view: bool) -> Result<Event, TicketError> {
+    let _writer = begin_legacy_write(root)?;
     if by.kind == Actor::App {
         return Err(TicketError::Refused("a comment is written by a person or the Assistant".into()));
     }
@@ -2176,6 +2204,7 @@ pub fn comment_view(root: &Path, id: &str, at: &str, png: &[u8]) -> Result<Event
         return Err(TicketError::Refused(format!("no line of {id} at {at} waits for a picture")));
     }
     let path = store_view(root, id, png)?;
+    let _writer = begin_legacy_write(root)?;
     let mut line = Line::new(&Who::app(), "comment_view").note(Some(at.to_string()));
     line.attachments = vec![path];
     let event = line.event(&now(), &ticket.id, &ticket.uid, ticket.revision);

@@ -209,7 +209,7 @@ impl Git {
     }
 
     /// Read exact Git objects without replacement refs or lazy network fetches.
-    pub(super) fn exact_local_objects(mut self) -> Self {
+    pub(crate) fn exact_local_objects(mut self) -> Self {
         self.exact_local_objects = true;
         self
     }
@@ -391,7 +391,16 @@ impl Git {
 
     /// Write bytes as a loose blob and return its id.
     pub fn write_blob(&self, bytes: &[u8]) -> Result<String, GitError> {
-        let output = self.output_stdin(&["hash-object", "-w", "--stdin"], bytes)?;
+        self.blob_id(&["hash-object", "-w", "--stdin"], bytes)
+    }
+
+    /// Compute an object ID without writing an object.
+    pub(super) fn hash_blob(&self, bytes: &[u8]) -> Result<String, GitError> {
+        self.blob_id(&["hash-object", "--stdin"], bytes)
+    }
+
+    fn blob_id(&self, args: &[&str], bytes: &[u8]) -> Result<String, GitError> {
+        let output = self.output_stdin(args, bytes)?;
         if !output.status.success() {
             return Err(git_failed("hash-object", &output));
         }
@@ -445,7 +454,7 @@ impl Git {
         }
     }
 
-    pub(super) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+    pub(crate) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
         if !output.status.success() {

@@ -24,6 +24,8 @@ pub const LEGACY_DIR: &str = ".intcad/tickets";
 pub const LEGACY_EVENTS: &str = "events.jsonl";
 /// Where the import receipt lives in the project.
 pub const RECEIPT_DIR: &str = ".intcad/work-items/import";
+/// Versioned cutover marker carried on the base and imported task branches.
+pub(crate) const LEGACY_READ_ONLY: &str = ".intcad/work-items/legacy-read-only";
 
 /// Why an import could not finish.
 #[derive(Debug)]
@@ -116,33 +118,88 @@ pub struct ImportReport {
     pub rerun: bool,
 }
 
+/// Proposed inputs and a logical byte estimate, not a free disk space requirement.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    baseline: String,
+    confirmation: String,
+    schema_versions: BTreeMap<String, usize>,
+    tickets: usize,
+    goals: usize,
+    requirements: usize,
+    events: usize,
+    refs: Vec<String>,
+    unresolved: Vec<String>,
+    missing_attachments: Vec<String>,
+    estimated_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Preview,
+    Apply(Option<&'a str>),
+}
+
+enum Outcome {
+    Preview(Preview),
+    Applied(ImportReport),
+}
+
 /// Import one project. Running it again with unchanged inputs records nothing.
 pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
-    let git = Git::open(root)?;
-    let _lock = Lock::acquire(&git)?;
-    let unsafe_configuration = git.unsafe_configuration()?;
-    if !unsafe_configuration.is_empty() {
-        return Err(ImportError::Invalid(format!(
-            "the repository configures {}; import is disabled until it is trusted",
-            unsafe_configuration.join("; ")
-        )));
+    apply(root, None)
+}
+
+/// Apply a confirmed preview, refusing to import different inputs.
+pub fn import_reviewed(root: &Path, confirmation: &str) -> Result<ImportReport, ImportError> {
+    apply(root, Some(confirmation))
+}
+
+fn apply(root: &Path, confirmation: Option<&str>) -> Result<ImportReport, ImportError> {
+    match run(root, Mode::Apply(confirmation))? {
+        Outcome::Applied(report) => Ok(report),
+        Outcome::Preview(_) => unreachable!("apply mode"),
     }
-    git.identity()?;
+}
+
+fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
+    let git = Git::open(root)?.exact_local_objects();
+    let _lock = if matches!(mode, Mode::Apply(_)) {
+        let lock = Lock::acquire(&git)?;
+        super::action::require_no_unfinished_action(&git)?;
+        let unsafe_configuration = git.unsafe_configuration()?;
+        if !unsafe_configuration.is_empty() {
+            return Err(ImportError::Invalid(format!(
+                "the repository configures {}; import is disabled until it is trusted",
+                unsafe_configuration.join("; ")
+            )));
+        }
+        git.identity()?;
+        Some(lock)
+    } else {
+        None
+    };
     let legacy = root.join(LEGACY_DIR);
     if !legacy.is_dir() {
         if git.has_head()? && !receipt_paths(&git, &git.resolve("HEAD")?)?.is_empty() {
             return Err(ImportError::Changed("the import receipt exists but the legacy source directory is missing".into()));
         }
-        return Ok(ImportReport::default());
+        return Ok(match mode {
+            Mode::Preview => Outcome::Preview(Preview::default()),
+            Mode::Apply(_) => Outcome::Applied(ImportReport::default()),
+        });
     }
     let base = git.resolve("HEAD")?;
 
     let files = read_legacy(&legacy)?;
     let mut source_files = Vec::new();
     let mut input_hashes = String::new();
+    let mut estimated_bytes = 0;
     for (path, bytes) in &files {
         let sha = sha256(bytes);
-        let blob = git.write_blob(bytes)?;
+        let blob = git.hash_blob(bytes)?;
+        estimated_bytes += bytes.len() as u64;
         source_files.push(SourceFile {
             path: path.clone(),
             sha256: sha.clone(),
@@ -155,10 +212,11 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     if events_file.is_file() {
         let bytes =
             std::fs::read(&events_file).map_err(|error| ImportError::Io(error.to_string()))?;
+        estimated_bytes += bytes.len() as u64;
         source_files.push(SourceFile {
             path: format!("{LEGACY_DIR}/{LEGACY_EVENTS}"),
             sha256: sha256(&bytes),
-            blob: git.write_blob(&bytes)?,
+            blob: git.hash_blob(&bytes)?,
         });
         input_hashes.push_str(&sha256(&bytes));
         for line in String::from_utf8_lossy(&bytes)
@@ -235,10 +293,11 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     }
     let mut missing_attachments = Vec::new();
     for path in evidence_paths {
-        let Some(file) = read_baseline_evidence(&git, root, &base, &path)? else {
+        let Some((file, size)) = read_baseline_evidence(&git, root, &base, &path)? else {
             missing_attachments.push(path);
             continue;
         };
+        estimated_bytes += size;
         input_hashes.push_str(&file.sha256);
         source_files.push(file);
     }
@@ -260,10 +319,18 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     let import = stable_id(&format!("import:{input_hashes}"));
     let receipt_path = format!("{RECEIPT_DIR}/{import}.json");
     let inputs = sha256(input_hashes.as_bytes());
+    let confirmation_data = serde_json::to_vec(&(git.root(), &base, &source_files, &missing_attachments))
+        .map_err(|error| ImportError::Io(error.to_string()))?;
+    let confirmation = sha256(&confirmation_data);
+    if let Mode::Apply(Some(confirmed)) = mode
+        && confirmed != confirmation
+    {
+        return Err(ImportError::Changed("the migration preview no longer matches; review a new preview".into()));
+    }
     // Any receipt already on the base branch either proves a rerun with the same inputs or
     // reports a changed source; it is never overwritten.
     let paths = receipt_paths(&git, &base)?;
-    if let Some(path) = paths.first() {
+    if matches!(mode, Mode::Apply(_)) && let Some(path) = paths.first() {
         if paths.len() != 1 {
             return Err(ImportError::Changed("multiple import receipts; repair before rerunning import".into()));
         }
@@ -297,7 +364,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
                     return Err(lost());
                 }
             }
-            return Ok(ImportReport {
+            return Ok(Outcome::Applied(ImportReport {
                 import: receipt.import.clone(),
                 receipt: path.clone(),
                 receipt_commit: None,
@@ -308,14 +375,12 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
                 unresolved: receipt.unresolved,
                 missing_attachments: receipt.missing_attachments,
                 rerun: true,
-            });
+            }));
         }
         return Err(ImportError::Changed(format!(
             "the import receipt `{path}` was made from different inputs; keep it and inspect the change"
         )));
     }
-
-    require_clean_import_base(&git, &base)?;
 
     let mut plans: Vec<Plan> = Vec::new();
     let mut requirement_count = 0;
@@ -463,17 +528,47 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
         }
     }
 
+    if matches!(mode, Mode::Preview) {
+        let mut schema_versions = BTreeMap::new();
+        let mut goals = 0;
+        for record in &records {
+            let version = record.value.get("schemaVersion").and_then(Value::as_u64)
+                .map(|version| version.to_string()).unwrap_or_else(|| "unknown".into());
+            *schema_versions.entry(version).or_default() += 1;
+            goals += usize::from(record.kind == "goal");
+        }
+        let refs = plans.iter().map(|plan| format!("refs/heads/task/{}", plan.id)).collect();
+        estimated_bytes += plans.iter().flat_map(|plan| &plan.changes)
+            .filter_map(|(_, bytes)| bytes.as_ref()).map(|bytes| bytes.len() as u64).sum::<u64>();
+        return Ok(Outcome::Preview(Preview {
+            baseline: base, confirmation, schema_versions, tickets: records.len() - goals, goals,
+            requirements: requirement_count, events: event_count, refs, unresolved, missing_attachments,
+            estimated_bytes,
+        }));
+    }
+
+    require_clean_import_base(&git, &base)?;
+    for file in &source_files {
+        if !git.tree_entry(&base, &file.path)?.is_some_and(|(mode, id)| {
+            matches!(mode.as_str(), "100644" | "100755") && id == file.blob
+        }) {
+            return Err(ImportError::Changed(format!("save `{}` in the import baseline before importing", file.path)));
+        }
+    }
+    let marker = (LEGACY_READ_ONLY.to_string(), Some(import.as_bytes().to_vec()));
     // Build one commit per item from the same baseline. Existing refs are never rewritten.
     let mut updates = Vec::new();
     let mut published = Vec::new();
     let mut commits = BTreeMap::new();
-    for plan in &plans {
+    let item_ids: Vec<_> = plans.iter().map(|plan| plan.id.clone()).collect();
+    for mut plan in plans {
         let ref_name = format!("refs/heads/task/{}", plan.id);
         if git.ref_target(&ref_name)?.is_some() || commits.contains_key(&plan.id) {
             return Err(ImportError::Collision(format!(
                 "`{ref_name}` is already claimed; import will not adopt it without a matching receipt"
             )));
         }
+        plan.changes.push(marker.clone());
         let tree = git.tree_from(Some(&base), &plan.changes)?;
         let message = format!(
             "Work Items: import {} from the legacy ticket store\n",
@@ -495,7 +590,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
         inputs_sha256: sha256(input_hashes.as_bytes()),
         source_files,
         ids,
-        items: plans.iter().map(|plan| plan.id.clone()).collect(),
+        items: item_ids,
         commits,
         events: event_count,
         requirements: requirement_count,
@@ -504,7 +599,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     };
     let receipt_bytes =
         serde_json::to_vec_pretty(&receipt).map_err(|error| ImportError::Io(error.to_string()))?;
-    let receipt_tree = git.tree_from(Some(&base), &[(receipt_path.clone(), Some(receipt_bytes.clone()))])?;
+    let receipt_tree = git.tree_from(Some(&base), &[(receipt_path.clone(), Some(receipt_bytes.clone())), marker])?;
     let receipt_commit = git.commit_object(
         &receipt_tree,
         std::slice::from_ref(&base),
@@ -518,9 +613,22 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     }
     std::fs::write(&full_path, &receipt_bytes)
         .map_err(|error| ImportError::Io(error.to_string()))?;
-    let add = git.output(&["add", "-A", "--", &format!(":(literal){receipt_path}")])?;
+    let marker_path = root.join(LEGACY_READ_ONLY);
+    let marker_file = std::fs::OpenOptions::new().write(true).create_new(true).open(&marker_path);
+    let write_marker = match marker_file {
+        Ok(mut file) => std::io::Write::write_all(&mut file, import.as_bytes()).inspect_err(|_| {
+            let _ = std::fs::remove_file(&marker_path);
+        }),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = write_marker {
+        let _ = std::fs::remove_file(&full_path);
+        return Err(ImportError::Io(error.to_string()));
+    }
+    let add = git.output(&["add", "-A", "--", &format!(":(literal){receipt_path}"), &format!(":(literal){LEGACY_READ_ONLY}")])?;
     if !add.status.success() {
         let _ = std::fs::remove_file(&full_path);
+        let _ = std::fs::remove_file(&marker_path);
         return Err(ImportError::Io(
             String::from_utf8_lossy(&add.stderr).into_owned(),
         ));
@@ -532,23 +640,24 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     });
     if let Err(error) = git.update_refs(&updates) {
         // Roll back only our receipt entry, never reset an unrelated staged path.
-        let _ = git.output(&["reset", "-q", &base, "--", &format!(":(literal){receipt_path}")]);
+        let _ = git.output(&["reset", "-q", &base, "--", &format!(":(literal){receipt_path}"), &format!(":(literal){LEGACY_READ_ONLY}")]);
         let _ = std::fs::remove_file(&full_path);
+        let _ = std::fs::remove_file(&marker_path);
         return Err(ImportError::Git(error));
     }
 
-    Ok(ImportReport {
+    Ok(Outcome::Applied(ImportReport {
         import,
         receipt: receipt_path,
         receipt_commit: Some(receipt_commit),
-        items: plans.len(),
+        items: receipt.items.len(),
         events: event_count,
         requirements: requirement_count,
         refs: published,
         unresolved,
         missing_attachments,
         rerun: false,
-    })
+    }))
 }
 
 fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
@@ -568,7 +677,7 @@ fn collect_attachments(record: &Value, paths: &mut BTreeSet<String>) {
         .filter_map(Value::as_str).map(str::to_string));
 }
 
-fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Result<Option<SourceFile>, ImportError> {
+fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Result<Option<(SourceFile, u64)>, ImportError> {
     if safe_path(path).is_err() || path.contains(':')
         || path.split('/').any(|name| matches!(name, "" | "." | "..") || name.eq_ignore_ascii_case(".git"))
         || (path.to_ascii_lowercase().starts_with(".intcad/") && !path.starts_with(".intcad/rounds/"))
@@ -607,7 +716,7 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
         }
         return Err(not_saved());
     }
-    Ok(Some(SourceFile { path: path.into(), sha256: sha256(&saved), blob }))
+    Ok(Some((SourceFile { path: path.into(), sha256: sha256(&saved), blob }, saved.len() as u64)))
 }
 
 struct Plan {
@@ -691,23 +800,10 @@ fn stable_id(seed: &str) -> String {
     )
 }
 
-/// Unused refs that the import would create, for a preview without writing.
-pub fn preview(root: &Path) -> Result<Vec<String>, ImportError> {
-    let folder = root.join(LEGACY_DIR);
-    if !folder.is_dir() {
-        return Ok(Vec::new());
+/// Preview with the same parser and plan builder as import, without writing or locking.
+pub fn preview(root: &Path) -> Result<Preview, ImportError> {
+    match run(root, Mode::Preview)? {
+        Outcome::Preview(preview) => Ok(preview),
+        Outcome::Applied(_) => unreachable!("preview mode"),
     }
-    let files = read_legacy(&folder)?;
-    let mut ids = BTreeSet::new();
-    for (_, bytes) in files {
-        let value: Value = serde_json::from_slice(bytes.as_slice())
-            .map_err(|error| ImportError::Invalid(error.to_string()))?;
-        if let Some(uid) = value.get("uid").and_then(Value::as_str) {
-            ids.insert(uid.to_string());
-        }
-    }
-    Ok(ids
-        .into_iter()
-        .map(|id| format!("refs/heads/task/{id}"))
-        .collect())
 }

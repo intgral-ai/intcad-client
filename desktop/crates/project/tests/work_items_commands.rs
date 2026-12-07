@@ -168,6 +168,77 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
+    use intcad_project::project::tickets;
+    let (path, mut session) = project();
+    let host = Host {
+        enabled: true,
+        account: Some(tickets::Person { account: "synthetic".into(), name: "Pat".into() }),
+        ..Default::default()
+    };
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let call = |session: &mut Session, id, params| command::execute(session, &host, id, &params).unwrap();
+    let legacy = tickets::create(&path, tickets::Draft {
+        title: "Legacy bracket".into(), requirements: vec!["Hole clearance".into()],
+        ..Default::default()
+    }, &host.person(), &host.limit).unwrap();
+    git.text(&["add", "--", ".intcad/tickets"]).unwrap();
+    git.text(&["commit", "-qm", "legacy records"]).unwrap();
+    let base = git.resolve("HEAD").unwrap();
+    let count = git.text(&["count-objects", "-v"]).unwrap();
+    let refs = git.text(&["for-each-ref"]).unwrap();
+    let index = git.text(&["write-tree"]).unwrap();
+    let preview = call(&mut session, "work_item.migrate_preview", json!({})).unwrap();
+    assert_eq!(preview["baseline"], base);
+    assert_eq!(preview["tickets"], 1);
+    assert_eq!(preview["goals"], 0);
+    assert_eq!(preview["requirements"], 1);
+    assert_eq!(preview["events"], 1);
+    assert_eq!(preview["refs"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["schemaVersions"].as_object().unwrap().values().next().unwrap(), 1);
+    assert!(preview["estimatedBytes"].as_u64().unwrap() > 0);
+    assert_eq!(git.text(&["count-objects", "-v"]).unwrap(), count);
+    assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
+    assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+    assert!(git.text(&["status", "--porcelain"]).unwrap().is_empty());
+    assert!(call(&mut session, "work_item.migrate", json!({})).is_err());
+
+    tickets::comment(&path, &legacy.id, &host.person(), "Before cutover", &[], false).unwrap();
+    git.text(&["add", "--", ".intcad/tickets"]).unwrap();
+    git.text(&["commit", "-qm", "legacy comment"]).unwrap();
+    let old = git.resolve("HEAD").unwrap();
+    let stale = call(&mut session, "work_item.migrate", json!({"confirmation":preview["confirmation"]})).unwrap_err();
+    assert!(stale.to_string().contains("preview"), "{stale}");
+    assert_eq!(git.resolve("HEAD").unwrap(), old);
+    tickets::comment(&path, &legacy.id, &host.person(), "Still writable after refusal", &[], false).unwrap();
+    git.text(&["add", "--", ".intcad/tickets"]).unwrap();
+    git.text(&["commit", "-qm", "still legacy"]).unwrap();
+    let preview = call(&mut session, "work_item.migrate_preview", json!({})).unwrap();
+    let result = call(&mut session, "work_item.migrate", json!({"confirmation":preview["confirmation"]})).unwrap();
+    assert_eq!(result["events"], 3);
+    let log_path = path.join(".intcad/tickets/events.jsonl");
+    let old_log = std::fs::read(&log_path).unwrap();
+    assert_eq!(tickets::load(&path, &legacy.id).unwrap().title, "Legacy bracket");
+    let comment = tickets::comment(&path, &legacy.id, &host.person(), "No legacy write", &[], false).unwrap_err();
+    assert!(comment.to_string().contains("read-only"), "{comment}");
+    let create = tickets::create(&path, tickets::Draft { title: "No ticket".into(), ..Default::default() }, &host.person(), &host.limit).unwrap_err();
+    assert!(create.to_string().contains("read-only"), "{create}");
+    let view = tickets::store_view(&path, &legacy.id, b"synthetic view").unwrap_err();
+    assert!(view.to_string().contains("read-only"), "{view}");
+    assert!(!path.join("attachments").exists());
+    assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
+    let new_comment = call(&mut session, "work_item.comment", json!({
+        "id":legacy.uid,"actor":"Pat","text":"Versioned comment"
+    })).unwrap();
+    assert_eq!(new_comment["recorded"], true);
+    git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
+    assert!(tickets::comment(&path, &legacy.id, &host.person(), "No task checkout exception", &[], false)
+        .unwrap_err().to_string().contains("read-only"));
+    assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     use intcad_project::work_items::{Check, CheckResult, Git, Item, check, format};
     let (path, mut caller) = project();
