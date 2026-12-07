@@ -411,6 +411,15 @@ fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
 
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
 pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
+    publish_checkout(git, update, expected, || Ok(()))
+}
+
+fn publish_checkout(
+    git: &Git,
+    update: &RefUpdate,
+    expected: &[(&str, &str)],
+    after_checkout: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<(), ActionError> {
     require_no_unfinished_action(git)?;
     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
     require_publication_base(git, &update.name, &update.old)?;
@@ -473,8 +482,7 @@ pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&s
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
-    write_json(&journal_path, &journal)?;
-    sync_archive_parents(&journal_path, git.git_dir())?;
+    write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(test)]
     tests::interrupt_at("publication-journal");
     require_publication_base(git, &update.name, &update.old)?;
@@ -485,6 +493,7 @@ pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&s
     git.text(&["read-tree", "-m", "-u", &update.old, &update.new])?;
     #[cfg(test)]
     tests::interrupt_at("publication-checkout");
+    after_checkout()?;
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
         || !checkout_status_is_safe(git)?
         || git.text(&["write-tree"])? != tree
@@ -773,7 +782,7 @@ fn retire_published(git: &Git, _journal: &Journal, path: &Path, backups: &Path, 
 fn checkout_status_is_safe(git: &Git) -> Result<bool, ActionError> {
     // Inspect effective configuration, including global and included files, without running
     // a worktree scan that can execute a configured clean filter or fsmonitor command.
-    let config = git.output(&["config", "--get-regexp", r"^(filter\..*\.(clean|process)|core\.fsmonitor)$"])?;
+    let config = git.output(&["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|core\.fsmonitor)$"])?;
     if config.status.code() != Some(1) {
         return Ok(false);
     }
@@ -937,6 +946,25 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), ActionError> {
     write_synced(path, &bytes)
 }
 
+fn write_publication_journal(git: &Git, path: &Path, journal: &Journal) -> Result<(), ActionError> {
+    let temporary = path.with_extension(format!("{}.preparing", format::new_id()));
+    let bytes = serde_json::to_vec_pretty(journal).map_err(|error| ActionError::Io(error.to_string()))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| ActionError::Io(format!("could not open a temporary publication journal: {error}")))?;
+    let prepared = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = prepared.and_then(|()| {
+        #[cfg(test)]
+        tests::interrupt_at("publication-manifest-prepared");
+        std::fs::rename(&temporary, path)
+    });
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ActionError::Io(format!("could not activate the publication journal: {error}")));
+    }
+    sync_archive_parents(path, git.git_dir())
+}
+
 fn sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -984,6 +1012,7 @@ mod tests {
     #[test]
     fn checked_out_publication_recovers_without_overwriting_external_edits() {
         for (stop, external) in [
+            ("publication-manifest-prepared", false),
             ("publication-journal", false),
             ("publication-checkout", true),
             ("publication-ref", true),
@@ -1012,10 +1041,24 @@ mod tests {
             assert_eq!(holder.pid, pid);
             std::fs::remove_file(lock).unwrap();
             let head = git.resolve("HEAD").unwrap();
-            let expected_index = if stop == "publication-journal" { git.commit_tree(&base).unwrap() } else { target_tree };
+            let expected_index = if matches!(stop, "publication-manifest-prepared" | "publication-journal") {
+                git.commit_tree(&base).unwrap()
+            } else { target_tree };
             assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
             assert_eq!(head == base, stop != "publication-ref");
             let active_dir = git.private("journal").unwrap();
+            if stop == "publication-manifest-prepared" {
+                let entries: Vec<_> = std::fs::read_dir(active_dir).unwrap().map(Result::unwrap).collect();
+                assert_eq!(entries.len(), 1);
+                let pending = entries[0].path();
+                assert_eq!(pending.extension().unwrap(), "preparing");
+                let journal: Journal = serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
+                assert_eq!(journal.base, base);
+                assert!(recover(&git).unwrap().is_empty());
+                assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
+                std::fs::remove_dir_all(root).unwrap();
+                continue;
+            }
             assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
             if external {
                 std::fs::write(root.join("model.txt"), b"external edit\n").unwrap();
@@ -1044,6 +1087,41 @@ mod tests {
     }
 
     #[test]
+    fn checked_out_publication_keeps_the_journal_when_a_guarded_ref_moves() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+        git.text(&["add", "--", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "original model"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "candidate\n").unwrap();
+        let source = "refs/heads/contribution";
+        git.text(&["update-ref", source, &base]).unwrap();
+        let lock = Lock::acquire(&git).unwrap();
+        let result = publish_checkout(&git, &RefUpdate {
+            name: "refs/heads/main".into(), old: base.clone(), new: commit.clone(),
+        }, &[(source, &base)], || {
+            git.text(&["update-ref", source, &commit, &base])?;
+            Ok(())
+        });
+        assert!(matches!(result, Err(ActionError::Git(_))), "{result:?}");
+        drop(lock);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.resolve(source).unwrap(), commit);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { directory, .. }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
+        assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"new\n");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.resolve(source).unwrap(), commit);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     #[ignore = "launched and joined by checked_out_publication_recovers_without_overwriting_external_edits"]
     fn interrupt_publication_child() {
         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
@@ -1068,6 +1146,26 @@ mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"external untracked bytes\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checked_out_publication_never_invokes_a_smudge_only_filter() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join(".gitattributes"), b"model.txt filter=publication\n").unwrap();
+        git.text(&["add", "--", ".gitattributes"]).unwrap();
+        git.text(&["commit", "-qm", "configure model attributes"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"incoming\n".to_vec()))]).unwrap();
+        let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
+        git.text(&["config", "filter.publication.smudge", "echo invoked > ran-smudge; cat"]).unwrap();
+
+        let result = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        assert!(!root.join("ran-smudge").exists(), "checkout must not run the filter");
+        assert!(result.is_err());
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert!(!root.join("model.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
