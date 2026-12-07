@@ -95,6 +95,8 @@ jobs:
     # on.workflow_call.outputs; a same-run consumer uses needs.release_admission.
     outputs:
       approved: ${{ steps.admission.outputs.approved }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
       binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
       qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
       engine_revision: ${{ steps.admission.outputs.engine_revision }}
@@ -127,6 +129,7 @@ jobs:
         run: python3 -B control/.github/release-drafts/release_admission.py
 
       - name: Upload only the private release admission
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-release-admission
@@ -333,6 +336,17 @@ jobs:
       run_id: ${{ github.run_id }}
       run_attempt: ${{ github.run_attempt }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+      workflow_sha: ${{ github.workflow_sha }}
+      engine_revision: ${{ steps.build.outputs.engine_revision }}
+      source_revision: ${{ steps.build.outputs.source_revision }}
+      source_tree: ${{ steps.build.outputs.source_tree }}
+      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
+      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}
+      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}
+      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
     steps:
       - *control
       - name: Check out the independently pinned candidate commit
@@ -762,3 +776,555 @@ jobs:
           INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_macos_arm64.outputs.available }}
           INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-macos-arm64/snapshot.tar.gz
         run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64
+  linux_build_payload:
+    name: Verify the one Linux build payload
+    # The Linux path waits only for the one Jammy producer and the protected
+    # release admission. Windows and macOS are independent siblings; this job
+    # is the readiness edge that lets verified Linux facts reach format stages
+    # without waiting for either native job or for a reusable workflow result.
+    needs: [build, release_admission]
+    if: >-
+      github.run_attempt == '1' &&
+      needs.build.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_cli_sha256 != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    # Fixed by-ID artifact reads only. The token is the workflow token and is
+    # passed only to the trusted verifier's child process.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+      artifact_id: ${{ steps.verify.outputs.artifact_id }}
+      archive_sha256: ${{ steps.verify.outputs.archive_sha256 }}
+      archive_bytes: ${{ steps.verify.outputs.archive_bytes }}
+      inventory_sha256: ${{ steps.verify.outputs.inventory_sha256 }}
+      inventory_bytes: ${{ steps.verify.outputs.inventory_bytes }}
+      intcad_sha256: ${{ steps.verify.outputs.intcad_sha256 }}
+      intcad_bytes: ${{ steps.verify.outputs.intcad_bytes }}
+      intcad_cli_sha256: ${{ steps.verify.outputs.intcad_cli_sha256 }}
+      intcad_cli_bytes: ${{ steps.verify.outputs.intcad_cli_bytes }}
+      engine_revision: ${{ steps.verify.outputs.engine_revision }}
+      source_revision: ${{ steps.verify.outputs.source_revision }}
+      source_tree: ${{ steps.verify.outputs.source_tree }}
+      lock_sha256: ${{ steps.verify.outputs.lock_sha256 }}
+      workflow_sha: ${{ steps.verify.outputs.workflow_sha }}
+      run_id: ${{ steps.verify.outputs.run_id }}
+      run_attempt: ${{ steps.verify.outputs.run_attempt }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      qualification_sha256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+    steps:
+      - *control
+      # The verifier must not use whichever `gh` happens to be on PATH. This
+      # separate no-token step downloads the official pinned Linux amd64 CLI,
+      # verifies the archive and binary digests, and exposes only a private
+      # absolute path. The token is added later, only to the verifier step.
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
+      # Release identity comes from the protected admission; inventory and
+      # binary pins come from the trusted controller's staged output measured
+      # before upload. No pin is read from the downloaded ZIP.
+      - name: Prepare the fixed payload pins from admitted facts
+        id: prepare
+        env:
+          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+          RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+          RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+          RELEASE_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+          RELEASE_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+          RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+          RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+          RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+          BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+          BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+          BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+          BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+          BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+          BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+          BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+          BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+          BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+          BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+          BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+          BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+          BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+        run: >-
+          python3 -B -c "import sys; sys.path.insert(0, 'control/.github/release-drafts'); import linux_build_payload_github as m; m.prepare_from_environment()"
+
+      - name: Verify the one Linux build payload by ID
+        id: verify
+        env:
+          INTCAD_LINUX_BUILD_PINS: ${{ steps.prepare.outputs.pins }}
+          INTCAD_LINUX_BUILD_PRODUCER_RECEIPT: ${{ steps.prepare.outputs.receipt }}
+          INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+          INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_build_payload_github.py
+
+  linux_tar_policy:
+    name: Check the versioned Linux tarball policy
+    # This node has no environment, no secret, no artifact token and no
+    # artifact read. The checked-in policy is disabled, so the approval
+    # environment is not scheduled on the default path.
+    needs: [linux_build_payload, release_admission]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.policy.outputs.enabled }}
+    steps:
+      - *control
+
+      - name: Read the default-closed tarball policy
+        id: policy
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py policy
+
+  linux_tar_input:
+    name: Produce and verify the private Linux tarball
+    # The tarball is a release format, not part of an ordinary direct dispatch.
+    # It waits only for the verified Linux payload, protected admission and the
+    # versioned enable switch. The protected approval environment is referenced
+    # only on this job, so a disabled policy skips it without scheduling a
+    # deployment or reading its secrets.
+    needs: [linux_tar_policy, linux_build_payload, release_admission]
+    if: >-
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_build_payload.outputs.run_id == github.run_id &&
+      needs.linux_build_payload.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.linux_build_payload.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_build_payload.outputs.qualification_sha256 == needs.release_admission.outputs.qualification_sha256 &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.archive_bytes != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != ''
+    # Owner-provisioned protected environment. Required reviewers must not
+    # include the submitter, deployment branches must be protected main, and
+    # the environment secret must be uniquely scoped (no repo/org fallback).
+    # This workflow does not create or configure the environment.
+    environment:
+      name: intcad-linux-tarball-approval
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    # Actionlint cannot infer an environment-secret name from the repository
+    # schema. The value below is only the fixed secret name; the secret itself
+    # is resolved from this job's protected environment when the job starts.
+    env:
+      INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_TAR_ENVIRONMENT_PIN
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      artifact_id: ${{ steps.readback.outputs.artifact_id }}
+      archive_sha256: ${{ steps.readback.outputs.archive_sha256 }}
+      archive_bytes: ${{ steps.readback.outputs.archive_bytes }}
+      tarball_name: ${{ steps.readback.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.readback.outputs.tarball_sha256 }}
+      tarball_bytes: ${{ steps.readback.outputs.tarball_bytes }}
+      handoff_sha256: ${{ steps.readback.outputs.handoff_sha256 }}
+      handoff_bytes: ${{ steps.readback.outputs.handoff_bytes }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      workflow_sha: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+      run_id: ${{ needs.linux_build_payload.outputs.run_id }}
+      run_attempt: ${{ needs.linux_build_payload.outputs.run_attempt }}
+    steps:
+      - *control
+
+      # The environment-scoped owner pin is the only source of the exact
+      # approval and auxiliary artifact IDs/digests for this attempt. It is
+      # validated without an artifact token or download. An approved
+      # environment without this pin is not evidence.
+      - name: Select the owner runtime pin for this protected attempt
+        id: authorize
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          INTCAD_LINUX_TAR_RUNTIME_PIN: ${{ secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET] }}
+          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize
+
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
+      # Token-bearing read/measure step. It downloads only fixed by-ID
+      # artifacts, validates the exact admission and owner pins, and stages
+      # private inputs. It does not run the tar producer.
+      - name: Acquire and measure the exact approved inputs
+        id: acquire
+        if: steps.authorize.outputs.authorized == 'true'
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          INTCAD_LINUX_TAR_GUARD: ${{ steps.authorize.outputs.guard }}
+          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+          RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+          RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+          RELEASE_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+          RELEASE_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+          RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+          RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+          RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+          LINUX_PAYLOAD_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
+          LINUX_PAYLOAD_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
+          LINUX_PAYLOAD_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
+          LINUX_PAYLOAD_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
+          LINUX_PAYLOAD_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
+          LINUX_PAYLOAD_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
+          LINUX_PAYLOAD_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
+          LINUX_PAYLOAD_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
+          LINUX_PAYLOAD_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
+          LINUX_PAYLOAD_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
+          LINUX_PAYLOAD_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
+          LINUX_PAYLOAD_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
+          LINUX_PAYLOAD_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
+          LINUX_PAYLOAD_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
+          LINUX_PAYLOAD_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
+          LINUX_PAYLOAD_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
+          LINUX_PAYLOAD_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+          LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+          LINUX_PAYLOAD_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
+          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+          ADMISSION_ARCHIVE_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py acquire
+
+      # Token-free stage and producer step. It revalidates the private
+      # manifest, re-hashes the staged inputs and calls the strict producer.
+      - name: Stage the approved bytes and produce the private tarball
+        id: stage
+        if: steps.acquire.outputs.manifest != ''
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          INTCAD_LINUX_TAR_GUARD: ${{ steps.authorize.outputs.guard }}
+          INTCAD_LINUX_TAR_ACQUISITION: ${{ steps.acquire.outputs.manifest }}
+          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+          RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+          RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py stage
+
+      - name: Upload the private tarball and handoff
+        id: upload
+        if: steps.stage.outputs.tarball_sha256 != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-client-linux-tarball-x86_64
+          path: |
+            ${{ steps.stage.outputs.tarball }}
+            ${{ steps.stage.outputs.handoff }}
+          retention-days: 7
+          if-no-files-found: error
+
+      # Separate scoped token use: download the exact uploaded artifact by ID,
+      # verify upload identity/digest/size, strict ZIP members, the uploaded
+      # handoff and the tar member digest before declaring verified.
+      - name: Read back the uploaded tarball bytes by ID
+        id: readback
+        if: steps.upload.outcome == 'success'
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          INTCAD_LINUX_TAR_BINDING: ${{ steps.stage.outputs.binding }}
+          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          INTCAD_LINUX_TAR_TARBALL_NAME: ${{ steps.stage.outputs.tarball_name }}
+          INTCAD_LINUX_TAR_TARBALL_SHA256: ${{ steps.stage.outputs.tarball_sha256 }}
+          INTCAD_LINUX_TAR_TARBALL_BYTES: ${{ steps.stage.outputs.tarball_bytes }}
+          INTCAD_LINUX_TAR_HANDOFF_SHA256: ${{ steps.stage.outputs.handoff_sha256 }}
+          INTCAD_LINUX_TAR_HANDOFF_BYTES: ${{ steps.stage.outputs.handoff_bytes }}
+          INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py readback
+
+  linux_tar:
+    name: Hold the tarball lifecycle on the verified input
+    # Independent readiness edge: only the verified same-run tar input and its
+    # separate protected binding. No DEB/RPM/AppImage, native lane, sibling
+    # consumer or final exact-eight aggregate is a dependency.
+    needs: [linux_tar_input, release_admission]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.archive_bytes != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != ''
+    runs-on: ubuntu-22.04
+    # Shared non-secret verified-input facts for the three independent
+    # consumers. The GitHub token is added only on each token-bearing intake
+    # step; the token-free track step gets no token or gh path.
+    env: &fanout_inputs
+      INTCAD_LINUX_TAR_VERIFIED: ${{ needs.linux_tar_input.outputs.verified }}
+      INTCAD_LINUX_TAR_ARTIFACT_ID: ${{ needs.linux_tar_input.outputs.artifact_id }}
+      INTCAD_LINUX_TAR_ARCHIVE_SHA256: ${{ needs.linux_tar_input.outputs.archive_sha256 }}
+      INTCAD_LINUX_TAR_ARCHIVE_BYTES: ${{ needs.linux_tar_input.outputs.archive_bytes }}
+      INTCAD_LINUX_TAR_TARBALL_NAME: ${{ needs.linux_tar_input.outputs.tarball_name }}
+      INTCAD_LINUX_TAR_TARBALL_SHA256: ${{ needs.linux_tar_input.outputs.tarball_sha256 }}
+      INTCAD_LINUX_TAR_TARBALL_BYTES: ${{ needs.linux_tar_input.outputs.tarball_bytes }}
+      INTCAD_LINUX_TAR_HANDOFF_SHA256: ${{ needs.linux_tar_input.outputs.handoff_sha256 }}
+      INTCAD_LINUX_TAR_HANDOFF_BYTES: ${{ needs.linux_tar_input.outputs.handoff_bytes }}
+      INTCAD_LINUX_TAR_RUN_ID: ${{ needs.linux_tar_input.outputs.run_id }}
+      INTCAD_LINUX_TAR_RUN_ATTEMPT: ${{ needs.linux_tar_input.outputs.run_attempt }}
+      INTCAD_LINUX_TAR_WORKFLOW_SHA: ${{ needs.linux_tar_input.outputs.workflow_sha }}
+      INTCAD_LINUX_TAR_BINDING_SHA256: ${{ needs.linux_tar_input.outputs.binding_sha256 }}
+      RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      RELEASE_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      RELEASE_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_ARCHIVE_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - *control
+
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
+      # Token-bearing read only. The exact tar artifact and the separate
+      # release admission are read by ID, checked against the readback facts,
+      # staged in this consumer's private workspace and verified again through
+      # verify_linux_fanout.py. This step does not run any lifecycle.
+      - name: Acquire and verify the exact tar input by ID
+        id: intake
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: tar
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
+
+      # Token-free and deliberately blocked: no lifecycle recipe, install/run/
+      # update/login/Agent evidence or permission exists. It records the
+      # verified input as not qualified and exits 78 without package output.
+      - name: Hold the lifecycle until its recipe and authorization exist
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: tar
+          INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
+        run: |
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+
+  linux_arch:
+    name: Hold Arch packaging on the verified input
+    needs: [linux_tar_input, release_admission]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.archive_bytes != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != ''
+    runs-on: ubuntu-22.04
+    env: *fanout_inputs
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - *control
+
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
+      - name: Acquire and verify the exact tar input by ID
+        id: intake
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: arch
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
+
+      - name: Hold the lifecycle until its recipe and authorization exist
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: arch
+          INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
+        run: |
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+
+  linux_flatpak:
+    name: Hold Flatpak packaging on the verified input
+    needs: [linux_tar_input, release_admission]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.archive_bytes != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != ''
+    runs-on: ubuntu-22.04
+    env: *fanout_inputs
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - *control
+
+      - name: Provision the pinned official GitHub CLI
+        id: provision_gh
+        run: python3 -B control/.github/scripts/desktop_build_gh.py
+
+      - name: Acquire and verify the exact tar input by ID
+        id: intake
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: flatpak
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+          INTCAD_LINUX_TAR_GH_TOKEN: ${{ github.token }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
+
+      - name: Hold the lifecycle until its recipe and authorization exist
+        env:
+          INTCAD_LINUX_TAR_CONSUMER: flatpak
+          INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
+        run: |
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track

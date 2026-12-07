@@ -412,6 +412,70 @@ def build_inventory(*, run, runner, toolchain, native_dependencies, qualificatio
     }
 
 
+def staged_measurements(out):
+    """Measure the exact staged evidence before any upload step consumes it.
+
+    The returned values are job outputs, not a caller-provided pin or a
+    re-reading of the later ZIP. They let the release-only verifier bind the
+    downloaded inventory and both binaries to what this trusted controller
+    actually staged.
+    """
+    policy.require_artifact(out)
+    inventory_raw = (out / "inventory.json").read_bytes()
+    try:
+        inventory = json.loads(inventory_raw)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise policy.PolicyError("invalid staged inventory") from error
+    candidate, run, build = (
+        inventory.get("candidate"), inventory.get("run"), inventory.get("build"),
+    )
+    policy.require(type(candidate) is dict and type(run) is dict and type(build) is dict,
+                   "invalid staged inventory")
+    policy.require(build.get("engine_source") == policy.ENGINE_SOURCE,
+                   "invalid staged Engine source")
+    sha40 = re.compile(r"[0-9a-f]{40}")
+    sha256 = re.compile(r"[0-9a-f]{64}")
+    policy.require(
+        all(type(value) is str and sha40.fullmatch(value) is not None for value in (
+            candidate.get("commit"), candidate.get("tree"), run.get("workflow_sha"),
+        ))
+        and type(candidate.get("lock_sha256")) is str
+        and sha256.fullmatch(candidate["lock_sha256"]) is not None,
+        "invalid staged inventory facts",
+    )
+    measurements = {
+        "inventory_sha256": "sha256:" + hashlib.sha256(inventory_raw).hexdigest(),
+        "inventory_bytes": len(inventory_raw),
+        "source_revision": candidate["commit"],
+        "source_tree": candidate["tree"],
+        "lock_sha256": "sha256:" + candidate["lock_sha256"],
+        "engine_revision": policy.ENGINE_REV,
+        "run_id": run.get("run_id"),
+        "run_attempt": run.get("run_attempt"),
+        "workflow_sha": run["workflow_sha"],
+    }
+    policy.require(
+        type(measurements["run_id"]) is int and measurements["run_id"] > 0
+        and type(measurements["run_attempt"]) is int and measurements["run_attempt"] > 0,
+        "invalid staged inventory facts",
+    )
+    for name in policy.BINARIES:
+        path = out / name
+        info = path.lstat()
+        measurements[name.replace("-", "_") + "_sha256"] = (
+            "sha256:" + policy.sha256(path)
+        )
+        measurements[name.replace("-", "_") + "_bytes"] = info.st_size
+    return {key: str(value) for key, value in measurements.items()}
+
+
+def write_outputs(path, values):
+    with Path(path).open("a", encoding="utf-8") as output:
+        for key, value in values.items():
+            policy.require("\n" not in value and "\r" not in value, "invalid build output")
+            print(f"{key}={value}", file=output)
+
+
 def main(cache_receipt=None):
     run = policy.run_facts()
     candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
@@ -444,6 +508,9 @@ def main(cache_receipt=None):
         json.dump(inventory, file, indent=2, sort_keys=True)
         file.write("\n")
     policy.require_artifact(out)
+    # Emit the exact staged facts before the evidence upload step runs. The
+    # release-only verifier uses these as independent pins, not the later ZIP.
+    write_outputs(os.environ["GITHUB_OUTPUT"], staged_measurements(out))
 
 
 if __name__ == "__main__":

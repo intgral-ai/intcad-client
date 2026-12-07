@@ -1,9 +1,25 @@
-"""Draft private Linux tarball producer. The protected caller supplies authority.
+"""Private Linux tarball staging and producer. The protected caller supplies authority.
 
-Neither the approval SHA-256 nor the current binding may be taken from the
-offered stage or its download. The caller must authenticate both and supply
-an isolated stage with no other writers. This tool neither authorizes the
-payload nor certifies install, upgrade, signing, or publication.
+``produce`` is the low-level deterministic producer. The real staging entrypoint
+is ``produce_from_verified_payload``: it requires the same-run verified payload
+ZIP and facts, the protected release binding, an independently pinned
+format-specific approval, and a separately trusted auxiliary snapshot. It stages
+only the two pinned ELF members read back from the approved ZIP and the exact
+owner-approved auxiliary files, then calls ``produce`` for the official layout,
+deterministic tar and atomic publication.
+
+The approval SHA-256 pin, the verified facts and the current binding must not be
+taken from the offered ZIP, handoff or auxiliary snapshot, and this module never
+synthesizes an approval from payload or another format. The caller must
+authenticate every pin, supply an isolated auxiliary snapshot with no other
+writers, and keep the snapshot and payload independent of the expected pins.
+The approval has exactly ``schemaVersion``, ``kind``, ``scope``, ``format``,
+``target``, ``binding``, ``evidence``, ``tools`` and ``files``. Its ``evidence``
+digests cover releasePlatform, clientValidation, noticeDisposition,
+agentDisposition and toolchain; the ``files`` map is the exact staged inventory.
+The verified facts are the small JSON object printed by the same-run Linux
+payload verifier. This tool neither authorizes the payload nor certifies
+install, upgrade, signing, or publication.
 """
 
 import argparse
@@ -19,6 +35,11 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import zipfile
+import zlib
+
+import linux_build_payload as payload
+from verify_release_bytes import Blocked, check_zip_members
 
 JAMMY_TOOLS = {
     "tar": "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2",
@@ -33,21 +54,57 @@ BINDING_COMMITS = ("workflowSha", "sourceRevision", "sourceTree")
 BINDING_INTS = ("repositoryId", "runId", "runAttempt")
 EVIDENCE = {"releasePlatform", "clientValidation", "noticeDisposition", "agentDisposition", "toolchain"}
 BINARIES = {"bin/intcad", "bin/intcad-cli"}
+TARBALL_FORMAT = "tar.gz"
+APPROVAL_FIELDS = (
+    "schemaVersion", "kind", "scope", "format", "target", "binding", "evidence",
+    "tools", "files",
+)
+FACTS_FIELDS = {
+    "schemaVersion", "kind", "repositoryId", "runId", "runAttempt", "workflowSha",
+    "engineRevision", "artifactId", "artifactName", "archiveSha256", "archiveBytes",
+    "inventorySha256", "inventoryBytes", "sourceRevision", "sourceTree", "lockSha256",
+    "target", "binaries",
+}
+FACTS_LIMIT = 64 * 1024
+ELF_MAGIC = b"\x7fELF"
 AGENT = "lib/intcad/mastra-agent/"
-REQUIRED = BINARIES | {
-    "share/applications/ai.intgral.intcad.desktop",
-    "share/mime/packages/ai.intgral.intcad.xml",
-    "share/metainfo/ai.intgral.intcad.metainfo.xml",
-} | {
-    f"share/doc/intcad/{name}" for name in (
+# The packaged Agent minimum comes from the frozen
+# desktop/packaging/linux/package.sh preflight and
+# desktop/crates/ui-egui/src/agent_chat/acp_client.rs::packaged_agent. Within
+# the Agent bundle the Node runtime is the only executable; the two product
+# ELFs are also 0755. The Agent entry, manifests and licences are text
+# metadata. desktop/SOURCES.md also requires the product attribution and
+# vendor-notice bundle in usr/share/doc/intcad; the prior licence, notice and
+# Agent notice set is unchanged.
+AGENT_REQUIRED = {
+    f"{AGENT}node": "0755",
+    f"{AGENT}agent.json": "0644",
+    f"{AGENT}agent/main.mjs": "0644",
+    f"{AGENT}node_modules/@mastra/code-sdk/package.json": "0644",
+    f"{AGENT}node_modules/@agentclientprotocol/sdk/package.json": "0644",
+    f"{AGENT}licenses/THIRD-PARTY-LICENSES.txt": "0644",
+    f"{AGENT}licenses/NODE-LICENSE.txt": "0644",
+}
+DOC_REQUIRED = {
+    "share/doc/intcad/ATTRIBUTION.md": "0644",
+    "share/doc/intcad/NOTICE-BUNDLE.md": "0644",
+}
+REQUIRED_MODES = {
+    **{name: "0755" for name in BINARIES},
+    **{f"share/doc/intcad/{name}": "0644" for name in (
         "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "THIRD-PARTY-LICENSES.txt",
         "ASSISTANT-THIRD-PARTY-NOTICES.txt", "WEB-VIEW-PLATFORM-NOTICES.txt",
         "MASTRA-AGENT-THIRD-PARTY-LICENSES.txt", "MASTRA-AGENT-NODE-LICENSE.txt",
-    )
-} | {
-    f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png"
-    for size in (16, 24, 32, 48, 64, 128, 256, 512)
+    )},
+    **DOC_REQUIRED,
+    **AGENT_REQUIRED,
+    "share/applications/ai.intgral.intcad.desktop": "0644",
+    "share/mime/packages/ai.intgral.intcad.xml": "0644",
+    "share/metainfo/ai.intgral.intcad.metainfo.xml": "0644",
+    **{f"share/icons/hicolor/{size}x{size}/apps/ai.intgral.intcad.png": "0644"
+       for size in (16, 24, 32, 48, 64, 128, 256, 512)},
 }
+REQUIRED = set(REQUIRED_MODES)
 
 
 class Refused(ValueError):
@@ -108,18 +165,107 @@ def _validate_binding(binding):
 
 def _validate_files(files):
     _require(type(files) is dict and len(files) <= 50_000, "invalid approved member inventory")
-    _require(REQUIRED <= files.keys() and any(name.startswith(AGENT) for name in files), "missing required members")
+    _require(REQUIRED <= files.keys(), "missing required members")
+    _require({name for name in files if name.startswith("bin/")} == BINARIES,
+             "unapproved binary member")
     for name, info in files.items():
         _require(_matches(r"(bin|lib|share)/[^\\\x00-\x1f\x7f]+", name)
                  and all(part not in ("", ".", "..") for part in name.split("/")), "invalid member path")
         _require(_fields(info, ("size", "mode", "sha256")) and type(info["size"]) is int and info["size"] >= 0
                  and info["mode"] in ("0644", "0755") and _matches(SHA, info["sha256"]), "invalid member metadata")
-        if name in REQUIRED:
-            _require(info["size"] > 0 and info["mode"] == ("0755" if name in BINARIES else "0644"),
+        if name in REQUIRED_MODES:
+            _require(info["size"] > 0 and info["mode"] == REQUIRED_MODES[name],
                      "invalid required member size or mode")
     directories = {str(parent) for name in files for parent in PurePosixPath(name).parents} - {"."}
     _require(not directories.intersection(files), "member is also a directory")
     return directories
+
+
+def _validate_approval(approval):
+    """Validate one explicitly pinned format approval without synthesizing it."""
+    _require(_fields(approval, APPROVAL_FIELDS)
+             and type(approval["schemaVersion"]) is int
+             and approval["schemaVersion"] == 1
+             and approval["kind"] == "intcad-client-linux-tarball-approval"
+             and approval["scope"] == "private-linux-tarball"
+             and approval["format"] == TARBALL_FORMAT
+             and approval["target"] == payload.TARGET,
+             "invalid private tarball approval")
+    _validate_binding(approval["binding"])
+    evidence = approval["evidence"]
+    _require(_fields(evidence, EVIDENCE)
+             and all(_matches(SHA, value) for value in evidence.values()),
+             "incomplete approval evidence")
+    _require(approval["tools"] == JAMMY_TOOLS,
+             "tool approval differs from verified Jammy recipe")
+    return _validate_files(approval["files"])
+
+
+def _validate_facts(facts):
+    """Validate small facts emitted only by the same-run Linux payload verifier."""
+    _require(_fields(facts, FACTS_FIELDS), "invalid verified payload facts")
+    _require(type(facts["schemaVersion"]) is int and facts["schemaVersion"] == 1
+             and facts["kind"] == payload.PAYLOAD_KIND,
+             "invalid verified payload facts")
+    _require(type(facts["repositoryId"]) is int
+             and facts["repositoryId"] == payload.REPOSITORY_ID,
+             "invalid verified payload repository")
+    _require(type(facts["runId"]) is int and 0 < facts["runId"] < 10**20
+             and type(facts["runAttempt"]) is int and facts["runAttempt"] == 1,
+             "invalid verified payload run")
+    _require(_matches(COMMIT, facts["workflowSha"]),
+             "invalid verified payload workflow")
+    _require(type(facts["engineRevision"]) is str
+             and facts["engineRevision"] == payload.ENGINE_REVISION,
+             "invalid verified payload Engine")
+    _require(type(facts["artifactId"]) is int and 0 < facts["artifactId"] < 10**20
+             and facts["artifactName"] == payload.ARTIFACT_NAME,
+             "invalid verified payload artifact")
+    _require(_matches(SHA, facts["archiveSha256"])
+             and type(facts["archiveBytes"]) is int
+             and 0 < facts["archiveBytes"] <= payload.MAX_ARCHIVE_BYTES,
+             "invalid verified payload archive")
+    _require(_matches(SHA, facts["inventorySha256"])
+             and type(facts["inventoryBytes"]) is int
+             and 0 < facts["inventoryBytes"] <= payload.MAX_INVENTORY_BYTES,
+             "invalid verified payload inventory")
+    _require(_matches(COMMIT, facts["sourceRevision"])
+             and _matches(COMMIT, facts["sourceTree"])
+             and _matches(SHA, facts["lockSha256"]),
+             "invalid verified payload source")
+    _require(facts["target"] == payload.TARGET, "invalid verified payload target")
+    rows = facts["binaries"]
+    _require(_fields(rows, payload.BINARIES), "invalid verified payload binaries")
+    for name in payload.BINARIES:
+        row = rows[name]
+        _require(_fields(row, ("sha256", "bytes"))
+                 and _matches(SHA, row["sha256"])
+                 and type(row["bytes"]) is int
+                 and 0 < row["bytes"] <= payload.MAX_ARCHIVE_BYTES,
+                 "invalid verified payload binary")
+
+
+def _facts_match_binding(facts, expected):
+    _require(facts["runId"] == expected["runId"]
+             and facts["runAttempt"] == expected["runAttempt"],
+             "verified payload run mismatch")
+    _require(facts["workflowSha"] == expected["workflowSha"],
+             "verified payload workflow mismatch")
+    _require(facts["sourceRevision"] == expected["sourceRevision"]
+             and facts["sourceTree"] == expected["sourceTree"]
+             and facts["lockSha256"] == expected["lockSha256"],
+             "verified payload source mismatch")
+
+
+def _approval_matches_facts(approval, facts):
+    files = approval["files"]
+    _require(approval["target"] == facts["target"],
+             "approved target differs from verified payload")
+    for name in payload.BINARIES:
+        info = files[f"bin/{name}"]
+        pin = facts["binaries"][name]
+        _require(info["size"] == pin["bytes"] and info["sha256"] == pin["sha256"],
+                 "approved ELF differs from verified payload")
 
 
 def _measure(stream, copy_to=None, byte_limit=None):
@@ -169,6 +315,95 @@ def _snapshot(stage, snapshot, files, directories):
             _require(info.st_size == expected["size"] and
                      _measure(src, dst, expected["size"]) == (expected["size"], expected["sha256"]),
                      "member bytes differ from approval")
+        destination.chmod(int(expected["mode"], 8))
+
+
+def _zip_expected(facts):
+    return {
+        name: (facts["binaries"][name]["sha256"], facts["binaries"][name]["bytes"])
+        for name in payload.BINARIES
+    } | {"inventory.json": (facts["inventorySha256"], facts["inventoryBytes"])}
+
+
+def _stage_payload(archive_path, stage, facts):
+    """Read back the same-run ZIP and extract only its two pinned ELF members."""
+    expected = _zip_expected(facts)
+    try:
+        with _regular(archive_path) as stream:
+            info = os.fstat(stream.fileno())
+            _require(info.st_size == facts["archiveBytes"],
+                     "verified payload archive size mismatch")
+            _require(_measure(stream)[1] == facts["archiveSha256"],
+                     "verified payload archive digest mismatch")
+            stream.seek(0)
+            check_zip_members(stream, expected)
+            stream.seek(0)
+            with zipfile.ZipFile(stream) as archive:
+                for name in payload.BINARIES:
+                    pin = facts["binaries"][name]
+                    target = stage / "bin" / name
+                    with archive.open(name) as source, target.open("xb") as destination:
+                        head = source.read(len(ELF_MAGIC))
+                        _require(head == ELF_MAGIC, "verified payload binary is not ELF")
+                        destination.write(head)
+                        size = len(head)
+                        digest = hashlib.sha256(head)
+                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                            size += len(block)
+                            _require(size <= pin["bytes"],
+                                     "verified payload binary size mismatch")
+                            digest.update(block)
+                            destination.write(block)
+                        _require(size == pin["bytes"]
+                                 and "sha256:" + digest.hexdigest() == pin["sha256"],
+                                 "verified payload binary differs from approval")
+                    target.chmod(0o755)
+    except Refused:
+        raise
+    except Blocked:
+        raise Refused("invalid verified payload archive") from None
+    except OSError:
+        raise Refused("cannot read or write verified inputs") from None
+    except (EOFError, NotImplementedError, RuntimeError, ValueError,
+            zipfile.BadZipFile, zlib.error, UnicodeError, KeyError):
+        raise Refused("invalid verified payload archive") from None
+
+
+def _stage_auxiliary(snapshot, stage, files):
+    """Copy exactly the approved non-binary files from the trusted snapshot."""
+    auxiliary = {name: info for name, info in files.items() if name not in BINARIES}
+    roots = {str(parent) for name in auxiliary for parent in PurePosixPath(name).parents} - {"."}
+    _require(stat.S_ISDIR(snapshot.lstat().st_mode),
+             "auxiliary snapshot must be a directory, not a link")
+    seen_files, seen_dirs = set(), set()
+    for root, dirs, names in os.walk(snapshot, onerror=_walk_error):
+        root = Path(root)
+        for name in dirs:
+            path = root / name
+            _require(stat.S_ISDIR(path.lstat().st_mode),
+                     "non-regular or linked auxiliary snapshot entry")
+            seen_dirs.add(path.relative_to(snapshot).as_posix())
+        for name in names:
+            path = root / name
+            info = path.lstat()
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                     "non-regular or linked auxiliary snapshot file")
+            seen_files.add(path.relative_to(snapshot).as_posix())
+    _require(seen_files == auxiliary.keys() and seen_dirs == roots,
+             "auxiliary snapshot members differ from approval")
+    for name, expected in auxiliary.items():
+        destination = stage / name
+        with _regular(snapshot / name) as source, destination.open("xb") as target:
+            info = os.fstat(source.fileno())
+            _require(info.st_nlink == 1
+                     and stat.S_IMODE(info.st_mode) == int(expected["mode"], 8),
+                     "auxiliary mode or link mismatch")
+            try:
+                measured = _measure(source, target, expected["size"])
+            except Refused:
+                raise Refused("auxiliary bytes differ from approval") from None
+            _require(measured == (expected["size"], expected["sha256"]),
+                     "auxiliary bytes differ from approval")
         destination.chmod(int(expected["mode"], 8))
 
 
@@ -234,18 +469,9 @@ def produce(stage, expected_binding, approval_path, approval_sha256, output):
         expected = _json(expected_binding, 16 * 1024)
         _validate_binding(expected)
         approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
-        _require(_fields(approval, ("schemaVersion", "kind", "scope", "binding", "evidence", "tools", "files"))
-                 and type(approval["schemaVersion"]) is int and approval["schemaVersion"] == 1
-                 and approval["kind"] == "intcad-client-linux-tarball-approval"
-                 and approval["scope"] == "private-linux-tarball", "invalid private tarball approval")
-        _validate_binding(approval["binding"])
+        directories = _validate_approval(approval)
         _require(approval["binding"] == expected, "binding mismatch")
-        evidence = approval["evidence"]
-        _require(_fields(evidence, EVIDENCE) and all(_matches(SHA, value) for value in evidence.values()),
-                 "incomplete approval evidence")
-        _require(approval["tools"] == JAMMY_TOOLS, "tool approval differs from verified Jammy recipe")
         files = approval["files"]
-        directories = _validate_files(files)
         root = f'intcad-{expected["version"]}-linux-x86_64'
         for tool, digest in JAMMY_TOOLS.items():
             with _regular(Path("/usr/bin") / tool) as stream:
@@ -271,14 +497,67 @@ def produce(stage, expected_binding, approval_path, approval_sha256, output):
         raise Refused("cannot read or write verified inputs") from None
 
 
+def produce_from_verified_payload(*, payload_zip, verified_facts, expected_binding,
+                                  approval_path, approval_sha256, auxiliary_snapshot,
+                                  output):
+    """Stage only approved same-run content, then produce the private tarball.
+
+    ``payload_zip`` must be the exact same-run verified Linux payload archive;
+    its two ELF members are read back against ``verified_facts``. The caller must
+    capture ``verified_facts`` from the authenticated Linux verifier step and
+    ``expected_binding`` from the protected release admission, never from the ZIP
+    or auxiliary snapshot. ``approval_path`` and ``approval_sha256`` must come
+    from a separately owner-pinned format record. ``auxiliary_snapshot`` must be
+    a separate, isolated tree containing exactly the approved non-binary files.
+    No approval is synthesized or inferred anywhere in this function.
+    """
+    try:
+        _require(not os.path.lexists(output), "output directory must not exist")
+        _require(_matches(SHA, approval_sha256),
+                 "missing or invalid pinned approval digest")
+        expected = _json(expected_binding, 16 * 1024)
+        _validate_binding(expected)
+        approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
+        directories = _validate_approval(approval)
+        _require(approval["binding"] == expected, "binding mismatch")
+        facts = _json(verified_facts, FACTS_LIMIT)
+        _validate_facts(facts)
+        _facts_match_binding(facts, expected)
+        _approval_matches_facts(approval, facts)
+
+        with tempfile.TemporaryDirectory(dir=output.parent) as work:
+            stage = Path(work) / "stage"
+            stage.mkdir(mode=0o700)
+            for name in sorted(directories):
+                path = stage / name
+                path.mkdir()
+                path.chmod(0o755)
+            _stage_payload(payload_zip, stage, facts)
+            _stage_auxiliary(auxiliary_snapshot, stage, approval["files"])
+            return produce(stage, expected_binding, approval_path, approval_sha256, output)
+    except Refused:
+        raise
+    except (OSError, tarfile.TarError, EOFError, zipfile.BadZipFile, zlib.error):
+        raise Refused("cannot read or write verified inputs") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("stage", "expected-binding", "approval", "output"):
+    for name in ("payload", "facts", "expected-binding", "approval",
+                 "auxiliary-snapshot", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--approval-sha256", required=True)
     args = parser.parse_args()
     try:
-        produce(args.stage, args.expected_binding, args.approval, args.approval_sha256, args.output)
+        produce_from_verified_payload(
+            payload_zip=args.payload,
+            verified_facts=args.facts,
+            expected_binding=args.expected_binding,
+            approval_path=args.approval,
+            approval_sha256=args.approval_sha256,
+            auxiliary_snapshot=args.auxiliary_snapshot,
+            output=args.output,
+        )
     except Refused as error:
         parser.exit(1, f"Linux tarball production refused: {error}\n")
     print("PASS: approved tarball bytes and local handoff verified; no release authorization.")

@@ -1,4 +1,5 @@
 """Controller lifecycle tests; no product build or provider calls."""
+import hashlib
 import json
 import os
 import shutil
@@ -22,7 +23,8 @@ class ScratchLifecycleTests(unittest.TestCase):
         self.out = self.root / "intcad-desktop-evidence"
         self.marker = self.root / "controller-file"
         self.marker.write_text("leave alone")
-        self.run_facts = {"run_id": 42, "run_attempt": 1}
+        self.output = self.root / "output"
+        self.run_facts = {"run_id": 42, "run_attempt": 1, "workflow_sha": "b" * 40}
         self.failure = subprocess.CalledProcessError(37, ["test-build"])
 
     def remove_fixture_scratch(self):
@@ -46,9 +48,12 @@ class ScratchLifecycleTests(unittest.TestCase):
             out.mkdir()
             for name in ("intcad", "intcad-cli"):
                 (out / name).write_bytes(b"test binary")
-            return "test-engine", "test-metadata", {}, []
+            return build.policy.ENGINE_SOURCE, "test-metadata", {}, []
 
-        with patch.dict(os.environ, {"GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.root)}), \
+        with patch.dict(os.environ, {
+            "GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.root),
+            "GITHUB_OUTPUT": str(self.output),
+        }), \
                 patch.object(build.policy, "run_facts", return_value=self.run_facts), \
                 patch.object(build.policy, "verify_checkout"), \
                 patch.object(build, "runner_facts", return_value={"environment": "github-hosted"}), \
@@ -68,9 +73,27 @@ class ScratchLifecycleTests(unittest.TestCase):
 
     def test_success_leaves_cross_uid_scratch_for_vm_and_writes_inventory(self):
         self.run_controller()
-        inventory = json.loads((self.out / "inventory.json").read_bytes())
+        inventory_raw = (self.out / "inventory.json").read_bytes()
+        inventory = json.loads(inventory_raw)
         self.assertEqual(inventory["run"], self.run_facts)
         self.assertEqual({p.name for p in self.out.iterdir()}, {"intcad", "intcad-cli", "inventory.json"})
+        self.assertEqual(dict(
+            line.split("=", 1) for line in self.output.read_text().splitlines()
+        ), {
+            "inventory_sha256": "sha256:" + hashlib.sha256(inventory_raw).hexdigest(),
+            "inventory_bytes": str(len(inventory_raw)),
+            "intcad_sha256": "sha256:" + hashlib.sha256(b"test binary").hexdigest(),
+            "intcad_bytes": "11",
+            "intcad_cli_sha256": "sha256:" + hashlib.sha256(b"test binary").hexdigest(),
+            "intcad_cli_bytes": "11",
+            "source_revision": build.policy.SOURCE_COMMIT,
+            "source_tree": build.policy.SOURCE_TREE,
+            "lock_sha256": "sha256:" + build.policy.LOCK_SHA256,
+            "engine_revision": build.policy.ENGINE_REV,
+            "run_id": "42",
+            "run_attempt": "1",
+            "workflow_sha": "b" * 40,
+        })
         self.assert_scratch_untouched()
 
     def test_failure_leaves_scratch_and_propagates_the_original_build_error(self):

@@ -79,7 +79,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         lanes = dict(zip(parts[1::2], parts[2::2]))
         self.assertEqual(set(lanes), {"admit", "release_admission", *CACHE_LANES} |
                          {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
-                          for phase in ("restore", "save")})
+                          for phase in ("restore", "save")} |
+                         {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
+                          "linux_tar", "linux_arch", "linux_flatpak"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -102,7 +104,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             self.assertIn(guard, lanes["admit"])
         self.assertIn("github.event_name == 'workflow_call'", top)
         self.assertEqual(jobs.count("scripts/desktop_build_policy.py"), 1)
-        self.assertEqual(jobs.count("GH_TOKEN:"), 1)
+        self.assertEqual(jobs.count("          GH_TOKEN: ${{ github.token }}\n"), 1)
+        self.assertEqual(jobs.count("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}"), 1)
         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
         self.assertIn("needs: admit\n", lanes["release_admission"])
@@ -139,10 +142,37 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])
-        for forbidden in ("linux_tar_policy", "linux_tar_input", "linux_build_payload",
-                          "linux_tar", "package_linux_tarball", "make_linux_tarball"):
-            with self.subTest(forbidden=forbidden):
-                self.assertNotIn(forbidden, WORKFLOW.read_text())
+        self.assertIn("needs: admit\n", lanes["release_admission"])
+        self.assertIn("github.workflow_ref == "
+                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                      lanes["release_admission"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
+        self.assertIn("needs: [build, release_admission]\n", lanes["linux_build_payload"])
+        for token in (
+            "needs.build.result == 'success'",
+            "needs.release_admission.result == 'success'",
+            "needs.release_admission.outputs.approved == 'true'",
+            "needs.build.outputs.run_id == github.run_id",
+            "needs.build.outputs.run_attempt == github.run_attempt",
+            "needs.release_admission.outputs.run_id == github.run_id",
+            "needs.release_admission.outputs.run_attempt == github.run_attempt",
+            "needs.build.outputs.artifact_id != ''",
+            "needs.build.outputs.receipt_artifact_id != ''",
+            "needs.build.outputs.archive_sha256 != ''",
+            "needs.build.outputs.inventory_sha256 != ''",
+            "needs.build.outputs.inventory_bytes != ''",
+            "needs.build.outputs.intcad_sha256 != ''",
+            "needs.build.outputs.intcad_cli_sha256 != ''",
+        ):
+            with self.subTest(gate=token):
+                self.assertIn(token, lanes["linux_build_payload"])
+        for native in ("windows", "macos"):
+            with self.subTest(native=native):
+                self.assertNotIn(f"needs: {native}", lanes["linux_build_payload"])
+        self.assertIn("actions: read", lanes["linux_build_payload"])
+        self.assertIn("contents: read", lanes["linux_build_payload"])
+        self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes["linux_build_payload"])
+        self.assertNotIn("secrets.", lanes["linux_build_payload"])
 
     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
@@ -246,7 +276,23 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
             "      run_id: ${{ github.run_id }}\n"
             "      run_attempt: ${{ github.run_attempt }}\n"
-            "      cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}\n",
+            "      cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}\n"
+            "      workflow_sha: ${{ github.workflow_sha }}\n"
+            "      engine_revision: ${{ steps.build.outputs.engine_revision }}\n"
+            "      source_revision: ${{ steps.build.outputs.source_revision }}\n"
+            "      source_tree: ${{ steps.build.outputs.source_tree }}\n"
+            "      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}\n"
+            "      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}\n"
+            "      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}\n"
+            "      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}\n"
+            "      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}\n"
+            "      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}\n"
+            "      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}\n",
+        )
+        self.assertIn(
+            "      - name: Build and verify the exact staged Desktop and CLI\n"
+            "        id: build\n",
+            steps,
         )
         receipt_upload = steps.split("      - name: Upload only the private Jammy upload receipt\n", 1)[1]
         self.assertTrue(
@@ -271,6 +317,157 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):
             self.assertNotIn(forbidden, build)
+
+    def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+        verifier = lanes["linux_build_payload"]
+        needs = re.search(r"^    needs: (.+)$", verifier, flags=re.M).group(1)
+        self.assertEqual(needs, "[build, release_admission]")
+        self.assertIn("runs-on: ubuntu-22.04", verifier)
+        for native in ("windows", "macos"):
+            self.assertNotIn(f"needs: {native}", verifier)
+            self.assertNotIn(f"runs-on: {native}", verifier)
+        self.assertIn(
+            "permissions:\n"
+            "      actions: read\n"
+            "      contents: read\n",
+            verifier,
+        )
+        self.assertIn("steps:\n      - *control\n", verifier)
+        self.assertIn("ref: ${{ github.workflow_sha }}", text)
+        self.assertIn("persist-credentials: false", text)
+        self.assertNotIn("path: candidate", verifier)
+        self.assertNotIn("secrets.", verifier)
+        self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", verifier)
+        self.assertNotIn("id-token", verifier)
+        self.assertIn(
+            "      - name: Provision the pinned official GitHub CLI\n"
+            "        id: provision_gh\n"
+            "        run: python3 -B control/.github/scripts/desktop_build_gh.py\n",
+            verifier,
+        )
+        self.assertLess(verifier.index("id: provision_gh"), verifier.index("id: verify"))
+        self.assertIn(
+            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
+            verifier,
+        )
+        self.assertNotIn("command -v gh", verifier)
+        self.assertNotIn("gh_path=", verifier)
+        self.assertEqual(verifier.count("INTCAD_LINUX_BUILD_GH_TOKEN"), 1)
+        self.assertEqual(verifier.count("github.token"), 1)
+        provision = verifier.split("      - name: Provision the pinned official GitHub CLI\n", 1)[1]
+        provision = provision.split("      - name: Prepare the fixed payload pins", 1)[0]
+        for forbidden in ("GH_TOKEN", "secrets.", "github.token", "PLATFORM_EVIDENCE_TOKEN"):
+            self.assertNotIn(forbidden, provision)
+        self.assertIn("desktop_build_gh.py", provision)
+        for output, source in (
+            ("verified", "steps.verify.outputs.verified"),
+            ("artifact_id", "steps.verify.outputs.artifact_id"),
+            ("archive_sha256", "steps.verify.outputs.archive_sha256"),
+            ("archive_bytes", "steps.verify.outputs.archive_bytes"),
+            ("inventory_sha256", "steps.verify.outputs.inventory_sha256"),
+            ("inventory_bytes", "steps.verify.outputs.inventory_bytes"),
+            ("intcad_sha256", "steps.verify.outputs.intcad_sha256"),
+            ("intcad_bytes", "steps.verify.outputs.intcad_bytes"),
+            ("intcad_cli_sha256", "steps.verify.outputs.intcad_cli_sha256"),
+            ("intcad_cli_bytes", "steps.verify.outputs.intcad_cli_bytes"),
+            ("engine_revision", "steps.verify.outputs.engine_revision"),
+            ("source_revision", "steps.verify.outputs.source_revision"),
+            ("source_tree", "steps.verify.outputs.source_tree"),
+            ("lock_sha256", "steps.verify.outputs.lock_sha256"),
+            ("run_id", "steps.verify.outputs.run_id"),
+            ("run_attempt", "steps.verify.outputs.run_attempt"),
+            ("binding_sha256", "needs.release_admission.outputs.binding_sha256"),
+            ("qualification_sha256", "needs.release_admission.outputs.qualification_sha256"),
+        ):
+            with self.subTest(output=output):
+                self.assertIn(f"      {output}: ${{{{ {source} }}}}", verifier)
+
+    def test_linux_payload_verifier_uses_upload_ids_and_staged_measurements(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+        verifier = lanes["linux_build_payload"]
+        for fact in (
+            "artifact_id", "receipt_artifact_id", "archive_sha256",
+            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
+            "intcad_cli_sha256", "intcad_cli_bytes",
+            "source_revision", "source_tree", "lock_sha256",
+            "engine_revision", "workflow_sha", "run_id", "run_attempt",
+        ):
+            with self.subTest(build_fact=fact):
+                self.assertIn(f"needs.build.outputs.{fact}", verifier)
+        for fact in (
+            "approved", "binding_sha256", "qualification_sha256",
+            "engine_revision", "source_revision", "source_tree",
+            "lock_sha256", "workflow_sha", "run_id", "run_attempt",
+        ):
+            with self.subTest(admission_fact=fact):
+                self.assertIn(f"needs.release_admission.outputs.{fact}", verifier)
+        self.assertIn("linux_build_payload_github.py", verifier)
+        self.assertIn("prepare_from_environment", verifier)
+        self.assertIn("desktop_build_gh.py", verifier)
+        self.assertIn(
+            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
+            verifier,
+        )
+        self.assertIn("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}", verifier)
+        self.assertIn("INTCAD_LINUX_BUILD_FACTS_OUTPUT", verifier)
+        self.assertIn("steps.prepare.outputs.pins", verifier)
+        self.assertIn("steps.prepare.outputs.receipt", verifier)
+
+    def test_registered_linux_payload_path_has_no_native_dependency(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+
+        def dependencies(job, seen=None):
+            seen = set() if seen is None else seen
+            match = re.search(r"^    needs: (.+)$", lanes[job], flags=re.M)
+            if match is None:
+                return seen
+            value = match.group(1)
+            names = (
+                [item.strip() for item in value[1:-1].split(",")]
+                if value.startswith("[") else [value]
+            )
+            for name in names:
+                if name not in seen:
+                    seen.add(name)
+                    if name in lanes:
+                        dependencies(name, seen)
+            return seen
+
+        for job in ("build", "linux_build_payload"):
+            with self.subTest(job=job):
+                self.assertTrue({"windows", "macos"}.isdisjoint(dependencies(job)))
+        self.assertNotIn("needs: windows", lanes["build"])
+        self.assertNotIn("needs: macos", lanes["build"])
+
+    def test_build_measurements_are_taken_before_the_evidence_upload(self):
+        text = WORKFLOW.read_text()
+        build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertLess(
+            build.index("id: build\n"),
+            build.index("Upload only the private build evidence"),
+        )
+        self.assertLess(
+            build.index("Upload only the private build evidence"),
+            build.index("Emit the authenticated producer upload receipt"),
+        )
+        self.assertEqual(build.count("scripts/desktop_build_run.py"), 1)
+        for fact in (
+            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
+            "intcad_cli_sha256", "intcad_cli_bytes",
+            "source_revision", "source_tree", "lock_sha256", "engine_revision",
+        ):
+            with self.subTest(fact=fact):
+                self.assertIn(f"      {fact}: ${{{{ steps.build.outputs.{fact} }}}}", build)
 
 
 class DesktopBuildUploadReceiptTest(unittest.TestCase):
