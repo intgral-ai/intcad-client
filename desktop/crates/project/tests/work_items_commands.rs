@@ -227,11 +227,26 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     assert_eq!(fresh["provenance"], "locally_recomputed");
     let evidence = fresh["evidenceCommit"].as_str().unwrap();
     let event_path = fresh["eventPath"].as_str().unwrap();
+    let event_id = event_path.rsplit('/').next().unwrap().trim_end_matches(".json");
     let event = format::parse_event(&git.blob(evidence, event_path).unwrap().unwrap()).unwrap();
     assert_eq!(event.kind, "check_measurement");
     assert_eq!(event.extra["candidate"], candidate);
     assert_eq!(git.parents(evidence).unwrap(), [candidate]);
     assert_eq!(git.resolve(&task).unwrap(), tip);
+    let verify = |session: &mut Session, current: &str, evidence: &str| call(session, "work_item.verify_volume", json!({
+        "item":item, "current":current, "evidence":evidence, "event":event_id, "requirement":requirement
+    })).unwrap();
+    let evidence_refs = git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap();
+    assert_eq!(verify(&mut caller, candidate, evidence)["status"], "locally_recomputed");
+    let mut forged = event;
+    forged.extra.get_mut("check").unwrap()["measured"] = json!(1.0);
+    forged.extra.get_mut("check").unwrap()["result"] = json!("pass");
+    let forged_tree = git.tree_from(Some(evidence), &[(event_path.into(), Some(format::event_bytes(&forged).unwrap()))]).unwrap();
+    let forged = git.commit_object(&forged_tree, &[candidate.into()], "forged matching pins\n").unwrap();
+    let rejected = verify(&mut caller, candidate, &forged);
+    assert_eq!(rejected["status"], "reported_unverified");
+    assert!(rejected.get("check").is_none(), "do not surface a claimed pass as current evidence");
+    assert_eq!(git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap(), evidence_refs);
 
     let comment_path = Item::event_path(item, "comment-fixture");
     let comment_bytes = format::event_bytes(&format::Event::new("comment", "Pat".into(), Some("Inspect the box".into()))).unwrap();
@@ -239,14 +254,22 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     let comment = git.commit_object(&comment_tree, &[candidate.into()], "comment only\n").unwrap();
     let same: Check = serde_json::from_value(evaluate(&mut caller, &comment)["check"].clone()).unwrap();
     assert!(check::applies(&first.inputs, &same.inputs));
+    assert_eq!(verify(&mut caller, &comment, evidence)["status"], "locally_recomputed");
     let changed_tree = git.tree_from(Some(candidate), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&live.doc)))]).unwrap();
     let changed = git.commit_object(&changed_tree, &[candidate.into()], "changed model\n").unwrap();
+    let stale = verify(&mut caller, &changed, evidence);
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(stale["reasons"], json!(["model or dependency blobs changed"]));
+    assert!(stale.get("check").is_none());
     let changed: Check = serde_json::from_value(evaluate(&mut caller, &changed)["check"].clone()).unwrap();
     assert!(!check::applies(&first.inputs, &changed.inputs));
     assert_eq!(changed.result, CheckResult::Pass);
     rule.extra.get_mut("volume_limit").unwrap()["max_mm3"] = json!(25.0);
     let changed_tree = git.tree_from(Some(candidate), &[(rule_path, Some(format::item_bytes(&rule).unwrap()))]).unwrap();
     let changed = git.commit_object(&changed_tree, &[candidate.into()], "changed requirement\n").unwrap();
+    let stale = verify(&mut caller, &changed, evidence);
+    assert_eq!(stale["status"], "stale");
+    assert_eq!(stale["reasons"], json!(["requirement revisions changed"]));
     let changed: Check = serde_json::from_value(evaluate(&mut caller, &changed)["check"].clone()).unwrap();
     assert!(!check::applies(&first.inputs, &changed.inputs));
     assert_eq!(changed.result, CheckResult::Pass);

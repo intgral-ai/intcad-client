@@ -33,6 +33,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.measure_volume", "Recompute a Candidate Volume Limit", |s, host, p| measure_volume(s, host, p))
         .doc_only()
         .params("item; candidate: exact commit id; requirement; path? → check, evidenceCommit, eventPath, provenance. Locally recomputes one self-contained box."),
+    CommandSpec::new("work_item.verify_volume", "Recheck Stored Volume Evidence", |s, host, p| verify_volume(s, host, p))
+        .doc_only()
+        .params("item; current and evidence: exact commit IDs; event; requirement; path? → status, check or reasons. Read-only."),
     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
         .doc_only()
         .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
@@ -304,6 +307,16 @@ fn measure_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         "check": run.check, "evidenceCommit": run.evidence_commit,
         "eventPath": run.event_path, "provenance": "locally_recomputed",
     }), ID)
+}
+
+fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.verify_volume";
+    let root = root(s, host, p, ID)?;
+    let text = |name| str_(p, name).ok_or_else(|| bad(ID, format!("`{name}` is required and must be text")));
+    let result = work_items::check::verify_volume(
+        &root, text("current")?, text("evidence")?, text("item")?, text("event")?, text("requirement")?,
+    ).map_err(|error| bad(ID, error.to_string()))?;
+    reply(serde_json::to_value(result).map_err(|error| bad(ID, error.to_string()))?, ID)
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {

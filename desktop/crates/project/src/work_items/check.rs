@@ -247,14 +247,27 @@ fn pin_inputs_after_resolve(
 /// Measure a single self-contained box from a pinned commit. The task and typed limit must
 /// both be present there. Neither caller measurements nor the current workspace are inputs.
 pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &str) -> Result<VolumeRun, CheckError> {
+    let git = Git::open(root)?.without_replacements();
+    let (candidate, check, limit) = recompute_volume(&git, candidate, item, requirement)?;
+    let id = format::new_id();
+    let event_path = format::Item::event_path(item, &id);
+    let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
+    event.extra.insert("candidate".into(), Value::String(candidate.clone()));
+    event.extra.insert("max_mm3".into(), Value::from(limit));
+    event.extra.insert("check".into(), serde_json::to_value(&check).map_err(|error| CheckError::Format(error.to_string()))?);
+    let bytes = format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+    let recorded = action::commit_on_ref(
+        &git, &format!("refs/intcad/checks/{id}"), Some(&candidate), &[(event_path.clone(), Some(bytes))],
+        "Work Items: record local Engine volume evidence\n", true,
+    )?;
+    Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+}
+
+fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("`candidate` must be an exact commit object ID"));
     }
-    for id in [item, requirement] {
-        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
-    }
-    let git = Git::open(root)?.without_replacements();
     // hash-object without -w reports the repository's native hash size, including
     // on Git versions predating rev-parse --show-object-format.
     let format_probe = git.output_stdin(&["hash-object", "--stdin"], b"")?;
@@ -268,6 +281,15 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
     if !resolved.eq_ignore_ascii_case(candidate) {
         return Err(invalid("`candidate` must be an exact commit object ID, not a ref or tag"));
     }
+    Ok(resolved)
+}
+
+fn recompute_volume(git: &Git, revision: &str, item: &str, requirement: &str) -> Result<(String, Check, f64), CheckError> {
+    let invalid = |message: &str| CheckError::Format(message.to_string());
+    for id in [item, requirement] {
+        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+    }
+    let resolved = exact_commit(git, revision)?;
     let candidate = resolved.as_str();
     let read_object = |blob: &str| -> Result<Vec<u8>, CheckError> {
         let output = git.output(&["cat-file", "blob", blob])?;
@@ -304,7 +326,7 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
     if !limit.max_mm3.is_finite() || limit.max_mm3 < 0.0 {
         return Err(invalid("the pinned volume limit must be nonnegative and finite"));
     }
-    let (paths, requirements) = pin_inputs(root, candidate, &[limit.path], &[requirement.into()])?;
+    let (paths, requirements) = pin_inputs(git.root(), candidate, &[limit.path], &[requirement.into()])?;
     let inputs = Inputs {
         paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
         version: VOLUME_ENGINE.into(), units: "mm3".into(),
@@ -314,19 +336,52 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
     };
-    let check = Check { inputs, measured, uncovered, result };
-    let id = format::new_id();
-    let event_path = format::Item::event_path(item, &id);
-    let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
-    event.extra.insert("candidate".into(), Value::String(candidate.into()));
-    event.extra.insert("max_mm3".into(), Value::from(limit.max_mm3));
-    event.extra.insert("check".into(), serde_json::to_value(&check).map_err(|error| CheckError::Format(error.to_string()))?);
-    let bytes = format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
-    let recorded = action::commit_on_ref(
-        &git, &format!("refs/intcad/checks/{id}"), Some(candidate), &[(event_path.clone(), Some(bytes))],
-        "Work Items: record local Engine volume evidence\n", true,
-    )?;
-    Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+    Ok((resolved, Check { inputs, measured, uncovered, result }, limit.max_mm3))
+}
+
+/// Read-only outcome. Only the matching recomputed variant returns a measurement.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VolumeVerification {
+    LocallyRecomputed { check: Check },
+    Stale { reasons: Vec<String> },
+    ReportedUnverified { reasons: Vec<String> },
+}
+
+/// Recompute against a pinned current commit. A stored event is only a claim, even if its
+/// recorded actor and input pins match. This operation neither writes refs nor reuses values.
+pub fn verify_volume(
+    root: &Path, current: &str, evidence: &str, item: &str, event_id: &str, requirement: &str,
+) -> Result<VolumeVerification, CheckError> {
+    for id in [item, event_id, requirement] {
+        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+    }
+    let git = Git::open(root)?.without_replacements();
+    let evidence = exact_commit(&git, evidence)?;
+    let path = format::Item::event_path(item, event_id);
+    let bytes = git.blob(&evidence, &path)?
+        .ok_or_else(|| CheckError::Missing("the named measurement event is not in the evidence commit".into()))?;
+    let stored = format::parse_event(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
+    let unverified = |message: &str| VolumeVerification::ReportedUnverified { reasons: vec![message.into()] };
+    let parents = git.parents(&evidence)?;
+    if stored.kind != "check_measurement" || !matches!(parents.as_slice(), [parent]
+        if stored.extra.get("candidate").and_then(Value::as_str) == Some(parent.as_str())) {
+        return Ok(unverified("the stored event does not identify its measured candidate"));
+    }
+    let Some(recorded) = stored.extra.get("check").cloned().and_then(|check| serde_json::from_value::<Check>(check).ok()) else {
+        return Ok(unverified("the stored event does not contain a typed measurement claim"));
+    };
+    let (_, fresh, limit) = recompute_volume(&git, current, item, requirement)?;
+    let reasons = stale_reasons(&recorded.inputs, &fresh.inputs);
+    if !reasons.is_empty() {
+        return Ok(VolumeVerification::Stale { reasons });
+    }
+    if recorded.result != fresh.result || recorded.measured != fresh.measured || recorded.uncovered != fresh.uncovered
+        || stored.extra.get("max_mm3").and_then(Value::as_f64) != Some(limit)
+    {
+        return Ok(unverified("the stored result does not match the local Engine recomputation"));
+    }
+    Ok(VolumeVerification::LocallyRecomputed { check: fresh })
 }
 
 /// A Git record may preserve a claim but cannot attest that this application ran it.
