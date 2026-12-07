@@ -396,7 +396,7 @@ impl<'a> Writer<'a> {
 
 }
 
-fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
+pub(super) fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
     let path = git.private("journal")?;
     for entry in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))? {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
@@ -407,6 +407,34 @@ fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
         }
     }
     Ok(())
+}
+
+pub(super) fn current_ref(git: &Git, reference: &str) -> bool {
+    git.text(&["symbolic-ref", "--quiet", "HEAD"]).is_ok_and(|head| head == reference)
+}
+
+pub(super) fn ensure_target_checkout(git: &Git, reference: &str) -> Result<(), ActionError> {
+    let listings = git.text(&["worktree", "list", "--porcelain"])?;
+    let checked_out = listings.lines().filter(|line| line.strip_prefix("branch ") == Some(reference)).count();
+    if checked_out > usize::from(current_ref(git, reference)) {
+        return Err(ActionError::Verification(format!(
+            "`{reference}` is checked out in another worktree; finish the operation in that checkout"
+        )));
+    }
+    Ok(())
+}
+
+/// Publish locally without switching checkouts. The caller holds the writer lock.
+pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
+    require_no_unfinished_action(git)?;
+    ensure_target_checkout(git, &update.name)?;
+    if current_ref(git, &update.name) {
+        publish_checked_out(git, &update, expected)
+    } else if expected.is_empty() {
+        git.update_ref(&update).map_err(Into::into)
+    } else {
+        git.update_refs_guarded(&[update], expected).map_err(Into::into)
+    }
 }
 
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.

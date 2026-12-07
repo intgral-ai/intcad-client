@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::action::{ActionError, safe_path};
+use super::action::{ActionError, current_ref, ensure_target_checkout, publish_target, safe_path};
 use super::format::{self, Event};
 use super::git::{Git, GitError, RefUpdate};
 use super::integrate::FrozenReview;
@@ -627,37 +627,6 @@ fn full_ref(git: &Git, name: &str) -> Result<Option<String>, DeliveryError> {
         if git.ref_target(&candidate)?.is_some() { return Ok(Some(candidate)); }
     }
     Ok(None)
-}
-
-fn ensure_target_checkout(git: &Git, ref_name: &str) -> Result<(), DeliveryError> {
-    let listings = git.text(&["worktree", "list", "--porcelain"])?;
-    let checked_out = listings
-        .lines()
-        .filter(|line| line.strip_prefix("branch ") == Some(ref_name))
-        .count();
-    if checked_out > usize::from(current_ref(git, ref_name)) {
-        return Err(DeliveryError::Invalid(format!(
-            "`{ref_name}` is checked out in another worktree; finish the operation in that checkout"
-        )));
-    }
-    Ok(())
-}
-
-fn current_ref(git: &Git, ref_name: &str) -> bool {
-    git.text(&["symbolic-ref", "--quiet", "HEAD"])
-        .is_ok_and(|head| head == ref_name)
-}
-
-fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), DeliveryError> {
-    ensure_target_checkout(git, &update.name)?;
-    if current_ref(git, &update.name) {
-        super::action::publish_checked_out(git, &update, expected)?;
-    } else if expected.is_empty() {
-        git.update_ref(&update)?;
-    } else {
-        git.update_refs_guarded(&[update], expected)?;
-    }
-    Ok(())
 }
 
 fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {

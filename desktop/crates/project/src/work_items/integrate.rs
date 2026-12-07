@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::action::{ActionError, safe_path};
+use super::action::{ActionError, publish_target, safe_path};
 use super::format;
-use super::git::{Git, GitError};
+use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
 
 /// Why integration could not produce a candidate.
@@ -130,6 +130,70 @@ pub(super) struct FrozenReview {
     pub commit: String,
     pub tree: String,
     pub parents: Vec<String>,
+}
+
+/// A frozen contribution published locally to its owning task.
+#[derive(Debug)]
+pub struct TaskPublication {
+    pub reference: String,
+    pub previous: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// Apply a frozen integration without recording a formal delivery or pushing a remote.
+pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
+    format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    let git = Git::open(root)?;
+    let _lock = Lock::acquire(&git)?;
+    let candidate_ref = format!("refs/intcad/candidates/{review_id}");
+    let path = git.git_dir().join("intcad-work-items/reviews").join(format!("{review_id}.json"));
+    let review: FrozenReview = serde_json::from_slice(&read_regular(&path)?)
+        .map_err(|error| IntegrationError::Invalid(format!("invalid frozen review: {error}")))?;
+    let target_ref = format!("refs/heads/task/{item}");
+    if review.item.as_deref() != Some(item) || review.target_ref != target_ref {
+        return Err(IntegrationError::Invalid("the review does not belong to the named task branch".into()));
+    }
+    if review.target != expected_target {
+        return Err(IntegrationError::Invalid("the expected target does not match the frozen review".into()));
+    }
+    if review.source_ref == target_ref
+        || !(review.source_ref.starts_with("refs/heads/") || review.source_ref.starts_with("refs/remotes/"))
+    {
+        return Err(IntegrationError::Invalid("the review does not name a separate contribution ref".into()));
+    }
+    for (reference, pinned) in [
+        (target_ref.as_str(), review.target.as_str()),
+        (review.source_ref.as_str(), review.source.as_str()),
+        (candidate_ref.as_str(), review.commit.as_str()),
+    ] {
+        if git.ref_target(reference)?.as_deref() != Some(pinned) {
+            return Err(IntegrationError::Invalid(format!("`{reference}` moved or is missing; open a new review")));
+        }
+    }
+    let parents = git.parents(&review.commit)?;
+    let expected_parents = match git.output(&["merge-base", "--is-ancestor", &review.source, &review.target])?.status.code() {
+        Some(0) => vec![review.target.clone()],
+        Some(1) => vec![review.target.clone(), review.source.clone()],
+        _ => return Err(IntegrationError::Invalid("could not verify the contribution ancestry".into())),
+    };
+    if parents != expected_parents || parents != review.parents || git.commit_tree(&review.commit)? != review.tree {
+        return Err(IntegrationError::Invalid("the candidate no longer matches the reviewed commit, tree and parents".into()));
+    }
+    if parents.len() == 1 && git.commit_tree(&review.target)? == review.tree {
+        return Err(IntegrationError::Invalid("the contribution is already reachable and has no change to publish".into()));
+    }
+    let definition = git.blob(&review.commit, &format::Item::path(item))?
+        .ok_or_else(|| IntegrationError::Invalid("the reviewed candidate is missing its work item definition".into()))?;
+    if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
+        return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
+    }
+    publish_target(
+        &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
+        &[(&review.source_ref, &review.source), (&candidate_ref, &review.commit)],
+    )?;
+    Ok(TaskPublication { reference: target_ref, previous: review.target, commit: review.commit, tree: review.tree })
 }
 
 /// An in-progress integration, held in its own detached worktree.

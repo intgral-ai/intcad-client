@@ -149,6 +149,77 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let call = |session: &mut Session, command, params| command::execute(session, &host, command, &params).unwrap();
+    let created = call(&mut session, "work_item.create", json!({"kind":"ticket","title":"Bracket"})).unwrap();
+    let item = created["item"]["id"].as_str().unwrap();
+    let target_ref = format!("refs/heads/task/{item}");
+    let target = git.resolve(&target_ref).unwrap();
+    let main = git.resolve("HEAD").unwrap();
+    git.text(&["checkout", "-qb", "contributor", &target]).unwrap();
+    std::fs::write(path.join("record.txt"), b"contribution\n").unwrap();
+    git.text(&["add", "--", "record.txt"]).unwrap();
+    git.text(&["commit", "-qm", "contribute"]).unwrap();
+    let source = git.resolve("HEAD").unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let review = call(&mut session, "work_item.integrate", json!({
+        "source":"contributor","target":target_ref,"item":item
+    })).unwrap();
+    let candidate = review["commit"].as_str().unwrap();
+    let candidate_ref = format!("refs/intcad/candidates/{}", review["review"].as_str().unwrap());
+    assert_eq!(review["expectedTarget"], target);
+    let request = json!({"item":item,"review":review["review"],"expectedTarget":review["expectedTarget"]});
+    let publish = |session: &mut Session, request| call(session, "work_item.integrate_publish", request);
+
+    let mut wrong = request.clone();
+    wrong["expectedTarget"] = json!(source);
+    let error = publish(&mut session, wrong).unwrap_err();
+    assert!(error.to_string().contains("expected target"), "{error}");
+    let mut wrong_item = request.clone();
+    wrong_item["item"] = json!("aa9994ea-90ae-44e2-ba69-2189ecab382d");
+    assert!(publish(&mut session, wrong_item).is_err());
+    git.text(&["update-ref", &target_ref, &source, &target]).unwrap();
+    let error = publish(&mut session, request.clone()).unwrap_err();
+    assert!(error.to_string().contains("moved"), "{error}");
+    assert_eq!(git.resolve(&target_ref).unwrap(), source);
+    assert_eq!(git.resolve(&candidate_ref).unwrap(), candidate);
+    git.text(&["update-ref", &target_ref, &target, &source]).unwrap();
+
+    let source_ref = "refs/heads/contributor";
+    git.text(&["update-ref", source_ref, &target, &source]).unwrap();
+    let error = publish(&mut session, request.clone()).unwrap_err();
+    assert!(error.to_string().contains("moved"), "{error}");
+    assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    git.text(&["update-ref", source_ref, &source, &target]).unwrap();
+    git.text(&["update-ref", &candidate_ref, &source, candidate]).unwrap();
+    assert!(publish(&mut session, request.clone()).is_err());
+    assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    git.text(&["update-ref", &candidate_ref, candidate, &source]).unwrap();
+
+    let other_checkout = git.private("test-checkouts").unwrap().join("owner");
+    git.text(&["worktree", "add", "-q", other_checkout.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+    let error = publish(&mut session, request.clone()).unwrap_err();
+    assert!(error.to_string().contains("another worktree"), "{error}");
+    assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    git.worktree_remove(&other_checkout).unwrap();
+
+    let published = publish(&mut session, request).unwrap();
+    assert_eq!(published["commit"], candidate);
+    assert_eq!(published["recorded"], true);
+    assert_eq!(git.resolve(&target_ref).unwrap(), candidate);
+    assert_eq!(git.parents(candidate).unwrap(), [target, source.clone()]);
+    assert_eq!(git.commit_tree(candidate).unwrap(), review["candidate"].as_str().unwrap());
+    assert_eq!(git.resolve(source_ref).unwrap(), source);
+    assert_eq!(git.resolve("HEAD").unwrap(), main);
+    assert!(!path.join("record.txt").exists());
+    assert_eq!(git.text(&["diff-tree", "--no-commit-id", "-r", "--name-only", published["previous"].as_str().unwrap(), candidate]).unwrap(), "record.txt");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn integration_command_resumes_only_the_named_checkpoint() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };

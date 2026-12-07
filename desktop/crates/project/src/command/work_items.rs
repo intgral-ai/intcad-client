@@ -41,10 +41,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
-        .params("source + target, or integrationId; item? (set at start for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts and integrationId"),
+        .params("source + target, or integrationId; item? (set at start for task publication or delivery); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, review and expectedTarget, or conflicts and integrationId"),
     CommandSpec::new("work_item.integrate_cancel", "Cancel a Pending Integration", |s, host, p| integrate_cancel(s, host, p))
         .doc_only()
         .params("integrationId; path? → cancelled"),
+    CommandSpec::new("work_item.integrate_publish", "Record a Contribution on Its Task", |s, host, p| integrate_publish(s, host, p))
+        .doc_only()
+        .params("item; review; expectedTarget; path? → ref, previous, commit, tree, recorded"),
     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
         .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
@@ -433,7 +436,8 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     reply(
         json!({
         "candidate": candidate.tree, "review": candidate.review, "commit": candidate.commit, "parents": candidate.parents,
-            "source": candidate.source, "target": candidate.target, "base": candidate.base
+            "source": candidate.source, "target": candidate.target, "base": candidate.base,
+            "expectedTarget": candidate.parents.first()
         }),
         "work_item.integrate",
     )
@@ -446,6 +450,18 @@ fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     work_items::integrate::Integration::resume(&root, id)
         .and_then(|mut integration| integration.cancel()).map_err(|error| bad(ID, error.to_string()))?;
     reply(json!({"integrationId": id, "cancelled": true}), ID)
+}
+
+fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.integrate_publish";
+    let root = root(s, host, p, ID)?;
+    let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
+    let result = work_items::integrate::publish_task(
+        &root, required("item")?, required("review")?, required("expectedTarget")?,
+    ).map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({
+        "ref": result.reference, "previous": result.previous, "commit": result.commit, "tree": result.tree, "recorded": true
+    }), ID)
 }
 
 fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
