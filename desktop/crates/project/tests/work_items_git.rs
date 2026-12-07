@@ -413,6 +413,22 @@ fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
 }
 
 #[test]
+fn dropping_a_writer_does_not_remove_a_replacement_lock_with_the_same_pid() {
+    let (_repo, git) = project("replacement-writer");
+    let original = work_items::lock::Lock::acquire(&git).unwrap();
+    let path = original.path().to_path_buf();
+    let replacement = work_items::lock::Held {
+        pid: original.pid(),
+        started_unix_nanos: 0,
+    };
+    let bytes = serde_json::to_vec(&replacement).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    drop(original);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn recovery_reports_an_unreadable_journal_instead_of_a_clean_result() {
     let (_repo, git) = project("recovery-invalid-journal");
     let path = git.private("journal").unwrap().join("truncated.json");

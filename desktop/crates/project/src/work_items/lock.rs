@@ -50,7 +50,7 @@ impl From<GitError> for LockError {
 }
 
 /// The contents of a held lock.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub pid: u32,
     pub started_unix_nanos: u128,
@@ -118,7 +118,7 @@ impl Drop for Lock {
         // Only the lock this process made is removed; a replaced lock belongs to another writer.
         if let Ok(text) = std::fs::read_to_string(&self.path)
             && let Ok(found) = serde_json::from_str::<Held>(&text)
-            && found.pid == self.held.pid
+            && found == self.held
         {
             let _ = std::fs::remove_file(&self.path);
         }
