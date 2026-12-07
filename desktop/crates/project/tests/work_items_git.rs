@@ -575,9 +575,24 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert_eq!(events[0].text.as_deref(), Some("Clearance checked"));
     assert!(repo.path.join(&report.receipt).is_file());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+    let store = WorkItems::open(&repo.path).unwrap();
+    let comment = store.comment(ticket_id, "Pat", "Follow-up", None).unwrap();
     let rerun = migrate::import(&repo.path).unwrap();
     assert!(rerun.rerun);
     assert_eq!(rerun.items, 3);
+    assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(comment.commit.clone()));
+    assert_eq!(store.events(ticket_id).unwrap().len(), 2);
+
+    let base = git.parents(report.receipt_commit.as_ref().unwrap()).unwrap().remove(0);
+    let tree = git.commit_tree(&comment.commit).unwrap();
+    let replacement = git.commit_object(&tree, &[base], "same files, different history\n").unwrap();
+    repo.run(&["update-ref", &comment.ref_name, &replacement, &comment.commit]);
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(replacement.clone()));
+    repo.run(&["update-ref", "-d", &comment.ref_name, &replacement]);
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert_eq!(git.ref_target(&comment.ref_name).unwrap(), None);
+    repo.run(&["update-ref", &comment.ref_name, &comment.commit]);
     // A changed legacy input is refused instead of silently rewritten.
     let mut changed = legacy.clone();
     changed["text"] = json!("Different");

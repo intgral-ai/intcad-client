@@ -85,6 +85,8 @@ pub struct Receipt {
     pub source_files: Vec<SourceFile>,
     pub ids: BTreeMap<String, String>,
     pub items: Vec<String>,
+    #[serde(default)]
+    pub commits: BTreeMap<String, String>,
     pub events: usize,
     pub requirements: usize,
     pub unresolved: Vec<String>,
@@ -248,17 +250,38 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     let inputs = sha256(input_hashes.as_bytes());
     // Any receipt already on the base branch either proves a rerun with the same inputs or
     // reports a changed source; it is never overwritten.
-    let receipts = git
-        .text(&["ls-tree", "-r", "--name-only", "HEAD", "--", RECEIPT_DIR])
-        .unwrap_or_default();
-    for path in receipts.lines().filter(|line| line.ends_with(".json")) {
-        let Some(bytes) = git.blob("HEAD", path)? else {
-            continue;
-        };
-        let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
-            continue;
-        };
-        if receipt.inputs_sha256 == inputs {
+    let receipts = git.text(&["ls-tree", "-r", "-z", "--name-only", &base, "--", RECEIPT_DIR])?;
+    let mut paths = receipts.split_terminator('\0').filter(|path| path.ends_with(".json"));
+    if let Some(path) = paths.next() {
+        if paths.next().is_some() {
+            return Err(ImportError::Changed("multiple import receipts; repair before rerunning import".into()));
+        }
+        let unreadable = || ImportError::Changed(format!("cannot verify import receipt `{path}`; repair before rerunning import"));
+        let bytes = git.blob(&base, path)?.ok_or_else(unreadable)?;
+        let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        if receipt.inputs_sha256 == inputs && receipt.source_files == source_files {
+            let item_ids: BTreeSet<_> = receipt.items.iter().collect();
+            if receipt.v != 2 || path != receipt_path || receipt.import != import
+                || receipt.ids != ids || receipt.items.len() != item_ids.len()
+                || !ids.values().all(|id| item_ids.contains(id))
+                || !receipt.commits.keys().eq(item_ids.iter().copied())
+            {
+                return Err(unreadable());
+            }
+            for (id, commit) in &receipt.commits {
+                format::safe_id(id).map_err(|_| unreadable())?;
+                if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(unreadable());
+                }
+                let reference = format!("refs/heads/task/{id}");
+                let lost = || ImportError::Changed(format!("`{reference}` no longer reaches its imported commit; repair before rerunning import"));
+                let tip = git.ref_target(&reference)?.ok_or_else(lost)?;
+                if git.object_kind(commit)?.as_deref() != Some("commit")
+                    || !git.output(&["merge-base", "--is-ancestor", commit, &tip])?.status.success()
+                {
+                    return Err(lost());
+                }
+            }
             return Ok(ImportReport {
                 import: receipt.import.clone(),
                 receipt: path.to_string(),
@@ -435,21 +458,12 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     // Build one commit per item from the same baseline. Existing refs are never rewritten.
     let mut updates = Vec::new();
     let mut published = Vec::new();
+    let mut commits = BTreeMap::new();
     for plan in &plans {
         let ref_name = format!("refs/heads/task/{}", plan.id);
-        if let Some(tip) = git.ref_target(&ref_name)? {
-            let mut same = true;
-            for (path, bytes) in &plan.changes {
-                if git.blob(&tip, path)?.as_deref() != bytes.as_deref() {
-                    same = false;
-                    break;
-                }
-            }
-            if same {
-                continue;
-            }
+        if git.ref_target(&ref_name)?.is_some() || commits.contains_key(&plan.id) {
             return Err(ImportError::Collision(format!(
-                "`{ref_name}` already exists with different content; import will not rewrite it"
+                "`{ref_name}` is already claimed; import will not adopt it without a matching receipt"
             )));
         }
         let tree = git.tree_from(Some(&base), &plan.changes)?;
@@ -458,6 +472,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
             plan.id
         );
         let commit = git.commit_object(&tree, std::slice::from_ref(&base), &message)?;
+        commits.insert(plan.id.clone(), commit.clone());
         updates.push(RefUpdate {
             name: ref_name.clone(),
             new: commit.clone(),
@@ -467,12 +482,13 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     }
 
     let receipt = Receipt {
-        v: 1,
+        v: 2,
         import: import.clone(),
         inputs_sha256: sha256(input_hashes.as_bytes()),
         source_files,
         ids,
         items: plans.iter().map(|plan| plan.id.clone()).collect(),
+        commits,
         events: event_count,
         requirements: requirement_count,
         unresolved: unresolved.clone(),
