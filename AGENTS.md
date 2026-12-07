@@ -52,7 +52,7 @@ Server owns the service contract, authorization, and accounting; Releases owns
 published installers and update metadata. Treat other repositories as read-only
 unless assigned work there. Keep code, tests, schemas, and source comments with
 their owners. Maintain standalone narrative in `intcad-doc` under the
-[approved Wiki v1 design][wiki-design].
+[documentation lifecycle and publication rules][docs-lifecycle].
 
 Use authorized access for private PRs and artifacts. Keep credentials,
 personal data, raw logs, restricted fixtures and screenshots, and machine-local
@@ -153,7 +153,7 @@ against the named baselines; product builds, tests, and launches do not apply.
 [client-root]: https://github.com/intgral-ai/intcad-client/blob/main/AGENTS.md
 [checkout-policy]: https://github.com/intgral-ai/intcad-client/blob/main/.github/scripts/desktop_build_policy.py
 [desktop-build]: https://github.com/intgral-ai/intcad-client/blob/main/.github/workflows/desktop-build.yml
-[wiki-design]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/proposals/documentation-wiki-v1-design.md
+[docs-lifecycle]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/repository-workflow.md#documentation-lifecycle-and-publication
 [setup]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/desktop-contributor-setup.md#build-the-split-desktop-client
 [setup-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/desktop-contributor-setup/#build-the-split-desktop-client
 [workflow]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/repository-workflow.md
