@@ -2082,8 +2082,12 @@ class SandboxBuildCacheTests(unittest.TestCase):
         self.assertNotIn("SCCACHE_SERVER_UDS", calls["cargo metadata"][1]["env"])
         for path in (*calls["desktop build"][1]["readonly"], *calls["desktop build"][1]["writable"]):
             self.assertNotEqual(Path(path).name, "sccache.sock")
-        self.assertNotIn("env", calls["sccache wrapper probe"][1])
-        self.assertEqual(calls["sccache wrapper probe"][0], ["/sccache-bin/sccache", "--version"])
+        probe, setup = calls["sccache wrapper probe"]
+        for setting in ("env", "writable", "readonly", "cwd"):
+            self.assertEqual(setup.get(setting), calls["desktop build"][1][setting])
+        self.assertIn("--start-server", probe[-1])
+        self.assertIn("--stop-server", probe[-1])
+        self.assertIn('mktemp "$SCCACHE_DIR/', probe[-1])
         self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
         self.assertIn("/sccache-data", calls["desktop build"][1]["writable"].values())
         self.assertNotIn("/sccache-data", calls["dependency fetch"][1].get("writable", {}).values())

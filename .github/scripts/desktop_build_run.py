@@ -381,12 +381,21 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
             release_runner(sandbox, argv, offline)
         else:
             if sandbox_cache is not None:
+                cached = offline | {
+                    "readonly": public | sandbox_cache["readonly"],
+                    "writable": offline["writable"] | sandbox_cache["writable"],
+                    "env": offline["env"] | sandbox_cache["env"],
+                }
                 try:
                     probe = sandbox.run(
                         "sccache wrapper probe",
-                        [CACHE_BINARY_MOUNT, "--version"],
-                        readonly=public | sandbox_cache["readonly"],
-                        limit=MAX_PROBE_BYTES, timeout=30,
+                        ["/bin/sh", "-ec",
+                         'p=$(mktemp "$SCCACHE_DIR/.probe.XXXXXXXX"); '
+                         'printf x >"$p"; rm -- "$p"; '
+                         '"$RUSTC_WRAPPER" --start-server >/dev/null; '
+                         '"$RUSTC_WRAPPER" --stop-server >/dev/null; '
+                         'exec "$RUSTC_WRAPPER" --version'],
+                        limit=MAX_PROBE_BYTES, timeout=30, **cached,
                     )
                     policy.require(
                         probe.decode("utf-8", "replace").strip() == f"sccache {desktop_cache.VERSION}",
@@ -401,15 +410,7 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 # The wrapper and daemon both run inside this sandbox. The
                 # cache directory is the writable local-disk bind; no socket,
                 # bucket, region, prefix, or AWS/session variable is mounted.
-                writable = dict(offline["writable"])
-                writable.update(sandbox_cache["writable"])
-                sandbox.run(
-                    "desktop build", argv, timeout=3900,
-                    readonly=public | sandbox_cache["readonly"],
-                    writable=writable,
-                    cwd=offline["cwd"],
-                    env=offline["env"] | sandbox_cache["env"],
-                )
+                sandbox.run("desktop build", argv, timeout=3900, **cached)
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.
