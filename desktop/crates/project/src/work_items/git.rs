@@ -341,7 +341,11 @@ impl Git {
 
     /// The tree id of a commit.
     pub fn commit_tree(&self, commit: &str) -> Result<String, GitError> {
-        self.text(&["rev-parse", "--verify", "--end-of-options", &format!("{commit}^{{tree}}")])
+        if commit.is_empty() || commit.starts_with('-') {
+            return Err(GitError::Repository("expected a tree revision, not an option".into()));
+        }
+        // Work Items supports Git 2.20, before rev-parse supported --end-of-options.
+        self.text(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])
     }
 
     /// Total parent ids of a commit.
