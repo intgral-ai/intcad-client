@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import desktop_build_policy as policy
+import desktop_build_cache as desktop_cache
 from desktop_build_fetch import dependency_proxy
 from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
 
@@ -38,6 +39,13 @@ CARGO_ENV = {
     "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
 }
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
+CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
+CACHE_DIRECTORY_MOUNT = "/cargo/sccache"
+# The sccache server and its Unix socket live in the sandbox's own tmpfs. No
+# host socket is bind-mounted, so a host loopback outage cannot silently disable
+# the cache and candidate code cannot reach the host socket.
+CACHE_SOCKET_MOUNT = "/tmp/intcad-sccache.sock"
+MAX_PROBE_BYTES = 4096
 # Fixed controller phase IDs; producer text never names or fills a timing line.
 PHASES = (
     "native-dependencies",
@@ -88,6 +96,84 @@ def timed_phase(name):
     if name not in PHASES:
         raise ValueError("unknown build phase")
     return _TimedPhase(name)
+
+
+def cache_environment(environ=None):
+    """Forward only the credential-free local cache client fields."""
+    environ = os.environ if environ is None else environ
+    return {key: environ[key] for key in desktop_cache.CLIENT_KEYS if key in environ}
+
+
+def _is_beneath(path, root):
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def prepare_sandbox_cache(scratch, environ=None):
+    """Bind the pinned wrapper and a local cache directory into bwrap.
+
+    The sccache daemon and every compiler run inside the sandbox and use only
+    local disk. The cache directory is a writable bind. The daemon's Unix
+    socket is created under the sandbox's own ``/tmp`` tmpfs and is never
+    mounted from the host, so no S3 endpoint, AWS variable, host socket, or TCP
+    loopback dependency is visible to candidate code. Any malformed or
+    unprovable setup returns ``None`` and the build runs without a wrapper.
+    """
+    environ = os.environ if environ is None else environ
+    values = cache_environment(environ)
+    if not values.get("RUSTC_WRAPPER"):
+        return None
+    try:
+        policy.require(set(values) == set(desktop_cache.CLIENT_KEYS),
+                       "incomplete cache client environment")
+        runner_temp = Path(environ.get("RUNNER_TEMP", ""))
+        policy.require(runner_temp.is_absolute() and runner_temp.is_dir()
+                       and not runner_temp.is_symlink(), "invalid cache runner temp")
+        runner_temp = runner_temp.resolve()
+        wrapper = Path(values["RUSTC_WRAPPER"])
+        policy.require(wrapper.is_absolute() and not wrapper.is_symlink()
+                       and wrapper.is_file(), "invalid cache wrapper")
+        policy.require(wrapper.resolve(strict=True) == wrapper and _is_beneath(wrapper, runner_temp),
+                       "cache wrapper is outside the runner temp")
+        desktop_cache.verify_version(wrapper)
+        cache = Path(values["SCCACHE_DIR"])
+        policy.require(cache.is_absolute() and cache.resolve(strict=True) == cache
+                       and cache.is_dir() and not cache.is_symlink()
+                       and _is_beneath(cache, runner_temp),
+                       "cache directory is outside the runner temp")
+        policy.require(values["SCCACHE_CACHE_SIZE"] == desktop_cache.CACHE_SIZE,
+                       "unbounded cache size")
+        policy.require(values["SCCACHE_IGNORE_SERVER_IO_ERROR"] == "1",
+                       "cache I/O errors are not ignored")
+        binary_dir = scratch / "sccache-bin"
+        binary_dir.mkdir(mode=0o755)
+        binary_dir.chmod(0o755)
+        binary = binary_dir / "sccache"
+        shutil.copyfile(wrapper, binary)
+        binary.chmod(0o555)
+        policy.require(policy.sha256(binary) == policy.sha256(wrapper), "cache wrapper changed")
+        # The destination must exist inside the writable parent before the
+        # nested bind is installed over it.
+        mountpoint = scratch / "cache" / "sccache"
+        mountpoint.mkdir(mode=0o777, exist_ok=True)
+        mountpoint.chmod(0o777)
+        return {
+            "env": {
+                "RUSTC_WRAPPER": CACHE_BINARY_MOUNT,
+                "SCCACHE_DIR": CACHE_DIRECTORY_MOUNT,
+                "SCCACHE_CACHE_SIZE": desktop_cache.CACHE_SIZE,
+                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                "SCCACHE_SERVER_UDS": CACHE_SOCKET_MOUNT,
+            },
+            "readonly": {binary: CACHE_BINARY_MOUNT},
+            "writable": {cache: CACHE_DIRECTORY_MOUNT},
+        }
+    except Exception:
+        print(desktop_cache.FALLBACK_LINE, flush=True)
+        return None
 
 
 def output(*argv, **kwargs):
@@ -289,14 +375,44 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
             limit=32 * 1024 * 1024, timeout=180, **offline,
         )
     engine = policy.resolved_engine(json.loads(metadata))
+    sandbox_cache = prepare_sandbox_cache(scratch)
     with timed_phase("cargo-release-build"):
         argv = policy.DESKTOP_RELEASE_ARGV
-        if release_runner is None:
-            sandbox.run("desktop build", argv, timeout=3900, **offline)
-        else:
+        if release_runner is not None:
             # Controller-only seam: this is not a candidate setting. The
             # native binary and CLI checks below still run for traced builds.
             release_runner(sandbox, argv, offline)
+        else:
+            if sandbox_cache is not None:
+                try:
+                    probe = sandbox.run(
+                        "sccache wrapper probe",
+                        [CACHE_BINARY_MOUNT, "--version"],
+                        readonly=public | sandbox_cache["readonly"],
+                        limit=MAX_PROBE_BYTES, timeout=30,
+                    )
+                    policy.require(
+                        probe.decode("utf-8", "replace").strip() == f"sccache {desktop_cache.VERSION}",
+                        "sandbox sccache wrapper is not 0.18.0",
+                    )
+                except Exception:
+                    print(desktop_cache.FALLBACK_LINE, flush=True)
+                    sandbox_cache = None
+            if sandbox_cache is None:
+                sandbox.run("desktop build", argv, timeout=3900, **offline)
+            else:
+                # The wrapper and daemon both run inside this sandbox. The
+                # cache directory is the writable local-disk bind; no socket,
+                # bucket, region, prefix, or AWS/session variable is mounted.
+                writable = dict(offline["writable"])
+                writable.update(sandbox_cache["writable"])
+                sandbox.run(
+                    "desktop build", argv, timeout=3900,
+                    readonly=public | sandbox_cache["readonly"],
+                    writable=writable,
+                    cwd=offline["cwd"],
+                    env=offline["env"] | sandbox_cache["env"],
+                )
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.
