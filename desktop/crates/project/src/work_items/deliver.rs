@@ -180,14 +180,7 @@ pub fn deliver(
         "Work Items: deliver {} to {} at {}\n",
         confirm.item, confirm.target_ref, confirm.candidate
     );
-    let commit = git.commit_object(&tree, std::slice::from_ref(&target_tip), &message)?;
-    git.update_ref(&RefUpdate {
-        name: target_ref.clone(),
-        new: commit.clone(),
-        old: target_tip,
-    })?;
-    sync_current(&git, &target_ref, &commit)?;
-    // The receipt is the only addition; removing it must reconstruct the frozen candidate.
+    // Verify the receipt before publishing. It must be the candidate's only addition.
     let reconstructed = git.tree_from(Some(&tree), &[(path.clone(), None)])?;
     if reconstructed != confirm.candidate {
         return Err(DeliveryError::Invalid(format!(
@@ -195,6 +188,14 @@ pub fn deliver(
             confirm.candidate
         )));
     }
+    let commit = git.commit_object(&tree, std::slice::from_ref(&target_tip), &message)?;
+    ensure_target_checkout(&git, &target_ref)?;
+    git.update_ref(&RefUpdate {
+        name: target_ref.clone(),
+        new: commit.clone(),
+        old: target_tip,
+    })?;
+    sync_current(&git, &target_ref, &commit)?;
     Ok(Delivery {
         commit,
         tree,
@@ -298,6 +299,7 @@ pub fn revert(
     let tree = run_text(&worktree, &["write-tree"])?;
     let message = format!("Work Items: undo {commit} on {target_ref}\n");
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
+    ensure_target_checkout(&git, &target_ref)?;
     git.update_ref(&RefUpdate {
         name: target_ref.clone(),
         new: new_commit.clone(),
@@ -344,6 +346,7 @@ pub fn restore(
         });
     }
     let commit = git.commit_object(&tree, std::slice::from_ref(&tip), message)?;
+    ensure_target_checkout(&git, &target_ref)?;
     git.update_ref(&RefUpdate {
         name: target_ref.clone(),
         new: commit.clone(),
@@ -415,9 +418,8 @@ fn ensure_target_checkout(git: &Git, ref_name: &str) -> Result<(), DeliveryError
 }
 
 fn current_ref(git: &Git, ref_name: &str) -> bool {
-    git.branch()
-        .map(|branch| format!("refs/heads/{branch}") == ref_name)
-        .unwrap_or(false)
+    git.text(&["symbolic-ref", "--quiet", "HEAD"])
+        .is_ok_and(|head| head == ref_name)
 }
 
 fn sync_current(git: &Git, ref_name: &str, commit: &str) -> Result<(), DeliveryError> {

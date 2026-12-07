@@ -861,6 +861,23 @@ fn selected_path_restore_defers_to_the_worktree_that_owns_the_target() {
 }
 
 #[test]
+fn selected_path_restore_recognizes_the_checkout_even_when_a_tag_shares_its_name() {
+    let (repo, git) = project("restore-tag");
+    let first = git.resolve("HEAD").unwrap();
+    repo.run(&["tag", "main", &first]);
+    repo.write("README.md", b"updated\n");
+    repo.commit_all("update readme");
+
+    let restored = deliver::restore(
+        &repo.path, "refs/heads/main", &first, &["README.md".into()], "restore file",
+    ).unwrap();
+    assert!(restored.recorded);
+    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
+    assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
+    assert_eq!(git.resolve("refs/tags/main").unwrap(), first);
+}
+
+#[test]
 fn selected_path_restore_preserves_the_source_file_mode() {
     let (repo, git) = project("restore-mode");
     repo.write("tool", b"content\n");
