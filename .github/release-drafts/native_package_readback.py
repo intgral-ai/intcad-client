@@ -6,6 +6,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
@@ -19,6 +20,11 @@ BINARY_LAYOUTS = {
             "intcad-cli": "Intcad.app/Contents/MacOS/intcad-cli"},
 }
 MAX_NATIVE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+MSI_UPGRADE_CODE = "984E28EB-86EB-46BE-908D-738A48FE6432"
+MSI_RECIPE_INPUTS = {
+    "WixToolset.UI.wixext.dll", "WixToolset.Util.wixext.dll",
+    "solidcraft.en-us.wxl", "solidcraft.ico", "INTCAD-LICENSE.rtf",
+}
 
 
 def stage_native_payload(kind, path, digest, pins, stage):
@@ -122,6 +128,67 @@ def verify_msi_cabinet(extracted, inventory, file_ids):
     verify_installer_tree(extracted, {key: inventory[name] for key, name in file_ids.items()})
 
 
+def msi_recipe_arguments(tools, stage, inventory, version):
+    return [
+        "-ext", str(tools / "WixToolset.UI.wixext.dll"),
+        "-ext", str(tools / "WixToolset.Util.wixext.dll"),
+        "-culture", "en-US", "-loc", str(tools / "solidcraft.en-us.wxl"),
+        "-d", f"Version={version}", "-d", f"DisplayVersion={version}", "-d", f"BinDir={stage}",
+        "-d", f"IconPath={tools / 'solidcraft.ico'}",
+        "-d", f"HasMastra={int('mastra/runtime.json' in inventory)}",
+        "-d", f"HasMastraAgent={int('mastra-agent/agent.json' in inventory)}",
+        "-d", f"LicenseRtf={tools / 'INTCAD-LICENSE.rtf'}",
+        "-d", f"AssentPath={stage / 'vc-runtime-accepted.json'}",
+    ]
+
+
+def verify_msi_identity(raw, file_ids):
+    """Read decompiled MSI metadata, never run an installation/custom action."""
+    _require(b"<!DOCTYPE" not in raw and b"<!ENTITY" not in raw, "unexpected MSI XML declaration")
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as error:
+        raise Refused("invalid MSI metadata") from error
+    ns = "{http://wixtoolset.org/schemas/v4/wxs}"
+    package = root.find(f"{ns}Package")
+    _require(package is not None and package.get("UpgradeCode", "").strip("{}").upper() ==
+             MSI_UPGRADE_CODE, "MSI upgrade identity mismatch")
+    folders = {entry.get("Id"): entry for entry in root.iter(f"{ns}Directory")}
+    parents = {child: parent for parent in root.iter() for child in parent}
+    install = folders.get("INSTALLFOLDER")
+    _require(install is not None and install.get("Name") == "Intcad" and
+             parents.get(install) is not None and
+             parents[install].get("Id") in {"ProgramFiles64Folder", "ProgramFiles6432Folder"},
+             "MSI install mapping mismatch")
+    found = {}
+    def destination(directory):
+        parts, seen = [], set()
+        while directory is not install:
+            _require(directory is not None and directory not in seen, "MSI install mapping mismatch")
+            seen.add(directory)
+            if directory.tag == f"{ns}DirectoryRef":
+                directory = folders.get(directory.get("Id"))
+                continue
+            if directory.tag == f"{ns}Directory":
+                name = directory.get("Name")
+                _require(bool(name), "MSI install mapping mismatch")
+                parts.append(name)
+            directory = parents.get(directory)
+        return list(reversed(parts))
+
+    for item in root.iter(f"{ns}File"):
+        identity = item.get("Id")
+        _require(identity not in found and identity in file_ids, "MSI file mapping mismatch")
+        name = item.get("Name")
+        _require(bool(name), "MSI install mapping mismatch")
+        component = parents.get(item)
+        directory = folders.get(component.get("Directory")) if component is not None else None
+        if directory is None:
+            directory = parents.get(component)
+        found[identity] = "/".join([*destination(directory), name])
+    _require(found == file_ids, "MSI install mapping mismatch")
+
+
 def _run_wix(argv, *, work):
     # The executable and its tool tree are explicitly pinned. Do not inherit
     # a global WiX extension home, runner tokens or workflow command files.
@@ -147,6 +214,9 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
     _require({"wix.exe", "package.wxs"} <= set(kit_inventory), "missing pinned WiX kit files")
     verify_installer_tree(stage, inventory)
     verify_installer_tree(kit, kit_inventory)
+    _require(MSI_RECIPE_INPUTS <= set(kit_inventory), "missing frozen MSI recipe inputs")
+    if "mastra-agent/agent.json" in inventory:
+        _require("vc-runtime-accepted.json" in inventory, "missing approved runtime assent")
     try:
         with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
             work = Path(temporary)
@@ -161,12 +231,16 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                 copy_pinned_tool(kit / relative, destination, facts["sha256"], executable=name == "wix.exe")
             wix, msi, extracted = tools / "wix.exe", work / output.name, work / "readback"
             _run_wix([wix, "build", tools / "package.wxs", "-arch", "x64",
-                      "-d", f"BinDir={stage}", "-d", f"Version={version}",
-                      "-d", f"DisplayVersion={version}", "-o", msi], work=work)
+                      *msi_recipe_arguments(tools, stage, inventory, version), "-o", msi], work=work)
             with _regular(msi) as stream:
                 _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
-            _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", work / "readback.wxs", msi],
+            decompiled = work / "readback.wxs"
+            _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],
                      work=work)
+            with _regular(decompiled) as stream:
+                raw = stream.read(16 * 1024 * 1024 + 1)
+            _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
+            verify_msi_identity(raw, file_ids)
             verify_msi_cabinet(extracted / "File", inventory, file_ids)
             os.link(msi, output)
         return output

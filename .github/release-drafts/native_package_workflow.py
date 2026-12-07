@@ -7,13 +7,13 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import time
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from zipfile import ZipFile
 
 import linux_tarball_workflow as intake
 import native_package_readback as native
 from make_linux_tarball import Refused, _regular, _measure, _validate_binding
-from release_admission import _BoundedGitHubRedirect
 
 
 LANES = {"msi": ("windows-2025", "windows-x64"), "dmg": ("macos-15", "macos-aarch64")}
@@ -21,11 +21,25 @@ ZIP_LIMIT = native.MAX_NATIVE_ARCHIVE_BYTES
 NAME = re.compile(r"[A-Za-z0-9_.@+ -]+(?:/[A-Za-z0-9_.@+ -]+)*")
 
 
+class ClientArtifactRedirect(HTTPRedirectHandler):
+    """Follow GitHub's signed Client artifact URLs without forwarding credentials."""
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        host = target.hostname or ""
+        intake._require(target.scheme == "https" and target.port in (None, 443) and
+                        target.username is None and target.password is None and
+                        (host == "pipelines.actions.githubusercontent.com" or
+                         re.fullmatch(r"productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net", host)),
+                        "Client artifact redirect host is not permitted")
+        return Request(newurl, headers={"Accept": "*/*", "User-Agent": "IntCAD-private-packaging"})
+
+
 class Reader:
     def __init__(self, token):
         intake._require(token and re.fullmatch(r"[!-~]+", token), "missing native artifact token")
         self.token = token
-        self.opener = build_opener(ProxyHandler({}), _BoundedGitHubRedirect())
+        self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
 
     def _read(self, path, limit, sink):
         intake._require(re.fullmatch(r"repos/intgral-ai/intcad-client/actions/artifacts/[1-9][0-9]*(?:/zip)?",

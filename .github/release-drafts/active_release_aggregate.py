@@ -67,6 +67,28 @@ def check_formats(needs, scope, acceptance):
     return rows
 
 
+def check_product_records(acceptance, evidence):
+    """Require exact formal records, not merely digest-shaped evidence pointers."""
+    formats = acceptance["formats"]
+    require(set(evidence) == set(formats), "expected one product record per format")
+    for format_name, raw in evidence.items():
+        row = formats[format_name]
+        require(intake._sha(raw) == row["evidenceSha256"], f"{format_name} product record digest mismatch")
+        observed = intake._json(raw, "product evidence record")
+        required = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-package-product-evidence",
+            "format": format_name,
+            "scope": acceptance["scope"],
+            **{key: row[key] for key in ("status", "checks", "packageSha256", "packageBytes")},
+        }
+        # Canonical bytes preserve numeric types (JSON booleans must not
+        # compare equal to integer fields in a formal record).
+        import json
+        require(json.dumps(observed, sort_keys=True) == json.dumps(required, sort_keys=True),
+                f"{format_name} product record does not match accepted bytes or lifecycle checks")
+
+
 def aggregate(env):
     intake._load_policy(env, require_enabled=True)
     context = intake._current_context(env)
@@ -105,9 +127,14 @@ def aggregate(env):
         approval = root / "acceptance.zip"
         download(reader, approval_pin["artifactId"], "intcad-product-acceptance",
                  approval_pin["archiveSha256"], approval)
-        raw = intake._read_zip_entries(approval, {"acceptance.json": 64 * 1024})["acceptance.json"]
+        record_names = {format_name: f"evidence/{format_name}.json" for format_name, _ in JOBS.values()}
+        entries = intake._read_zip_entries(approval, {"acceptance.json": 64 * 1024} |
+                                          dict.fromkeys(record_names.values(), 64 * 1024))
+        raw = entries["acceptance.json"]
         require(intake._sha(raw) == approval_pin["acceptanceSha256"], "product acceptance digest mismatch")
-        rows = check_formats(needs, scope, intake._json(raw, "product acceptance"))
+        acceptance = intake._json(raw, "product acceptance")
+        rows = check_formats(needs, scope, acceptance)
+        check_product_records(acceptance, {kind: entries[name] for kind, name in record_names.items()})
         contract = load_contract(Path(__file__).with_name("client_release_formats.v1.json").read_bytes())
         require(contract.sha256 == binding["contractSha256"], "format contract changed")
         by_format = {row.format: row.asset.format(version=binding["version"]) for row in contract.rows}

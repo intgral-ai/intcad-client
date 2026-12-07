@@ -13,7 +13,7 @@ import sys
 
 import linux_tarball_workflow as intake
 from linux_format_readback import copy_pinned_tool, verify_tar_members
-from make_linux_tarball import _regular, _snapshot
+from make_linux_tarball import _measure, _regular, _snapshot
 from native_package_readback import verify_installer_tree
 from native_package_workflow import Reader, download
 

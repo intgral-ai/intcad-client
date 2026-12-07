@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
 from zipfile import ZipFile
 
 import native_package_readback as native
@@ -17,6 +18,42 @@ def metadata(raw, mode="0755"):
 
 
 class NativeInstallerReadbackTests(unittest.TestCase):
+    def test_client_artifact_storage_redirects_never_receive_the_token(self):
+        request = Request("https://api.github.com/repos/intgral-ai/intcad-client/actions/artifacts/42/zip",
+                          headers={"Authorization": "Bearer fixture"})
+        redirects = workflow.ClientArtifactRedirect()
+        for host in ("productionresultssa4.blob.core.windows.net",
+                     "productionresultssa30.blob.core.windows.net"):
+            follow = redirects.redirect_request(request, None, 302, "", {}, f"https://{host}/signed")
+            self.assertFalse(follow.has_header("Authorization"))
+        with self.assertRaises(workflow.intake.Refused):
+            redirects.redirect_request(request, None, 302, "", {},
+                                       "https://productionresultssa30.blob.core.windows.net.example/signed")
+
+    def test_frozen_msi_recipe_has_required_inputs_and_retains_upgrade_identity(self):
+        kit, stage = Path("/kit"), Path("/stage")
+        args = native.msi_recipe_arguments(kit, stage, {"mastra-agent/agent.json": {}}, "0.1.4")
+        for value in (str(kit / "WixToolset.UI.wixext.dll"), str(kit / "WixToolset.Util.wixext.dll"),
+                      str(kit / "solidcraft.en-us.wxl"), "HasMastra=0", "HasMastraAgent=1",
+                      f"IconPath={kit / 'solidcraft.ico'}",
+                      f"LicenseRtf={kit / 'INTCAD-LICENSE.rtf'}",
+                      f"AssentPath={stage / 'vc-runtime-accepted.json'}"):
+            self.assertIn(value, args)
+        xml = f"""<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+        <Package UpgradeCode="{native.MSI_UPGRADE_CODE}">
+          <StandardDirectory Id="ProgramFiles6432Folder"><Directory Id="INSTALLFOLDER" Name="Intcad">
+            <Component><File Id="SolidcraftExe" Name="intcad.exe"/>
+            <File Id="SolidcraftCliExe" Name="intcad-cli.exe"/></Component>
+          </Directory></StandardDirectory>
+        </Package></Wix>"""
+        native.verify_msi_identity(xml.encode(), {"SolidcraftExe": "intcad.exe",
+                                                 "SolidcraftCliExe": "intcad-cli.exe"})
+        with self.assertRaisesRegex(native.Refused, "upgrade identity"):
+            native.verify_msi_identity(xml.replace(native.MSI_UPGRADE_CODE, "wrong").encode(), {})
+        with self.assertRaisesRegex(native.Refused, "install mapping"):
+            native.verify_msi_identity(xml.replace('Name="Intcad"', 'Name="Other"').encode(),
+                                       {"SolidcraftExe": "intcad.exe", "SolidcraftCliExe": "intcad-cli.exe"})
+
     def test_owner_pin_requires_same_format_and_same_attempt(self):
         context = {"run_id": 21, "attempt": 1, "workflow_sha": "a" * 40}
         digest = metadata(b"binding")["sha256"]
