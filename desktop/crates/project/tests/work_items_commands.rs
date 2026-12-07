@@ -51,7 +51,7 @@ fn project() -> (PathBuf, Session) {
 #[test]
 fn the_command_surface_creates_lists_comments_and_inspects() {
     let (path, mut session) = project();
-    let host = Host::default();
+    let host = Host { enabled: true, ..Default::default() };
     let created = command::execute(
         &mut session,
         &host,
@@ -104,4 +104,12 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
         "{refused}"
     );
     let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn work_items_stay_behind_the_part_tickets_switch() {
+    let (_path, mut session) = project();
+    let host = Host::default();
+    let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
+    assert!(refused.to_string().contains("switched off"), "{refused}");
 }

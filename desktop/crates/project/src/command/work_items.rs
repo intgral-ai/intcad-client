@@ -6,53 +6,57 @@ use serde_json::{Value, json};
 
 use super::CommandSpec;
 use crate::project::Project;
+use crate::project::tickets::Host;
 use crate::work_items::{self, CreateDraft, Link, WorkItems};
 use solidcraft_engine::params::{bad, str_};
 use solidcraft_engine::{Result, Session};
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("work_item.list", "Work Items", |s, _host, p| list(s, p))
+    CommandSpec::new("work_item.list", "Work Items", |s, host, p| list(s, host, p))
         .doc_only()
         .params("path?: a design or folder inside the project → items {id, kind, key, title, tips, divergent, errors}; no write"),
-    CommandSpec::new("work_item.inspect", "Inspect a Work Item", |s, _host, p| inspect(s, p))
+    CommandSpec::new("work_item.inspect", "Inspect a Work Item", |s, host, p| inspect(s, host, p))
         .doc_only()
         .params("id: the item's id; path?: a design or folder → item, events and every tip that claims the id; no write"),
-    CommandSpec::new("work_item.create", "Create a Work Item", |s, _host, p| create(s, p))
+    CommandSpec::new("work_item.create", "Create a Work Item", |s, host, p| create(s, host, p))
         .doc_only()
         .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; path? → item, branch, commit"),
-    CommandSpec::new("work_item.comment", "Comment on a Work Item", |s, _host, p| comment(s, p))
+    CommandSpec::new("work_item.comment", "Comment on a Work Item", |s, host, p| comment(s, host, p))
         .doc_only()
         .params("id; actor; text; action?: a stable callback id; path? → commit, recorded"),
-    CommandSpec::new("work_item.edit", "Edit a Work Item", |s, _host, p| edit(s, p))
+    CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
         .doc_only()
         .params("id; title; description?; seen?: the tip the reviewer saw; why?; path? → commit, recorded"),
-    CommandSpec::new("work_item.check", "Record a Check", |s, _host, p| check(s, p))
+    CommandSpec::new("work_item.check", "Record a Check", |s, host, p| check(s, host, p))
         .doc_only()
         .params("item; actor; inputs {paths, requirements, selection, method, version, units}; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded"),
-    CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, _host, p| migrate(s, p))
+    CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
-    CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, _host, p| integrate(s, p))
+    CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
         .params("source; target; resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, or conflicts when unresolved"),
-    CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, _host, p| deliver(s, p))
+    CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
         .params("item; source; target; expectedTarget; candidate; actor; decision; path? → commit, receipt, candidate"),
-    CommandSpec::new("work_item.history", "Delivery History", |s, _host, p| history(s, p))
+    CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
         .doc_only()
         .params("item; ref? (default: the current branch); path? → receipts"),
-    CommandSpec::new("work_item.revert", "Undo a Delivery or Merge", |s, _host, p| revert(s, p))
+    CommandSpec::new("work_item.revert", "Undo a Delivery or Merge", |s, host, p| revert(s, host, p))
         .doc_only()
         .params("ref; commit; mainline?: the parent to keep for a merge; path? → commit"),
-    CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, _host, p| restore(s, p))
+    CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, host, p| restore(s, host, p))
         .doc_only()
         .params("ref; revision; paths; message; path? → commit, recorded"),
-    CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, _host, p| recover(s, p))
+    CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
         .doc_only()
         .params("path? → recovered [{action, outcome, directory?}]; never overwrites ambiguous files"),
 ];
 
-fn root(s: &Session, p: &Value, command: &str) -> Result<PathBuf> {
+fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
+    if !host.enabled {
+        return Err(bad(command, "Work Items are switched off in this app (the part_tickets preference; for intcad-cli, set SOLIDCRAFT_PART_TICKETS=1)"));
+    }
     let start = str_(p, "path")
         .map(str::to_string)
         .or_else(|| s.path.clone());
@@ -70,8 +74,8 @@ fn reply(value: Value, _command: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn list(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.list")?;
+fn list(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.list")?;
     let store = WorkItems::open(&root).map_err(|error| bad("work_item.list", error.to_string()))?;
     let items: Vec<Value> = store
         .discover()
@@ -97,8 +101,8 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn inspect(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.inspect")?;
+fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.inspect")?;
     let id = str_(p, "id").ok_or_else(|| bad("work_item.inspect", "missing `id`"))?;
     let store =
         WorkItems::open(&root).map_err(|error| bad("work_item.inspect", error.to_string()))?;
@@ -128,8 +132,8 @@ fn inspect(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn create(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.create")?;
+fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.create")?;
     let store =
         WorkItems::open(&root).map_err(|error| bad("work_item.create", error.to_string()))?;
     let draft = CreateDraft {
@@ -175,8 +179,8 @@ fn parse_links(p: &Value) -> Result<Vec<Link>> {
     Ok(links)
 }
 
-fn comment(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.comment")?;
+fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.comment")?;
     let id = str_(p, "id").ok_or_else(|| bad("work_item.comment", "missing `id`"))?;
     let actor = str_(p, "actor").ok_or_else(|| bad("work_item.comment", "missing `actor`"))?;
     let text = str_(p, "text").ok_or_else(|| bad("work_item.comment", "missing `text`"))?;
@@ -192,8 +196,8 @@ fn comment(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn edit(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.edit")?;
+fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.edit")?;
     let id = str_(p, "id").ok_or_else(|| bad("work_item.edit", "missing `id`"))?;
     let store = WorkItems::open(&root).map_err(|error| bad("work_item.edit", error.to_string()))?;
     let mut item = store
@@ -218,8 +222,8 @@ fn edit(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn check(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.check")?;
+fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.check")?;
     let item = str_(p, "item").ok_or_else(|| bad("work_item.check", "missing `item`"))?;
     let actor = str_(p, "actor").ok_or_else(|| bad("work_item.check", "missing `actor`"))?;
     let check: work_items::Check =
@@ -241,8 +245,8 @@ fn check(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn migrate(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.migrate")?;
+fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.migrate")?;
     let report = work_items::migrate::import(&root)
         .map_err(|error| bad("work_item.migrate", error.to_string()))?;
     reply(
@@ -255,8 +259,8 @@ fn migrate(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn integrate(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.integrate")?;
+fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.integrate")?;
     let source = str_(p, "source").ok_or_else(|| bad("work_item.integrate", "missing `source`"))?;
     let target = str_(p, "target").ok_or_else(|| bad("work_item.integrate", "missing `target`"))?;
     let resolutions = p
@@ -323,8 +327,8 @@ fn integrate(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn deliver(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.deliver")?;
+fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.deliver")?;
     let confirm = work_items::Confirm {
         item: str_(p, "item")
             .ok_or_else(|| bad("work_item.deliver", "missing `item`"))?
@@ -353,8 +357,8 @@ fn deliver(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn history(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.history")?;
+fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.history")?;
     let item = str_(p, "item").ok_or_else(|| bad("work_item.history", "missing `item`"))?;
     let git = work_items::Git::open(&root)
         .map_err(|error| bad("work_item.history", error.to_string()))?;
@@ -374,8 +378,8 @@ fn history(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn revert(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.revert")?;
+fn revert(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.revert")?;
     let reference = str_(p, "ref").ok_or_else(|| bad("work_item.revert", "missing `ref`"))?;
     let commit = str_(p, "commit").ok_or_else(|| bad("work_item.revert", "missing `commit`"))?;
     let mainline = p
@@ -387,8 +391,8 @@ fn revert(s: &Session, p: &Value) -> Result<Value> {
     reply(json!({"commit": new_commit}), "work_item.revert")
 }
 
-fn restore(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.restore")?;
+fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.restore")?;
     let reference = str_(p, "ref").ok_or_else(|| bad("work_item.restore", "missing `ref`"))?;
     let revision =
         str_(p, "revision").ok_or_else(|| bad("work_item.restore", "missing `revision`"))?;
@@ -412,8 +416,8 @@ fn restore(s: &Session, p: &Value) -> Result<Value> {
     )
 }
 
-fn recover(s: &Session, p: &Value) -> Result<Value> {
-    let root = root(s, p, "work_item.recover")?;
+fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.recover")?;
     let store =
         WorkItems::open(&root).map_err(|error| bad("work_item.recover", error.to_string()))?;
     let outcomes = store

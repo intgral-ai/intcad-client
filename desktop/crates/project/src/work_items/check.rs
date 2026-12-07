@@ -160,6 +160,22 @@ pub fn record(
     })
 }
 
+/// Pin the named paths as they are at `revision` (normally the reviewed commit). A missing file
+/// is an error, not an empty pin: an absent input cannot silently pass.
+pub fn pin_paths(root: &Path, revision: &str, paths: &[String]) -> Result<Vec<Pin>, CheckError> {
+    let git = Git::open(root)?;
+    let mut pins = Vec::with_capacity(paths.len());
+    for path in paths {
+        super::action::safe_path(path).map_err(|error| CheckError::Format(error.to_string()))?;
+        let object = git.text(&["rev-parse", &format!("{revision}:{path}")]).map_err(|_| CheckError::Missing(format!("`{path}` does not exist at `{revision}`")))?;
+        let object = object.trim().to_string();
+        if object.is_empty() { return Err(CheckError::Missing(format!("`{path}` does not exist at `{revision}`"))); }
+        pins.push(Pin { path: path.clone(), blob: object });
+    }
+    pins.sort();
+    Ok(pins)
+}
+
 /// Whether a recorded check still applies to the current inputs. Matching inputs establish
 /// applicability; they do not establish that the value came from a trusted executor.
 pub fn applies(recorded: &Inputs, current: &Inputs) -> bool {
@@ -385,6 +401,26 @@ mod tests {
         assert!(
             matches!(outcome, MassOutcome::NotChecked(message) if message.contains("material"))
         );
+    }
+
+    #[test]
+    fn pinned_paths_are_the_blobs_at_the_named_revision() {
+        let temp = std::env::temp_dir().join(format!("intcad-check-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(&temp).args(args).env("LC_ALL", "C").output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        run(&["init", "-q", "-b", "main", "."]); run(&["config", "user.name", "T"]); run(&["config", "user.email", "t@e"]);
+        std::fs::write(temp.join("a.sc"), b"v1").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "one"]);
+        let first = super::super::git::Git::open(&temp).unwrap().resolve("HEAD").unwrap();
+        std::fs::write(temp.join("a.sc"), b"v2").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "two"]);
+        let pins = pin_paths(&temp, &first, &["a.sc".into()]).unwrap();
+        let pins2 = pin_paths(&temp, "HEAD", &["a.sc".into()]).unwrap();
+        assert_ne!(pins[0].blob, pins2[0].blob, "the revision decides the pin");
+        assert!(pin_paths(&temp, &first, &["missing.sc".into()]).is_err());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

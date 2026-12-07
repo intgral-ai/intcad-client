@@ -166,7 +166,7 @@ fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
         .tree_from(Some(&created.commit), &[(Item::path(&id), Some(bytes))])
         .unwrap();
     let commit = git
-        .commit_object(&tree, &[created.commit.clone()], "elsewhere\n")
+        .commit_object(&tree, std::slice::from_ref(&created.commit), "elsewhere\n")
         .unwrap();
     git.update_ref(&intcad_project::work_items::git::RefUpdate {
         name: remote_ref.clone(),
@@ -304,7 +304,7 @@ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
         )
         .unwrap();
     let external = git
-        .commit_object(&tree, &[base.clone()], "external\n")
+        .commit_object(&tree, std::slice::from_ref(&base), "external\n")
         .unwrap();
     git.update_ref(&intcad_project::work_items::git::RefUpdate {
         name: "refs/heads/main".into(),
@@ -558,12 +558,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         "",
         "the target work tree is synchronized"
     );
-    assert_eq!(
-        git.blob(&delivery.commit, &delivery.receipt)
-            .unwrap()
-            .is_some(),
-        true
-    );
+    assert!(git.blob(&delivery.commit, &delivery.receipt).unwrap().is_some());
     let reconstructed = git
         .tree_from(Some(&delivery.tree), &[(delivery.receipt.clone(), None)])
         .unwrap();
@@ -792,7 +787,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     let local = git.resolve("HEAD").unwrap();
     let raced = work_items::Publish {
         remote: remote.display().to_string(),
-        refspecs: vec![format!("refs/heads/main:refs/heads/main")],
+        refspecs: vec!["refs/heads/main:refs/heads/main".into()],
         dry_run: false,
     };
     let raced = work_items::transport::publish(&repo.path, &raced).unwrap();

@@ -286,7 +286,7 @@ impl Git {
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = self.output(&["var", name])?;
             if !output.status.success() {
-                return Err(git_failed(&format!("var {name}"), &output));
+                return Err(git_failed(format!("var {name}"), &output));
             }
             identities.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
