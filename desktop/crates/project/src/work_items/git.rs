@@ -430,7 +430,15 @@ impl Git {
         })
     }
 
-    pub(super) fn regular_tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+    fn regular_tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+        match self.tree_entry(tree, path)? {
+            Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => Ok(Some((mode, object))),
+            None => Ok(None),
+            _ => Err(GitError::Repository(format!("`{path}` is not a regular file in the selected tree"))),
+        }
+    }
+
+    pub(super) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
         if !output.status.success() {
@@ -443,12 +451,12 @@ impl Git {
         let (metadata, found) = entry.split_once('\t').unwrap_or_default();
         let mut fields = metadata.split_whitespace();
         match (fields.next(), fields.next(), fields.next(), fields.next()) {
-            (Some(mode @ ("100644" | "100755")), Some("blob"), Some(object), None)
+            (Some(mode), Some("blob" | "tree" | "commit"), Some(object), None)
                 if found.strip_suffix('\0') == Some(path) =>
             {
                 Ok(Some((mode.into(), object.into())))
             }
-            _ => Err(GitError::Repository(format!("`{path}` is not a regular file in the selected tree"))),
+            _ => Err(GitError::Repository(format!("could not read the exact tree entry for `{path}`"))),
         }
     }
 

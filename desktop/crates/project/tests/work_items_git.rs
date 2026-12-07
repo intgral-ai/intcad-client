@@ -524,7 +524,8 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     let goal = json!({
         "schemaVersion": 3, "uid": "bb9994ea-90ae-44e2-ba69-2189ecab382d", "id": "G-1",
         "title": "Bracket round", "request": "Make it fit.", "checks": ["mass < 50 g"],
-        "rounds": [{"number": 1, "opened": "2026-01-01", "design": ".intcad/rounds/close.sc", "picture": ".intcad/rounds/missing.png"}],
+        "rounds": [{"number": 1, "opened": "2026-01-01", "design": ".intcad/rounds/close.sc", "picture": ".intcad/rounds/close.png"},
+            {"number": 2, "opened": "2026-02-01", "picture": ".intcad/rounds/missing.png"}],
         "state": "open", "revision": 2
     });
     repo.write(
@@ -541,6 +542,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     repo.write("attachments/evidence.txt", b"evidence\n");
     repo.write("attachments/comment.txt", b"comment evidence\n");
     repo.write(".intcad/rounds/close.sc", b"round design\n");
+    repo.write(".intcad/rounds/close.png", b"synthetic screenshot bytes");
     repo.commit_all("legacy store");
     let report = migrate::import(&repo.path).unwrap();
     assert_eq!(report.items, 3, "goal, ticket and one requirement");
@@ -548,14 +550,24 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert_eq!(report.requirements, 1);
     assert!(report.unresolved.is_empty());
     assert_eq!(report.missing_attachments, vec![".intcad/rounds/missing.png", "drawing.pdf"]);
-    let receipt: migrate::Receipt = serde_json::from_slice(&repo.read(&report.receipt)).unwrap();
-    for path in ["attachments/evidence.txt", "attachments/comment.txt", ".intcad/rounds/close.sc"] {
+    let original_receipt = repo.read(&report.receipt);
+    let receipt: migrate::Receipt = serde_json::from_slice(&original_receipt).unwrap();
+    for path in ["attachments/evidence.txt", "attachments/comment.txt", ".intcad/rounds/close.sc", ".intcad/rounds/close.png"] {
         let evidence = receipt.source_files.iter().find(|file| file.path == path).unwrap();
         assert_eq!(evidence.blob, repo.run(&["rev-parse", &format!("HEAD:{path}")]));
     }
+    repo.write("attachments/comment.txt", b"comment evidence\r\n");
+    let converted = migrate::import(&repo.path).unwrap_err();
+    assert!(converted.to_string().contains("differs only in line endings"), "{converted}");
     repo.write("attachments/comment.txt", b"edited evidence\n");
+    let changed_evidence = repo.commit_all("change saved evidence");
     assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
-    repo.write("attachments/comment.txt", b"comment evidence\n");
+    assert_eq!(git.resolve("HEAD").unwrap(), changed_evidence);
+    assert_eq!(repo.read(&report.receipt), original_receipt);
+    for (reference, expected) in &report.refs {
+        assert_eq!(git.ref_target(reference).unwrap().as_ref(), Some(expected));
+    }
+    repo.run(&["revert", "--no-edit", &changed_evidence]);
     for (name, _) in &report.refs {
         let tip = git.ref_target(name).unwrap().unwrap();
         let id = name.trim_start_matches("refs/heads/task/");
@@ -625,6 +637,23 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert!(error.to_string().contains("different inputs"), "{error}");
     std::fs::remove_dir_all(repo.path.join(".intcad/tickets")).unwrap();
     assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+}
+
+#[test]
+#[cfg(unix)]
+fn legacy_import_reports_linked_evidence_as_unknown() {
+    let (repo, _) = project("import-linked-evidence");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    repo.write("original.txt", b"project file\n");
+    std::os::unix::fs::symlink("original.txt", repo.path.join("alias.txt")).unwrap();
+    repo.write(&format!(".intcad/tickets/{id}.json"), json!({
+        "uid": id, "id": "T-1", "title": "Bracket", "attachments": ["alias.txt"]
+    }).to_string().as_bytes());
+    repo.commit_all("legacy store with linked evidence");
+
+    let report = migrate::import(&repo.path).unwrap();
+    assert_eq!(report.items, 1);
+    assert_eq!(report.missing_attachments, ["alias.txt"]);
 }
 
 #[test]

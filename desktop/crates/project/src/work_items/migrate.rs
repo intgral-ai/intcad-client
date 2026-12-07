@@ -575,12 +575,34 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
     {
         return Ok(None);
     }
+    let mut candidate = root.to_path_buf();
+    for component in path.split('/') {
+        candidate.push(component);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.is_symlink() => return Ok(None),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ImportError::Io(format!("could not inspect `{path}`: {error}"))),
+        }
+    }
     let Some(file) = crate::project::tickets::served_file(root, path) else { return Ok(None) };
     let not_saved = || ImportError::Changed(format!("legacy evidence `{path}` differs from the saved baseline; inspect it before importing"));
-    let Some((_, blob)) = git.regular_tree_entry(base, path)? else { return Err(not_saved()) };
+    let Some((mode, blob)) = git.tree_entry(base, path)? else { return Err(not_saved()) };
+    if !matches!(mode.as_str(), "100644" | "100755") {
+        return Ok(None);
+    }
     let saved = git.blob(base, path)?.ok_or_else(not_saved)?;
     let current = std::fs::read(file).map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
     if saved != current {
+        if current.windows(2).any(|pair| pair == b"\r\n")
+            && current.iter().enumerate()
+                .filter(|(index, byte)| **byte != b'\r' || current.get(index + 1) != Some(&b'\n'))
+                .map(|(_, byte)| byte).eq(saved.iter())
+        {
+            return Err(ImportError::Changed(format!(
+                "legacy evidence `{path}` differs only in line endings; check it out without conversion to verify the exact saved bytes"
+            )));
+        }
         return Err(not_saved());
     }
     Ok(Some(SourceFile { path: path.into(), sha256: sha256(&saved), blob }))
