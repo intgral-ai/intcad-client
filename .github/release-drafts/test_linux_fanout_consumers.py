@@ -663,16 +663,20 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     job, "Acquire and verify the exact tar input by ID",
                 )
                 self.assertIn("github.token", intake)
-                track = base.step_block(
-                    job, "Hold the lifecycle until its recipe and authorization exist",
-                )
+                track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
+                                        else "Hold the lifecycle until its recipe and authorization exist")
                 for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
                                   "INTCAD_LINUX_TAR_GH_PATH", "secrets."):
                     self.assertNotIn(forbidden, track)
-                self.assertIn("linux_tarball_workflow.py track", track)
-                self.assertNotIn("    outputs:", body)
+                self.assertIn("linux_tarball_workflow.py " + ("smoke" if job == "linux_tar" else "track"), track)
+                if job == "linux_tar":
+                    self.assertIn("smoke_verified: ${{ steps.smoke.outputs.smoke_verified }}", body)
+                    self.assertIn("intcad-tar-smoke-jammy-v1", body)
+                    self.assertIn("87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5", track)
+                else:
+                    self.assertNotIn("    outputs:", body)
                 for forbidden in ("qualified:", "eligible:", "package_sha256:",
-                                  "evidence_sha256:", "actions/upload-artifact"):
+                                  "evidence_sha256:"):
                     self.assertNotIn(forbidden, body)
                 self.assertNotIn("environment:", body)
                 self.assertNotIn("linux_tarball_policy.json", body)
@@ -680,9 +684,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
     def test_track_receives_and_checks_the_intake_receipt_digest(self):
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
-                track = base.step_block(
-                    job, "Hold the lifecycle until its recipe and authorization exist",
-                )
+                track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
+                                        else "Hold the lifecycle until its recipe and authorization exist")
                 self.assertIn(
                     "INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}",
                     track,
@@ -692,7 +695,7 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     "${{ steps.intake.outputs.receipt_sha256 }}",
                     track,
                 )
-                self.assertIn("linux_tarball_workflow.py track", track)
+                self.assertIn("linux_tarball_workflow.py " + ("smoke" if job == "linux_tar" else "track"), track)
 
     def test_ordinary_dispatch_remains_independent_and_dormant_aggregate_is_untouched(self):
         top = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[0]

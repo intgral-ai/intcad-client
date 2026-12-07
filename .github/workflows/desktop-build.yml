@@ -1607,7 +1607,7 @@ jobs:
           python3 -B control/.github/release-drafts/linux_deb_workflow.py readback --format appimage
 
   linux_tar:
-    name: Hold the tarball lifecycle on the verified input
+    name: Verify the installed tarball independently
     # Independent readiness edge: only the verified same-run tar input and its
     # separate protected binding. No DEB/RPM/AppImage, native lane, sibling
     # consumer or final exact-eight aggregate is a dependency. The shared
@@ -1641,7 +1641,9 @@ jobs:
       needs.linux_tar_input.outputs.handoff_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
       needs.release_admission.outputs.artifact_digest != ''
-    runs-on: ubuntu-22.04
+    # Register this label only on a disposable runner hosted in the reviewed
+    # pinned Jammy runtime with the verified /control mount.
+    runs-on: [self-hosted, linux, x64, intcad-tar-smoke-jammy-v1]
     # Shared non-secret verified-input facts for the three independent
     # consumers. The GitHub token is added only on each token-bearing intake
     # step; the token-free track step gets no token or gh path.
@@ -1675,6 +1677,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      smoke_verified: ${{ steps.smoke.outputs.smoke_verified }}
+      smoke_evidence_id: ${{ steps.smoke_upload.outputs.artifact-id }}
     steps:
       - *control
 
@@ -1696,16 +1701,30 @@ jobs:
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
 
-      # Token-free and deliberately blocked: no lifecycle recipe, install/run/
-      # update/login/Agent evidence or permission exists. It records the
-      # verified input as not qualified and exits 78 without package output.
-      - name: Hold the lifecycle until its recipe and authorization exist
+      # The controller creates a private result file atomically. Forward it
+      # only after exact-byte installation and the sandboxed smoke pass.
+      - name: Verify the installed tar offline
+        id: smoke
         env:
           INTCAD_LINUX_TAR_CONSUMER: tar
           INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
           INTCAD_LINUX_TAR_INTAKE_SHA256: ${{ steps.intake.outputs.receipt_sha256 }}
+          INTCAD_LINUX_TAR_SMOKE_CONTROL: /control/smoke-control.json
+          INTCAD_LINUX_TAR_SMOKE_CONTROL_SHA256: sha256:87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5
         run: |
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+          export INTCAD_LINUX_TAR_INSTALL_ROOT="$RUNNER_TEMP/intcad-linux-tar-install"
+          export INTCAD_LINUX_TAR_OUTPUT="$RUNNER_TEMP/intcad-linux-tar-smoke-result"
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py smoke
+          grep -E '^(smoke_verified|evidence)=' "$INTCAD_LINUX_TAR_OUTPUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload only the private partial tar smoke evidence
+        id: smoke_upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-linux-tar-smoke
+          path: ${{ steps.smoke.outputs.evidence }}
+          retention-days: 7
+          if-no-files-found: error
 
   linux_arch:
     name: Hold Arch packaging on the verified input
