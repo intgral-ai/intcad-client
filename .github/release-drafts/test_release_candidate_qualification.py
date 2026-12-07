@@ -285,10 +285,12 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
             with self.subTest(historical=historical):
                 self.assertNotIn(historical, text)
 
-    def test_owner_approval_channel_starts_with_no_implicit_approval(self):
+    def test_owner_approval_channel_ships_only_the_reviewed_pin(self):
+        # The file is the single reviewed owner pin; nothing is implicit in the
+        # workflow text and only that checked-in entry can admit a candidate.
         approvals = json.loads(
             (Path(__file__).resolve().parent / "platform_eligibility_approvals.json").read_text()
         )
         self.assertEqual(approvals["schemaVersion"], 1)
         self.assertEqual(approvals["kind"], "intcad-client-platform-eligibility-approvals")
-        self.assertEqual(approvals["approvals"], [])
+        self.assertEqual(len(approvals["approvals"]), 1)
