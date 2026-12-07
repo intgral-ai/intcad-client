@@ -1362,6 +1362,39 @@ class MaterializeTests(unittest.TestCase):
             for candidate in root.glob("intcad-sccache-cache-*"):
                 self.assertFalse(any(candidate.iterdir()))
 
+    def test_swapped_snapshot_is_refused_before_provision(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first_root = root / "first"
+            second_root = root / "second"
+            first_root.mkdir()
+            second_root.mkdir()
+            first_cache = make_cache(first_root)
+            second_cache = make_cache(second_root)
+            (second_cache / "extra").write_bytes(b"different object")
+            first_raw = cache.create_snapshot(first_cache, first_root).read_bytes()
+            second_raw = cache.create_snapshot(second_cache, second_root).read_bytes()
+            self.assertNotEqual(first_raw, second_raw)
+            snapshot = write_snapshot(root, first_raw)
+            env_file = root / "env"
+            env_file.write_text("", encoding="utf-8")
+            output = root / "output"
+            output.write_text("", encoding="utf-8")
+            environ = snapshot_environ(root, output=output, env_file=env_file)
+            environ.update({
+                "INTCAD_CACHE_SNAPSHOT": str(snapshot),
+                "INTCAD_CACHE_SNAPSHOT_SHA256": digest(second_raw),
+                "INTCAD_CACHE_SNAPSHOT_BYTES": str(len(second_raw)),
+            })
+            with patch.object(cache, "provision",
+                              side_effect=AssertionError("must not provision")), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(cache.materialize_from_environment(environ, "linux-x64"))
+            self.assertEqual(stdout.getvalue().strip(), cache.FALLBACK_LINE)
+            self.assertEqual(env_file.read_text(), "")
+            self.assertEqual(read_output(output), {"enabled": "false"})
+            self.assertFalse(any(root.glob("intcad-sccache-cache-*")))
+
     def test_materialize_never_forwards_credentials(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
