@@ -110,7 +110,13 @@ struct JournalPath {
     new_sha256: String,
     old_sha256: Option<String>,
     old_exists: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    old_symlink: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    new_symlink: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 /// The record written before any destination is replaced.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -228,6 +234,8 @@ impl<'a> Writer<'a> {
                     .unwrap_or_default(),
                 old_sha256: old.as_ref().map(|bytes| sha256(bytes)),
                 old_exists: old.is_some(),
+                old_symlink: false,
+                new_symlink: false,
             });
             // The installation consumes its copy. Recovery still needs the full write set.
             let stage = if let Some(bytes) = bytes {
@@ -401,6 +409,122 @@ fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
     Ok(())
 }
 
+/// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
+pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
+    require_no_unfinished_action(git)?;
+    let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
+    require_publication_base(git, &update.name, &update.old)?;
+    if git.parents(&update.new)?.first() != Some(&update.old) {
+        return Err(ActionError::Verification("publication does not start at the pinned target".into()));
+    }
+    let tree = git.commit_tree(&update.new)?;
+    let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", &update.old, &update.new])?;
+    if !diff.status.success() {
+        return Err(ActionError::Verification("could not determine the checkout write set".into()));
+    }
+    let action = format::new_id();
+    let mut payloads = Vec::new();
+    let mut paths = Vec::new();
+    let names = std::str::from_utf8(&diff.stdout).map_err(|_| ActionError::Verification("the checkout write set includes a non-UTF-8 path".into()))?;
+    for path in names.split_terminator('\0') {
+        safe_path(path)?;
+        if git.runtime_only(path) {
+            return Err(ActionError::Path(path.into()));
+        }
+        let checkout_blob = |commit| -> Result<(bool, Option<Vec<u8>>), ActionError> {
+            let Some((mode, _)) = git.tree_entry(commit, path)? else { return Ok((false, None)); };
+            let link = mode == "120000" && cfg!(unix);
+            if !link && !matches!(mode.as_str(), "100644" | "100755") {
+                return Err(ActionError::Path(format!("{path} (unsupported checkout entry)")));
+            }
+            Ok((link, git.blob(commit, path)?))
+        };
+        let (old_symlink, old) = checkout_blob(update.old.as_str())?;
+        let (new_symlink, new) = checkout_blob(update.new.as_str())?;
+        let old_sha256 = old.as_deref().map(sha256);
+        if checkout_file_digest(git.root(), path, old_symlink)? != old_sha256 {
+            return Err(ActionError::Verification(format!("`{path}` does not match the pinned checkout bytes")));
+        }
+        paths.push(JournalPath {
+            path: path.into(), new_sha256: new.as_deref().map(sha256).unwrap_or_default(),
+            old_exists: old.is_some(), old_sha256, old_symlink, new_symlink,
+        });
+        payloads.push((path, old, new));
+    }
+    let backups = git.private(&format!("backups/{action}"))?;
+    let staging = git.private(&format!("staging/{action}"))?;
+    for (path, old, new) in payloads {
+        for (directory, bytes) in [(&backups, old), (&staging, new)] {
+            if let Some(bytes) = bytes {
+                let path = directory.join(path);
+                write_synced(&path, &bytes)?;
+                sync_archive_parents(&path, git.git_dir())?;
+            }
+        }
+    }
+    let journal_path = git.private("journal")?.join(format!("{action}.json"));
+    let journal = Journal {
+        action,
+        branch: branch.into(),
+        base: update.old.clone(),
+        commit: Some(update.new.clone()),
+        tree: Some(tree.clone()),
+        paths,
+        started_unix_nanos: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
+    };
+    write_json(&journal_path, &journal)?;
+    sync_archive_parents(&journal_path, git.git_dir())?;
+    #[cfg(test)]
+    tests::interrupt_at("publication-journal");
+    require_publication_base(git, &update.name, &update.old)?;
+    if !original_is_intact(git, &journal, &backups)? {
+        return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
+    }
+    // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
+    git.text(&["read-tree", "-m", "-u", &update.old, &update.new])?;
+    #[cfg(test)]
+    tests::interrupt_at("publication-checkout");
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
+        || !checkout_status_is_safe(git)?
+        || git.text(&["write-tree"])? != tree
+        || git.status()?.iter().any(|entry| {
+            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
+        })
+        || !checkout_matches_payload(git, &journal, &update.new)?
+    {
+        return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
+    }
+    if expected.is_empty() {
+        git.update_ref(update)?;
+    } else {
+        git.update_refs_guarded(std::slice::from_ref(update), expected)?;
+    }
+    #[cfg(test)]
+    tests::interrupt_at("publication-ref");
+    if !published_checkout_matches(git, &journal)? {
+        return Err(ActionError::Verification("the ref advanced but its checkout needs recovery".into()));
+    }
+    retire_published(git, &journal, &journal_path, &backups, &staging)
+}
+
+pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {
+    if !checkout_status_is_safe(git)? {
+        return Err(ActionError::Verification("the checkout cannot be inspected safely with its current Git configuration or index flags".into()));
+    }
+    let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
+    if !dirty.is_empty() {
+        return Err(ActionError::Dirty(dirty));
+    }
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != reference
+        || git.resolve("HEAD")? != commit
+        || git.text(&["write-tree"])? != git.commit_tree(commit)?
+    {
+        return Err(ActionError::Verification("the target branch or index changed before publication".into()));
+    }
+    Ok(())
+}
+
 /// One staged change.
 struct Staged {
     path: String,
@@ -569,18 +693,7 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
         if published_checkout_matches(git, &journal)? {
-            #[cfg(unix)]
-            {
-                std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
-                sync_archive_parents(&path, git.git_dir())?;
-                let _ = std::fs::remove_dir_all(&backups);
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            #[cfg(not(unix))]
-            {
-                let archive = git.private(&format!("published/{}", journal.action))?;
-                archive_action(git, &journal, &path, &backups, &staging, &archive)?;
-            }
+            retire_published(git, &journal, &path, &backups, &staging)?;
             outcomes.push(Recovery::Cleaned(journal.action));
             continue;
         }
@@ -608,7 +721,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
         || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.ref_target(&branch)?.as_ref() != Some(commit)
         || git.object_kind(commit)?.as_deref() != Some("commit")
-        || git.parents(commit)? != [journal.base.clone()]
+        || git.parents(commit)?.first() != Some(&journal.base)
     {
         return Ok(false);
     }
@@ -620,16 +733,41 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
     {
         return Ok(false);
     }
+    checkout_matches_payload(git, journal, commit)
+}
+
+fn checkout_matches_payload(git: &Git, journal: &Journal, commit: &str) -> Result<bool, ActionError> {
     for entry in &journal.paths {
         safe_path(&entry.path)?;
         let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
+        let installed = match checkout_file_digest(git.root(), &entry.path, entry.new_symlink) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
-            || regular_file_digest(git.root(), &entry.path)?.as_deref() != expected
+            || installed.as_deref() != expected
         {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn retire_published(git: &Git, _journal: &Journal, path: &Path, backups: &Path, staging: &Path) -> Result<(), ActionError> {
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(path).map_err(|error| ActionError::Io(error.to_string()))?;
+        sync_archive_parents(path, git.git_dir())?;
+        let _ = std::fs::remove_dir_all(backups);
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    #[cfg(not(unix))]
+    {
+        let archive = git.private(&format!("published/{}", _journal.action))?;
+        archive_action(git, _journal, path, backups, staging, &archive)?;
+    }
+    Ok(())
 }
 
 fn checkout_status_is_safe(git: &Git) -> Result<bool, ActionError> {
@@ -664,7 +802,11 @@ fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bo
     for entry in &journal.paths {
         safe_path(&entry.path)?;
         let old = entry.old_sha256.as_deref();
-        let current = regular_file_digest(git.root(), &entry.path)?;
+        let current = match checkout_file_digest(git.root(), &entry.path, entry.old_symlink) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         // Matching the intended bytes does not prove this writer installed them.
         // Without installation evidence, only an already intact original is automatic.
         if current.as_deref() != old
@@ -679,6 +821,10 @@ fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bo
 
 /// Read only a regular file inside the recovery scope; never follow a replaced link.
 fn regular_file_digest(root: &Path, path: &str) -> Result<Option<String>, ActionError> {
+    checkout_file_digest(root, path, false)
+}
+
+fn checkout_file_digest(root: &Path, path: &str, symlink: bool) -> Result<Option<String>, ActionError> {
     let mut at = root.to_path_buf();
     let mut components = Path::new(path).components().peekable();
     while let Some(component) = components.next() {
@@ -688,8 +834,14 @@ fn regular_file_digest(root: &Path, path: &str) -> Result<Option<String>, Action
         at.push(name);
         match std::fs::symlink_metadata(&at) {
             Ok(meta) if components.peek().is_some() && meta.is_dir() => {}
-            Ok(meta) if components.peek().is_none() && meta.is_file() => {
+            Ok(meta) if components.peek().is_none() && meta.is_file() && !symlink => {
                 return std::fs::read(&at).map(|bytes| Some(sha256(&bytes)))
+                    .map_err(|error| ActionError::Io(error.to_string()));
+            }
+            #[cfg(unix)]
+            Ok(meta) if components.peek().is_none() && meta.is_symlink() && symlink => {
+                use std::os::unix::ffi::OsStrExt;
+                return std::fs::read_link(&at).map(|target| Some(sha256(target.as_os_str().as_bytes())))
                     .map_err(|error| ActionError::Io(error.to_string()));
             }
             Ok(_) => return Err(ActionError::Path(path.into())),
@@ -830,6 +982,96 @@ mod tests {
     }
 
     #[test]
+    fn checked_out_publication_recovers_without_overwriting_external_edits() {
+        for (stop, external) in [
+            ("publication-journal", false),
+            ("publication-checkout", true),
+            ("publication-ref", true),
+            ("publication-ref", false),
+        ] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let original = git.resolve("HEAD").unwrap();
+            let blob = [("model.txt".into(), Some(b"candidate\n".to_vec()))];
+            let target_tree = git.tree_from(Some(&original), &blob).unwrap();
+            let incoming = git.commit_object(&target_tree, &[original], "candidate object\n").unwrap();
+            std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+            git.text(&["add", "--", "model.txt"]).unwrap();
+            git.text(&["commit", "-qm", "original model"]).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_ACTION_STOP", stop)
+                .env("INTCAD_TEST_PUBLICATION_REVISION", &incoming)
+                .spawn().unwrap();
+            let pid = child.id();
+            assert_eq!(child.wait().unwrap().code(), Some(77), "{stop}");
+            let lock = git.private("lock").unwrap().join("writer.lock");
+            let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+            assert_eq!(holder.pid, pid);
+            std::fs::remove_file(lock).unwrap();
+            let head = git.resolve("HEAD").unwrap();
+            let expected_index = if stop == "publication-journal" { git.commit_tree(&base).unwrap() } else { target_tree };
+            assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
+            assert_eq!(head == base, stop != "publication-ref");
+            let active_dir = git.private("journal").unwrap();
+            assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
+            if external {
+                std::fs::write(root.join("model.txt"), b"external edit\n").unwrap();
+            }
+            let installed = std::fs::read(root.join("model.txt")).unwrap();
+            let retry_revision = if head == base { &incoming } else { &base };
+            let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
+            assert!(retry.to_string().contains("unfinished action"), "{retry}");
+            let outcomes = recover(&git).unwrap();
+            let archive = match (stop, external, outcomes.as_slice()) {
+                ("publication-journal", false, [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("publication-ref", false, [Recovery::Cleaned(_)]) => None,
+                (_, true, [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
+                _ => panic!("{stop}: {outcomes:?}"),
+            };
+            if let Some(directory) = archive {
+                assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
+                assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"candidate\n");
+                assert!(directory.join("action.json").is_file());
+            }
+            assert_eq!(git.resolve("HEAD").unwrap(), head);
+            assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
+            assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), installed);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "launched and joined by checked_out_publication_recovers_without_overwriting_external_edits"]
+    fn interrupt_publication_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
+        super::super::deliver::restore(&root, "main", &revision, &["model.txt".into()], "restore model").unwrap();
+    }
+
+    #[test]
+    fn checked_out_publication_refuses_an_ignored_destination_without_overwriting_it() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), b"model.txt\n").unwrap();
+        git.text(&["add", "--", ".gitignore"]).unwrap();
+        git.text(&["commit", "-qm", "ignore local model"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"incoming\n".to_vec()))]).unwrap();
+        let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
+        std::fs::write(root.join("model.txt"), b"external untracked bytes\n").unwrap();
+
+        let refused = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        assert!(refused.is_err());
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"external untracked bytes\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn recovery_preserves_actual_interrupted_install_and_publication() {
         for stop in ["before-install", "installed:first.txt", "installed:second.txt", "before-ref", "after-ref"] {
             let root = crate::work_items::test_support::scratch_repo();
@@ -941,7 +1183,8 @@ mod tests {
                 action: action.into(), branch: "main".into(), base,
                 commit: Some(result.commit.clone()), tree: Some(result.tree),
                 paths: vec![JournalPath { path: "new.txt".into(), new_sha256: sha256(b"saved\n"),
-                    old_sha256: Some(sha256(b"original\n")), old_exists: true }],
+                    old_sha256: Some(sha256(b"original\n")), old_exists: true,
+                    old_symlink: false, new_symlink: false }],
                 started_unix_nanos: 0,
             }).unwrap();
             match state {

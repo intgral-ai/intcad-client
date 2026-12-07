@@ -147,16 +147,6 @@ pub fn deliver(
     ensure_target_checkout(&git, &target_ref)?;
     let target_tip = git.ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
-    if current_ref(&git, &target_ref) {
-        let dirty: Vec<_> = git
-            .status()?
-            .into_iter()
-            .filter(|entry| !git.runtime_only(&entry.path))
-            .collect();
-        if !dirty.is_empty() {
-            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before delivering".into()));
-        }
-    }
     if target_tip != confirm.target {
         return Err(DeliveryError::Stale {
             reference: target_ref.clone(),
@@ -220,15 +210,13 @@ pub fn deliver(
         )));
     }
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
-    ensure_target_checkout(&git, &target_ref)?;
-    git.update_refs_guarded(
-        &[RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip }],
+    publish_target(
+        &git, RefUpdate { name: target_ref, new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, &frozen.source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
         ],
     )?;
-    sync_current(&git, &target_ref, &commit)?;
     Ok(Delivery {
         commit,
         tree,
@@ -492,15 +480,12 @@ pub fn revert(
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_target_checkout(&git, &target_ref)?;
-    if current_ref(&git, &target_ref) {
-        let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
-        if !dirty.is_empty() {
-            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before undo".into()));
-        }
-    }
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    if current_ref(&git, &target_ref) {
+        super::action::require_publication_base(&git, &target_ref, &tip)?;
+    }
     if commit.is_empty() || commit.starts_with('-') {
         return Err(DeliveryError::Invalid("expected a revision to undo".into()));
     }
@@ -531,13 +516,11 @@ pub fn revert(
     let tree = run_text(worktree, &["write-tree"])?;
     let message = format!("Work Items: undo {commit} on {target_ref}\n\nWork-Items-Reverts: {commit}\n");
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
-    ensure_target_checkout(&git, &target_ref)?;
-    git.update_ref(&RefUpdate {
-        name: target_ref.clone(),
+    publish_target(&git, RefUpdate {
+        name: target_ref,
         new: new_commit.clone(),
         old: tip,
-    })?;
-    sync_current(&git, &target_ref, &new_commit)?;
+    }, &[])?;
     Ok(new_commit)
 }
 
@@ -575,12 +558,6 @@ pub fn restore(
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_target_checkout(&git, &target_ref)?;
-    if current_ref(&git, &target_ref) {
-        let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
-        if !dirty.is_empty() {
-            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before restoring paths".into()));
-        }
-    }
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
@@ -597,13 +574,11 @@ pub fn restore(
         });
     }
     let commit = git.commit_object(&tree, std::slice::from_ref(&tip), message)?;
-    ensure_target_checkout(&git, &target_ref)?;
-    git.update_ref(&RefUpdate {
-        name: target_ref.clone(),
+    publish_target(&git, RefUpdate {
+        name: target_ref,
         new: commit.clone(),
         old: tip,
-    })?;
-    sync_current(&git, &target_ref, &commit)?;
+    }, &[])?;
     Ok(super::action::ActionResult {
         commit,
         tree,
@@ -673,17 +648,14 @@ fn current_ref(git: &Git, ref_name: &str) -> bool {
         .is_ok_and(|head| head == ref_name)
 }
 
-fn sync_current(git: &Git, ref_name: &str, commit: &str) -> Result<(), DeliveryError> {
-    if !current_ref(git, ref_name) {
-        return Ok(());
-    }
-    let output = git.output(&["read-tree", "--reset", "-u", commit])?;
-    if !output.status.success() {
-        return Err(DeliveryError::Git(GitError::Failed {
-            command: "read-tree --reset -u".into(),
-            status: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }));
+fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), DeliveryError> {
+    ensure_target_checkout(git, &update.name)?;
+    if current_ref(git, &update.name) {
+        super::action::publish_checked_out(git, &update, expected)?;
+    } else if expected.is_empty() {
+        git.update_ref(&update)?;
+    } else {
+        git.update_refs_guarded(&[update], expected)?;
     }
     Ok(())
 }
