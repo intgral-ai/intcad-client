@@ -1048,7 +1048,7 @@ mod tests {
             assert_eq!(holder.pid, pid);
             assert!(Writer::begin(&git).is_err(), "ordinary writes wait for explicit recovery");
             #[cfg(not(unix))]
-            std::fs::remove_file(&lock).unwrap(); // The test owns the joined writer; file identity is not yet supported here.
+            verify_unverifiable_marker_then_remove_fixture(&git, &lock);
             let head = git.resolve("HEAD").unwrap();
             let expected_index = if matches!(stop, "publication-manifest-prepared" | "publication-journal") {
                 git.commit_tree(&base).unwrap()
@@ -1211,7 +1211,7 @@ mod tests {
             assert_eq!(holder.pid, pid);
             assert!(Writer::begin(&git).is_err(), "ordinary writes cannot bypass explicit recovery");
             #[cfg(not(unix))]
-            std::fs::remove_file(&lock).unwrap();
+            verify_unverifiable_marker_then_remove_fixture(&git, &lock);
             let tip = git.resolve("HEAD").unwrap();
             assert_eq!(tip == base, stop != "after-ref");
             let first = std::fs::read(root.join("first.txt")).unwrap();
@@ -1279,6 +1279,15 @@ mod tests {
             assert!(recover(&git).unwrap().is_empty());
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[cfg(not(unix))]
+    fn verify_unverifiable_marker_then_remove_fixture(git: &Git, marker: &Path) {
+        let before = std::fs::read(marker).unwrap();
+        assert!(matches!(recover(git), Err(ActionError::Lock(LockError::Busy { .. }))));
+        assert_eq!(std::fs::read(marker).unwrap(), before);
+        // This is a test-owned marker and the writer process was already joined.
+        std::fs::remove_file(marker).unwrap();
     }
 
     #[test]

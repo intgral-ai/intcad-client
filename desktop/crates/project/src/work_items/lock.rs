@@ -67,6 +67,7 @@ struct OwnerRecord {
 }
 
 /// A kernel-locked guard and a diagnostic owner record. Never unlink the guard.
+/// The local filesystem must support file locks and hard links.
 #[derive(Debug)]
 pub struct Lock {
     path: PathBuf,
@@ -173,7 +174,9 @@ impl Lock {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(busy(&path)),
             Err(error) => Err(LockError::Io {
                 path,
-                message: error.to_string(),
+                message: format!(
+                    "could not publish the writer record as a hard link: {error}; use a local checkout on a filesystem that supports file locks and hard links"
+                ),
             }),
         }
     }
