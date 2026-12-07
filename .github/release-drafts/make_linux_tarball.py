@@ -529,21 +529,16 @@ FORMAT_TOOLS = {
 }
 
 
-@contextmanager
-def verified_format_stage(format_name, *, payload_zip, verified_facts, expected_binding,
-                          approval_path, approval_sha256, auxiliary_snapshot, workspace):
-    """Stage the approved logical Linux layout without invoking the packager."""
+def validate_format_approval(format_name, approval, binding, facts):
+    """Validate format authority without trusting it as a source of input facts."""
     _require(format_name in FORMAT_TOOLS, "unknown Linux package format")
-    _require(_matches(SHA, approval_sha256), "missing or invalid pinned approval digest")
-    facts, expected = _verified_inputs(verified_facts, expected_binding)
-    approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
     _require(_fields(approval, APPROVAL_FIELDS)
              and type(approval["schemaVersion"]) is int and approval["schemaVersion"] == 1
              and approval["kind"] == f"intcad-client-linux-{format_name}-approval"
              and approval["scope"] == f"private-linux-{format_name}"
              and approval["format"] == format_name and approval["target"] == payload.TARGET,
              "invalid Linux format approval")
-    _require(approval["binding"] == expected, "binding mismatch")
+    _require(approval["binding"] == binding, "binding mismatch")
     _require(_fields(approval["evidence"], EVIDENCE)
              and all(_matches(SHA, value) for value in approval["evidence"].values()),
              "incomplete approval evidence")
@@ -552,6 +547,17 @@ def verified_format_stage(format_name, *, payload_zip, verified_facts, expected_
              "missing or invalid tool approval")
     directories = _validate_files(approval["files"])
     _approval_matches_facts(approval, facts)
+    return directories
+
+
+@contextmanager
+def verified_format_stage(format_name, *, payload_zip, verified_facts, expected_binding,
+                          approval_path, approval_sha256, auxiliary_snapshot, workspace):
+    """Stage the approved logical Linux layout without invoking the packager."""
+    _require(_matches(SHA, approval_sha256), "missing or invalid pinned approval digest")
+    facts, expected = _verified_inputs(verified_facts, expected_binding)
+    approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
+    directories = validate_format_approval(format_name, approval, expected, facts)
     with tempfile.TemporaryDirectory(dir=workspace) as work:
         stage = Path(work)
         for name in sorted(directories):

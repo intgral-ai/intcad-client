@@ -4,12 +4,42 @@ import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import linux_deb_producer as deb
+import linux_deb_workflow as workflow
 from test_linux_format_readback import pin
 
 
 class DebProducerTests(unittest.TestCase):
+    def test_uploaded_deb_readback_binds_same_run_id_and_exact_member(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            name = "intcad-0.1.4-linux-x86_64.deb"
+            env = {"DEB_PACKAGE_NAME": name, "DEB_PACKAGE_SHA256": pin(b"approved"),
+                   "DEB_PACKAGE_BYTES": "8", "DEB_ARTIFACT_ID": "712",
+                   "DEB_ARTIFACT_SHA256": pin(b"provider zip")}
+            context = {"run_id": 123, "attempt": 1}
+            for content in (b"approved", b"tampered"):
+                def download(reader, artifact_id, label, digest, limit, path, *, same_run):
+                    self.assertEqual((artifact_id, label, digest, same_run),
+                                     (712, workflow.ARTIFACT, env["DEB_ARTIFACT_SHA256"], context))
+                    with ZipFile(path, "w") as archive:
+                        archive.writestr(name, content)
+
+                with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
+                                    _current_context=lambda _: context,
+                                    _work=lambda *_a, **_k: root, _download_artifact=download), \
+                        patch.object(workflow.intake.transport, "make_reader"), \
+                        patch.object(workflow.intake, "_write_output") as write:
+                    if content == b"approved":
+                        workflow.readback(env)
+                        write.assert_called_once_with(env, {"verified": "true"})
+                    else:
+                        with self.assertRaisesRegex(workflow.intake.Refused, "differs"):
+                            workflow.readback(env)
+                        write.assert_not_called()
+
     def test_producer_uses_approved_stage_and_does_not_expose_failed_readback(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

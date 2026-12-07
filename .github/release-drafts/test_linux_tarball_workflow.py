@@ -1010,6 +1010,19 @@ class PhaseOutputTests(ConsumerFixture):
 
 
 class RegisteredWorkflowContractTests(unittest.TestCase):
+    def test_deb_reads_its_own_approved_inputs_after_the_shared_linux_build(self):
+        job = JOBS["linux_deb"]
+        self.assertEqual(needs("linux_deb"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_DEB_ENVIRONMENT_PIN", job)
+        stage = step_block("linux_deb", "Produce and verify the private DEB")
+        self.assertNotIn("github.token", stage)
+        self.assertNotIn("cargo", job)
+        self.assertNotIn("id-token:", job)
+
     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]
@@ -1049,7 +1062,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
         self.assertNotIn("uses: ./.github/workflows/", text)
-        self.assertNotIn("linux_deb", text)
+        self.assertEqual(text.count("\n  linux_deb:\n"), 1)
         self.assertNotIn("pull_request:", text)
         self.assertNotIn("schedule:", text)
         draft = DRAFT.read_text(encoding="utf-8")

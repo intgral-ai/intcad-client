@@ -727,11 +727,14 @@ def _validate_admission(raw_binding, raw_admission, *, binding_sha256, context,
     return binding
 
 
-def _validate_approval(raw, *, pin, binding, facts):
+def _validate_approval(raw, *, pin, binding, facts, format_name=TARBALL_FORMAT):
     _require(_sha(raw) == pin, "approval bytes do not match the owner pin")
     approval = _json(raw, "tarball approval")
     try:
-        producer._validate_approval(approval)
+        if format_name == TARBALL_FORMAT:
+            producer._validate_approval(approval)
+        else:
+            producer.validate_format_approval(format_name, approval, binding, facts)
     except producer.Refused as error:
         raise Refused(str(error)) from None
     _require(approval["binding"] == binding, "approval binding mismatch")
@@ -923,7 +926,7 @@ def _validate_policy_selection(environ, *, context, binding_sha256):
     return selection
 
 
-def acquire_from_environment(environ=None):
+def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
     """Read and measure exact by-ID inputs into private staging; no producer."""
     environ = os.environ if environ is None else environ
     try:
@@ -984,22 +987,32 @@ def acquire_from_environment(environ=None):
         binding_path = _write_input(staging, "binding.json", admission_members["binding.json"])
 
         approval_zip = staging / "approval.zip"
+        tool_limits = ({"nfpm": 128 * 1024 * 1024, "dpkg-deb": 16 * 1024 * 1024,
+                        "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024}
+                       if format_name == "deb" else {})
+        _require(format_name in (TARBALL_FORMAT, "deb"), "unsupported acquisition format")
         _download_artifact(
-            reader, approval_pin["artifactId"], APPROVAL_ARTIFACT_NAME,
+            reader, approval_pin["artifactId"],
+            APPROVAL_ARTIFACT_NAME if not tool_limits else "intcad-linux-deb-approval",
             approval_pin["archiveSha256"], MAX_APPROVAL_ARCHIVE_BYTES, approval_zip,
         )
         approval_members = _read_zip_entries(
-            approval_zip, {"approval.json": MAX_APPROVAL_BYTES},
+            approval_zip, {"approval.json": MAX_APPROVAL_BYTES} | tool_limits,
         )
         approval = _validate_approval(
             approval_members["approval.json"], pin=approval_pin["sha256"],
-            binding=binding, facts=facts,
+            binding=binding, facts=facts, format_name=format_name,
         )
+        for name in tool_limits:
+            raw = approval_members[name]
+            _require(bool(raw) and _sha(raw) == approval["tools"][name], "tool digest mismatch")
+            _write_input(staging, name, raw)
         approval_path = _write_input(staging, "approval.json", approval_members["approval.json"])
 
         auxiliary_zip = staging / "auxiliary.zip"
         _download_artifact(
-            reader, auxiliary_pin["artifactId"], AUXILIARY_ARTIFACT_NAME,
+            reader, auxiliary_pin["artifactId"],
+            AUXILIARY_ARTIFACT_NAME if not tool_limits else "intcad-linux-deb-auxiliary",
             auxiliary_pin["archiveSha256"], MAX_AUXILIARY_ARCHIVE_BYTES,
             auxiliary_zip,
         )
