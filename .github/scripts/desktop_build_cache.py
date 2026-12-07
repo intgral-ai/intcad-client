@@ -183,6 +183,8 @@ SNAPSHOT_ROOT = "client-private/d2/sccache/release-v1/"
 SNAPSHOTS = {
     platform: f"{SNAPSHOT_ROOT}{platform}/snapshot.tar.gz" for platform in ASSETS
 }
+LINUX_SANDBOX_TEMP = Path("/tmp")
+LINUX_SANDBOX_CACHE_PARENT = re.compile(r"intcad-sccache-cache-linux-x64-[a-z0-9_]{8}")
 
 
 class CacheError(ValueError):
@@ -1334,12 +1336,30 @@ def _append_lines(path, lines):
         os.close(descriptor)
 
 
+def _require_cache_directory(platform, root, directory):
+    _require(directory.is_absolute() and directory.resolve(strict=True) == directory
+             and directory.is_dir())
+    if root in directory.parents:
+        return
+    # The Linux sandbox launcher must traverse the host bind source. Only
+    # allow our exact allocation shape in the hosted VM's fixed temp root.
+    _require(platform == "linux-x64" and directory.name == "cache"
+             and directory.parent.parent == LINUX_SANDBOX_TEMP
+             and LINUX_SANDBOX_CACHE_PARENT.fullmatch(directory.parent.name))
+    parent = directory.parent.stat()
+    leaf = directory.stat()
+    _require(parent.st_uid == leaf.st_uid == os.getuid()
+             and stat.S_IMODE(parent.st_mode) == 0o711
+             and stat.S_IMODE(leaf.st_mode) == 0o777,
+             "invalid Linux sandbox cache directory ownership or mode")
+
+
 def _materialization(platform, runner_temp, wrapper, directory, check=None):
     root = Path(runner_temp)
     _require(root.is_absolute() and root.resolve(strict=True) == root)
-    for path in (wrapper, directory):
-        _require(root in path.parents and path.resolve(strict=True) == path)
-    _require(wrapper.is_file() and directory.is_dir())
+    _require(root in wrapper.parents and wrapper.resolve(strict=True) == wrapper
+             and wrapper.is_file())
+    _require_cache_directory(platform, root, directory)
     with wrapper.open("rb") as stream:
         binary = _read_bounded(stream, MAX_BINARY_BYTES, check)
     stat_dir = directory.stat()
@@ -1394,11 +1414,10 @@ def _valid_cache(environ, platform):
     _require(platform in ASSETS)
     cache = Path(environ.get("SCCACHE_DIR", ""))
     runner_temp = Path(environ.get("RUNNER_TEMP", ""))
-    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink()
-             and cache.resolve(strict=True) == cache)
     _require(runner_temp.is_absolute() and runner_temp.is_dir()
              and not runner_temp.is_symlink()
-             and cache.is_relative_to(runner_temp.resolve(strict=True)))
+             and runner_temp.resolve(strict=True) == runner_temp)
+    _require_cache_directory(platform, runner_temp, cache)
     _require(environ.get("SCCACHE_CACHE_SIZE") == CACHE_SIZE
              and environ.get("SCCACHE_IGNORE_SERVER_IO_ERROR") == "1")
     return cache, runner_temp
@@ -1460,7 +1479,7 @@ def restore_from_environment(environ=None, platform=None):
         return _fallback(output_path, SNAPSHOT_FALLBACK_LINE, key="available")
 
 
-def materialize_from_environment(environ=None, platform=None):
+def materialize_from_environment(environ=None, platform=None, *, sandbox_cache=False):
     """Verify a downloaded snapshot and install a fresh local compiler cache."""
     environ = os.environ if environ is None else environ
     output_path = None
@@ -1470,6 +1489,7 @@ def materialize_from_environment(environ=None, platform=None):
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
+        _require(not sandbox_cache or platform == "linux-x64")
         if not _switch_enabled(environ, platform):
             return False
         check = _wall_clock(MATERIALIZE_WALL_SECONDS)
@@ -1503,7 +1523,7 @@ def materialize_from_environment(environ=None, platform=None):
             digest_value, size = _file_fingerprint(snapshot, check)
             _require(digest_value == expected_digest and size == expected,
                      "snapshot does not match the restore facts")
-        cache = _new_cache_directory(platform, runner_temp)
+        cache = _new_cache_directory(platform, LINUX_SANDBOX_TEMP if sandbox_cache else runner_temp)
         cache_root = cache.parent
         wrapper = provision(platform, runner_temp, check)
         wrapper_root = wrapper.parent
@@ -1542,6 +1562,9 @@ def package_from_environment(environ=None, platform=None):
             return False
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         cache, runner_temp = _valid_cache(environ, platform)
+        if runner_temp not in cache.parents:
+            _require(approved_local_cache(environ, platform, environ.get("INTCAD_CACHE_RECEIPT")) is not None,
+                     "Linux sandbox cache does not match the materialization receipt")
         snapshot = create_snapshot(cache, runner_temp)
         size = snapshot.lstat().st_size
         _append_lines(output_path, [
@@ -1588,6 +1611,8 @@ def main(argv=None):
     for command in ("restore", "materialize", "package", "save"):
         subparser = subparsers.add_parser(command)
         subparser.add_argument("--platform", choices=tuple(ASSETS), required=True)
+        if command == "materialize":
+            subparser.add_argument("--sandbox-cache", action="store_true")
     args = parser.parse_args(argv)
     handlers = {
         "restore": restore_from_environment,
@@ -1595,7 +1620,8 @@ def main(argv=None):
         "package": package_from_environment,
         "save": save_from_environment,
     }
-    handlers[args.command](platform=args.platform)
+    options = {"sandbox_cache": args.sandbox_cache} if args.command == "materialize" else {}
+    handlers[args.command](platform=args.platform, **options)
     return 0
 
 

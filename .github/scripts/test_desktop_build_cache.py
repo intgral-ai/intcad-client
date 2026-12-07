@@ -1316,6 +1316,50 @@ class RestoreTests(unittest.TestCase):
 
 
 class MaterializeTests(unittest.TestCase):
+    def test_linux_sandbox_cache_is_separate_from_runner_temp_and_requires_its_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner = root / "private-runner"
+            runner.mkdir(mode=0o700)
+            host_tmp = root / "sandbox-host"
+            host_tmp.mkdir()
+            env_file, output = runner / "env", runner / "out"
+            wrapper = fake_wrapper(runner)
+            env = snapshot_environ(runner, output=output, env_file=env_file,
+                                   INTCAD_CACHE_RESTORE_STATE="cold")
+            with patch.object(cache, "LINUX_SANDBOX_TEMP", host_tmp, create=True), \
+                    patch.object(cache, "provision", return_value=wrapper), \
+                    patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                self.assertEqual(cache.main(["materialize", "--platform", "linux-x64", "--sandbox-cache"]), 0)
+                client = read_environment(env_file)
+                receipt = read_output(output)["materialization"]
+                local = Path(client["SCCACHE_DIR"])
+                self.assertEqual(local.parent.parent, host_tmp)
+                self.assertEqual(local.name, "cache")
+                self.assertEqual(stat.S_IMODE(local.parent.stat().st_mode), 0o711)
+                self.assertTrue(Path(client["RUSTC_WRAPPER"]).is_relative_to(runner))
+                (local / "entry").write_bytes(b"compiler snapshot byte")
+                self.assertIsNotNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                for invalid in ("", "{}", receipt.replace(str(local), str(host_tmp / "foreign"))):
+                    with self.subTest(receipt=invalid):
+                        self.assertFalse(cache.package_from_environment(
+                            env | client | {"INTCAD_CACHE_RECEIPT": invalid}, "linux-x64",
+                        ))
+                self.assertTrue(cache.package_from_environment(
+                    env | client | {"INTCAD_CACHE_RECEIPT": receipt}, "linux-x64",
+                ))
+                self.assertTrue(Path(read_output(output)["path"]).is_relative_to(runner))
+                local.rename(local.with_name("previous"))
+                local.symlink_to(local.with_name("previous"), target_is_directory=True)
+                self.assertIsNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                local.unlink()
+                local.mkdir(mode=0o777)
+                (local / "entry").write_bytes(b"new inode")
+                self.assertIsNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                self.assertFalse(cache.package_from_environment(
+                    env | client | {"INTCAD_CACHE_RECEIPT": receipt}, "linux-x64",
+                ))
+
     def materialize(self, root, snapshot, wrapper=None, **overrides):
         env_file = root / "env"
         env_file.write_text("", encoding="utf-8")
