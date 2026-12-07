@@ -1805,6 +1805,31 @@ class HelperTotalDeadlineTests(unittest.TestCase):
             self.assert_restore_fallback(output, stdout)
             self.assertFalse(list(root.glob("intcad-sccache-restore-*")))
 
+    def test_late_403_or_404_never_enables_cold_bootstrap(self):
+        for status in (403, 404):
+            for total, transfer in ((5, 30), (30, 5)):
+                with self.subTest(status=status, total=total, transfer=transfer), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    output = root / "output"
+                    connection = FakeConnection(FakeResponse(status))
+                    with patch.object(cache.time, "monotonic", return_value=0) as clock, \
+                            patch.object(cache, "HELPER_WALL_SECONDS", total), \
+                            patch.object(cache, "TRANSFER_TIMEOUT_SECONDS", transfer), \
+                            patch.object(cache, "_exchange_session", return_value=CREDENTIALS), \
+                            patch.object(cache, "_s3_connection", return_value=connection), \
+                            redirect_stdout(io.StringIO()) as stdout:
+                        def delayed_headers():
+                            clock.return_value = 6
+                            return connection.response
+
+                        with patch.object(connection, "getresponse", side_effect=delayed_headers):
+                            cache.restore_from_environment(snapshot_environ(root, output=output))
+                    self.assertEqual(read_output(output), {"available": "false"})
+                    self.assert_restore_fallback(output, stdout)
+                    self.assertTrue(connection.closed)
+                    self.assertFalse(list(root.glob("intcad-sccache-restore-*")))
+
     def save_environ(self, root):
         artifact = write_snapshot(root, self.raw)
         environ = snapshot_environ(root)

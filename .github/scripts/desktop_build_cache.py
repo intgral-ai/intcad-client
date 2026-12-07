@@ -990,6 +990,7 @@ def download_snapshot(platform, destination, credentials, check=None):
     try:
         connection.request("GET", uri, headers=headers)
         response = connection.getresponse()
+        check()
         if response.status in (403, 404):
             # Without bucket listing permission a missing key may be indistinguishable from denial.
             raise SnapshotNotReadable("snapshot absent or inaccessible")
