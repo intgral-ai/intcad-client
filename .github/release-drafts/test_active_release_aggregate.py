@@ -54,13 +54,19 @@ class ActiveAggregateTests(unittest.TestCase):
             raw = json.dumps(record).encode()
             artifacts[name] = raw
             row["evidenceSha256"] = gate.intake._sha(raw)
-        gate.check_product_records(acceptance, artifacts)
+        gate.check_product_records(scope, acceptance, artifacts)
         acceptance["formats"]["tar.gz"]["evidenceSha256"] = "sha256:" + "0" * 64
         with self.assertRaisesRegex(gate.Blocked, "record digest"):
-            gate.check_product_records(acceptance, artifacts)
+            gate.check_product_records(scope, acceptance, artifacts)
         record = json.loads(artifacts["tar.gz"])
         record["checks"]["agent"] = "NOT_RUN"
         artifacts["tar.gz"] = json.dumps(record).encode()
         acceptance["formats"]["tar.gz"]["evidenceSha256"] = gate.intake._sha(artifacts["tar.gz"])
         with self.assertRaisesRegex(gate.Blocked, "record does not match"):
-            gate.check_product_records(acceptance, artifacts)
+            gate.check_product_records(scope, acceptance, artifacts)
+
+    def test_boolean_attempt_never_matches_the_trusted_integer_scope(self):
+        rows, scope, acceptance = self.inputs()
+        acceptance["scope"]["runAttempt"] = True
+        with self.assertRaisesRegex(gate.Blocked, "different release scope"):
+            gate.check_formats(rows, scope, acceptance)

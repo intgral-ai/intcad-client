@@ -1,5 +1,6 @@
 """Verify eight current-run primary packages before separate manual promotion."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -35,7 +36,8 @@ def check_formats(needs, scope, acceptance):
     """Check successful producers and independently approved product evidence."""
     require(type(needs) is dict and set(needs) == set(JOBS), "expected exactly eight format jobs")
     require(type(acceptance) is dict and set(acceptance) == {"scope", "formats"}
-            and acceptance["scope"] == scope, "product evidence has a different release scope")
+            and json.dumps(acceptance["scope"], sort_keys=True) == json.dumps(scope, sort_keys=True),
+            "product evidence has a different release scope")
     evidence = acceptance["formats"]
     require(type(evidence) is dict and set(evidence) == {value[0] for value in JOBS.values()},
             "expected exactly eight product evidence entries")
@@ -67,7 +69,7 @@ def check_formats(needs, scope, acceptance):
     return rows
 
 
-def check_product_records(acceptance, evidence):
+def check_product_records(scope, acceptance, evidence):
     """Require exact formal records, not merely digest-shaped evidence pointers."""
     formats = acceptance["formats"]
     require(set(evidence) == set(formats), "expected one product record per format")
@@ -79,12 +81,11 @@ def check_product_records(acceptance, evidence):
             "schemaVersion": 1,
             "kind": "intcad-client-package-product-evidence",
             "format": format_name,
-            "scope": acceptance["scope"],
+            "scope": scope,
             **{key: row[key] for key in ("status", "checks", "packageSha256", "packageBytes")},
         }
         # Canonical bytes preserve numeric types (JSON booleans must not
         # compare equal to integer fields in a formal record).
-        import json
         require(json.dumps(observed, sort_keys=True) == json.dumps(required, sort_keys=True),
                 f"{format_name} product record does not match accepted bytes or lifecycle checks")
 
@@ -134,7 +135,7 @@ def aggregate(env):
         require(intake._sha(raw) == approval_pin["acceptanceSha256"], "product acceptance digest mismatch")
         acceptance = intake._json(raw, "product acceptance")
         rows = check_formats(needs, scope, acceptance)
-        check_product_records(acceptance, {kind: entries[name] for kind, name in record_names.items()})
+        check_product_records(scope, acceptance, {kind: entries[name] for kind, name in record_names.items()})
         contract = load_contract(Path(__file__).with_name("client_release_formats.v1.json").read_bytes())
         require(contract.sha256 == binding["contractSha256"], "format contract changed")
         by_format = {row.format: row.asset.format(version=binding["version"]) for row in contract.rows}

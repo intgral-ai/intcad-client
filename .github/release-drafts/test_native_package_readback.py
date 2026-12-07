@@ -18,6 +18,27 @@ def metadata(raw, mode="0755"):
 
 
 class NativeInstallerReadbackTests(unittest.TestCase):
+    def test_msi_tables_require_upgrade_reinstallation_and_main_feature_members(self):
+        version = "0.1.4"
+        tables = {
+            "Upgrade": [(native.MSI_UPGRADE_CODE, version, "512", "WIX_UPGRADE_DETECTED")],
+            "AppSearch": [("INSTALLFOLDER", "PreviousInstallFolder")],
+            "RegLocator": [("PreviousInstallFolder", "2", "Software\\Intcad", "InstallDir", "18")],
+            "InstallExecuteSequence": [("FindRelatedProducts", "25"), ("RemoveExistingProducts", "1501"),
+                                       ("AppSearch", "50"), ("CostFinalize", "1000")],
+            "Feature": [("Main", "1")],
+            "FeatureComponents": [("Main", "SolidcraftApp"), ("Main", "SolidcraftCli")],
+            "File": [("SolidcraftExe", "SolidcraftApp"), ("SolidcraftCliExe", "SolidcraftCli")],
+        }
+        native.verify_msi_tables(tables, version)
+        for name in ("Upgrade", "RegLocator", "FeatureComponents"):
+            with self.subTest(table=name), self.assertRaises(native.Refused):
+                native.verify_msi_tables(tables | {name: []}, version)
+        with self.assertRaisesRegex(native.Refused, "same-version"):
+            native.verify_msi_tables(tables | {"Upgrade": [
+                (native.MSI_UPGRADE_CODE, version, "514", "WIX_UPGRADE_DETECTED"),
+            ]}, version)
+
     def test_client_artifact_storage_redirects_never_receive_the_token(self):
         request = Request("https://api.github.com/repos/intgral-ai/intcad-client/actions/artifacts/42/zip",
                           headers={"Authorization": "Bearer fixture"})

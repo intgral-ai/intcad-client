@@ -11,6 +11,7 @@ from zipfile import BadZipFile, ZipFile
 
 from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
 from linux_format_readback import copy_pinned_tool
+from msi_database_readback import read_tables
 from verify_release_bytes import Blocked, check_zip_members
 
 
@@ -189,6 +190,27 @@ def verify_msi_identity(raw, file_ids):
     _require(found == file_ids, "MSI install mapping mismatch")
 
 
+def verify_msi_tables(tables, version):
+    """Enforce the frozen install/upgrade behavior from the produced database."""
+    upgrades = tables["Upgrade"]
+    _require(any(code.strip("{}").upper() == MSI_UPGRADE_CODE and maximum == version and
+                 flags.isdecimal() and int(flags) & 512 and not int(flags) & 2 and
+                 action == "WIX_UPGRADE_DETECTED"
+                 for code, maximum, flags, action in upgrades),
+             "MSI same-version upgrade removal is missing")
+    _require(("INSTALLFOLDER", "PreviousInstallFolder") in tables["AppSearch"] and
+             ("PreviousInstallFolder", "2", r"Software\Intcad", "InstallDir", "18") in tables["RegLocator"],
+             "MSI install-directory registry lookup is missing")
+    sequence = {action: int(value) for action, value in tables["InstallExecuteSequence"] if value.isdecimal()}
+    _require(0 < sequence.get("FindRelatedProducts", 0) < sequence.get("RemoveExistingProducts", 0) and
+             0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0),
+             "MSI upgrade or install-directory search is not scheduled")
+    files = dict(tables["File"])
+    _require(("Main", "1") in tables["Feature"] and all(
+             name in files and ("Main", files[name]) in tables["FeatureComponents"]
+             for name in ("SolidcraftExe", "SolidcraftCliExe")), "MSI main feature omits an executable")
+
+
 def _run_wix(argv, *, work):
     # The executable and its tool tree are explicitly pinned. Do not inherit
     # a global WiX extension home, runner tokens or workflow command files.
@@ -234,6 +256,7 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
                       *msi_recipe_arguments(tools, stage, inventory, version), "-o", msi], work=work)
             with _regular(msi) as stream:
                 _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
+            verify_msi_tables(read_tables(msi), version)
             decompiled = work / "readback.wxs"
             _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],
                      work=work)
