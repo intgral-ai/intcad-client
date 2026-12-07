@@ -829,6 +829,23 @@ fn an_action_stages_a_deletion_and_keeps_exact_paths() {
 }
 
 #[test]
+fn conflicting_revert_reports_paths_and_cleans_its_scratch_worktree() {
+    let (repo, git) = project("revert-conflict");
+    repo.write("README.md", b"delivery\n");
+    let delivered = repo.commit_all("deliver");
+    repo.write("README.md", b"later edit\n");
+    let tip = repo.commit_all("overlapping edit");
+    let before = repo.run(&["worktree", "list", "--porcelain"]);
+
+    let error = deliver::revert(&repo.path, "main", &delivered, None).unwrap_err();
+
+    assert!(matches!(error, deliver::DeliveryError::Unresolved(paths) if paths == ["README.md"]));
+    assert_eq!(git.resolve("HEAD").unwrap(), tip);
+    assert_eq!(repo.read("README.md"), b"later edit\n");
+    assert_eq!(repo.run(&["worktree", "list", "--porcelain"]), before);
+}
+
+#[test]
 fn selected_path_restore_rejects_an_unknown_revision_without_changing_the_target() {
     let (repo, git) = project("restore-unknown");
     let tip = git.resolve("HEAD").unwrap();

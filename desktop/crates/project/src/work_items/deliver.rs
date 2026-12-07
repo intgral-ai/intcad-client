@@ -1,7 +1,7 @@
 //! Formal delivery, receipts, history and undo.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -271,8 +271,8 @@ pub fn revert(
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
-    let worktree = git.private("worktrees")?.join(format::new_id());
-    git.worktree_add(&worktree, &tip)?;
+    let scratch = RevertWorktree::create(&git, &tip)?;
+    let worktree = scratch.path.as_path();
     let mut args: Vec<String> = vec!["revert".into(), "--no-commit".into()];
     if let Some(mainline) = mainline {
         args.push("-m".into());
@@ -280,13 +280,11 @@ pub fn revert(
     }
     args.push(commit.into());
     let output = run_in(
-        &worktree,
+        worktree,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
     if !output.status.success() {
-        let _ = run_in(&worktree, &["revert", "--abort"]);
-        let _ = git.worktree_remove(&worktree);
-        let conflicts = conflict_paths(&worktree, &git)?;
+        let conflicts = conflict_paths(worktree)?;
         if !conflicts.is_empty() {
             return Err(DeliveryError::Unresolved(conflicts));
         }
@@ -296,7 +294,7 @@ pub fn revert(
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }));
     }
-    let tree = run_text(&worktree, &["write-tree"])?;
+    let tree = run_text(worktree, &["write-tree"])?;
     let message = format!("Work Items: undo {commit} on {target_ref}\n");
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
     ensure_target_checkout(&git, &target_ref)?;
@@ -306,8 +304,27 @@ pub fn revert(
         old: tip,
     })?;
     sync_current(&git, &target_ref, &new_commit)?;
-    let _ = git.worktree_remove(&worktree);
     Ok(new_commit)
+}
+
+/// Remove only the disposable checkout created by this revert, including on early return.
+struct RevertWorktree<'a> {
+    git: &'a Git,
+    path: PathBuf,
+}
+
+impl<'a> RevertWorktree<'a> {
+    fn create(git: &'a Git, tip: &str) -> Result<Self, GitError> {
+        let path = git.private("worktrees")?.join(format::new_id());
+        git.worktree_add(&path, tip)?;
+        Ok(Self { git, path })
+    }
+}
+
+impl Drop for RevertWorktree<'_> {
+    fn drop(&mut self) {
+        let _ = self.git.worktree_remove(&self.path);
+    }
 }
 
 /// Restore selected paths from a revision onto the target, without touching other paths.
@@ -437,10 +454,17 @@ fn sync_current(git: &Git, ref_name: &str, commit: &str) -> Result<(), DeliveryE
     Ok(())
 }
 
-fn conflict_paths(worktree: &Path, _git: &Git) -> Result<Vec<String>, DeliveryError> {
-    let output = run_in(worktree, &["diff", "--name-only", "--diff-filter=U"])?;
+fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
+    let output = run_in(worktree, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    if !output.status.success() {
+        return Err(DeliveryError::Git(GitError::Failed {
+            command: "diff --diff-filter=U".into(),
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }));
+    }
     Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
+        .split_terminator('\0')
         .map(str::to_string)
         .collect())
 }
