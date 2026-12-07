@@ -616,44 +616,11 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     if git.branch()? != branch {
         return Err(ImportError::Changed("the checked-out import branch changed; review a new preview".into()));
     }
-    let full_path = root.join(&receipt_path);
-    if let Some(parent) = full_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| ImportError::Io(error.to_string()))?;
-    }
-    std::fs::write(&full_path, &receipt_bytes)
-        .map_err(|error| ImportError::Io(error.to_string()))?;
-    let marker_path = root.join(LEGACY_READ_ONLY);
-    let marker_file = std::fs::OpenOptions::new().write(true).create_new(true).open(&marker_path);
-    let write_marker = match marker_file {
-        Ok(mut file) => std::io::Write::write_all(&mut file, import.as_bytes()).inspect_err(|_| {
-            let _ = std::fs::remove_file(&marker_path);
-        }),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = write_marker {
-        let _ = std::fs::remove_file(&full_path);
-        return Err(ImportError::Io(error.to_string()));
-    }
-    let add = git.output(&["add", "-A", "--", &format!(":(literal){receipt_path}"), &format!(":(literal){LEGACY_READ_ONLY}")])?;
-    if !add.status.success() {
-        let _ = std::fs::remove_file(&full_path);
-        let _ = std::fs::remove_file(&marker_path);
-        return Err(ImportError::Io(
-            String::from_utf8_lossy(&add.stderr).into_owned(),
-        ));
-    }
-    updates.push(RefUpdate {
+    super::action::publish_import(&git, &RefUpdate {
         name: target_ref,
         new: receipt_commit.clone(),
-        old: base.clone(),
-    });
-    if let Err(error) = git.update_refs(&updates) {
-        // Roll back only our receipt entry, never reset an unrelated staged path.
-        let _ = git.output(&["reset", "-q", &base, "--", &format!(":(literal){receipt_path}"), &format!(":(literal){LEGACY_READ_ONLY}")]);
-        let _ = std::fs::remove_file(&full_path);
-        let _ = std::fs::remove_file(&marker_path);
-        return Err(ImportError::Git(error));
-    }
+        old: base,
+    }, &updates)?;
 
     Ok(Outcome::Applied(ImportReport {
         import,

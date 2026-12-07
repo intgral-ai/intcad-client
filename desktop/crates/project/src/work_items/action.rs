@@ -127,6 +127,8 @@ struct Journal {
     commit: Option<String>,
     tree: Option<String>,
     paths: Vec<JournalPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    import_refs: Option<Vec<(String, String)>>,
     started_unix_nanos: u128,
 }
 
@@ -260,6 +262,7 @@ impl<'a> Writer<'a> {
             commit: None,
             tree: None,
             paths: entries,
+            import_refs: None,
             started_unix_nanos: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
@@ -511,13 +514,23 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
 pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
-    publish_checkout(git, update, expected, || Ok(()))
+    publish_checkout(git, update, expected, None, || Ok(()))
+}
+
+/// Install the import receipt, then create the tasks and advance the base in one transaction.
+/// The caller holds the shared writer lock.
+pub(super) fn publish_import(
+    git: &Git, base: &RefUpdate, tasks: &[RefUpdate],
+) -> Result<(), ActionError> {
+    require_no_publication_hooks(git)?;
+    publish_checkout(git, base, &[], Some(tasks), || Ok(()))
 }
 
 fn publish_checkout(
     git: &Git,
     update: &RefUpdate,
     expected: &[(&str, &str)],
+    import: Option<&[RefUpdate]>,
     after_checkout: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<(), ActionError> {
     require_no_unfinished_action(git)?;
@@ -579,6 +592,7 @@ fn publish_checkout(
         commit: Some(update.new.clone()),
         tree: Some(tree.clone()),
         paths,
+        import_refs: import.map(|refs| refs.iter().map(|r| (r.name.clone(), r.new.clone())).collect()),
         started_unix_nanos: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
@@ -606,7 +620,11 @@ fn publish_checkout(
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
     }
     ensure_target_checkout(git, &update.name)?;
-    if expected.is_empty() {
+    if let Some(tasks) = import {
+        let mut updates = tasks.to_vec();
+        updates.push(update.clone());
+        git.update_refs(&updates)?;
+    } else if expected.is_empty() {
         git.update_ref(update)?;
     } else {
         git.update_refs_guarded(std::slice::from_ref(update), expected)?;
@@ -815,7 +833,9 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             outcomes.push(Recovery::Cleaned(journal.action));
             continue;
         }
-        if original_is_intact(git, &journal, &backups)? {
+        if original_is_intact(git, &journal, &backups)?
+            || rollback_unpublished_import(git, &journal, &backups)?
+        {
             let pending = git.private(&format!("pending/{}", journal.action))?;
             archive_action(git, &journal, &path, &backups, &staging, &pending)?;
             outcomes.push(Recovery::OriginalIntact(journal.action));
@@ -830,6 +850,32 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         });
     }
     Ok(outcomes)
+}
+
+fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
+    let (Some(tasks), Some(commit)) = (&journal.import_refs, &journal.commit) else { return Ok(false) };
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.ref_target(&branch)?.as_ref() != Some(&journal.base)
+        || !checkout_status_is_safe(git)?
+        || git.parents(commit)?.as_slice() != [journal.base.as_str()]
+        || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+        || git.status()?.iter().any(|entry| {
+            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
+        })
+        || !checkout_matches_payload(git, journal, commit)?
+    {
+        return Ok(false);
+    }
+    for (name, _) in tasks {
+        if git.ref_target(name)?.is_some() {
+            return Ok(false);
+        }
+    }
+    // No forced reset: even a last-minute worktree edit must block the rollback.
+    git.text_without_hooks(&["read-tree", "-m", "-u", commit, &journal.base])?;
+    original_is_intact(git, journal, backups)
 }
 
 fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, ActionError> {
@@ -850,6 +896,13 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
         || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path))
     {
         return Ok(false);
+    }
+    if let Some(tasks) = &journal.import_refs {
+        for (name, tip) in tasks {
+            if git.ref_target(name)?.as_ref() != Some(tip) {
+                return Ok(false);
+            }
+        }
     }
     checkout_matches_payload(git, journal, commit)
 }
@@ -1118,6 +1171,87 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_import_can_retry_without_duplicate_receipts_or_tasks() {
+        use super::super::migrate;
+        for stop in ["publication-journal", "publication-checkout", "publication-ref", "edited-checkout"] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let uid = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+            let legacy = format!(".intcad/tickets/{uid}.json");
+            let source = serde_json::to_vec(&serde_json::json!({
+                "schemaVersion":3, "uid":uid, "id":"T-1", "title":"Import me",
+                "requirements":["Check clearance"]
+            })).unwrap();
+            std::fs::create_dir_all(root.join(migrate::LEGACY_DIR)).unwrap();
+            std::fs::write(root.join(&legacy), &source).unwrap();
+            git.text(&["add", "--", &legacy]).unwrap();
+            git.text(&["commit", "-qm", "legacy store"]).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            let checkpoint = if stop == "edited-checkout" { "publication-checkout" } else { stop };
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "work_items::action::tests::interrupt_import_child"])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_ACTION_STOP", checkpoint)
+                .status().unwrap();
+            assert_eq!(status.code(), Some(77), "{stop}");
+            let marker = root.join(migrate::LEGACY_READ_ONLY);
+            let task = format!("refs/heads/task/{uid}");
+            let head = git.resolve("HEAD").unwrap();
+            let tip = git.ref_target(&task).unwrap();
+            let task_refs = || git.text(&["for-each-ref", "refs/heads/task"]).unwrap();
+            assert_eq!(task_refs().lines().count(), if stop == "publication-ref" { 2 } else { 0 });
+            assert_eq!(head != base, stop == "publication-ref", "{stop}");
+            assert_eq!(tip.is_some(), stop == "publication-ref", "{stop}");
+            if stop == "edited-checkout" {
+                std::fs::write(&marker, b"external edit").unwrap();
+                assert!(matches!(&recover(&git).unwrap()[..], [Recovery::Manual { .. }]));
+                assert_eq!(std::fs::read(&marker).unwrap(), b"external edit");
+                assert_eq!(git.resolve("HEAD").unwrap(), base);
+                assert!(git.ref_target(&task).unwrap().is_none());
+                std::fs::remove_dir_all(root).unwrap();
+                continue;
+            }
+            assert!(migrate::import(&root).is_err(), "explicit recovery is required");
+            let outcomes = recover(&git).unwrap();
+            if stop == "publication-ref" {
+                assert!(matches!(&outcomes[..], [Recovery::Cleaned(_)]));
+                assert_eq!(git.resolve("HEAD").unwrap(), head);
+                assert_eq!(git.ref_target(&task).unwrap(), tip);
+            } else {
+                assert!(matches!(&outcomes[..], [Recovery::OriginalIntact(_)]));
+                assert!(!marker.exists());
+                assert_eq!(git.resolve("HEAD").unwrap(), base);
+                assert!(git.ref_target(&task).unwrap().is_none());
+            }
+            assert!(git.status().unwrap().is_empty());
+            assert_eq!(std::fs::read(root.join(&legacy)).unwrap(), source);
+            let retry = migrate::import(&root).unwrap();
+            assert_eq!(retry.rerun, stop == "publication-ref");
+            assert_eq!(retry.items, 2);
+            let published = git.resolve("HEAD").unwrap();
+            let published_tasks = task_refs();
+            assert_eq!(published_tasks.lines().count(), 2);
+            assert_eq!(git.text(&["ls-tree", "-r", "--name-only", "HEAD", "--", migrate::RECEIPT_DIR])
+                .unwrap().lines().count(), 1);
+            assert_eq!(git.parents(&published).unwrap(), [base]);
+            assert!(migrate::import(&root).unwrap().rerun);
+            assert_eq!(git.resolve("HEAD").unwrap(), published);
+            assert_eq!(task_refs(), published_tasks);
+            assert!(recover(&git).unwrap().is_empty());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by interrupted_import_can_retry_without_duplicate_receipts_or_tasks"]
+    fn interrupt_import_child() {
+        let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+        super::super::migrate::import(Path::new(&root)).unwrap();
+    }
+
     #[test]
     fn checked_out_publication_recovers_without_overwriting_external_edits() {
         for (stop, external) in [
@@ -1214,7 +1348,7 @@ mod tests {
         let lock = Lock::acquire(&git).unwrap();
         let result = publish_checkout(&git, &RefUpdate {
             name: "refs/heads/main".into(), old: base.clone(), new: commit.clone(),
-        }, &[(source, &base)], || {
+        }, &[(source, &base)], None, || {
             git.text(&["update-ref", source, &commit, &base])?;
             Ok(())
         });
@@ -1245,7 +1379,7 @@ mod tests {
         let commit = git.commit_object(&tree, &[base.clone()], "candidate\n").unwrap();
         let lock = Lock::acquire(&git).unwrap();
         publish_checkout(&git, &RefUpdate { name: "refs/heads/main".into(), old: base, new: commit.clone() },
-            &[], || {
+            &[], None, || {
                 // Force a status refresh without changing the installed content.
                 std::fs::File::open(root.join("model.txt")).unwrap()
                     .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
@@ -1471,7 +1605,7 @@ mod tests {
                 paths: vec![JournalPath { path: "new.txt".into(), new_sha256: sha256(b"saved\n"),
                     old_sha256: Some(sha256(b"original\n")), old_exists: true,
                     old_symlink: false, new_symlink: false }],
-                started_unix_nanos: 0,
+                import_refs: None, started_unix_nanos: 0,
             }).unwrap();
             match state {
                 "edited-file" => std::fs::write(root.join("new.txt"), b"external\n").unwrap(),
