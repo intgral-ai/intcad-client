@@ -605,6 +605,25 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
 }
 
 #[test]
+fn legacy_import_does_not_publish_unrelated_staged_changes() {
+    let (repo, git) = project("import-staged");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let legacy_path = format!(".intcad/tickets/{id}.json");
+    repo.write(&legacy_path, json!({"uid": id, "id": "T-1", "title": "Bracket"}).to_string().as_bytes());
+    repo.commit_all("legacy store");
+    repo.write("unrelated.txt", b"do not commit\n");
+    repo.run(&["add", "unrelated.txt"]);
+    let base = git.resolve("HEAD").unwrap();
+    let index = repo.run(&["write-tree"]);
+
+    assert!(migrate::import(&repo.path).is_err());
+    assert_eq!(git.resolve("HEAD").unwrap(), base);
+    assert_eq!(repo.run(&["write-tree"]), index);
+    assert!(git.ref_target(&format!("refs/heads/task/{id}")).unwrap().is_none());
+    assert_eq!(repo.read("unrelated.txt"), b"do not commit\n");
+}
+
+#[test]
 fn integration_merges_two_histories_with_an_explicit_path_choice() {
     let (repo, git) = project("integrate");
     let base = git.resolve("HEAD").unwrap();

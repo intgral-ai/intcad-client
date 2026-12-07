@@ -300,6 +300,8 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
         )));
     }
 
+    require_clean_import_base(&git, &base)?;
+
     let mut plans: Vec<Plan> = Vec::new();
     let mut requirement_count = 0;
     for record in &records {
@@ -496,6 +498,14 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     };
     let receipt_bytes =
         serde_json::to_vec_pretty(&receipt).map_err(|error| ImportError::Io(error.to_string()))?;
+    let receipt_tree = git.tree_from(Some(&base), &[(receipt_path.clone(), Some(receipt_bytes.clone()))])?;
+    let receipt_commit = git.commit_object(
+        &receipt_tree,
+        std::slice::from_ref(&base),
+        "Work Items: record the legacy import\n",
+    )?;
+    require_clean_import_base(&git, &base)?;
+    let branch = git.branch()?;
     let full_path = root.join(&receipt_path);
     if let Some(parent) = full_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| ImportError::Io(error.to_string()))?;
@@ -509,21 +519,14 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
             String::from_utf8_lossy(&add.stderr).into_owned(),
         ));
     }
-    let receipt_tree = git.text(&["write-tree"])?;
-    let receipt_commit = git.commit_object(
-        &receipt_tree,
-        std::slice::from_ref(&base),
-        "Work Items: record the legacy import\n",
-    )?;
-    let branch = git.branch()?;
     updates.push(RefUpdate {
         name: format!("refs/heads/{branch}"),
         new: receipt_commit.clone(),
         old: base.clone(),
     });
     if let Err(error) = git.update_refs(&updates) {
-        // Keep the receipt file and the report useful, but leave the branch as it was.
-        let _ = git.output(&["read-tree", base.as_str()]);
+        // Roll back only our receipt entry, never reset an unrelated staged path.
+        let _ = git.output(&["reset", "-q", &base, "--", &format!(":(literal){receipt_path}")]);
         let _ = std::fs::remove_file(&full_path);
         return Err(ImportError::Git(error));
     }
@@ -540,6 +543,13 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
         missing_attachments,
         rerun: false,
     })
+}
+
+fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
+    if git.resolve("HEAD")? != base || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path)) {
+        return Err(ImportError::Changed("the project is not clean at the import baseline; save or set aside changes before importing".into()));
+    }
+    Ok(())
 }
 
 struct Plan {
