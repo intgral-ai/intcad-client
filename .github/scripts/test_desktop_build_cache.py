@@ -1964,9 +1964,10 @@ class ControllerAllowlistTests(unittest.TestCase):
             (scratch / "cache").mkdir()
             prepared = build.prepare_sandbox_cache(scratch, environ=environ)
             self.assertIsNotNone(prepared)
+            self.assertEqual(list((scratch / "cache").iterdir()), [])
             self.assertEqual(prepared["env"], {
                 "RUSTC_WRAPPER": "/sccache-bin/sccache",
-                "SCCACHE_DIR": "/cargo/sccache",
+                "SCCACHE_DIR": "/sccache-data",
                 "SCCACHE_CACHE_SIZE": "2G",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
                 # The sccache socket lives in the sandbox's own /tmp tmpfs; no
@@ -1977,7 +1978,7 @@ class ControllerAllowlistTests(unittest.TestCase):
             self.assertFalse(
                 set(prepared["env"]) & (AWS_KEYS - CLIENT_KEYS - {"SCCACHE_SERVER_UDS"})
             )
-            self.assertEqual(prepared["writable"], {cache_dir: "/cargo/sccache"})
+            self.assertEqual(prepared["writable"], {cache_dir: "/sccache-data"})
             self.assertNotIn("sccache.sock", str(prepared["readonly"]))
             self.assertNotIn("sccache.sock", str(prepared["writable"]))
             for host_path in (*prepared["readonly"], *prepared["writable"]):
@@ -2044,13 +2045,13 @@ class SandboxBuildCacheTests(unittest.TestCase):
             context = {
                 "env": {
                     "RUSTC_WRAPPER": "/sccache-bin/sccache",
-                    "SCCACHE_DIR": "/cargo/sccache",
+                    "SCCACHE_DIR": "/sccache-data",
                     "SCCACHE_CACHE_SIZE": "2G",
                     "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
                     "SCCACHE_SERVER_UDS": "/tmp/intcad-sccache.sock",
                 },
                 "readonly": {root / "wrapper": "/sccache-bin/sccache"},
-                "writable": {root / "restored": "/cargo/sccache"},
+                "writable": {root / "restored": "/sccache-data"},
             }
             with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
                     patch.object(build, "dependency_proxy", return_value=nullcontext()), \
@@ -2074,7 +2075,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
                 )
         build_env = calls["desktop build"][1]["env"]
         self.assertEqual(build_env["RUSTC_WRAPPER"], "/sccache-bin/sccache")
-        self.assertEqual(build_env["SCCACHE_DIR"], "/cargo/sccache")
+        self.assertEqual(build_env["SCCACHE_DIR"], "/sccache-data")
         self.assertEqual(build_env["SCCACHE_SERVER_UDS"], "/tmp/intcad-sccache.sock")
         self.assertTrue(build_env["SCCACHE_SERVER_UDS"].startswith("/tmp/"))
         self.assertNotIn("SCCACHE_SERVER_UDS", calls["dependency fetch"][1]["env"])
@@ -2084,8 +2085,8 @@ class SandboxBuildCacheTests(unittest.TestCase):
         self.assertNotIn("env", calls["sccache wrapper probe"][1])
         self.assertEqual(calls["sccache wrapper probe"][0], ["/sccache-bin/sccache", "--version"])
         self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
-        self.assertIn("/cargo/sccache", calls["desktop build"][1]["writable"].values())
-        self.assertNotIn("/cargo/sccache", calls["dependency fetch"][1].get("writable", {}).values())
+        self.assertIn("/sccache-data", calls["desktop build"][1]["writable"].values())
+        self.assertNotIn("/sccache-data", calls["dependency fetch"][1].get("writable", {}).values())
 
     def test_failed_probe_runs_the_build_without_any_cache_environment(self):
         sandbox = self.run_build(probe_fails=True)

@@ -40,7 +40,7 @@ CARGO_ENV = {
 }
 TIMING_PREFIX = "INTCAD_BUILD_TIMING "
 CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
-CACHE_DIRECTORY_MOUNT = "/cargo/sccache"
+CACHE_DIRECTORY_MOUNT = "/sccache-data"
 # The sccache server and its Unix socket live in the sandbox's own tmpfs. No
 # host socket is bind-mounted, so a host loopback outage cannot silently disable
 # the cache and candidate code cannot reach the host socket.
@@ -155,11 +155,8 @@ def prepare_sandbox_cache(scratch, environ=None):
         shutil.copyfile(wrapper, binary)
         binary.chmod(0o555)
         policy.require(policy.sha256(binary) == policy.sha256(wrapper), "cache wrapper changed")
-        # The destination must exist inside the writable parent before the
-        # nested bind is installed over it.
-        mountpoint = scratch / "cache" / "sccache"
-        mountpoint.mkdir(mode=0o777, exist_ok=True)
-        mountpoint.chmod(0o777)
+        # Bubblewrap creates this top-level destination in its fresh root.
+        # Do not prepare mountpoints via the producer-writable Cargo tree.
         return {
             "env": {
                 "RUSTC_WRAPPER": CACHE_BINARY_MOUNT,
