@@ -1165,7 +1165,7 @@ def _validate_claims(claims, environ):
     )
 
 
-def _oidc_token(request, environ):
+def _oidc_token(request, environ, *, mark_stage=None):
     opener = _https_opener()
     try:
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
@@ -1185,6 +1185,8 @@ def _oidc_token(request, environ):
         _require(base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == segment)
         segments.append(raw)
     claims = _json_unique(segments[1])
+    if mark_stage is not None:
+        mark_stage("oidc-claims")
     _validate_claims(claims, environ)
     return token
 
@@ -1238,13 +1240,19 @@ def _sts_credentials(token, environ, platform):
     }
 
 
-def _exchange_session(environ, platform, check=None):
+def _exchange_session(environ, platform, check=None, *, mark_stage=None):
+    if mark_stage is not None:
+        mark_stage("oidc-request")
     request = _oidc_request(environ)
     if check is not None:
         check()
-    token = _oidc_token(request, environ)
+    if mark_stage is not None:
+        mark_stage("oidc-token")
+    token = _oidc_token(request, environ, mark_stage=mark_stage)
     if check is not None:
         check()
+    if mark_stage is not None:
+        mark_stage("sts")
     credentials = _sts_credentials(token, environ, platform)
     if check is not None:
         check()
@@ -1378,6 +1386,12 @@ def restore_from_environment(environ=None, platform=None):
     environ = os.environ if environ is None else environ
     output_path = None
     directory = None
+    stage = "local-setup"
+
+    def mark_stage(value):
+        nonlocal stage
+        stage = value
+
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
@@ -1391,7 +1405,9 @@ def restore_from_environment(environ=None, platform=None):
         ))
         directory.chmod(0o700)
         destination = directory / "snapshot.tar.gz"
-        credentials = _exchange_session(environ, platform, check)
+        stage = "session"
+        credentials = _exchange_session(environ, platform, check, mark_stage=mark_stage)
+        stage = "s3-read"
         try:
             download_snapshot(platform, destination, credentials, check)
         except SnapshotNotReadable:
@@ -1399,6 +1415,7 @@ def restore_from_environment(environ=None, platform=None):
             _append_line(output_path, "available=cold")
             return False
         del credentials
+        stage = "local-readback"
         digest_value, size = _file_fingerprint(destination, check)
         _append_lines(output_path, [
             "available=true",
@@ -1410,6 +1427,8 @@ def restore_from_environment(environ=None, platform=None):
     except Exception:
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
+        # Only source-owned labels; never print URLs, claims or exception data.
+        print(f"INTCAD_SCCACHE_RESTORE_STAGE {stage}", flush=True)
         return _fallback(output_path, SNAPSHOT_FALLBACK_LINE, key="available")
 
 

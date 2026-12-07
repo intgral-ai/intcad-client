@@ -1076,6 +1076,56 @@ class ColdStartTests(unittest.TestCase):
 
 
 class RestoreTests(unittest.TestCase):
+    def test_restore_reports_fixed_oidc_and_sts_failure_stages_without_exception_data(self):
+        for boundary, stage in (("_oidc_request", "oidc-request"),
+                                ("_oidc_token", "oidc-token"),
+                                ("_sts_credentials", "sts")):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / "output"
+                env = snapshot_environ(root, output=output)
+                secret = "untrusted-body-must-not-appear"
+                with patch.object(cache, "_oidc_request", return_value=Mock()) as request, \
+                        patch.object(cache, "_oidc_token", return_value="test-token") as token, \
+                        patch.object(cache, "_sts_credentials", return_value=CREDENTIALS) as sts, \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("unexpected S3 call")) as s3, \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    dict(_oidc_request=request, _oidc_token=token,
+                         _sts_credentials=sts)[boundary].side_effect = RuntimeError(secret)
+                    self.assertFalse(cache.restore_from_environment(env, "linux-x64"))
+                    s3.assert_not_called()
+                self.assertEqual(read_output(output), {"available": "false"})
+                self.assertEqual(stdout.getvalue().splitlines(), [
+                    f"INTCAD_SCCACHE_RESTORE_STAGE {stage}", cache.SNAPSHOT_FALLBACK_LINE,
+                ])
+                self.assertNotIn(secret, stdout.getvalue())
+
+    def test_restore_distinguishes_a_rejected_token_claim_from_token_fetch(self):
+        secret = "unexpected-claim-value"
+        record = json.dumps({"value": jwt(oidc_claims(sub=secret))}).encode()
+
+        class Response(io.BytesIO):
+            status = 200
+
+        opener = Mock()
+        opener.open.return_value.__enter__ = lambda self: Response(record)
+        opener.open.return_value.__exit__ = lambda *args: None
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "output"
+            env = snapshot_environ(root, output=output) | session_environ()
+            with patch.object(cache, "_https_opener", return_value=opener), \
+                    patch.object(cache, "_oidc_request", return_value=Mock()), \
+                    patch.object(cache, "_sts_credentials") as sts, \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(cache.restore_from_environment(env, "linux-x64"))
+                sts.assert_not_called()
+            self.assertEqual(read_output(output), {"available": "false"})
+            self.assertEqual(stdout.getvalue().splitlines(), [
+                "INTCAD_SCCACHE_RESTORE_STAGE oidc-claims", cache.SNAPSHOT_FALLBACK_LINE,
+            ])
+
     def restore(self, root, response, **extra):
         output = root / "output"
         output.write_text("", encoding="utf-8")
@@ -1166,7 +1216,9 @@ class RestoreTests(unittest.TestCase):
                 with tail:
                     result, output, _, stdout, _ = self.restore(root, response)
                 self.assertFalse(result)
-                self.assertEqual(stdout.strip(), cache.SNAPSHOT_FALLBACK_LINE)
+                self.assertEqual(stdout.splitlines(), [
+                    "INTCAD_SCCACHE_RESTORE_STAGE s3-read", cache.SNAPSHOT_FALLBACK_LINE,
+                ])
                 self.assertEqual(output, {"available": "false"})
                 self.assertFalse(any(root.glob("intcad-sccache-restore-*")))
 
@@ -1178,7 +1230,7 @@ class RestoreTests(unittest.TestCase):
                     root, get_response(b"snapshot"),
                 )
             self.assertFalse(result)
-            self.assertEqual(stdout.strip(), cache.SNAPSHOT_FALLBACK_LINE)
+            self.assertEqual(stdout.splitlines()[-1], cache.SNAPSHOT_FALLBACK_LINE)
             self.assertEqual(output, {"available": "false"})
 
     def test_restore_never_uses_a_subprocess_or_the_aws_cli(self):
@@ -1201,7 +1253,7 @@ class RestoreTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 self.assertTrue(cache.restore_from_environment(environ, "linux-x64"))
 
-    def test_main_returns_zero_and_writes_only_the_fallback_on_failure(self):
+    def test_main_returns_zero_and_writes_a_safe_fallback_on_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "output"
@@ -1214,7 +1266,9 @@ class RestoreTests(unittest.TestCase):
                                  side_effect=AssertionError("must not connect")), \
                     redirect_stdout(io.StringIO()) as stdout:
                 self.assertEqual(cache.main(["restore", "--platform", "linux-x64"]), 0)
-            self.assertEqual(stdout.getvalue().strip(), cache.SNAPSHOT_FALLBACK_LINE)
+            self.assertEqual(stdout.getvalue().splitlines(), [
+                "INTCAD_SCCACHE_RESTORE_STAGE session", cache.SNAPSHOT_FALLBACK_LINE,
+            ])
             self.assertEqual(read_output(output), {"available": "false"})
 
 
@@ -1734,7 +1788,7 @@ class HelperTotalDeadlineTests(unittest.TestCase):
         self.raw = tar_archive([("0/0/abc", b"compiled object", "file")])
 
     def assert_restore_fallback(self, output, stdout):
-        self.assertEqual(stdout.getvalue().strip(), cache.SNAPSHOT_FALLBACK_LINE)
+        self.assertEqual(stdout.getvalue().splitlines()[-1], cache.SNAPSHOT_FALLBACK_LINE)
         self.assertEqual(read_output(output), {"available": "false"})
 
     def test_constant_stays_below_the_sixty_minute_job_timeout(self):
