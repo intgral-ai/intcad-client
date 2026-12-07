@@ -2,12 +2,17 @@
 
 This is a review check, not CI policy. The pinned actionlint 1.7.12 predates
 GitHub's documented ``concurrency.queue`` key, so plain actionlint reports one
-syntax diagnostic for that key. This check accepts only that exact diagnostic;
-it never suppresses the diagnostic globally and never treats an unexpected
-stderr line, a missing tool, or a changed queue policy as success.
+syntax diagnostic for that key. This check accepts only that exact diagnostic.
+It also requires a working ShellCheck and passes its resolved path to
+actionlint; ShellCheck may be supplied through ``SHELLCHECK`` or PATH, but a
+missing or non-working tool is a failure, never a silent skip. The check never
+suppresses the diagnostic globally and never treats an unexpected stderr line,
+a missing tool, or a changed queue policy as success.
 """
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -19,6 +24,7 @@ MESSAGE = ('unexpected key "queue" for "concurrency" section. '
            'expected one of "cancel-in-progress", "group"')
 ACTIONLINT_VERSION = "1.7.12"
 TEST_MODULE = "test_desktop_release_caller"
+SHELLCHECK_ENV = "SHELLCHECK"
 
 
 def _fail(message):
@@ -46,6 +52,38 @@ def _queue_lines():
     return queue_lines
 
 
+def _shellcheck_path():
+    value = os.environ.get(SHELLCHECK_ENV, "")
+    if value:
+        candidate = Path(value)
+    else:
+        found = shutil.which("shellcheck")
+        if not found:
+            raise ValueError(
+                "ShellCheck is required but was not found; set SHELLCHECK to a working binary"
+            )
+        candidate = Path(found)
+    try:
+        path = candidate.resolve(strict=True)
+    except OSError as error:
+        raise ValueError(f"ShellCheck path is not usable: {candidate}") from error
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"ShellCheck path is not an executable file: {path}")
+    return path
+
+
+def _require_shellcheck(path):
+    try:
+        result = subprocess.run(
+            [str(path), "--version"], text=True, capture_output=True, check=False,
+        )
+    except OSError as error:
+        raise ValueError(f"ShellCheck cannot run: {error}") from error
+    if result.returncode != 0 or "ShellCheck" not in result.stdout:
+        raise ValueError(f"ShellCheck is not working: {path}")
+    return path
+
+
 def _run_caller_tests():
     try:
         result = subprocess.run(
@@ -60,6 +98,7 @@ def _run_caller_tests():
 def main():
     try:
         queue_lines = _queue_lines()
+        shellcheck = _require_shellcheck(_shellcheck_path())
     except ValueError as error:
         return _fail(str(error))
 
@@ -71,7 +110,7 @@ def main():
 
     try:
         lint = subprocess.run(
-            ["actionlint", "-format", "{{json .}}", BUILD, CALLER],
+            ["actionlint", "-shellcheck", str(shellcheck), "-format", "{{json .}}", BUILD, CALLER],
             cwd=ROOT, text=True, capture_output=True, check=False,
         )
     except OSError as error:
