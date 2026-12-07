@@ -1,10 +1,11 @@
 //! Isolated integration of one contribution into a target, with explicit per-path choices.
 
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::action::{ActionError, safe_path};
 use super::format;
@@ -135,6 +136,7 @@ pub(super) struct FrozenReview {
 #[derive(Debug)]
 pub struct Integration {
     git: Git,
+    id: String,
     worktree: PathBuf,
     source: String,
     source_tip: String,
@@ -143,6 +145,19 @@ pub struct Integration {
     base: String,
     lock: Option<Lock>,
     finished: bool,
+    preserve: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    version: u32,
+    source: String,
+    source_tip: String,
+    target: String,
+    target_tip: String,
+    base: String,
+    index: String,
+    files: String,
 }
 
 impl Integration {
@@ -169,10 +184,12 @@ impl Integration {
                 source: source.clone(),
                 target: target.clone(),
             })?;
-        let worktree = git.private("worktrees")?.join(format::new_id());
+        let id = format::new_id();
+        let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add(&worktree, &target_tip)?;
         let integration = Self {
             git,
+            id,
             worktree,
             source,
             source_tip,
@@ -181,6 +198,7 @@ impl Integration {
             base,
             lock: Some(lock),
             finished: false,
+            preserve: false,
         };
         let merge = run_in(
             &integration.worktree,
@@ -196,6 +214,95 @@ impl Integration {
             }));
         }
         Ok(integration)
+    }
+
+    /// Keep this exact merge and release the project writer lock.
+    pub fn checkpoint(mut self) -> Result<String, IntegrationError> {
+        let admin = owned_worktree(&self.git, &self.worktree)?;
+        self.check_parents(&admin)?;
+        let record = Checkpoint {
+            version: 1,
+            source: self.source.clone(),
+            source_tip: self.source_tip.clone(),
+            target: self.target.clone(),
+            target_tip: self.target_tip.clone(),
+            base: self.base.clone(),
+            index: index_digest(&self.worktree, &admin)?,
+            files: worktree_digest(&self.worktree)?,
+        };
+        let path = self.checkpoint_path();
+        let temporary = path.with_extension(format!("{}.tmp", format::new_id()));
+        let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        let write = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, &path)
+        })();
+        if let Err(error) = write {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(IntegrationError::Io(format!("could not save integration checkpoint: {error}")));
+        }
+        self.preserve = true;
+        #[cfg(unix)]
+        std::fs::File::open(path.parent().expect("checkpoint has a parent"))
+            .and_then(|file| file.sync_all()).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        Ok(self.id.clone())
+    }
+
+    /// Reopen the owned detached worktree without running another merge.
+    pub fn resume(root: &Path, id: &str) -> Result<Self, IntegrationError> {
+        format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let git = Git::open(root)?;
+        let lock = Lock::acquire(&git)?;
+        if !git.unsafe_configuration()?.is_empty() {
+            return Err(IntegrationError::Invalid("repository configuration changed; integration is disabled until it is trusted".into()));
+        }
+        let parent = git.git_dir().join("intcad-work-items/worktrees");
+        let worktree = parent.join(id);
+        let record_path = parent.join(format!("{id}.json"));
+        let admin = owned_worktree(&git, &worktree)?;
+        let bytes = read_regular(&record_path)?;
+        let record: Checkpoint = serde_json::from_slice(&bytes)
+            .map_err(|error| IntegrationError::Invalid(format!("invalid integration checkpoint `{id}`: {error}")))?;
+        if record.version != 1 {
+            return Err(IntegrationError::Invalid("unsupported integration checkpoint version".into()));
+        }
+        let integration = Self {
+            git, id: id.into(), worktree, lock: Some(lock), finished: false, preserve: true,
+            source: record.source, source_tip: record.source_tip,
+            target: record.target, target_tip: record.target_tip, base: record.base,
+        };
+        integration.check_parents(&admin)?;
+        if index_digest(&integration.worktree, &admin)? != record.index || worktree_digest(&integration.worktree)? != record.files {
+            return Err(IntegrationError::Invalid("the pending integration index or files changed; the scratch worktree was preserved".into()));
+        }
+        integration.conflicts()?;
+        Ok(integration)
+    }
+
+    fn checkpoint_path(&self) -> PathBuf {
+        self.worktree.with_file_name(format!("{}.json", self.id))
+    }
+
+    fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
+        for (reference, expected) in [(&self.source, &self.source_tip), (&self.target, &self.target_tip)] {
+            if !(reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/"))
+                || self.git.ref_target(reference)?.as_deref() != Some(expected)
+            {
+                return Err(IntegrationError::Invalid(format!("`{reference}` moved since integration started; the checkpoint was not resumed")));
+            }
+        }
+        let head = read_regular(&admin.join("HEAD"))?;
+        let merge_head = read_regular(&admin.join("MERGE_HEAD"))?;
+        if head.strip_suffix(b"\n") != Some(self.target_tip.as_bytes())
+            || merge_head.strip_suffix(b"\n") != Some(self.source_tip.as_bytes())
+            || self.git.text(&["merge-base", &self.target_tip, &self.source_tip])? != self.base
+        {
+            return Err(IntegrationError::Invalid("the pending integration parents or merge state changed".into()));
+        }
+        Ok(())
     }
 
     /// The worktree this integration may be inspected in.
@@ -343,6 +450,7 @@ impl Integration {
             old: "0".repeat(40),
         })?;
         self.finished = true;
+        self.preserve = false;
         Ok(Candidate {
             review,
             commit,
@@ -362,25 +470,113 @@ impl Integration {
     }
 
     fn close(&mut self) -> Result<(), IntegrationError> {
-        if !self.finished {
-            let _ = run_in(&self.worktree, &["merge", "--abort"]);
+        if self.lock.is_none() {
+            return Ok(());
         }
-        let removal = self.git.worktree_remove(&self.worktree);
+        owned_worktree(&self.git, &self.worktree)?;
+        self.git.worktree_remove(&self.worktree)?;
+        match std::fs::remove_file(self.checkpoint_path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(IntegrationError::Io(error.to_string())),
+        }
         self.lock.take();
-        removal?;
         Ok(())
     }
 }
 
 impl Drop for Integration {
     fn drop(&mut self) {
-        if self.worktree.exists() {
-            let _ = run_in(&self.worktree, &["merge", "--abort"]);
-            let _ = self.git.worktree_remove(&self.worktree);
+        if !self.preserve {
+            let _ = self.close();
         }
-        self.lock.take();
-        let _ = self.git.output(&["worktree", "prune"]);
     }
+}
+
+fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(IntegrationError::Invalid(format!("expected a regular integration state file at `{}`", path.display())));
+    }
+    std::fs::read(path).map_err(|error| IntegrationError::Io(format!("could not read `{}`: {error}", path.display())))
+}
+
+fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
+    let invalid = || IntegrationError::Invalid("the pending worktree is missing or is not owned by this project".into());
+    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|_| invalid());
+    let expected_parent = canonical(git.git_dir())?.join("intcad-work-items/worktrees");
+    let expected = expected_parent.join(path.file_name().ok_or_else(invalid)?);
+    if canonical(path)? != expected || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(invalid());
+    }
+    let pointer = read_regular(&path.join(".git"))?;
+    let text = std::str::from_utf8(&pointer).map_err(|_| invalid())?;
+    let pointer = text.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ").ok_or_else(invalid)?;
+    let admin = canonical(&path.join(pointer))?;
+    let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
+    if admin.parent() != Some(common.join("worktrees").as_path()) {
+        return Err(invalid());
+    }
+    let backlink = read_regular(&admin.join("gitdir"))?;
+    let backlink = std::str::from_utf8(&backlink).map_err(|_| invalid())?.trim_end_matches(['\r', '\n']);
+    if canonical(&admin.join(backlink))? != expected.join(".git") {
+        return Err(invalid());
+    }
+    Ok(admin)
+}
+
+fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationError> {
+    // Split-index contents can change without changing the main index file.
+    let shared = run_text(worktree, &["rev-parse", "--shared-index-path"])?;
+    if !shared.is_empty() {
+        return Err(IntegrationError::Invalid("integration checkpoints do not support a split index".into()));
+    }
+    Ok(format!("{:x}", Sha256::digest(read_regular(&admin.join("index"))?)))
+}
+
+fn worktree_digest(root: &Path) -> Result<String, IntegrationError> {
+    fn scan(root: &Path, directory: &Path, digest: &mut Sha256) -> std::io::Result<()> {
+        let mut entries = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            if directory == root && entry.file_name() == ".git" { continue; }
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            let relative = path.strip_prefix(root).expect("scan stays under root");
+            let name = relative.as_os_str().as_encoded_bytes();
+            digest.update((name.len() as u64).to_le_bytes());
+            digest.update(name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                digest.update(meta.permissions().mode().to_le_bytes());
+            }
+            if meta.is_dir() {
+                digest.update(b"d");
+                scan(root, &path, digest)?;
+            } else if meta.is_file() {
+                digest.update(b"f");
+                let mut file = std::fs::File::open(&path)?;
+                let mut contents = Sha256::new();
+                let mut buffer = [0; 65536];
+                loop {
+                    let n = file.read(&mut buffer)?;
+                    if n == 0 { break; }
+                    contents.update(&buffer[..n]);
+                }
+                digest.update(contents.finalize());
+            } else if meta.is_symlink() {
+                digest.update(b"l");
+                let link = std::fs::read_link(&path)?;
+                digest.update(Sha256::digest(link.as_os_str().as_encoded_bytes()));
+            } else {
+                return Err(std::io::Error::other(format!("unsupported scratch entry `{}`", path.display())));
+            }
+        }
+        Ok(())
+    }
+    let mut digest = Sha256::new();
+    scan(root, root, &mut digest).map_err(|error| IntegrationError::Io(format!("could not verify scratch files: {error}")))?;
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn resolve_ref(git: &Git, name: &str) -> Result<(String, String), IntegrationError> {

@@ -742,6 +742,104 @@ fn integration_refuses_unrepresentable_conflicts_and_cleans_the_scratch_worktree
 }
 
 #[test]
+fn integration_resume_preserves_one_of_two_resolutions() {
+    let (repo, git, source, target) = resumable_conflicts("resume-resolutions");
+    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
+    let scratch = integration.worktree().to_path_buf();
+    let id = integration.checkpoint().unwrap();
+
+    let mut resumed = integrate::Integration::resume(&repo.path, &id).unwrap();
+    assert_eq!(resumed.worktree(), scratch);
+    assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), b"incoming\n");
+    assert_eq!(resumed.conflicts().unwrap().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["second.txt"]);
+    resumed.resolve("second.txt", integrate::Choice::Current).unwrap();
+    let candidate = resumed.finish("resolved\n").unwrap();
+    assert_eq!(candidate.parents, [target.clone(), source.clone()]);
+    assert_eq!(git.blob(&candidate.commit, "first.txt").unwrap().unwrap(), b"incoming\n");
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
+    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
+    drop(resumed);
+    assert!(!scratch.exists());
+}
+
+#[test]
+fn integration_resume_refuses_external_changes() {
+    for case in ["source", "target", "index", "files", "manifest", "registration", "merge-head"] {
+        let (repo, git, source, target) = resumable_conflicts(case);
+        let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+        integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
+        let scratch = integration.worktree().to_path_buf();
+        let id = integration.checkpoint().unwrap();
+        let mut expected_source = source.clone();
+        let mut expected_target = target.clone();
+        match case {
+            "source" => {
+                repo.run(&["update-ref", "refs/heads/incoming", &target, &source]);
+                expected_source = target.clone();
+            }
+            "target" => {
+                repo.run(&["update-ref", "refs/heads/main", &source, &target]);
+                expected_target = source.clone();
+            }
+            "index" => {
+                let output = std::process::Command::new("git").current_dir(&scratch)
+                    .args(["update-index", "--chmod=+x", "first.txt"]).output().unwrap();
+                assert!(output.status.success(), "{:?}", output);
+            }
+            "files" => std::fs::write(scratch.join("first.txt"), b"external\n").unwrap(),
+            "manifest" => std::fs::write(scratch.with_file_name(format!("{id}.json")), b"{").unwrap(),
+            "registration" => std::fs::write(scratch.join(".git"), format!("gitdir: {}\n", git.git_dir().display())).unwrap(),
+            "merge-head" => {
+                let pointer = std::fs::read_to_string(scratch.join(".git")).unwrap();
+                let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
+                std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = std::fs::read(scratch.join("first.txt")).unwrap();
+        assert!(integrate::Integration::resume(&repo.path, &id).is_err(), "{case}");
+        assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), before, "{case}");
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), expected_target);
+        assert_eq!(git.resolve("refs/heads/incoming").unwrap(), expected_source);
+    }
+}
+
+#[test]
+fn integration_cancel_does_not_touch_other_worktrees() {
+    let (repo, git, source, target) = resumable_conflicts("resume-cancel");
+    let first = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    let first_path = first.worktree().to_path_buf();
+    let first_id = first.checkpoint().unwrap();
+    let second = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    let second_path = second.worktree().to_path_buf();
+    let second_id = second.checkpoint().unwrap();
+
+    integrate::Integration::resume(&repo.path, &first_id).unwrap().cancel().unwrap();
+    assert!(!first_path.exists());
+    assert!(!first_path.with_file_name(format!("{first_id}.json")).exists());
+    let mut remaining = integrate::Integration::resume(&repo.path, &second_id).unwrap();
+    assert_eq!(remaining.worktree(), second_path);
+    assert_eq!(remaining.conflicts().unwrap().len(), 2);
+    remaining.cancel().unwrap();
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
+    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
+}
+
+fn resumable_conflicts(label: &str) -> (Repo, Git, String, String) {
+    let (repo, git) = project(label);
+    for path in ["first.txt", "second.txt"] { repo.write(path, b"base\n"); }
+    repo.commit_all("base files");
+    repo.run(&["switch", "-q", "-c", "incoming"]);
+    for path in ["first.txt", "second.txt"] { repo.write(path, b"incoming\n"); }
+    let source = repo.commit_all("incoming changes");
+    repo.run(&["switch", "-q", "main"]);
+    for path in ["first.txt", "second.txt"] { repo.write(path, b"current\n"); }
+    let target = repo.commit_all("current changes");
+    (repo, git, source, target)
+}
+
+#[test]
 fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
     let (repo, git) = project("integrate-deleted-side");
     repo.write("record.txt", b"before\n");
