@@ -1,5 +1,33 @@
 {
-  "approvals": [],
+  "approvals": [
+    {
+      "source": {
+        "ref": "refs/heads/int1501/desktop-test-0.1.4",
+        "revision": "628ad5cf3336213f5859f098e184078a6e1da869",
+        "tree": "21529dbe36c5afcd2881c4002ef4075a43da554b",
+        "lockSha256": "sha256:ecd9cecbb54940ec4bc4e9eaa5eced3a529a7470c38c68b75304b99bb9a61bd3"
+      },
+      "release": {
+        "version": "0.1.4",
+        "contractSha256": "sha256:0a60a719c8ccf082f7a78d55596fcacea2fab25657d994bfe0bdb9d54d827944"
+      },
+      "platform": {
+        "workflowId": 442788727,
+        "gateJobId": 146085786682,
+        "artifactId": 15988266976,
+        "archiveSha256": "sha256:ffab0d90c1412fd12b324a2af078dfcbcfc0e4e40087fec16ccf578f43b0be0c",
+        "record": {
+          "controlSha": "1932375babb9fe5b8f9905d3db48c58bbbce042b",
+          "runId": 47645199779,
+          "policySha256": "6fb1ec68c2829812885dfd84cd5fc3596f8ef568bdf2ec460dd0bc30b339ebb5",
+          "sourceRevision": "bf8988db47105666e33d29a5fad32d4d95d857db",
+          "sourceTree": "deec47961f6b3a7411ac508d4926ddf6be096fa2",
+          "sourceLockSha256": "c70683b9fc8614bbefe38149b2047ee2aae4b49ec9493dfdcd12f8e60253d941",
+          "recordSha256": "sha256:5033cbc17ce0f15f0bc3cd9c92f267ce467a05905f9028f80a15177dd6273f0f"
+        }
+      }
+    }
+  ],
   "kind": "intcad-client-platform-eligibility-approvals",
   "schemaVersion": 1
 }
