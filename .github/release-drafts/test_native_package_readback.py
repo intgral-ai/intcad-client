@@ -1,0 +1,79 @@
+import hashlib
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import native_package_readback as native
+
+
+def metadata(raw, mode="0755"):
+    return {"sha256": "sha256:" + hashlib.sha256(raw).hexdigest(),
+            "size": len(raw), "mode": mode}
+
+
+class NativeInstallerReadbackTests(unittest.TestCase):
+    def test_dmg_readback_is_readonly_and_detaches_on_rejected_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "stage"
+            binary = stage / "Intcad.app/Contents/MacOS/Intcad"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"verified")
+            binary.chmod(0o755)
+            header = {"Intcad.app/Contents/MacOS/Intcad": metadata(b"verified")}
+            tool = root / "hdiutil"
+            tool.write_bytes(b"approved tool")
+            output = root / "intcad-0.1.4-macos-aarch64.dmg"
+
+            def command(argv, **kwargs):
+                if argv[1] == "create":
+                    Path(argv[-1]).write_bytes(b"image")
+                elif argv[1] == "attach":
+                    self.assertIn("-readonly", argv)
+                    mounted = Path(argv[argv.index("-mountpoint") + 1])
+                    shutil.copytree(stage, mounted, dirs_exist_ok=True)
+                    (mounted / next(iter(header))).write_bytes(b"modified")
+
+            with patch.object(native, "_run_dmg_tool", side_effect=command) as run:
+                with self.assertRaisesRegex(native.Refused, "digest mismatch"):
+                    native.produce_dmg(stage, header, tool, metadata(b"approved tool")["sha256"], output)
+                self.assertEqual([call.args[0][1] for call in run.call_args_list],
+                                 ["create", "attach", "detach"])
+                self.assertFalse(output.exists())
+
+    def test_each_format_maps_its_own_verified_binaries_and_rejects_substitution(self):
+        for kind, names in (
+            ("msi", {"intcad.exe": "intcad.exe", "intcad-cli.exe": "intcad-cli.exe"}),
+            ("dmg", {"intcad": "Intcad.app/Contents/MacOS/Intcad",
+                     "intcad-cli": "Intcad.app/Contents/MacOS/intcad-cli"}),
+        ):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                payload = root / "build.zip"
+                members = {name: f"staged {name}".encode() for name in names}
+                pins = {name: {"sha256": metadata(raw)["sha256"], "bytes": len(raw)}
+                        for name, raw in members.items()}
+                with ZipFile(payload, "w") as archive:
+                    for name, raw in members.items():
+                        archive.writestr(name, raw)
+                stage = root / "stage"
+                stage.mkdir()
+                native.stage_native_payload(kind, payload, metadata(payload.read_bytes())["sha256"],
+                                            pins, stage)
+                inventory = {names[name]: metadata(raw) for name, raw in members.items()}
+                native.verify_installer_tree(stage, inventory)
+                first = stage / next(iter(names.values()))
+                raw = first.read_bytes()
+                first.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+                with self.assertRaisesRegex(native.Refused, "digest mismatch"):
+                    native.verify_installer_tree(stage, inventory)
+
+                other_stage = root / "other"
+                other_stage.mkdir()
+                with self.assertRaisesRegex(native.Refused, "archive digest mismatch"):
+                    native.stage_native_payload(kind, payload, "sha256:" + "0" * 64,
+                                                pins, other_stage)
+                self.assertEqual(list(other_stage.iterdir()), [])
