@@ -1023,6 +1023,20 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("cargo", job)
         self.assertNotIn("id-token:", job)
 
+    def test_rpm_has_independent_same_run_inputs_and_uploaded_readback(self):
+        job = JOBS["linux_rpm"]
+        self.assertEqual(needs("linux_rpm"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_RPM_ENVIRONMENT_PIN", job)
+        self.assertIn("RPM_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}", job)
+        self.assertIn("readback --format rpm", job)
+        self.assertNotIn("github.token", step_block("linux_rpm", "Produce and verify the private RPM"))
+        self.assertNotIn("cargo", job)
+        self.assertNotIn("id-token:", job)
+
     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]

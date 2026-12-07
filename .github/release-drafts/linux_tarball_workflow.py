@@ -987,13 +987,14 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
         binding_path = _write_input(staging, "binding.json", admission_members["binding.json"])
 
         approval_zip = staging / "approval.zip"
-        tool_limits = ({"nfpm": 128 * 1024 * 1024, "dpkg-deb": 16 * 1024 * 1024,
-                        "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024}
-                       if format_name == "deb" else {})
-        _require(format_name in (TARBALL_FORMAT, "deb"), "unsupported acquisition format")
+        _require(format_name in (TARBALL_FORMAT, "deb", "rpm"), "unsupported acquisition format")
+        limits = {"nfpm": 128 * 1024 * 1024, "dpkg-deb": 16 * 1024 * 1024,
+                  "rpm": 16 * 1024 * 1024, "rpm2cpio": 16 * 1024 * 1024,
+                  "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024}
+        tool_limits = {name: limits[name] for name in producer.FORMAT_TOOLS.get(format_name, ())}
         _download_artifact(
             reader, approval_pin["artifactId"],
-            APPROVAL_ARTIFACT_NAME if not tool_limits else "intcad-linux-deb-approval",
+            APPROVAL_ARTIFACT_NAME if not tool_limits else f"intcad-linux-{format_name}-approval",
             approval_pin["archiveSha256"], MAX_APPROVAL_ARCHIVE_BYTES, approval_zip,
         )
         approval_members = _read_zip_entries(
@@ -1012,7 +1013,7 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
         auxiliary_zip = staging / "auxiliary.zip"
         _download_artifact(
             reader, auxiliary_pin["artifactId"],
-            AUXILIARY_ARTIFACT_NAME if not tool_limits else "intcad-linux-deb-auxiliary",
+            AUXILIARY_ARTIFACT_NAME if not tool_limits else f"intcad-linux-{format_name}-auxiliary",
             auxiliary_pin["archiveSha256"], MAX_AUXILIARY_ARCHIVE_BYTES,
             auxiliary_zip,
         )

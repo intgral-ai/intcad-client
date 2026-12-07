@@ -81,7 +81,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                          {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
                           for phase in ("restore", "save")} |
                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
-                          "linux_tar", "linux_arch", "linux_flatpak", "linux_deb"})
+                          "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)

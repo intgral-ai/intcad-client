@@ -15,6 +15,23 @@ def pin(raw):
 
 
 class LinuxFormatReadbackTests(unittest.TestCase):
+    def test_rpm_cpio_refuses_changed_binary_and_requires_exact_member_set(self):
+        def newc(name, raw, mode):
+            path = name.encode() + b"\0"
+            fields = [1, mode, 0, 0, 1, 0, len(raw), 0, 0, 0, 0, len(path), 0]
+            header = b"070701" + "".join(f"{value:08x}" for value in fields).encode()
+            return header + path + b"\0" * (-(len(header) + len(path)) % 4) + raw + b"\0" * (-len(raw) % 4)
+
+        expected = {"bin/intcad": {"sha256": pin(b"exact"), "size": 5, "mode": "0755"}}
+        trailer = newc("TRAILER!!!", b"", 0)
+        readback.verify_rpm_data(io.BytesIO(newc("./usr/bin/intcad", b"exact", 0o100755) + trailer),
+                                 expected)
+        for data, error in ((newc("./usr/bin/intcad", b"wrong", 0o100755), "digest"),
+                            (newc("./usr/bin/extra", b"exact", 0o100755), "unexpected"),
+                            (b"", "missing")):
+            with self.subTest(error=error), self.assertRaisesRegex(readback.Refused, error):
+                readback.verify_rpm_data(io.BytesIO(data + trailer), expected)
+
     @unittest.skipUnless(shutil.which("dpkg-deb"), "needs the offline Jammy dpkg-deb")
     def test_real_deb_data_roundtrip_without_installing(self):
         with tempfile.TemporaryDirectory() as temporary:
