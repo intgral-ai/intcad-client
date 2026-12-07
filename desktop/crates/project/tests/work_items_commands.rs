@@ -203,6 +203,11 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     let tree = git.tree_from(Some(&tip), &[(Item::path(id), Some(format::item_bytes(&alternative).unwrap()))]).unwrap();
     let fork = git.commit_object(&tree, &[tip.clone()], "fetched alternative\n").unwrap();
     git.text(&["update-ref", &fetched, &fork, &tip]).unwrap();
+    assert!(panel.open(context, id));
+    let pinned = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(pinned["detail"]["definition"]["title"], "Revise the bracket");
+    assert!(pinned["detail"]["definition"].get("links").is_none());
+    assert_eq!(pinned["detail"]["locations"][1]["tip"], tip);
     assert!(panel.refresh(context));
     let divergent = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(divergent["items"][0]["divergent"], true);
@@ -221,6 +226,7 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     let current = panel.context();
     let broken = git.commit_object(&git.commit_tree("HEAD").unwrap(), &[tip.clone()], "missing definition\n").unwrap();
     git.text(&["update-ref", &fetched, &broken, &fork]).unwrap();
+    assert!(panel.refresh(&current));
     assert!(panel.open(&current, id));
     let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(invalid["detail"]["definition"].is_null());
@@ -234,6 +240,20 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     panel.observe(None);
     assert!(panel.snapshot().is_none());
     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn panel_preserves_the_legacy_view_in_a_legacy_only_partial_clone() {
+    use intcad_project::{project::tickets, work_items::{Git, panel::Panel}};
+    let (root, _) = project();
+    let git = Git::open(&root).unwrap();
+    let by = tickets::Who::of(tickets::Actor::Person, Some(&tickets::Person { account: "test".into(), name: "Pat".into() }));
+    tickets::create(&root, tickets::Draft { title: "Legacy only".into(), ..Default::default() }, &by, &tickets::Limit::default()).unwrap();
+    git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    assert!(panel.snapshot().is_none(), "a legacy-only project should retain its Tickets view");
     std::fs::remove_dir_all(root).unwrap();
 }
 

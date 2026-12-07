@@ -499,7 +499,7 @@ export interface WorkItemsSnapshot {
   items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
   detail: {
     id: string;
-    definition: { id: string; key?: string; title: string; description?: string; kind: string; links: { rel: string; id: string }[] } | null;
+    definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
     error: string | null;

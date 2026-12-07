@@ -20,6 +20,7 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
     previous.current = detailId;
   }, [detailId]);
   const error = view.error ?? detail?.error;
+  const links = detail?.definition?.links ?? [];
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
@@ -44,7 +45,7 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
                   <button type="button" data-work-item={row.id} ref={node => { if (node) rows.current.set(row.id, node); else rows.current.delete(row.id); }}
                     onClick={() => open(row.id)} className="flex min-h-11 w-full items-center gap-2 rounded px-1 py-2 text-left hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus">
                     <span className="min-w-0 flex-1">
-                      <span className="block break-all text-xs text-muted-foreground">{row.key ?? row.id}</span>
+                      <span className="block break-all text-xs text-muted-foreground" title={row.id}>{row.key ? `${row.key} · ${row.id.slice(0, 8)}` : row.id}</span>
                       <span className="block break-words text-sm font-medium">{diagnostic ?? row.title}</span>
                     </span>
                     {row.kind && <Badge variant="neutral" emphasis="subtle" size="sm">{row.kind}</Badge>}
@@ -62,8 +63,8 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
-            {detail.definition?.links.length ? <ul className="space-y-1 text-sm">
-              {detail.definition.links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+            {links.length ? <ul className="space-y-1 text-sm">
+              {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
                 {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" onClick={() => open(link.id)}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
               </li>)}
             </ul> : null}

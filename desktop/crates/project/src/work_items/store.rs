@@ -402,6 +402,12 @@ impl WorkItems {
         Ok(Self { git })
     }
 
+    /// Check ref names only; this does not need objects in a partial clone.
+    pub(super) fn has_task_refs(&self) -> Result<bool, StoreError> {
+        Ok(self.git.refs(&["refs/heads/task", "refs/remotes"])?.iter()
+            .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
+    }
+
     /// Create one definition and its task branch in a single commit. The ref must not exist.
     pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
         if !KINDS.contains(&draft.kind.as_str()) {
