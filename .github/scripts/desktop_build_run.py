@@ -46,6 +46,14 @@ CACHE_DIRECTORY_MOUNT = "/sccache-data"
 # the cache and candidate code cannot reach the host socket.
 CACHE_SOCKET_MOUNT = "/tmp/intcad-sccache.sock"
 MAX_PROBE_BYTES = 4096
+SCCACHE_PROBE = (
+    'fail() { printf "%s\\n" "$1"; exit 0; }; '
+    'p=$(mktemp "$SCCACHE_DIR/.probe.XXXXXXXX") || fail cache-write; '
+    'printf x >"$p" || fail cache-write; rm -- "$p" || fail cache-write; '
+    '"$RUSTC_WRAPPER" --start-server >/dev/null || fail daemon-start; '
+    '"$RUSTC_WRAPPER" --stop-server >/dev/null || fail daemon-stop; '
+    '"$RUSTC_WRAPPER" --version || fail version'
+)
 # Fixed controller phase IDs; producer text never names or fills a timing line.
 PHASES = (
     "native-dependencies",
@@ -356,19 +364,20 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 try:
                     probe = sandbox.run(
                         "sccache wrapper probe",
-                        ["/bin/sh", "-ec",
-                         'p=$(mktemp "$SCCACHE_DIR/.probe.XXXXXXXX"); '
-                         'printf x >"$p"; rm -- "$p"; '
-                         '"$RUSTC_WRAPPER" --start-server >/dev/null; '
-                         '"$RUSTC_WRAPPER" --stop-server >/dev/null; '
-                         'exec "$RUSTC_WRAPPER" --version'],
+                        ["/bin/sh", "-ec", SCCACHE_PROBE],
                         limit=MAX_PROBE_BYTES, timeout=30, **cached,
-                    )
-                    policy.require(
-                        probe.decode("utf-8", "replace").strip() == f"sccache {desktop_cache.VERSION}",
-                        "sandbox sccache wrapper is not 0.18.0",
-                    )
+                    ).strip()
                 except Exception:
+                    stage = "sandbox-launch"
+                else:
+                    stage = {
+                        f"sccache {desktop_cache.VERSION}".encode(): None,
+                        b"cache-write": "cache-write",
+                        b"daemon-start": "daemon-start",
+                        b"daemon-stop": "daemon-stop",
+                    }.get(probe, "version")
+                if stage is not None:
+                    print(f"INTCAD_SCCACHE_SANDBOX_PROBE_FAILED {stage}", flush=True)
                     print(desktop_cache.FALLBACK_LINE, flush=True)
                     sandbox_cache = None
             if sandbox_cache is None:

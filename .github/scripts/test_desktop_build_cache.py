@@ -2152,7 +2152,7 @@ class ControllerAllowlistTests(unittest.TestCase):
 
 
 class SandboxBuildCacheTests(unittest.TestCase):
-    def run_build(self, probe_fails=False):
+    def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0"):
         from contextlib import nullcontext
 
         class FakeSandbox:
@@ -2165,7 +2165,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
                 if phase == "sccache wrapper probe":
                     if probe_fails:
                         raise build.policy.PolicyError("probe failed")
-                    return b"sccache 0.18.0"
+                    return probe_output
                 if phase == "desktop build":
                     self.release.mkdir(parents=True)
                     for name in build.policy.BINARIES:
@@ -2233,10 +2233,20 @@ class SandboxBuildCacheTests(unittest.TestCase):
         self.assertNotIn("/sccache-data", calls["dependency fetch"][1].get("writable", {}).values())
 
     def test_failed_probe_runs_the_build_without_any_cache_environment(self):
-        sandbox = self.run_build(probe_fails=True)
-        calls = {phase: (argv, kwargs) for phase, argv, kwargs in sandbox.calls}
-        self.assertFalse(set(calls["desktop build"][1]["env"]) & CLIENT_KEYS)
-        self.assertEqual(
-            {phase for phase, _, _ in sandbox.calls},
-            {"dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build"},
-        )
+        for failed, output, reason in (
+            (True, b"", "sandbox-launch"),
+            (False, b"cache-write\n", "cache-write"),
+            (False, b"daemon-start\n", "daemon-start"),
+            (False, b"daemon-stop\n", "daemon-stop"),
+            (False, b"untrusted probe text\n", "version"),
+        ):
+            with self.subTest(reason=reason), redirect_stdout(io.StringIO()) as stdout:
+                sandbox = self.run_build(probe_fails=failed, probe_output=output)
+                calls = {phase: kwargs for phase, _, kwargs in sandbox.calls}
+                self.assertFalse(set(calls["desktop build"]["env"]) & CLIENT_KEYS)
+                self.assertEqual(set(calls), {
+                    "dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build",
+                })
+                self.assertIn(f"INTCAD_SCCACHE_SANDBOX_PROBE_FAILED {reason}", stdout.getvalue().splitlines())
+                self.assertIn(cache.FALLBACK_LINE, stdout.getvalue().splitlines())
+                self.assertNotIn("untrusted probe text", stdout.getvalue())
