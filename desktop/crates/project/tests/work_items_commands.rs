@@ -262,6 +262,13 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     let rejected = verify(&mut caller, candidate, &forged);
     assert_eq!(rejected["status"], "reported_unverified");
     assert!(rejected.get("check").is_none(), "do not surface a claimed pass as current evidence");
+    let malformed_tree = git.tree_from(Some(evidence), &[(event_path.into(),
+        Some(br#"{"v":1,"type":"check_report","actor":"external"}"#.to_vec()))]).unwrap();
+    let malformed = git.commit_object(&malformed_tree, &[candidate.into()], "invalid evidence event\n").unwrap();
+    let error = call(&mut caller, "work_item.verify_volume", json!({
+        "item":item,"current":"HEAD","evidence":malformed,"event":event_id,"requirement":requirement
+    })).unwrap_err();
+    assert!(error.to_string().contains("exact commit object ID"), "{error}");
     assert_eq!(git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap(), evidence_refs);
 
     let comment_path = Item::event_path(item, "comment-fixture");
@@ -308,6 +315,8 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     assert_eq!(absent["status"], "stale");
     assert!(absent.get("check").is_none());
     assert!(absent["reasons"][0].as_str().unwrap().contains("Bracket.sc"));
+    git.text(&["config", "remote.fixture.promisor", "false"]).unwrap();
+    assert_eq!(verify(&mut caller, candidate, evidence)["status"], "locally_recomputed");
     git.text(&["config", "remote.fixture.promisor", "true"]).unwrap();
     let unavailable = call(&mut caller, "work_item.verify_volume", json!({
         "item":item,"current":candidate,"evidence":evidence,"event":event_id,"requirement":requirement

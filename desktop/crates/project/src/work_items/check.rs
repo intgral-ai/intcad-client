@@ -248,7 +248,8 @@ fn pin_inputs_after_resolve(
 /// both be present there. Neither caller measurements nor the current workspace are inputs.
 pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &str) -> Result<VolumeRun, CheckError> {
     let git = open_local_evidence(root)?;
-    let (candidate, check, limit) = recompute_volume(&git, candidate, item, requirement)?;
+    let candidate = exact_commit(&git, candidate)?;
+    let (check, limit) = recompute_volume(&git, &candidate, item, requirement)?;
     let id = format::new_id();
     let event_path = format::Item::event_path(item, &id);
     let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
@@ -288,12 +289,15 @@ fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     let git = Git::open(root)?.exact_local_objects();
     // Older Git versions do not honor GIT_NO_LAZY_FETCH. Do not enter a promisor
     // repository on either implementation when measuring or verifying evidence.
-    let config = git.output(&["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"])?;
-    match config.status.code() {
-        Some(1) => Ok(git),
-        Some(0) => Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into())),
-        _ => Err(CheckError::Format("could not verify the repository's partial clone configuration".into())),
+    let extension = git.output(&["config", "--get", "extensions.partialclone"])?;
+    let remotes = git.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
+    if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
+        return Err(CheckError::Format("could not verify the repository's partial clone configuration".into()));
     }
+    if extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")) {
+        return Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into()));
+    }
+    Ok(git)
 }
 
 fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {
@@ -311,13 +315,11 @@ fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError
         }).collect()
 }
 
-fn recompute_volume(git: &Git, revision: &str, item: &str, requirement: &str) -> Result<(String, Check, f64), CheckError> {
+fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     for id in [item, requirement] {
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
-    let resolved = exact_commit(git, revision)?;
-    let candidate = resolved.as_str();
     let read_object = |blob: &str| -> Result<Vec<u8>, CheckError> {
         let output = git.output(&["cat-file", "blob", blob])?;
         if !output.status.success() {
@@ -363,7 +365,7 @@ fn recompute_volume(git: &Git, revision: &str, item: &str, requirement: &str) ->
         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
     };
-    Ok((resolved, Check { inputs, measured, uncovered, result }, limit.max_mm3))
+    Ok((Check { inputs, measured, uncovered, result }, limit.max_mm3))
 }
 
 /// Read-only outcome. Only the matching recomputed variant returns a measurement.
@@ -384,6 +386,7 @@ pub fn verify_volume(
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
     let git = open_local_evidence(root)?;
+    let current = exact_commit(&git, current)?;
     let evidence = exact_commit(&git, evidence)?;
     let path = format::Item::event_path(item, event_id);
     let bytes = git.blob(&evidence, &path)?
@@ -398,7 +401,7 @@ pub fn verify_volume(
     let Some(recorded) = stored.extra.get("check").cloned().and_then(|check| serde_json::from_value::<Check>(check).ok()) else {
         return Ok(unverified("the stored event does not contain a typed measurement claim"));
     };
-    let (_, fresh, limit) = match recompute_volume(&git, current, item, requirement) {
+    let (fresh, limit) = match recompute_volume(&git, &current, item, requirement) {
         Ok(fresh) => fresh,
         Err(CheckError::Missing(reason)) => return Ok(VolumeVerification::Stale { reasons: vec![reason] }),
         Err(error) => return Err(error),
