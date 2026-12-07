@@ -93,7 +93,7 @@ const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
-const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params]\n";
+const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n";
 /// `commands`'s lines in the usage.
 const USAGE_COMMANDS: &str = "  intcad-cli commands\n";
 /// `recipe`'s lines in the usage.
@@ -846,11 +846,18 @@ fn ico(images: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
 fn cmd_exec(args: &[String]) -> Result<(), String> {
     install_renderer();
     let id = args.first().ok_or_else(usage)?;
-    let p: Value = match args.get(1) {
+    let p: Value = match args.get(1).filter(|arg| !arg.starts_with("--")) {
         Some(t) => serde_json::from_str(t).map_err(|e| format!("params: {e}"))?,
         None => json!({}),
     };
+    let input = args.iter().position(|arg| arg == "--in").and_then(|at| args.get(at + 1)).cloned();
     let mut s = new_session();
+    if let Some(path) = &input { s.path = Some(path.clone()); }
+    if let Some(projected) = intcad_project::command::execute(&mut s, &intcad_project::project::tickets::Host { enabled: true, ..Default::default() }, id, &p) {
+        let v = projected.map_err(|e| e.to_string())?;
+        println!("{}", pretty(&v));
+        return Ok(());
+    }
     let v = s.execute(id, &p).map_err(|e| e.to_string())?;
     println!("{}", pretty(&v));
     Ok(())

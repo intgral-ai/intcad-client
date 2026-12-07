@@ -102,7 +102,27 @@ fn batch_command(step: &Value) -> Option<&str> {
 pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static str> {
     fn write_id(id: &str) -> Option<&'static str> {
         intcad_project::command::find(id).map(|spec| spec.id).filter(|id| {
-            matches!(*id, "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update")
+            matches!(
+                *id,
+                "ticket.create"
+                    | "ticket.draft"
+                    | "ticket.edit"
+                    | "ticket.update"
+                    | "goal.create"
+                    | "goal.update"
+                    | "work_item.create"
+                    | "work_item.comment"
+                    | "work_item.edit"
+                    | "work_item.check"
+                    | "work_item.init"
+                    | "work_item.migrate"
+                    | "work_item.integrate"
+                    | "work_item.deliver"
+                    | "work_item.publish"
+                    | "work_item.revert"
+                    | "work_item.restore"
+                    | "work_item.recover"
+            )
         })
     }
     fn scan(method: &str, value: &Value, depth: u8) -> Option<&'static str> {

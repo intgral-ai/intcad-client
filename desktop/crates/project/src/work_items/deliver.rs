@@ -130,10 +130,11 @@ pub fn deliver(
         )));
     }
     git.identity()?;
-    let target_tip = git.ref_target(&confirm.target_ref)?.ok_or_else(|| {
-        DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref))
-    })?;
-    if current_ref(&git, &confirm.target_ref) {
+    let target_ref = full_ref(&git, &confirm.target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
+    let target_tip = git.ref_target(&target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    if current_ref(&git, &target_ref) {
         let dirty: Vec<_> = git
             .status()?
             .into_iter()
@@ -165,7 +166,7 @@ pub fn deliver(
     extra.insert("source".into(), Value::String(confirm.source.clone()));
     extra.insert(
         "target_ref".into(),
-        Value::String(confirm.target_ref.clone()),
+        Value::String(target_ref.clone()),
     );
     extra.insert("target".into(), Value::String(confirm.target.clone()));
     extra.insert("candidate".into(), Value::String(confirm.candidate.clone()));
@@ -180,11 +181,11 @@ pub fn deliver(
     );
     let commit = git.commit_object(&tree, std::slice::from_ref(&target_tip), &message)?;
     git.update_ref(&RefUpdate {
-        name: confirm.target_ref.clone(),
+        name: target_ref.clone(),
         new: commit.clone(),
         old: target_tip,
     })?;
-    sync_current(&git, &confirm.target_ref, &commit)?;
+    sync_current(&git, &target_ref, &commit)?;
     // The receipt is the only addition; removing it must reconstruct the frozen candidate.
     let reconstructed = git.tree_from(Some(&tree), &[(path.clone(), None)])?;
     if reconstructed != confirm.candidate {
@@ -292,7 +293,7 @@ pub fn revert(
         new: new_commit.clone(),
         old: tip,
     })?;
-    sync_current(&git, target_ref, &new_commit)?;
+    sync_current(&git, &target_ref, &new_commit)?;
     let _ = git.worktree_remove(&worktree);
     Ok(new_commit)
 }
@@ -331,7 +332,7 @@ pub fn restore(
         new: commit.clone(),
         old: tip,
     })?;
-    sync_current(&git, target_ref, &commit)?;
+    sync_current(&git, &target_ref, &commit)?;
     Ok(super::action::ActionResult {
         commit,
         tree,
@@ -373,6 +374,13 @@ fn run_text(directory: &Path, args: &[&str]) -> Result<String, DeliveryError> {
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()
         .to_string())
+}
+
+fn full_ref(git: &Git, name: &str) -> Result<Option<String>, DeliveryError> {
+    for candidate in [name.to_string(), format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+        if git.ref_target(&candidate)?.is_some() { return Ok(Some(candidate)); }
+    }
+    Ok(None)
 }
 
 fn current_ref(git: &Git, ref_name: &str) -> bool {

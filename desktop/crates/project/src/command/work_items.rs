@@ -30,6 +30,12 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.check", "Record a Check", |s, host, p| check(s, host, p))
         .doc_only()
         .params("item; actor; inputs {paths, requirements, selection, method, version, units}; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded"),
+    CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
+        .doc_only()
+        .params("path? → createRepository, createBaseline, trackedFiles, pending, exclusions; writes nothing"),
+    CommandSpec::new("work_item.init", "Initialize Work Items", |s, host, p| init(s, host, p))
+        .doc_only()
+        .params("path? → initialized, commit; creates a repository and a baseline when the preview proposed them"),
     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
@@ -48,6 +54,12 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, host, p| restore(s, host, p))
         .doc_only()
         .params("ref; revision; paths; message; path? → commit, recorded"),
+    CommandSpec::new("work_item.fetch", "Fetch Named Branches", |s, host, p| fetch(s, host, p))
+        .doc_only()
+        .params("remote; path? → lines from git fetch of task/* and work/*"),
+    CommandSpec::new("work_item.publish", "Publish Named Branches", |s, host, p| publish(s, host, p))
+        .doc_only()
+        .params("remote; refspecs: explicit source:destination pairs; dryRun?: preview only; path? → pushed, rejected, messages"),
     CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
         .doc_only()
         .params("path? → recovered [{action, outcome, directory?}]; never overwrites ambiguous files"),
@@ -222,20 +234,69 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     )
 }
 
+fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.init_preview")?;
+    let plan = WorkItems::plan_init(&root).map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+    reply(json!({
+        "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
+        "createBaseline": plan.create_baseline, "trackedFiles": plan.tracked_files, "pending": plan.pending, "exclusions": plan.exclusions
+    }), "work_item.init_preview")
+}
+
+fn init(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.init")?;
+    let plan = WorkItems::plan_init(&root).map_err(|error| bad("work_item.init", error.to_string()))?;
+    let store = WorkItems::apply_init(&plan).map_err(|error| bad("work_item.init", error.to_string()))?;
+    let commit = store.git().resolve("HEAD").ok();
+    reply(json!({"root": root.display().to_string(), "createRepository": plan.create_repository, "commit": commit}), "work_item.init")
+}
+
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.check")?;
     let item = str_(p, "item").ok_or_else(|| bad("work_item.check", "missing `item`"))?;
     let actor = str_(p, "actor").ok_or_else(|| bad("work_item.check", "missing `actor`"))?;
-    let check: work_items::Check =
-        serde_json::from_value(p.get("check").cloned().unwrap_or_else(|| {
-            json!({
-                "inputs": p.get("inputs").cloned().unwrap_or(Value::Null),
-                "measured": p.get("measured").cloned().unwrap_or(Value::Null),
-                "uncovered": p.get("uncovered").cloned().unwrap_or_else(|| json!([])),
-                "result": p.get("result").cloned().unwrap_or(Value::Null),
-            })
-        }))
-        .map_err(|error| bad("work_item.check", error.to_string()))?;
+    let inputs = match (p.get("inputs"), p.get("paths")) {
+        (Some(inputs), _) => serde_json::from_value::<work_items::Inputs>(inputs.clone())
+            .map_err(|error| bad("work_item.check", error.to_string()))?,
+        (None, Some(paths)) => {
+            let revision = str_(p, "revision").unwrap_or("HEAD");
+            let paths: Vec<String> = paths
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if paths.is_empty() {
+                return Err(bad("work_item.check", "`paths` names no file to pin"));
+            }
+            let pins = work_items::check::pin_paths(&root, revision, &paths)
+                .map_err(|error| bad("work_item.check", error.to_string()))?;
+            work_items::Inputs {
+                paths: pins,
+                requirements: Vec::new(),
+                selection: p.get("selection").cloned().unwrap_or(Value::Null),
+                method: str_(p, "method").unwrap_or("measure").to_string(),
+                version: str_(p, "version").unwrap_or("1").to_string(),
+                units: str_(p, "units").unwrap_or_default().to_string(),
+            }
+        }
+        (None, None) => return Err(bad("work_item.check", "missing `inputs` or `paths`")),
+    };
+    let check = work_items::Check {
+        inputs,
+        measured: p.get("measured").and_then(Value::as_f64),
+        uncovered: p
+            .get("uncovered")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+            .map_err(|error| bad("work_item.check", error.to_string()))?,
+    };
     let action = str_(p, "action");
     let commit = work_items::check::record(&root, item, actor, &check, action)
         .map_err(|error| bad("work_item.check", error.to_string()))?;
@@ -414,6 +475,22 @@ fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         json!({"commit": result.commit, "tree": result.tree, "recorded": result.recorded}),
         "work_item.restore",
     )
+}
+
+fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.fetch")?;
+    let remote = str_(p, "remote").ok_or_else(|| bad("work_item.fetch", "missing `remote`"))?;
+    let lines = work_items::transport::fetch(&root, remote).map_err(|error| bad("work_item.fetch", error.to_string()))?;
+    reply(json!({"lines": lines}), "work_item.fetch")
+}
+
+fn publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.publish")?;
+    let remote = str_(p, "remote").ok_or_else(|| bad("work_item.publish", "missing `remote`"))?;
+    let refspecs: Vec<String> = p.get("refspecs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let dry_run = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let report = work_items::transport::publish(&root, &work_items::Publish { remote: remote.into(), refspecs, dry_run }).map_err(|error| bad("work_item.publish", error.to_string()))?;
+    reply(json!({"pushed": report.pushed, "rejected": report.rejected, "messages": report.messages, "dryRun": report.dry_run, "localCommitsRemain": report.local_commits_remain}), "work_item.publish")
 }
 
 fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {

@@ -11,7 +11,26 @@ fn auto_refuses_held_ticket_writes_before_discovering_a_peer() {
 #[test]
 fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
     let mut backend = Remote::new("127.0.0.1:0", None);
-    for id in ["ticket.create", "ticket.draft", "ticket.edit", "ticket.update", "goal.create", "goal.update"] {
+    for id in [
+        "ticket.create",
+        "ticket.draft",
+        "ticket.edit",
+        "ticket.update",
+        "goal.create",
+        "goal.update",
+        "work_item.create",
+        "work_item.comment",
+        "work_item.edit",
+        "work_item.check",
+        "work_item.init",
+        "work_item.migrate",
+        "work_item.integrate",
+        "work_item.deliver",
+        "work_item.publish",
+        "work_item.revert",
+        "work_item.restore",
+        "work_item.recover",
+    ] {
         let wrapped = format!(" {} ", id.to_ascii_uppercase());
         for (method, params) in [
             ("command", json!({"id":wrapped})),
