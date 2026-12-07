@@ -173,13 +173,15 @@ pub fn deliver(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    if history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts.into_iter().any(|receipt| {
-        (receipt.undone || !receipt.present)
-            && receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
-    }) {
-        return Err(DeliveryError::Invalid(
-            "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
-        ));
+    for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
+        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
+            && (receipt.undone || !receipt.present)
+        {
+            let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
+            return Err(DeliveryError::Invalid(format!(
+                "this source was delivered before but {reason}; revert the undo or review a new change"
+            )));
+        }
     }
     let event_id = format::new_id();
     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
@@ -322,14 +324,41 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
         .map(|(index, receipt)| (receipt.commit.clone(), (index, false))).collect();
     let mut fields = log.split('\0');
     while let Some((commit, body)) = fields.next().zip(fields.next()) {
-        let Some(previous) = body.lines().find_map(|line| line.strip_prefix("Work-Items-Reverts: ")) else {
+        let Some(previous) = body.lines().find_map(|line| {
+            line.strip_prefix("Work-Items-Reverts: ").or_else(|| {
+                line.strip_prefix("This reverts commit ")
+                    .and_then(|text| text.split_once(['.', ',']).map(|(object, _)| object))
+            })
+        }) else {
             continue;
         };
         let Some(&(index, prior)) = effects.get(previous) else { continue };
+        let commit = commit.trim();
+        if !has_inverse_delta(git, commit, previous)? {
+            continue;
+        }
         receipts[index].undone = !prior;
-        effects.insert(commit.trim().to_string(), (index, !prior));
+        effects.insert(commit.to_string(), (index, !prior));
     }
     Ok(())
+}
+
+/// A message is only a locator. Compare the recorded path, mode and object changes.
+fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, DeliveryError> {
+    let undo_parents = git.parents(undo)?;
+    let change_parents = git.parents(change)?;
+    let (Some(target), Some(mainline)) = (undo_parents.first(), change_parents.first()) else {
+        return Ok(false);
+    };
+    let diff = |from: &str, to: &str| -> Result<Vec<u8>, DeliveryError> {
+        let output = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--raw", from, to])?;
+        if !output.status.success() {
+            return Err(DeliveryError::Invalid("could not verify the undo's recorded tree change".into()));
+        }
+        Ok(output.stdout)
+    };
+    let expected = diff(change, mainline)?;
+    Ok(!expected.is_empty() && diff(target, undo)? == expected)
 }
 
 fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {

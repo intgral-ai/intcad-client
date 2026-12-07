@@ -750,7 +750,14 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert_eq!(history.receipts.len(), 1);
     assert!(history.receipts[0].present);
     assert_eq!(history.receipts[0].event.extra["actor_provenance"], "reported_unverified");
-    let reverted = deliver::revert(&repo.path, "main", &delivery.commit, Some(1)).unwrap();
+    let claimed = format!("Work-Items-Reverts: {}", delivery.commit);
+    repo.run(&["commit", "--allow-empty", "-qm", &claimed]);
+    let claimed_tip = git.resolve("HEAD").unwrap();
+    let recorded = deliver::history(&repo.path, item, "refs/heads/main", &claimed_tip).unwrap();
+    assert!(!recorded.receipts[0].undone, "a message alone cannot undo CAD content");
+
+    repo.run(&["revert", "--no-edit", "-m", "1", &delivery.commit]);
+    let reverted = git.resolve("HEAD").unwrap();
     assert_eq!(
         git.blob(&reverted, &delivery.receipt).unwrap(),
         None,
