@@ -736,6 +736,20 @@ class SignatureTests(unittest.TestCase):
 
 
 class SessionProtocolTests(unittest.TestCase):
+    def test_oidc_request_accepts_a_larger_but_bounded_runner_bearer(self):
+        env = {
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://pipelines.actions.githubusercontent.com/oidc",
+        }
+        credential = "a" * 32768
+        try:
+            request = cache._oidc_request(env | {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": credential})
+        except cache.CacheError as error:
+            self.fail(f"bounded runner bearer was refused: {error}")
+        self.assertTrue(request.get_header("Authorization") == "Bearer " + credential)
+        for refused in (credential + "a", "a" * 4097 + "\r\n", "a" * 4097 + "é"):
+            with self.assertRaises(cache.CacheError):
+                cache._oidc_request(env | {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": refused})
+
     def test_oidc_request_adds_the_fixed_audience_without_redirects(self):
         request = cache._oidc_request({
             "ACTIONS_ID_TOKEN_REQUEST_URL": (
@@ -1081,7 +1095,7 @@ class RestoreTests(unittest.TestCase):
         for endpoint, bearer, reason in (
             (None, "fixture", "endpoint-missing"),
             (url, None, "bearer-missing"),
-            (url, "x" * 4097, "bearer-length"),
+            (url, "x" * 32769, "bearer-length"),
             (url, "credential with whitespace", "bearer-format"),
             ("https://fixture.invalid/oidc", "fixture", "endpoint-origin"),
             (url + "&audience=unexpected", "fixture", "endpoint-query"),

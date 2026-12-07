@@ -138,6 +138,9 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _MAX_PRINTABLE_BYTES = 4096
 _PRINTABLE = re.compile(rf"[\x21-\x7e]{{1,{_MAX_PRINTABLE_BYTES}}}")
+# Match the Client cache pilot's separate bound on the runner-issued bearer.
+_MAX_OIDC_BEARER_BYTES = 32 * 1024
+_OIDC_BEARER = re.compile(rf"[\x21-\x7e]{{1,{_MAX_OIDC_BEARER_BYTES}}}")
 _AMZ_DATE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _OIDC_HOST = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*actions\.githubusercontent\.com",
@@ -1099,9 +1102,9 @@ def _oidc_request(environ):
         raise OidcRequestRefused("endpoint-format")
     if type(bearer) is not str or not bearer:
         raise OidcRequestRefused("bearer-missing")
-    if len(bearer) > _MAX_PRINTABLE_BYTES:
+    if len(bearer) > _MAX_OIDC_BEARER_BYTES:
         raise OidcRequestRefused("bearer-length")
-    if not _PRINTABLE.fullmatch(bearer):
+    if not _OIDC_BEARER.fullmatch(bearer):
         raise OidcRequestRefused("bearer-format")
     try:
         parts = urlsplit(endpoint)
