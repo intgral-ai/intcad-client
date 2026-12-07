@@ -136,7 +136,8 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     + [f"LPT{number}" for number in range(1, 10)]
 )
 _SHA40 = re.compile(r"[0-9a-f]{40}")
-_PRINTABLE = re.compile(r"[\x21-\x7e]{1,4096}")
+_MAX_PRINTABLE_BYTES = 4096
+_PRINTABLE = re.compile(rf"[\x21-\x7e]{{1,{_MAX_PRINTABLE_BYTES}}}")
 _AMZ_DATE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _OIDC_HOST = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*actions\.githubusercontent\.com",
@@ -187,6 +188,10 @@ class CacheError(ValueError):
 
 class SnapshotNotReadable(CacheError):
     """The fixed snapshot key has no object yet; this is a normal cold start."""
+
+
+class OidcRequestRefused(CacheError):
+    """Local validation refused the OIDC request before any network call."""
 
 
 def _require(condition, message="sccache cache unavailable"):
@@ -1086,16 +1091,31 @@ def upload_snapshot(snapshot, platform, credentials, check=None, *, create_only=
 def _oidc_request(environ):
     endpoint = environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
     bearer = environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    _require(type(endpoint) is str and 1 <= len(endpoint) <= 8192
-             and endpoint.startswith("https://")
-             and not any(char in endpoint for char in "#\\;")
-             and re.search(r"%(?![0-9a-fA-F]{2})", endpoint) is None)
-    _require(type(bearer) is str and _PRINTABLE.fullmatch(bearer))
-    parts = urlsplit(endpoint)
-    _require(len(parts.netloc) <= 253 and _OIDC_HOST.fullmatch(parts.netloc)
-             and parts.path.startswith("/") and not parts.fragment)
-    query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True, errors="strict")
-    _require(all(name and name.lower() != "audience" for name, _ in query))
+    if type(endpoint) is not str or not endpoint:
+        raise OidcRequestRefused("endpoint-missing")
+    if (len(endpoint) > 8192 or not endpoint.startswith("https://")
+            or any(char in endpoint for char in "#\\;")
+            or re.search(r"%(?![0-9a-fA-F]{2})", endpoint) is not None):
+        raise OidcRequestRefused("endpoint-format")
+    if type(bearer) is not str or not bearer:
+        raise OidcRequestRefused("bearer-missing")
+    if len(bearer) > _MAX_PRINTABLE_BYTES:
+        raise OidcRequestRefused("bearer-length")
+    if not _PRINTABLE.fullmatch(bearer):
+        raise OidcRequestRefused("bearer-format")
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        raise OidcRequestRefused("endpoint-origin") from None
+    if (len(parts.netloc) > 253 or not _OIDC_HOST.fullmatch(parts.netloc)
+            or not parts.path.startswith("/") or parts.fragment):
+        raise OidcRequestRefused("endpoint-origin")
+    try:
+        query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True, errors="strict")
+    except ValueError:
+        raise OidcRequestRefused("endpoint-query") from None
+    if not all(name and name.lower() != "audience" for name, _ in query):
+        raise OidcRequestRefused("endpoint-query")
     separator = "&" if parts.query else ""
     url = urlunsplit(parts._replace(query=f"{parts.query}{separator}audience={AUDIENCE}"))
     request = Request(url, headers={"Accept": "application/json"}, method="GET")
@@ -1424,11 +1444,16 @@ def restore_from_environment(environ=None, platform=None):
             f"bytes={size}",
         ])
         return True
-    except Exception:
+    except Exception as error:
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
         # Only source-owned labels; never print URLs, claims or exception data.
         print(f"INTCAD_SCCACHE_RESTORE_STAGE {stage}", flush=True)
+        if (stage == "oidc-request" and type(error) is OidcRequestRefused
+                and error.args in (("endpoint-missing",), ("endpoint-format",),
+                                   ("bearer-missing",), ("bearer-length",), ("bearer-format",),
+                                   ("endpoint-origin",), ("endpoint-query",))):
+            print(f"INTCAD_SCCACHE_OIDC_REQUEST_REFUSED {error.args[0]}", flush=True)
         return _fallback(output_path, SNAPSHOT_FALLBACK_LINE, key="available")
 
 
