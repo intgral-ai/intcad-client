@@ -309,6 +309,9 @@ impl<'a> Writer<'a> {
                 old: self.base.clone(),
             };
             self.verify(&commit, changes)?;
+            if self.git.text(&["write-tree"])? != tree {
+                return Err(ActionError::Verification("the index changed before publication; inspect the pending action before retrying".into()));
+            }
             self.git.update_ref(&update)?;
             if self.git.resolve(&format!("refs/heads/{}", self.branch))? != commit {
                 return Err(ActionError::Verification(format!(
@@ -338,12 +341,24 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Verify that the committed tree holds the staged bytes at every path.
+    /// Verify that the candidate contains the selected bytes and no unrelated change.
     fn verify(
         &self,
         commit: &str,
         changes: &[(String, Option<Vec<u8>>)],
     ) -> Result<(), ActionError> {
+        let delta = self.git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", &self.base, commit])?;
+        if !delta.status.success() {
+            return Err(ActionError::Verification("could not verify the candidate against the action baseline".into()));
+        }
+        for path in delta.stdout.strip_suffix(b"\0").unwrap_or(&delta.stdout).split(|&byte| byte == 0) {
+            if !path.is_empty() && !changes.iter().any(|(selected, _)| selected.as_bytes() == path) {
+                return Err(ActionError::Verification(format!(
+                    "the index contains an unrelated change to `{}`; it was not published",
+                    String::from_utf8_lossy(path)
+                )));
+            }
+        }
         for (path, bytes) in changes {
             match bytes {
                 Some(bytes) => {
@@ -742,4 +757,25 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
         paths.insert(path.to_string(), object.to_string());
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_tree_verification_refuses_an_unselected_index_entry() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let writer = Writer::begin(&git).unwrap();
+        let changes = [("selected.txt".into(), Some(b"selected\n".to_vec()))];
+        let mut staged = changes.to_vec();
+        staged.push(("unrelated.txt".into(), Some(b"external staged change\n".to_vec())));
+        let tree = git.tree_from(Some(writer.base()), &staged).unwrap();
+        let commit = git.commit_object(&tree, &[writer.base().into()], "candidate\n").unwrap();
+
+        assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
