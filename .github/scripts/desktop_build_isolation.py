@@ -62,6 +62,20 @@ class Sandbox:
         self.shell = shell
         self.system = SYSTEM_MOUNTS if system is None else system
 
+    def bind_source_access(self, path):
+        """Check traversal as the host launcher identity without exposing the path."""
+        try:
+            result = subprocess.run(
+                [*self.launcher, self.shell, "-c",
+                 'if [ -d "$1" ] && [ -x "$1" ]; then exit 0; else exit 42; fi',
+                 "desktop-bind-probe", os.fspath(path)],
+                cwd="/", env={"PATH": PATH}, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "unchecked"
+        return {0: "reachable", 42: "unreachable"}.get(result.returncode, "unchecked")
+
     def run(self, phase, argv, *, cwd="/", readonly=None, writable=None, env=None, limit=0, timeout=60):
         args = [
             *self.launcher, self.shell, "-c", 'filter=$1; shift; exec "$@" 3<"$filter"', "desktop-sandbox",
