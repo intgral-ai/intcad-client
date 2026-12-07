@@ -808,3 +808,51 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     );
     let _ = (repo, clone);
 }
+
+#[test]
+fn an_action_stages_a_deletion_and_keeps_exact_paths() {
+    let (repo, git) = project("delete");
+    repo.write("scratch/note.txt", b"delete me\n");
+    repo.commit_all("add note");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    let result = writer.commit("remove note", &[
+        ("scratch/note.txt".into(), None),
+        ("scratch/kept.txt".into(), Some(b"kept\n".to_vec())),
+    ]).unwrap();
+    assert!(result.recorded);
+    assert!(!repo.path.join("scratch/note.txt").exists());
+    assert_eq!(repo.read("scratch/kept.txt"), b"kept\n");
+    let changed = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &result.commit]).unwrap();
+    assert_eq!(changed.lines().collect::<Vec<_>>(), vec!["scratch/kept.txt", "scratch/note.txt"]);
+    assert_eq!(git.blob(&result.commit, "scratch/note.txt").unwrap(), None);
+    assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+}
+
+#[test]
+fn selected_paths_restore_without_rolling_back_other_records() {
+    let (repo, git) = project("restore");
+    repo.write("record.json", b"{\"hole\": 10}\n");
+    repo.write("other.json", b"{\"unchanged\": true}\n");
+    let first = repo.commit_all("base record");
+    repo.write("record.json", b"{\"hole\": 12}\n");
+    repo.write("other.json", b"{\"unchanged\": false}\n");
+    let second = repo.commit_all("move hole");
+    repo.write("other.json", b"{\"unchanged\": false, \"later\": 1}\n");
+    repo.commit_all("later record");
+    let restored = deliver::restore(&repo.path, "refs/heads/main", &first, &["record.json".into()], "Work Items: restore the hole\n").unwrap();
+    assert!(restored.recorded);
+    assert_eq!(repo.read("record.json"), b"{\"hole\": 10}\n");
+    assert_eq!(repo.read("other.json"), b"{\"unchanged\": false, \"later\": 1}\n", "the other path is untouched");
+    assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+    let _ = second;
+}
+
+#[test]
+fn unsafe_repository_configuration_refuses_mutation() {
+    let (repo, git) = project("config");
+    repo.run(&["config", "filter.demo.clean", "cat"]);
+    let error = action::Writer::begin(&git).unwrap_err();
+    assert!(matches!(error, action::ActionError::UnsafeConfiguration(_)), "{error}");
+    assert!(action::safe_path(".git/config").is_err());
+    assert!(action::safe_path("../outside").is_err());
+}
