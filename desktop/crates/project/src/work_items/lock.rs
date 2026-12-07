@@ -25,7 +25,7 @@ impl fmt::Display for LockError {
                 let owner = pid.map(|pid| format!(" process {pid}")).unwrap_or_default();
                 write!(
                     f,
-                    "another writer{owner} holds the project lock at `{}`; wait for it to finish or remove the stale lock after checking",
+                    "another writer{owner} holds the project lock at `{}`; wait for it to finish, or run Work Items recovery if it exited. For an unverifiable lock, confirm no writer is active before manual repair",
                     path.display()
                 )
             }
@@ -62,6 +62,8 @@ struct OwnerRecord {
     started_unix_nanos: u128,
     #[serde(default)]
     guard_token: Option<String>,
+    #[serde(default)]
+    guard_identity: Option<[u64; 2]>,
 }
 
 /// A kernel-locked guard and a diagnostic owner record. Never unlink the guard.
@@ -71,6 +73,7 @@ pub struct Lock {
     held: Held,
     token: String,
     guard: File,
+    retire_marker: bool,
 }
 
 impl Lock {
@@ -104,6 +107,14 @@ impl Lock {
             Err(TryLockError::WouldBlock) => return Err(busy(&path)),
             Err(TryLockError::Error(error)) => return Err(guard_io(error)),
         }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = guard.metadata().map_err(guard_io)?;
+            Some([metadata.dev(), metadata.ino()])
+        };
+        #[cfg(not(unix))]
+        let identity = None;
         let mut token = String::new();
         guard.read_to_string(&mut token).map_err(guard_io)?;
         if token.is_empty() {
@@ -114,14 +125,15 @@ impl Lock {
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => {
                     let record = std::fs::read(&path).ok()
-                        .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok());
-                    if record.as_ref().and_then(|record| record.guard_token.as_deref()) != Some(token.as_str()) {
-                        return Err(busy(&path));
-                    }
-                    // A current writer could not have made this record without the same guard.
-                    std::fs::remove_file(&path).map_err(|error| LockError::Io {
-                        path: path.clone(), message: error.to_string(),
-                    })?;
+                        .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok())
+                        .filter(|record| identity.is_some() && record.guard_identity == identity
+                            && record.guard_token.as_deref() == Some(token.as_str()))
+                        .ok_or_else(|| busy(&path))?;
+                    // Keep the old marker in place so legacy writers cannot enter during recovery.
+                    return Ok(Self {
+                        path, token, guard, retire_marker: false,
+                        held: Held { pid: record.pid, started_unix_nanos: record.started_unix_nanos },
+                    });
                 }
                 Ok(_) => return Err(busy(&path)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -135,26 +147,39 @@ impl Lock {
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0),
         };
-        let record = OwnerRecord { pid: held.pid, started_unix_nanos: held.started_unix_nanos, guard_token: Some(token.clone()) };
+        let record = OwnerRecord {
+            pid: held.pid, started_unix_nanos: held.started_unix_nanos,
+            guard_token: Some(token.clone()), guard_identity: identity,
+        };
         let text = serde_json::to_vec(&record).map_err(|error| LockError::Io {
             path: path.clone(), message: error.to_string(),
         })?;
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(&text)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|error| LockError::Io {
-                        path: path.clone(),
-                        message: error.to_string(),
-                    })?;
-                Ok(Self { path, held, token, guard })
+        let temporary = dir.join(format!("{}.preparing", super::format::new_id()));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+            .map_err(|error| LockError::Io { path: temporary.clone(), message: error.to_string() })?;
+        let prepared = file.write_all(&text).and_then(|()| file.sync_all());
+        drop(file);
+        let result = prepared.and_then(|()| {
+            #[cfg(test)]
+            if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok("lock-marker-prepared") {
+                std::process::exit(77);
             }
+            // Publication must not replace a marker installed by a legacy writer.
+            std::fs::hard_link(&temporary, &path)
+        });
+        let _ = std::fs::remove_file(&temporary);
+        match result {
+            Ok(()) => Ok(Self { path, held, token, guard, retire_marker: true }),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(busy(&path)),
             Err(error) => Err(LockError::Io {
                 path,
                 message: error.to_string(),
             }),
         }
+    }
+
+    pub(super) fn finish_recovery(&mut self) {
+        self.retire_marker = true;
     }
 
     /// The held lock's path, for diagnostics.
@@ -177,7 +202,8 @@ fn busy(path: &Path) -> LockError {
 impl Drop for Lock {
     fn drop(&mut self) {
         // Only the lock this process made is removed; a replaced lock belongs to another writer.
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+        if self.retire_marker
+            && std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
             && let Ok(text) = std::fs::read_to_string(&self.path)
             && let Ok(found) = serde_json::from_str::<OwnerRecord>(&text)
             && found.pid == self.held.pid
@@ -231,17 +257,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn recovery_refuses_a_marker_from_a_replaced_guard() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let lock = Lock::acquire(&git).unwrap();
         let marker = lock.path().to_path_buf();
         let old_record = std::fs::read(&marker).unwrap();
-        drop(lock);
-        std::fs::remove_file(marker.with_file_name("writer.guard")).unwrap();
-        std::fs::write(&marker, &old_record).unwrap();
+        let guard = marker.with_file_name("writer.guard");
+        let displaced = guard.with_extension("displaced");
+        std::fs::rename(&guard, &displaced).unwrap();
+        std::fs::copy(displaced, guard).unwrap();
         assert!(Lock::acquire_for_recovery(&git).is_err());
         assert_eq!(std::fs::read(&marker).unwrap(), old_record);
+        drop(lock);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

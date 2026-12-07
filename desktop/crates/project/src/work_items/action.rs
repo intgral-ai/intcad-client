@@ -605,6 +605,7 @@ pub fn commit_on_ref(
         safe_path(path)?;
     }
     let _lock = Lock::acquire(git)?;
+    require_no_unfinished_action(git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
     if !unsafe_configuration.is_empty() {
         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
@@ -680,7 +681,13 @@ pub enum Recovery {
 
 /// Finish or archive every unfinished action journal without rewriting the worktree.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
-    let _lock = Lock::acquire_for_recovery(git)?;
+    let mut lock = Lock::acquire_for_recovery(git)?;
+    let outcomes = recover_journals(git)?;
+    lock.finish_recovery();
+    Ok(outcomes)
+}
+
+fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let journal_dir = git.private("journal")?;
     let mut outcomes = Vec::new();
     let entries = match std::fs::read_dir(&journal_dir) {
@@ -1040,6 +1047,8 @@ mod tests {
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
             assert_eq!(holder.pid, pid);
             assert!(Writer::begin(&git).is_err(), "ordinary writes wait for explicit recovery");
+            #[cfg(not(unix))]
+            std::fs::remove_file(&lock).unwrap(); // The test owns the joined writer; file identity is not yet supported here.
             let head = git.resolve("HEAD").unwrap();
             let expected_index = if matches!(stop, "publication-manifest-prepared" | "publication-journal") {
                 git.commit_tree(&base).unwrap()
@@ -1067,7 +1076,7 @@ mod tests {
             let installed = std::fs::read(root.join("model.txt")).unwrap();
             let retry_revision = if head == base { &incoming } else { &base };
             let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
-            assert!(retry.to_string().contains("holds the project lock"), "{retry}");
+            assert!(retry.to_string().contains("holds the project lock") || retry.to_string().contains("unfinished action"), "{retry}");
             let outcomes = recover(&git).unwrap();
             assert!(!lock.exists());
             let archive = match (stop, external, outcomes.as_slice()) {
@@ -1173,7 +1182,7 @@ mod tests {
 
     #[test]
     fn recovery_preserves_actual_interrupted_install_and_publication() {
-        for stop in ["before-install", "installed:first.txt", "installed:second.txt", "before-ref", "after-ref"] {
+        for stop in ["lock-marker-prepared", "before-install", "installed:first.txt", "installed:second.txt", "before-ref", "after-ref"] {
             let root = crate::work_items::test_support::scratch_repo();
             let git = Git::open(&root).unwrap();
             for path in ["first.txt", "second.txt"] {
@@ -1190,9 +1199,19 @@ mod tests {
             let exit = child.wait_with_output().unwrap();
             assert_eq!(exit.status.code(), Some(77), "{stop}");
             let lock = git.private("lock").unwrap().join("writer.lock");
+            if stop == "lock-marker-prepared" {
+                assert!(!lock.exists(), "an interrupted preparation cannot leave a partial active marker");
+                assert_eq!(git.resolve("HEAD").unwrap(), base);
+                assert!(recover(&git).unwrap().is_empty());
+                assert!(Writer::begin(&git).is_ok());
+                std::fs::remove_dir_all(root).unwrap();
+                continue;
+            }
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
             assert_eq!(holder.pid, pid);
             assert!(Writer::begin(&git).is_err(), "ordinary writes cannot bypass explicit recovery");
+            #[cfg(not(unix))]
+            std::fs::remove_file(&lock).unwrap();
             let tip = git.resolve("HEAD").unwrap();
             assert_eq!(tip == base, stop != "after-ref");
             let first = std::fs::read(root.join("first.txt")).unwrap();
@@ -1215,6 +1234,21 @@ mod tests {
             let manifest: Journal = serde_json::from_slice(&std::fs::read(active[0].path()).unwrap()).unwrap();
             assert_eq!(manifest.base, base);
             assert_eq!(manifest.paths.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["first.txt", "second.txt"]);
+            #[cfg(unix)]
+            if stop == "before-install" {
+                let obstructed = active_dir.join("damaged.json");
+                let original_marker = std::fs::read(&lock).unwrap();
+                let suspended = active[0].path().with_extension("test-suspended");
+                std::fs::rename(active[0].path(), &suspended).unwrap();
+                std::fs::write(&obstructed, b"{").unwrap();
+                assert!(recover(&git).is_err());
+                assert_eq!(std::fs::read(&lock).unwrap(), original_marker);
+                std::fs::remove_file(obstructed).unwrap();
+                std::fs::rename(suspended, active[0].path()).unwrap();
+                assert!(commit_on_ref(&git, "refs/heads/task/probe", Some(&base), &[
+                    ("probe.txt".into(), Some(b"probe\n".to_vec())),
+                ], "blocked", true).is_err());
+            }
             let outcome = recover(&git).unwrap();
             assert!(!lock.exists(), "recovery releases the reclaimed writer lock");
             let archive = match (stop, outcome.as_slice()) {
@@ -1245,6 +1279,19 @@ mod tests {
             assert!(recover(&git).unwrap().is_empty());
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn task_ref_writes_refuse_an_active_journal_even_without_a_writer_marker() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(git.private("journal").unwrap().join("undisposed.json"), b"{}").unwrap();
+        let reference = "refs/heads/task/probe";
+        let result = commit_on_ref(&git, reference, Some(&base), &[("probe.txt".into(), Some(b"probe\n".to_vec()))], "probe", true);
+        assert!(matches!(result, Err(ActionError::Verification(_))));
+        assert!(git.ref_target(reference).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
