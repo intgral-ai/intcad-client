@@ -295,7 +295,10 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
                 .map_err(|error| bad(ID, error.to_string()))?,
         (Some(_), _) => return Err(bad(ID, "supply either reported `inputs` or repository `paths` and `requirements`, not both")),
         (None, Some(paths)) => {
-            let revision = str_(p, "revision").unwrap_or("HEAD");
+            let revision = match p.get("revision") {
+                Some(value) => value.as_str().ok_or_else(|| bad(ID, "`revision` must be text"))?,
+                None => "HEAD",
+            };
             let strings = |name: &str, value: &Value| -> Result<Vec<String>> {
                 value.as_array().ok_or_else(|| bad(ID, format!("`{name}` must be an array of text values")))?
                     .iter().map(|value| value.as_str().map(str::to_string)

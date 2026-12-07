@@ -168,6 +168,7 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     let model_blob = git.resolve(&format!("{revision}:Bracket.sc")).unwrap();
     let mut changed = definition;
     changed.title = "Revised mass limit".into();
+    changed.kind = "ticket".into(); // A replacement blob must not reclassify the pinned requirement.
     std::fs::write(path.join(&requirements_path), intcad_project::work_items::format::item_bytes(&changed).unwrap()).unwrap();
     std::fs::write(path.join("Bracket.sc"), b"new model bytes\n").unwrap();
     git.text(&["add", "--", &requirements_path, "Bracket.sc"]).unwrap();
@@ -180,6 +181,15 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     let mut missing = request.clone();
     missing["requirements"] = json!(["requirement-not-found"]);
     assert!(command::execute(&mut session, &host, "work_item.check", &missing).unwrap().is_err());
+    for bad_revision in [serde_json::Value::Null, json!(42)] {
+        let mut invalid = request.clone();
+        invalid["revision"] = bad_revision;
+        assert!(command::execute(&mut session, &host, "work_item.check", &invalid).unwrap().is_err());
+    }
+    let latest = git.resolve("HEAD").unwrap();
+    let replacement_requirement = git.resolve(&format!("{latest}:{requirements_path}")).unwrap();
+    git.text(&["replace", &revision, &latest]).unwrap();
+    git.text(&["replace", &requirement_blob, &replacement_requirement]).unwrap();
     let report = command::execute(&mut session, &host, "work_item.check", &request).unwrap().unwrap();
     assert_eq!(report["status"], "reported_unverified");
     let stored = command::execute(&mut session, &host, "work_item.inspect", &json!({"id":item})).unwrap().unwrap();

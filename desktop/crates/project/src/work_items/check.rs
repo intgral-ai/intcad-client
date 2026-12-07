@@ -172,11 +172,22 @@ pub fn pin_inputs(
     paths: &[String],
     requirements: &[String],
 ) -> Result<(Vec<Pin>, Vec<RequirementPin>), CheckError> {
+    pin_inputs_after_resolve(root, revision, paths, requirements, || Ok(()))
+}
+
+fn pin_inputs_after_resolve(
+    root: &Path,
+    revision: &str,
+    paths: &[String],
+    requirements: &[String],
+    after_resolve: impl FnOnce() -> Result<(), CheckError>,
+) -> Result<(Vec<Pin>, Vec<RequirementPin>), CheckError> {
     if revision.is_empty() || revision.starts_with('-') {
         return Err(CheckError::Format("expected a check revision, not a Git option".into()));
     }
-    let git = Git::open(root)?;
+    let git = Git::open(root)?.without_replacements();
     let tip = git.resolve(&format!("{revision}^{{commit}}"))?;
+    after_resolve()?;
     let regular_blob = |path: &str| -> Result<String, CheckError> {
         action::safe_path(path)?;
         if path.contains(':') || path.split('/').any(|component| matches!(component, "" | "." | "..")) {
@@ -199,8 +210,11 @@ pub fn pin_inputs(
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
         let path = format::Item::path(id);
         let blob = regular_blob(&path)?;
-        let bytes = git.blob(&tip, &path)?.ok_or_else(|| CheckError::Missing(format!("missing requirement `{id}`")))?;
-        let definition = format::parse_item(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
+        let bytes = git.output(&["cat-file", "blob", &blob])?;
+        if !bytes.status.success() {
+            return Err(CheckError::Missing(format!("missing requirement blob `{blob}` for `{id}`")));
+        }
+        let definition = format::parse_item(&bytes.stdout).map_err(|error| CheckError::Format(error.to_string()))?;
         if definition.kind != "requirement" || definition.id != *id {
             return Err(CheckError::Format(format!("`{id}` is not the matching requirement at `{tip}`")));
         }
@@ -454,6 +468,15 @@ mod tests {
         let pins2 = pin_paths(&temp, "HEAD", &["a.sc".into()]).unwrap();
         assert_ne!(pins[0].blob, pins2[0].blob, "the revision decides the pin");
         assert!(pin_paths(&temp, &first, &["missing.sc".into()]).is_err());
+        let git = Git::open(&temp).unwrap();
+        let latest = git.resolve("HEAD").unwrap();
+        git.text(&["update-ref", "refs/heads/check-inputs", &first]).unwrap();
+        let (moved, _) = pin_inputs_after_resolve(&temp, "refs/heads/check-inputs", &["a.sc".into()], &[], || {
+            git.text(&["update-ref", "refs/heads/check-inputs", &latest, &first])?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(moved, pins, "lookup must not resolve the now-moved ref again");
+        assert_eq!(git.resolve("refs/heads/check-inputs").unwrap(), latest);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

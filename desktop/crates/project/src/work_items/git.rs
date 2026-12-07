@@ -88,6 +88,7 @@ pub struct Git {
     git_dir: PathBuf,
     version: Version,
     index: Option<PathBuf>,
+    no_replacements: bool,
 }
 
 impl Git {
@@ -121,6 +122,7 @@ impl Git {
             git_dir,
             version,
             index: None,
+            no_replacements: false,
         })
     }
 
@@ -194,7 +196,7 @@ impl Git {
 
     /// Run a command and return its complete output without judging the status.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
-        run_git_with(&self.toplevel, args, None, self.index.as_deref())
+        run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.no_replacements)
     }
 
     /// Run a command with bytes on standard input.
@@ -203,7 +205,13 @@ impl Git {
         args: &[S],
         input: &[u8],
     ) -> Result<Output, GitError> {
-        run_git_with(&self.toplevel, args, Some(input), self.index.as_deref())
+        run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.no_replacements)
+    }
+
+    /// Treat Git object IDs as content addresses, not names in the replace-ref overlay.
+    pub(super) fn without_replacements(mut self) -> Self {
+        self.no_replacements = true;
+        self
     }
 
     /// The status entries of the work tree and index.
@@ -692,7 +700,7 @@ fn run_checked<S: AsRef<OsStr>>(
     args: &[S],
     input: Option<&[u8]>,
 ) -> Result<Output, GitError> {
-    let output = run_git_with(directory, args, input, None)?;
+    let output = run_git_with(directory, args, input, None, false)?;
     if !output.status.success() {
         return Err(git_failed(display_command(args), &output));
     }
@@ -704,11 +712,16 @@ fn run_git_with<S: AsRef<OsStr>>(
     args: &[S],
     input: Option<&[u8]>,
     index: Option<&Path>,
+    no_replacements: bool,
 ) -> Result<Output, GitError> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
-        .args(["-c", "core.quotepath=false", "--no-pager"])
+        .args(["-c", "core.quotepath=false", "--no-pager"]);
+    if no_replacements {
+        command.arg("--no-replace-objects");
+    }
+    command
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")
