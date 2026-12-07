@@ -1,0 +1,675 @@
+//! Project initialization, item creation, discovery and reading.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use super::action::{self, ActionError};
+use super::format::{self, Event, FormatError, Item, KINDS, Link};
+use super::git::{Git, GitError};
+use super::lock;
+
+/// Why the store refused an operation.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The folder is not a project or has an ambiguous repository root.
+    NotAProject(String),
+    /// Git was unavailable or refused a command.
+    Git(GitError),
+    /// A definition or event is malformed.
+    Format(FormatError),
+    /// More than one tip has the same id, and none was chosen.
+    Ambiguous { id: String, tips: Vec<String> },
+    /// The named item or branch does not exist.
+    Missing(String),
+    /// The caller's expected revision no longer matches the branch.
+    Conflict {
+        ref_name: String,
+        expected: String,
+        found: String,
+    },
+    /// An action could not be recorded.
+    Action(ActionError),
+    /// Another writer holds the project lock.
+    Lock(lock::LockError),
+    /// A file could not be read or written.
+    Io(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAProject(message) => write!(f, "{message}"),
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Format(error) => write!(f, "{error}"),
+            Self::Ambiguous { id, tips } => write!(
+                f,
+                "`{id}` has different tips ({}); inspect the refs and choose one explicitly",
+                tips.join(", ")
+            ),
+            Self::Missing(id) => write!(f, "`{id}` does not exist as a Work Item definition"),
+            Self::Conflict {
+                ref_name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
+            ),
+            Self::Action(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::Io(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<GitError> for StoreError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<FormatError> for StoreError {
+    fn from(error: FormatError) -> Self {
+        Self::Format(error)
+    }
+}
+impl From<ActionError> for StoreError {
+    fn from(error: ActionError) -> Self {
+        Self::Action(error)
+    }
+}
+impl From<lock::LockError> for StoreError {
+    fn from(error: lock::LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+
+/// What a caller may create. Unknown extension members are preserved.
+#[derive(Clone, Debug, Default)]
+pub struct CreateDraft {
+    pub kind: String,
+    pub title: String,
+    pub key: Option<String>,
+    pub description: String,
+    pub links: Vec<Link>,
+    pub extra: Map<String, Value>,
+}
+
+/// An item definition now committed on its task branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Created {
+    pub item: Item,
+    pub branch: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// Where one definition was found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub ref_name: String,
+    pub tip: String,
+    pub source: Source,
+    pub item: Option<Item>,
+    pub error: Option<String>,
+}
+
+/// A local or fetched ref.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Local,
+    Remote(String),
+}
+
+/// One item id and every tip that claims it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Discovery {
+    pub id: String,
+    pub found: Vec<Found>,
+}
+
+impl Discovery {
+    /// The tips, deduplicated by object id.
+    pub fn tips(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut tips = Vec::new();
+        for found in &self.found {
+            if seen.insert(found.tip.clone()) {
+                tips.push(found.tip.clone());
+            }
+        }
+        tips
+    }
+    /// Whether two locations hold different definitions for this id.
+    pub fn divergent(&self) -> bool {
+        self.tips().len() > 1
+    }
+    /// The errors reported at any tip.
+    pub fn errors(&self) -> Vec<String> {
+        self.found
+            .iter()
+            .filter_map(|found| found.error.clone())
+            .collect()
+    }
+}
+
+/// The proposed initialization, shown before anything is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InitPlan {
+    pub root: PathBuf,
+    pub create_repository: bool,
+    pub create_baseline: bool,
+    pub tracked_files: usize,
+    pub exclusions: Vec<String>,
+}
+
+/// A commit's relation to a Work Items ref.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub ref_name: String,
+    pub commit: String,
+    pub tree: String,
+    pub recorded: bool,
+}
+
+/// A Work Items store over one repository. Cheap to reopen; no index is cached.
+#[derive(Debug)]
+pub struct WorkItems {
+    git: Git,
+}
+
+impl WorkItems {
+    /// Open a project that has `.intcad/` and whose root is the repository root.
+    pub fn open(root: &Path) -> Result<Self, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let root = project.root();
+        let git = Git::open(root)?;
+        if git.version() < super::git::Version(2, 20, 0) {
+            return Err(StoreError::NotAProject(format!(
+                "Git {} is too old; Work Items needs 2.20 or newer",
+                git.version()
+            )));
+        }
+        Ok(Self { git })
+    }
+
+    /// The repository this store reads.
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+    /// The project root.
+    pub fn root(&self) -> &Path {
+        self.git.root()
+    }
+
+    /// What initialization would create. Nothing is written.
+    pub fn plan_init(root: &Path) -> Result<InitPlan, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let root = project.root();
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "--show-toplevel"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|error| {
+                StoreError::NotAProject(format!(
+                    "could not run `git`: {error}; install Git to use versioned Work Items"
+                ))
+            })?;
+        let create_repository = if output.status.success() {
+            let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            let toplevel = std::fs::canonicalize(&toplevel).unwrap_or(toplevel);
+            if toplevel != root {
+                return Err(StoreError::NotAProject(format!(
+                    "the project is inside another Git repository rooted at `{}`",
+                    toplevel.display()
+                )));
+            }
+            false
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if !stderr.contains("not a git repository") {
+                return Err(StoreError::NotAProject(format!(
+                    "`git rev-parse` failed: {}",
+                    stderr.trim()
+                )));
+            }
+            true
+        };
+        let tracked_files = if create_repository {
+            0
+        } else {
+            count_tracked(root)?
+        };
+        let exclusions = vec![
+            ".intcad/cache/ (local cache, never committed)".to_string(),
+            "draft staging and recovery journals under .git/intcad-work-items/".to_string(),
+        ];
+        Ok(InitPlan {
+            root: root.to_path_buf(),
+            create_repository,
+            create_baseline: create_repository || tracked_files == 0,
+            tracked_files,
+            exclusions,
+        })
+    }
+
+    /// Apply a previewed initialization. A repository is made at the project root; a baseline
+    /// commit is written before any task branch exists.
+    pub fn apply_init(plan: &InitPlan) -> Result<Self, StoreError> {
+        if plan.create_repository {
+            let output = std::process::Command::new("git")
+                .current_dir(&plan.root)
+                .args(["init", "-q", "-b", "main"])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|error| StoreError::Io(format!("could not run `git init`: {error}")))?;
+            if !output.status.success() {
+                return Err(StoreError::Io(format!(
+                    "`git init` failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+        let git = Git::open(&plan.root)?;
+        let _guard = lock::Lock::acquire(&git)?;
+        let unsafe_configuration = git.unsafe_configuration()?;
+        if !unsafe_configuration.is_empty() {
+            return Err(StoreError::Action(ActionError::UnsafeConfiguration(
+                unsafe_configuration,
+            )));
+        }
+        git.identity()?;
+        if !git.has_head()? {
+            let status = git.status()?;
+            if status.iter().any(|entry| entry.code.contains('U')) {
+                return Err(StoreError::NotAProject("the index has unresolved conflicts; resolve them before initializing Work Items".into()));
+            }
+            let add = git.output(&["add", "-A"])?;
+            if !add.status.success() {
+                return Err(StoreError::Io(format!(
+                    "`git add` failed: {}",
+                    String::from_utf8_lossy(&add.stderr).trim()
+                )));
+            }
+            let tree = git.text(&["write-tree"])?;
+            let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
+            let branch = git.branch()?;
+            git.update_ref(&super::git::RefUpdate {
+                name: format!("refs/heads/{branch}"),
+                new: commit.clone(),
+                old: "0".repeat(40),
+            })?;
+        } else {
+            let dirty: Vec<_> = git
+                .status()?
+                .into_iter()
+                .filter(|entry| !git.runtime_only(&entry.path) && !entry.code.contains('U'))
+                .collect();
+            if !dirty.is_empty() {
+                return Err(StoreError::Action(ActionError::Dirty(dirty)));
+            }
+        }
+        Ok(Self { git })
+    }
+
+    /// Create one definition and its task branch in a single commit. The ref must not exist.
+    pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
+        if !KINDS.contains(&draft.kind.as_str()) {
+            return Err(StoreError::NotAProject(format!(
+                "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
+                draft.kind
+            )));
+        }
+        let title = draft.title.trim().to_string();
+        if title.is_empty() {
+            return Err(StoreError::NotAProject("an item needs a title".into()));
+        }
+        let id = format::new_id();
+        let discoveries = self.discover()?;
+        let taken: Vec<String> = discoveries
+            .iter()
+            .filter_map(|discovery| {
+                discovery
+                    .found
+                    .iter()
+                    .find_map(|found| found.item.as_ref().and_then(|item| item.key.clone()))
+            })
+            .collect();
+        let key = Some(
+            draft
+                .key
+                .filter(|key| !key.trim().is_empty())
+                .unwrap_or_else(|| format::next_key(&draft.kind, &taken)),
+        );
+        let mut item = Item::new(id.clone(), &draft.kind, title.clone());
+        item.key = key;
+        item.description = draft.description;
+        item.links = draft.links;
+        item.extra = draft.extra;
+        item.validate()?;
+        let bytes = format::item_bytes(&item)?;
+        let ref_name = task_ref(&id);
+        if self.git.ref_target(&ref_name)?.is_some() {
+            return Err(StoreError::Action(ActionError::Verification(format!(
+                "`{ref_name}` already exists"
+            ))));
+        }
+        let message = format!(
+            "Work Items: create {} {}: {}\n",
+            item.kind,
+            item.key.as_deref().unwrap_or(&id),
+            title
+        );
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            Some("HEAD"),
+            &[(Item::path(&id), Some(bytes))],
+            &message,
+            true,
+        )?;
+        Ok(Created {
+            item,
+            branch: ref_name,
+            commit: result.commit,
+            tree: result.tree,
+        })
+    }
+
+    /// Every item id under local and fetched task refs, with every tip that claims it.
+    pub fn discover(&self) -> Result<Vec<Discovery>, StoreError> {
+        let refs = self.git.refs(&["refs/heads/task", "refs/remotes"])?;
+        let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+        for (name, tip) in refs {
+            let Some((source, id)) = task_ref_parts(&name) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let found = self.read_definition(&name, &tip, &id, source);
+            by_id.entry(id).or_default().push(found);
+        }
+        Ok(by_id
+            .into_iter()
+            .map(|(id, found)| Discovery { id, found })
+            .collect())
+    }
+
+    fn read_definition(&self, ref_name: &str, tip: &str, id: &str, source: Source) -> Found {
+        let path = Item::path(id);
+        match self.git.blob(tip, &path) {
+            Ok(None) => Found {
+                ref_name: ref_name.into(),
+                tip: tip.into(),
+                source,
+                item: None,
+                error: Some(format!("no definition at `{path}`")),
+            },
+            Ok(Some(bytes)) => match format::parse_item(&bytes) {
+                Ok(item) if item.id == id => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: Some(item),
+                    error: None,
+                },
+                Ok(item) => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: None,
+                    error: Some(format!(
+                        "the definition's id `{}` does not match the ref's `{id}`",
+                        item.id
+                    )),
+                },
+                Err(error) => Found {
+                    ref_name: ref_name.into(),
+                    tip: tip.into(),
+                    source,
+                    item: None,
+                    error: Some(error.to_string()),
+                },
+            },
+            Err(error) => Found {
+                ref_name: ref_name.into(),
+                tip: tip.into(),
+                source,
+                item: None,
+                error: Some(error.to_string()),
+            },
+        }
+    }
+
+    /// One item, when its tips agree. Different tips are an explicit error, not a silent choice.
+    pub fn load(&self, id: &str) -> Result<Found, StoreError> {
+        format::safe_id(id)?;
+        let discoveries = self.discover()?;
+        let Some(discovery) = discoveries.into_iter().find(|discovery| discovery.id == id) else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if discovery.divergent() {
+            return Err(StoreError::Ambiguous {
+                id: id.into(),
+                tips: discovery.tips(),
+            });
+        }
+        let Some(found) = discovery
+            .found
+            .iter()
+            .find(|found| found.item.is_some())
+            .cloned()
+        else {
+            return Err(StoreError::Format(FormatError::Missing(
+                "item",
+                discovery.errors().join("; "),
+            )));
+        };
+        Ok(found)
+    }
+
+    /// Read one definition at an explicit ref tip without checking the work tree out.
+    pub fn load_at(&self, id: &str, tip: &str) -> Result<Item, StoreError> {
+        format::safe_id(id)?;
+        let path = Item::path(id);
+        let bytes = self
+            .git
+            .blob(tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != id {
+            return Err(StoreError::Format(FormatError::Missing(
+                "id",
+                format!("{} does not match {id}", item.id),
+            )));
+        }
+        Ok(item)
+    }
+
+    /// The events at the local task tip, sorted by their file name.
+    pub fn events(&self, id: &str) -> Result<Vec<Event>, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        self.events_at(id, &tip)
+    }
+
+    /// The events at one tip.
+    pub fn events_at(&self, id: &str, tip: &str) -> Result<Vec<Event>, StoreError> {
+        format::safe_id(id)?;
+        let dir = Item::event_dir(id);
+        let output = self
+            .git
+            .output(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?;
+        if !output.status.success() {
+            return Err(StoreError::Missing(format!("{id} at {tip}")));
+        }
+        let mut events = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let bytes = self
+                .git
+                .blob(tip, line)?
+                .ok_or_else(|| StoreError::Missing(line.into()))?;
+            let event = format::parse_event(&bytes)?;
+            events.push(event);
+        }
+        Ok(events)
+    }
+
+    /// Append one event to the item's task branch. When `action` is supplied, the event's file
+    /// name is that action id, so a duplicate callback cannot add a second completion.
+    pub fn comment(
+        &self,
+        id: &str,
+        actor: &str,
+        text: &str,
+        action: Option<&str>,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        let event_id = match action {
+            Some(action) => {
+                format::safe_id(action)?;
+                action.to_string()
+            }
+            None => format::new_id(),
+        };
+        let path = Item::event_path(id, &event_id);
+        if action.is_some() && self.git.blob(&tip, &path)?.is_some() {
+            return Ok(Commit {
+                ref_name,
+                commit: tip.clone(),
+                tree: self.git.commit_tree(&tip)?,
+                recorded: false,
+            });
+        }
+        let event = Event::new("comment", actor.into(), Some(text.into()));
+        let bytes = format::event_bytes(&event)?;
+        let message = format!("Work Items: comment on {id}\n");
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            None,
+            &[(path, Some(bytes))],
+            &message,
+            false,
+        )?;
+        Ok(Commit {
+            ref_name,
+            commit: result.commit,
+            tree: result.tree,
+            recorded: result.recorded,
+        })
+    }
+
+    /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
+    pub fn edit(
+        &self,
+        item: &Item,
+        seen: Option<&str>,
+        why: Option<&str>,
+    ) -> Result<Commit, StoreError> {
+        item.validate()?;
+        let ref_name = task_ref(&item.id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(item.id.clone()));
+        };
+        if let Some(seen) = seen
+            && seen != tip
+        {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let bytes = format::item_bytes(item)?;
+        let message = match why {
+            Some(why) if !why.trim().is_empty() => format!(
+                "Work Items: edit {}: {}\n\n{}",
+                item.id,
+                item.title,
+                why.trim()
+            ),
+            _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
+        };
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            None,
+            &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            false,
+        )?;
+        Ok(Commit {
+            ref_name,
+            commit: result.commit,
+            tree: result.tree,
+            recorded: result.recorded,
+        })
+    }
+
+    /// `refs/heads/task/<id>` for a new or existing item.
+    pub fn task_ref_for(id: &str) -> String {
+        task_ref(id)
+    }
+
+    /// Finish every unfinished action journal; safe to call at open.
+    pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
+        action::recover(&self.git).map_err(StoreError::Action)
+    }
+}
+
+fn task_ref(id: &str) -> String {
+    format!("refs/heads/task/{id}")
+}
+
+fn task_ref_parts(name: &str) -> Option<(Source, String)> {
+    if let Some(id) = name.strip_prefix("refs/heads/task/") {
+        return Some((Source::Local, id.to_string()));
+    }
+    let rest = name.strip_prefix("refs/remotes/")?;
+    let (remote, id) = rest.split_once("/task/")?;
+    if remote.is_empty() {
+        return None;
+    }
+    Some((Source::Remote(remote.to_string()), id.to_string()))
+}
+
+fn count_tracked(root: &Path) -> Result<usize, StoreError> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["ls-files"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| StoreError::Io(format!("could not run `git`: {error}")))?;
+    if !output.status.success() {
+        return Ok(0);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count())
+}

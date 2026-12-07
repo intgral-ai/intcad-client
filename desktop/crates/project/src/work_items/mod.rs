@@ -1,0 +1,94 @@
+//! Git-backed Work Items for a CAD project.
+//!
+//! The model, the work records and the reasons for a delivery live in the same Git history.
+//! Version 1 stores one definition per item and one file per event under
+//! `.intcad/work-items/`, on a `task/<id>` branch. Every finished action is a local commit; a
+//! push is a separate, explicit act.
+
+pub mod action;
+pub mod check;
+pub mod deliver;
+pub mod format;
+pub mod git;
+pub mod integrate;
+pub mod lock;
+pub mod migrate;
+pub mod store;
+pub mod transport;
+
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use action::{ActionError, ActionResult, Writer, recover};
+pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
+pub use deliver::{Confirm, Delivery, History};
+pub use format::{Event, FormatError, Item, Link};
+pub use git::{Git, GitError};
+pub use integrate::{Candidate, Choice, Integration, IntegrationError};
+pub use lock::{Lock, LockError};
+pub use migrate::ImportReport;
+pub use store::{CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
+pub use transport::{Publish, PublishReport};
+
+/// Why a Work Items operation was refused.
+#[derive(Debug)]
+pub enum WorkItemsError {
+    /// The project is not a usable Work Items repository.
+    Store(StoreError),
+    /// Git was unavailable or refused the command.
+    Git(GitError),
+    /// Another writer holds the lock.
+    Lock(LockError),
+    /// A definition or event could not be read.
+    Format(FormatError),
+    /// An action could not be recorded safely.
+    Action(ActionError),
+    /// Integration could not produce a candidate.
+    Integration(IntegrationError),
+}
+
+impl std::fmt::Display for WorkItemsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::Format(error) => write!(f, "{error}"),
+            Self::Action(error) => write!(f, "{error}"),
+            Self::Integration(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for WorkItemsError {}
+
+impl From<StoreError> for WorkItemsError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl From<GitError> for WorkItemsError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<LockError> for WorkItemsError {
+    fn from(error: LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+impl From<FormatError> for WorkItemsError {
+    fn from(error: FormatError) -> Self {
+        Self::Format(error)
+    }
+}
+impl From<ActionError> for WorkItemsError {
+    fn from(error: ActionError) -> Self {
+        Self::Action(error)
+    }
+}
+impl From<IntegrationError> for WorkItemsError {
+    fn from(error: IntegrationError) -> Self {
+        Self::Integration(error)
+    }
+}

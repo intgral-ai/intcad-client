@@ -8,6 +8,7 @@ use crate::project::tickets::Host;
 mod project;
 mod ticket;
 mod ticket_target;
+mod work_items;
 
 pub use ticket_target::{TicketTarget, TicketTargetError};
 
@@ -52,7 +53,7 @@ impl CommandSpec {
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
     let id = id.trim();
-    project::COMMANDS.iter().chain(ticket::COMMANDS).find(|spec| spec.id.eq_ignore_ascii_case(id))
+    project::COMMANDS.iter().chain(ticket::COMMANDS).chain(work_items::COMMANDS).find(|spec| spec.id.eq_ignore_ascii_case(id))
 }
 
 /// Resolve the spelling used by policy before dispatching a private or Platform command.

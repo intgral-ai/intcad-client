@@ -1,0 +1,689 @@
+//! The installed Git CLI, invoked with argument arrays and a fixed working directory.
+//!
+//! Work Items deliberately uses the host's Git rather than a library: the same refs, worktrees,
+//! conflict stages, credentials and policy apply to external tools. Every call here is explicit:
+//! no shell, no project hooks, and only the commands this module names.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// A Git command that did not succeed, or Git that is not installed.
+#[derive(Debug)]
+pub enum GitError {
+    /// No `git` executable was found, or it could not run.
+    Unavailable(String),
+    /// A command returned a non-zero status.
+    Failed {
+        command: String,
+        status: Option<i32>,
+        stderr: String,
+    },
+    /// The repository does not have the shape Work Items requires.
+    Repository(String),
+    /// The requested path is not inside this repository.
+    OutsideRepository(String),
+}
+
+impl fmt::Display for GitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(message) => {
+                write!(f, "{message}; install Git to use versioned Work Items")
+            }
+            Self::Failed {
+                command,
+                status,
+                stderr,
+            } => {
+                let code = status
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "signal".into());
+                if stderr.trim().is_empty() {
+                    write!(f, "`git {command}` failed ({code})")
+                } else {
+                    write!(f, "`git {command}` failed ({code}): {}", stderr.trim())
+                }
+            }
+            Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for GitError {}
+
+/// A version triple from `git version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+/// One status entry: the two porcelain letters and the path, with both paths when renamed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusEntry {
+    pub code: String,
+    pub path: String,
+    pub original: Option<String>,
+}
+
+/// A ref update with its expectation. `old` of 40 zeroes means "must be absent".
+#[derive(Clone, Debug)]
+pub struct RefUpdate {
+    pub name: String,
+    pub new: String,
+    pub old: String,
+}
+
+/// An open project repository. `index` is an override used by tree-only operations.
+#[derive(Clone, Debug)]
+pub struct Git {
+    root: PathBuf,
+    toplevel: PathBuf,
+    git_dir: PathBuf,
+    version: Version,
+    index: Option<PathBuf>,
+}
+
+impl Git {
+    /// Open an existing repository whose root is exactly `root`. A design inside a larger
+    /// repository is ambiguous for a project and is refused.
+    pub fn open(root: &Path) -> Result<Self, GitError> {
+        let root = canonical(root)?;
+        let version = version()?;
+        let toplevel = canonical(Path::new(
+            String::from_utf8_lossy(
+                &run_checked(&root, &["rev-parse", "--show-toplevel"], None)?.stdout,
+            )
+            .trim(),
+        ))?;
+        if toplevel != root {
+            return Err(GitError::Repository(format!(
+                "`{}` is not the root of its Git repository (`{}` is); create the project at the repository root or use a separate repository",
+                root.display(),
+                toplevel.display()
+            )));
+        }
+        let git_dir = canonical(Path::new(
+            String::from_utf8_lossy(
+                &run_checked(&root, &["rev-parse", "--absolute-git-dir"], None)?.stdout,
+            )
+            .trim(),
+        ))?;
+        Ok(Self {
+            root,
+            toplevel,
+            git_dir,
+            version,
+            index: None,
+        })
+    }
+
+    /// The root Work Items treats as the project.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    /// The absolute Git directory; private Work Items state lives here.
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+    /// The installed Git version.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+    /// The work-tree root Git reports (equal to `root` for an open project).
+    pub fn toplevel(&self) -> &Path {
+        &self.toplevel
+    }
+
+    /// Whether the repository has at least one commit.
+    pub fn has_head(&self) -> Result<bool, GitError> {
+        let output = self.output(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        Ok(output.status.success())
+    }
+
+    /// Resolve a revision to an object id.
+    pub fn resolve(&self, revision: &str) -> Result<String, GitError> {
+        self.text(&["rev-parse", "--verify", revision])
+    }
+
+    /// The commit id of the current branch, refusing a detached or unborn HEAD.
+    pub fn branch_tip(&self) -> Result<(String, String), GitError> {
+        let branch = self.branch()?;
+        let tip = self.resolve(&format!("refs/heads/{branch}"))?;
+        Ok((branch, tip))
+    }
+
+    /// The checked-out branch name, refusing a detached HEAD.
+    pub fn branch(&self) -> Result<String, GitError> {
+        let output = self.output(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+        if !output.status.success() {
+            return Err(GitError::Repository(
+                "the work tree has a detached HEAD; check out a branch before recording work"
+                    .into(),
+            ));
+        }
+        let branch = String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string();
+        if branch.is_empty() {
+            Err(GitError::Repository(
+                "the work tree has a detached HEAD; check out a branch before recording work"
+                    .into(),
+            ))
+        } else {
+            Ok(branch)
+        }
+    }
+
+    /// Run a command and return its trimmed standard output; a non-zero status is an error.
+    pub fn text<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
+        let output = self.output(args)?;
+        if !output.status.success() {
+            return Err(git_failed(display_command(args), &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string())
+    }
+
+    /// Run a command and return its complete output without judging the status.
+    pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
+        run_git_with(&self.toplevel, args, None, self.index.as_deref())
+    }
+
+    /// Run a command with bytes on standard input.
+    pub fn output_stdin<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: &[u8],
+    ) -> Result<Output, GitError> {
+        run_git_with(&self.toplevel, args, Some(input), self.index.as_deref())
+    }
+
+    /// The status entries of the work tree and index.
+    pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
+        let output = self.output(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-M",
+            "--untracked-files=all",
+        ])?;
+        if !output.status.success() {
+            return Err(git_failed("status", &output));
+        }
+        let mut entries = Vec::new();
+        let mut fields = output.stdout.split(|byte| *byte == 0);
+        while let Some(field) = fields.next() {
+            if field.len() < 4 {
+                continue;
+            }
+            let code = String::from_utf8_lossy(&field[..2]).into_owned();
+            let path = String::from_utf8_lossy(&field[3..]).into_owned();
+            let original = if code
+                .as_bytes()
+                .iter()
+                .any(|byte| matches!(byte, b'R' | b'C'))
+            {
+                fields
+                    .next()
+                    .map(|field| String::from_utf8_lossy(field).into_owned())
+            } else {
+                None
+            };
+            entries.push(StatusEntry {
+                code,
+                path,
+                original,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// An entry is runtime-only when it is a cache the app owns; those never block a write.
+    pub fn runtime_only(&self, path: &str) -> bool {
+        path.starts_with(".intcad/cache/")
+            || path == ".intcad/cache"
+            || path.starts_with("cache/")
+            || path == "cache"
+    }
+
+    /// Local configuration that would silently rewrite files or merge content. Work Items
+    /// refuses mutation while any is configured; inspection stays available.
+    pub fn unsafe_configuration(&self) -> Result<Vec<String>, GitError> {
+        let mut found = Vec::new();
+        for key in ["filter", "merge"] {
+            let pattern = format!("{key}.*");
+            let output = self.output(&["config", "--local", "--get-regexp", &pattern])?;
+            if output.status.success() {
+                for line in String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                {
+                    found.push(line.trim().to_string());
+                }
+            }
+        }
+        let output = self.output(&["config", "--local", "--get", "core.hooksPath"])?;
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !text.is_empty() {
+                found.push(format!("core.hooksPath={text}"));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The author and committer identities Git will use, if configured.
+    pub fn identity(&self) -> Result<Vec<String>, GitError> {
+        let mut identities = Vec::new();
+        for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let output = self.output(&["var", name])?;
+            if !output.status.success() {
+                return Err(git_failed(&format!("var {name}"), &output));
+            }
+            identities.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
+        }
+        Ok(identities)
+    }
+
+    /// All refs under the given patterns, as `(ref name, object id)`.
+    pub fn refs(&self, patterns: &[&str]) -> Result<Vec<(String, String)>, GitError> {
+        let mut args: Vec<OsString> = vec![
+            "for-each-ref".into(),
+            "--format=%(refname)%00%(objectname)".into(),
+        ];
+        args.extend(patterns.iter().map(OsString::from));
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("for-each-ref", &output));
+        }
+        let mut refs = Vec::new();
+        for line in output.stdout.split(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(line);
+            let Some((name, object)) = line.split_once('\0') else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            refs.push((name.to_string(), object.to_string()));
+        }
+        Ok(refs)
+    }
+
+    /// Read the bytes of one existing object, such as a blob id from a conflict stage.
+    pub fn object_bytes(&self, object: &str) -> Result<Option<Vec<u8>>, GitError> {
+        let output = self.output(&["cat-file", "blob", object])?;
+        if output.status.success() {
+            Ok(Some(output.stdout))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Read a blob from a revision and path. Returns `None` when the path does not exist there.
+    pub fn blob(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        let spec = format!("{revision}:{path}");
+        let output = self.output(&["cat-file", "blob", &spec])?;
+        if output.status.success() {
+            Ok(Some(output.stdout))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The tree id of a commit.
+    pub fn commit_tree(&self, commit: &str) -> Result<String, GitError> {
+        self.text(&["rev-parse", &format!("{commit}^{{tree}}")])
+    }
+
+    /// Total parent ids of a commit.
+    pub fn parents(&self, commit: &str) -> Result<Vec<String>, GitError> {
+        let text = self.text(&["rev-list", "--parents", "-n", "1", commit])?;
+        Ok(text
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Whether the object exists and what kind it is.
+    pub fn object_kind(&self, object: &str) -> Result<Option<String>, GitError> {
+        let output = self.output(&["cat-file", "-t", object])?;
+        if output.status.success() {
+            Ok(Some(
+                String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// A private path under `.git/intcad-work-items`, created when missing.
+    pub fn private(&self, name: &str) -> Result<PathBuf, GitError> {
+        let path = self.git_dir.join("intcad-work-items").join(name);
+        std::fs::create_dir_all(&path).map_err(|error| {
+            GitError::Repository(format!(
+                "could not make Work Items state at `{}`: {error}",
+                path.display()
+            ))
+        })?;
+        Ok(path)
+    }
+
+    /// Write bytes as a loose blob and return its id.
+    pub fn write_blob(&self, bytes: &[u8]) -> Result<String, GitError> {
+        let output = self.output_stdin(&["hash-object", "-w", "--stdin"], bytes)?;
+        if !output.status.success() {
+            return Err(git_failed("hash-object", &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Build a tree from `base` after applying `changes` in a private temporary index. `changes`
+    /// are `(path, Some(bytes))` writes or `(path, None)` deletions.
+    pub fn tree_from(
+        &self,
+        base: Option<&str>,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> Result<String, GitError> {
+        let index = self
+            .private("tmp")?
+            .join(format!("{}.index", crate::work_items::format::new_id()));
+        let scoped = self.with_index(&index);
+        let result = scoped.apply_changes(base, changes);
+        let _ = std::fs::remove_file(&index);
+        result
+    }
+
+    fn apply_changes(
+        &self,
+        base: Option<&str>,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> Result<String, GitError> {
+        if let Some(base) = base {
+            let output = self.output(&["read-tree", base])?;
+            if !output.status.success() {
+                return Err(git_failed("read-tree", &output));
+            }
+        }
+        for (path, bytes) in changes {
+            match bytes {
+                Some(bytes) => {
+                    let blob = self.output_stdin(&["hash-object", "-w", "--stdin"], bytes)?;
+                    if !blob.status.success() {
+                        return Err(git_failed("hash-object", &blob));
+                    }
+                    let blob = String::from_utf8_lossy(&blob.stdout).trim().to_string();
+                    let step = self.output(&[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("100644,{blob},{path}"),
+                    ])?;
+                    if !step.status.success() {
+                        return Err(git_failed("update-index", &step));
+                    }
+                }
+                None => {
+                    let step = self.output(&["update-index", "--force-remove", "--", path])?;
+                    if !step.status.success() {
+                        return Err(git_failed("update-index", &step));
+                    }
+                }
+            }
+        }
+        self.text(&["write-tree"])
+    }
+
+    /// A copy of this repository handle that uses a different index file.
+    fn with_index(&self, index: &Path) -> Self {
+        let mut scoped = self.clone();
+        scoped.index = Some(index.to_path_buf());
+        scoped
+    }
+
+    /// Commit a tree with the given parents and message, without running any hook.
+    pub fn commit_object(
+        &self,
+        tree: &str,
+        parents: &[String],
+        message: &str,
+    ) -> Result<String, GitError> {
+        let mut args: Vec<OsString> = vec!["commit-tree".into(), tree.into()];
+        for parent in parents {
+            args.push("-p".into());
+            args.push(parent.into());
+        }
+        args.push("-F".into());
+        args.push("-".into());
+        let output = self.output_stdin(&args, message.as_bytes())?;
+        if !output.status.success() {
+            return Err(git_failed("commit-tree", &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Update one ref only if it still has the expected object; 40 zeroes require absence.
+    pub fn update_ref(&self, update: &RefUpdate) -> Result<(), GitError> {
+        self.update_refs(std::slice::from_ref(update))
+    }
+
+    /// Update a set of refs in one transaction. `create` is used for an expected-absent ref.
+    pub fn update_refs(&self, updates: &[RefUpdate]) -> Result<(), GitError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let zero = "0000000000000000000000000000000000000000";
+        let mut script = String::from("start\n");
+        for update in updates {
+            if update.old == zero {
+                script.push_str(&format!("create {} {}\n", update.name, update.new));
+            } else {
+                script.push_str(&format!(
+                    "update {} {} {}\n",
+                    update.name, update.new, update.old
+                ));
+            }
+        }
+        script.push_str("prepare\ncommit\n");
+        let output = self.output_stdin(&["update-ref", "--stdin"], script.as_bytes())?;
+        if !output.status.success() {
+            return Err(git_failed("update-ref --stdin", &output));
+        }
+        Ok(())
+    }
+
+    /// The object id a ref currently points to, or `None` when absent.
+    pub fn ref_target(&self, name: &str) -> Result<Option<String>, GitError> {
+        let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(self.resolve(name)?))
+    }
+
+    /// Add a detached worktree at a private path, based on `revision`.
+    pub fn worktree_add(&self, path: &Path, revision: &str) -> Result<(), GitError> {
+        let mut args: Vec<OsString> = vec![
+            "worktree".into(),
+            "add".into(),
+            "--detach".into(),
+            "--quiet".into(),
+            path.as_os_str().into(),
+        ];
+        args.push(revision.into());
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("worktree add", &output));
+        }
+        Ok(())
+    }
+
+    /// Remove a worktree this module added.
+    pub fn worktree_remove(&self, path: &Path) -> Result<(), GitError> {
+        let args: Vec<OsString> = vec![
+            "worktree".into(),
+            "remove".into(),
+            "--force".into(),
+            path.as_os_str().into(),
+        ];
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("worktree remove", &output));
+        }
+        Ok(())
+    }
+}
+
+/// The installed Git version.
+pub fn version() -> Result<Version, GitError> {
+    let output = Command::new("git")
+        .arg("version")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    if !output.status.success() {
+        return Err(GitError::Unavailable("`git version` failed".into()));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let number = text.split_whitespace().nth(2).unwrap_or("");
+    let mut parts = number.split('.').map(|part| {
+        part.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+    });
+    let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    Ok(Version(major, minor, patch))
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, GitError> {
+    std::fs::canonicalize(path).map_err(|error| {
+        GitError::Repository(format!(
+            "`{}` is not a readable directory: {error}",
+            path.display()
+        ))
+    })
+}
+
+fn run_checked<S: AsRef<OsStr>>(
+    directory: &Path,
+    args: &[S],
+    input: Option<&[u8]>,
+) -> Result<Output, GitError> {
+    let output = run_git_with(directory, args, input, None)?;
+    if !output.status.success() {
+        return Err(git_failed(display_command(args), &output));
+    }
+    Ok(output)
+}
+
+fn run_git_with<S: AsRef<OsStr>>(
+    directory: &Path,
+    args: &[S],
+    input: Option<&[u8]>,
+    index: Option<&Path>,
+) -> Result<Output, GitError> {
+    let mut command = Command::new("git");
+    command
+        .current_dir(directory)
+        .args(["-c", "core.quotepath=false", "--no-pager"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    if let Some(input) = input {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| GitError::Repository("could not open git's standard input".into()))?;
+        stdin.write_all(input).map_err(|error| {
+            GitError::Repository(format!("could not send input to `git`: {error}"))
+        })?;
+    }
+    child
+        .wait_with_output()
+        .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
+}
+
+fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
+    GitError::Failed {
+        command: command.into(),
+        status: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
+    args.iter()
+        .map(|arg| arg.as_ref().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_git_is_recent_enough() {
+        assert!(version().unwrap() >= Version(2, 20, 0));
+    }
+
+    #[test]
+    fn status_entries_parse_renames_and_spaces() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("a file.txt"), b"one").unwrap();
+        git.output(&["add", "a file.txt"]).unwrap();
+        let output = git
+            .output(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "one",
+            ])
+            .unwrap();
+        assert!(output.status.success());
+        assert!(
+            git.status().unwrap().is_empty(),
+            "a committed clean tree has no entries"
+        );
+        std::fs::rename(root.join("a file.txt"), root.join("b file.txt")).unwrap();
+        git.output(&["add", "-A"]).unwrap();
+        let status = git.status().unwrap();
+        let renamed = status
+            .iter()
+            .find(|entry| entry.code.starts_with('R'))
+            .expect("rename is reported");
+        assert_eq!(renamed.path, "b file.txt");
+        assert_eq!(renamed.original.as_deref(), Some("a file.txt"));
+    }
+}

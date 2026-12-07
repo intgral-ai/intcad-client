@@ -1,0 +1,621 @@
+//! Import of the legacy Part Tickets store into versioned Work Items.
+//!
+//! The import keeps the original bytes in the definition's `legacy` member, maps legacy ids to
+//! canonical ids, builds every item commit from the same baseline, and publishes the refs with
+//! the receipt in one ref transaction. A rerun with unchanged inputs is a no-op; changed or
+//! colliding history is reported, never rewritten.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use super::action::{ActionError, safe_path};
+use super::format::{self, Event, Item, Link};
+use super::git::{Git, GitError, RefUpdate};
+use super::lock::{Lock, LockError};
+
+/// The legacy ticket folder inside `.intcad`.
+pub const LEGACY_DIR: &str = ".intcad/tickets";
+/// The legacy event log's file name.
+pub const LEGACY_EVENTS: &str = "events.jsonl";
+/// Where the import receipt lives in the project.
+pub const RECEIPT_DIR: &str = ".intcad/work-items/import";
+
+/// Why an import could not finish.
+#[derive(Debug)]
+pub enum ImportError {
+    Git(GitError),
+    Lock(LockError),
+    /// A legacy file is malformed or has an unusable identity.
+    Invalid(String),
+    /// A ref already exists with different history.
+    Collision(String),
+    /// The receipt already exists with different inputs.
+    Changed(String),
+    Io(String),
+    Action(ActionError),
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::Invalid(message) | Self::Collision(message) | Self::Changed(message) => {
+                write!(f, "{message}")
+            }
+            Self::Io(message) => write!(f, "{message}"),
+            Self::Action(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+impl From<GitError> for ImportError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<LockError> for ImportError {
+    fn from(error: LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+impl From<ActionError> for ImportError {
+    fn from(error: ActionError) -> Self {
+        match error {
+            ActionError::Git(error) => Self::Git(error),
+            ActionError::Lock(error) => Self::Lock(error),
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+/// The receipt written to the base branch.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Receipt {
+    pub v: u32,
+    pub import: String,
+    pub inputs_sha256: String,
+    pub source_files: Vec<SourceFile>,
+    pub ids: BTreeMap<String, String>,
+    pub items: Vec<String>,
+    pub events: usize,
+    pub requirements: usize,
+    pub unresolved: Vec<String>,
+    pub missing_attachments: Vec<String>,
+}
+
+/// One legacy file and its content id.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SourceFile {
+    pub path: String,
+    pub sha256: String,
+    pub blob: String,
+}
+
+/// What the import did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportReport {
+    pub import: String,
+    pub receipt: String,
+    pub receipt_commit: Option<String>,
+    pub items: usize,
+    pub events: usize,
+    pub requirements: usize,
+    pub refs: Vec<(String, String)>,
+    pub unresolved: Vec<String>,
+    pub missing_attachments: Vec<String>,
+    pub rerun: bool,
+}
+
+/// Import one project. Running it again with unchanged inputs records nothing.
+pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
+    let git = Git::open(root)?;
+    let _lock = Lock::acquire(&git)?;
+    let unsafe_configuration = git.unsafe_configuration()?;
+    if !unsafe_configuration.is_empty() {
+        return Err(ImportError::Invalid(format!(
+            "the repository configures {}; import is disabled until it is trusted",
+            unsafe_configuration.join("; ")
+        )));
+    }
+    git.identity()?;
+    let legacy = root.join(LEGACY_DIR);
+    if !legacy.is_dir() {
+        return Ok(ImportReport::default());
+    }
+    let base = git.resolve("HEAD")?;
+
+    let files = read_legacy(&legacy)?;
+    let mut source_files = Vec::new();
+    let mut input_hashes = String::new();
+    for (path, bytes) in &files {
+        let sha = sha256(bytes);
+        let blob = git.write_blob(bytes)?;
+        source_files.push(SourceFile {
+            path: path.clone(),
+            sha256: sha.clone(),
+            blob,
+        });
+        input_hashes.push_str(&sha);
+    }
+    let events_file = legacy.join(LEGACY_EVENTS);
+    let mut legacy_events = Vec::new();
+    if events_file.is_file() {
+        let bytes =
+            std::fs::read(&events_file).map_err(|error| ImportError::Io(error.to_string()))?;
+        source_files.push(SourceFile {
+            path: format!("{LEGACY_DIR}/{LEGACY_EVENTS}"),
+            sha256: sha256(&bytes),
+            blob: git.write_blob(&bytes)?,
+        });
+        input_hashes.push_str(&sha256(&bytes));
+        for line in String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+        {
+            legacy_events.push(
+                serde_json::from_str::<Value>(line)
+                    .map_err(|error| ImportError::Invalid(format!("`events.jsonl`: {error}")))?,
+            );
+        }
+    }
+
+    let mut records: Vec<LegacyRecord> = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut missing_attachments = Vec::new();
+    for (path, bytes) in &files {
+        let value: Value = serde_json::from_slice(bytes.as_slice())
+            .map_err(|error| ImportError::Invalid(format!("`{path}`: {error}")))?;
+        let Some(object) = value.as_object() else {
+            return Err(ImportError::Invalid(format!("`{path}` is not an object")));
+        };
+        let name = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".json");
+        let id = object
+            .get("uid")
+            .and_then(Value::as_str)
+            .filter(|uid| !uid.trim().is_empty())
+            .unwrap_or(name);
+        format::safe_id(id).map_err(|error| ImportError::Invalid(format!("`{path}`: {error}")))?;
+        let kind = if object.contains_key("rounds")
+            || object
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("G-"))
+        {
+            "goal"
+        } else {
+            "ticket"
+        };
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_string();
+        let description = object
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| object.get("request").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        for attachment in object
+            .get("attachments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !root.join(attachment).is_file() {
+                missing_attachments.push(attachment.to_string());
+            }
+        }
+        records.push(LegacyRecord {
+            id: id.to_string(),
+            kind: kind.into(),
+            title,
+            description,
+            value,
+            path: path.clone(),
+        });
+    }
+    let ids: BTreeMap<String, String> = records
+        .iter()
+        .map(|record| (record.id.clone(), record.id.clone()))
+        .collect();
+    let legacy_ids: BTreeMap<String, String> = records
+        .iter()
+        .filter_map(|record| {
+            record
+                .value
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|legacy| (legacy.to_string(), record.id.clone()))
+        })
+        .collect();
+
+    let import = stable_id(&format!("import:{input_hashes}"));
+    let receipt_path = format!("{RECEIPT_DIR}/{import}.json");
+    let inputs = sha256(input_hashes.as_bytes());
+    // Any receipt already on the base branch either proves a rerun with the same inputs or
+    // reports a changed source; it is never overwritten.
+    let receipts = git
+        .text(&["ls-tree", "-r", "--name-only", "HEAD", "--", RECEIPT_DIR])
+        .unwrap_or_default();
+    for path in receipts.lines().filter(|line| line.ends_with(".json")) {
+        let Some(bytes) = git.blob("HEAD", path)? else {
+            continue;
+        };
+        let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
+            continue;
+        };
+        if receipt.inputs_sha256 == inputs {
+            return Ok(ImportReport {
+                import: receipt.import.clone(),
+                receipt: path.to_string(),
+                receipt_commit: None,
+                items: receipt.items.len(),
+                events: receipt.events,
+                requirements: receipt.requirements,
+                refs: Vec::new(),
+                unresolved: receipt.unresolved,
+                missing_attachments: receipt.missing_attachments,
+                rerun: true,
+            });
+        }
+        return Err(ImportError::Changed(format!(
+            "the import receipt `{path}` was made from different inputs; keep it and inspect the change"
+        )));
+    }
+
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut requirement_count = 0;
+    for record in &records {
+        let mut item = Item::new(record.id.clone(), &record.kind, record.title.clone());
+        item.description = record.description.clone();
+        item.key = record
+            .value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mut extra = Map::new();
+        extra.insert("legacy".into(), record.value.clone());
+        extra.insert("legacy_file".into(), Value::String(record.path.clone()));
+        if let Some(legacy) = record.value.get("id").and_then(Value::as_str) {
+            extra.insert("legacy_id".into(), Value::String(legacy.into()));
+        }
+        item.extra = extra;
+        if let Some(parent) = record.value.get("parent").and_then(Value::as_str) {
+            match legacy_ids.get(parent) {
+                Some(target) => item.links.push(Link {
+                    rel: "parent".into(),
+                    id: target.clone(),
+                    extra: Map::new(),
+                }),
+                None => unresolved.push(format!("{} parent {parent}", record.id)),
+            }
+        }
+        if let Some(goal) = record.value.get("goal").and_then(Value::as_str) {
+            match legacy_ids.get(goal) {
+                Some(target) => item.links.push(Link {
+                    rel: "parent".into(),
+                    id: target.clone(),
+                    extra: Map::new(),
+                }),
+                None => unresolved.push(format!("{} goal {goal}", record.id)),
+            }
+        }
+        for wait in record
+            .value
+            .get("waits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            match legacy_ids.get(wait) {
+                Some(target) => item.links.push(Link {
+                    rel: "requires".into(),
+                    id: target.clone(),
+                    extra: Map::new(),
+                }),
+                None => unresolved.push(format!("{} wait {wait}", record.id)),
+            }
+        }
+        for (index, line) in record
+            .value
+            .get("requirements")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            let requirement_id = stable_id(&format!("requirement:{}:{index}", record.id));
+            let mut requirement =
+                Item::new(requirement_id.clone(), "requirement", first_line(line));
+            requirement.description = line.to_string();
+            let mut requirement_extra = Map::new();
+            requirement_extra.insert(
+                "legacy_source".into(),
+                Value::String(format!("{}:requirements[{index}]", record.path)),
+            );
+            requirement_extra.insert("legacy_text".into(), Value::String(line.into()));
+            requirement.extra = requirement_extra;
+            item.links.push(Link {
+                rel: "requires".into(),
+                id: requirement_id.clone(),
+                extra: Map::new(),
+            });
+            let bytes = format::item_bytes(&requirement)
+                .map_err(|error| ImportError::Invalid(error.to_string()))?;
+            let path = Item::path(&requirement_id);
+            plans.push(Plan {
+                id: requirement_id,
+                changes: vec![(path, Some(bytes))],
+            });
+            requirement_count += 1;
+        }
+        let bytes =
+            format::item_bytes(&item).map_err(|error| ImportError::Invalid(error.to_string()))?;
+        plans.push(Plan {
+            id: record.id.clone(),
+            changes: vec![(Item::path(&record.id), Some(bytes))],
+        });
+    }
+
+    let mut event_count = 0;
+    let mut attached = Vec::<(String, Vec<(String, Option<Vec<u8>>)>)>::new();
+    for (index, value) in legacy_events.iter().enumerate() {
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        let item_id = object
+            .get("uid")
+            .and_then(Value::as_str)
+            .filter(|uid| ids.contains_key(*uid))
+            .map(str::to_string)
+            .or_else(|| {
+                object
+                    .get("ticket")
+                    .and_then(Value::as_str)
+                    .and_then(|ticket| legacy_ids.get(ticket))
+                    .cloned()
+            });
+        let Some(item_id) = item_id else { continue };
+        let action = object
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("legacy");
+        let note = object
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let actor = object
+            .get("by")
+            .and_then(|by| by.get("name"))
+            .and_then(Value::as_str)
+            .or_else(|| object.get("actor").and_then(Value::as_str))
+            .unwrap_or("legacy")
+            .to_string();
+        let mut event = Event::new(action, actor, note);
+        let mut extra = Map::new();
+        extra.insert("legacy".into(), value.clone());
+        event.extra = extra;
+        let event_id = stable_id(&format!(
+            "event:{index}:{}",
+            sha256(serde_json::to_string(value).unwrap_or_default().as_bytes())
+        ));
+        let path = Item::event_path(&item_id, &event_id);
+        let bytes =
+            format::event_bytes(&event).map_err(|error| ImportError::Invalid(error.to_string()))?;
+        if let Some(plan) = plans.iter_mut().find(|plan| plan.id == item_id) {
+            plan.changes.push((path, Some(bytes)));
+            event_count += 1;
+        } else {
+            attached.push((item_id, vec![(path, Some(bytes))]));
+            event_count += 1;
+        }
+    }
+    for (id, changes) in attached {
+        if let Some(plan) = plans.iter_mut().find(|plan| plan.id == id) {
+            plan.changes.extend(changes);
+        }
+    }
+
+    // Build one commit per item from the same baseline. Existing refs are never rewritten.
+    let mut updates = Vec::new();
+    let mut published = Vec::new();
+    for plan in &plans {
+        let ref_name = format!("refs/heads/task/{}", plan.id);
+        if let Some(tip) = git.ref_target(&ref_name)? {
+            let mut same = true;
+            for (path, bytes) in &plan.changes {
+                if git.blob(&tip, path)?.as_deref() != bytes.as_deref() {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                continue;
+            }
+            return Err(ImportError::Collision(format!(
+                "`{ref_name}` already exists with different content; import will not rewrite it"
+            )));
+        }
+        let tree = git.tree_from(Some(&base), &plan.changes)?;
+        let message = format!(
+            "Work Items: import {} from the legacy ticket store\n",
+            plan.id
+        );
+        let commit = git.commit_object(&tree, std::slice::from_ref(&base), &message)?;
+        updates.push(RefUpdate {
+            name: ref_name.clone(),
+            new: commit.clone(),
+            old: "0".repeat(40),
+        });
+        published.push((ref_name, commit));
+    }
+
+    let receipt = Receipt {
+        v: 1,
+        import: import.clone(),
+        inputs_sha256: sha256(input_hashes.as_bytes()),
+        source_files,
+        ids,
+        items: plans.iter().map(|plan| plan.id.clone()).collect(),
+        events: event_count,
+        requirements: requirement_count,
+        unresolved: unresolved.clone(),
+        missing_attachments: missing_attachments.clone(),
+    };
+    let receipt_bytes =
+        serde_json::to_vec_pretty(&receipt).map_err(|error| ImportError::Io(error.to_string()))?;
+    let full_path = root.join(&receipt_path);
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| ImportError::Io(error.to_string()))?;
+    }
+    std::fs::write(&full_path, &receipt_bytes)
+        .map_err(|error| ImportError::Io(error.to_string()))?;
+    let add = git.output(&["add", "-A", "--", &format!(":(literal){receipt_path}")])?;
+    if !add.status.success() {
+        let _ = std::fs::remove_file(&full_path);
+        return Err(ImportError::Io(
+            String::from_utf8_lossy(&add.stderr).into_owned(),
+        ));
+    }
+    let receipt_tree = git.text(&["write-tree"])?;
+    let receipt_commit = git.commit_object(
+        &receipt_tree,
+        std::slice::from_ref(&base),
+        "Work Items: record the legacy import\n",
+    )?;
+    let branch = git.branch()?;
+    updates.push(RefUpdate {
+        name: format!("refs/heads/{branch}"),
+        new: receipt_commit.clone(),
+        old: base.clone(),
+    });
+    if let Err(error) = git.update_refs(&updates) {
+        // Keep the receipt file and the report useful, but leave the branch as it was.
+        let _ = git.output(&["read-tree", base.as_str()]);
+        let _ = std::fs::remove_file(&full_path);
+        return Err(ImportError::Git(error));
+    }
+
+    Ok(ImportReport {
+        import,
+        receipt: receipt_path,
+        receipt_commit: Some(receipt_commit),
+        items: plans.len(),
+        events: event_count,
+        requirements: requirement_count,
+        refs: published,
+        unresolved,
+        missing_attachments,
+        rerun: false,
+    })
+}
+
+struct Plan {
+    id: String,
+    changes: Vec<(String, Option<Vec<u8>>)>,
+}
+
+#[derive(Clone, Debug)]
+struct LegacyRecord {
+    id: String,
+    kind: String,
+    title: String,
+    description: String,
+    value: Value,
+    path: String,
+}
+
+fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
+    let mut files = Vec::new();
+    let entries = std::fs::read_dir(folder).map_err(|error| ImportError::Io(error.to_string()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let stem = name.trim_end_matches(".json");
+        if stem.is_empty() || stem == "index" {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|error| ImportError::Io(error.to_string()))?;
+        let relative = format!("{LEGACY_DIR}/{name}");
+        safe_path(&relative)?;
+        files.push((relative, bytes));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("Requirement")
+        .trim();
+    line.chars().take(72).collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A deterministic lowercase UUID-shaped id from a seed, so a rerun maps the same concept to the
+/// same id without counting branches.
+fn stable_id(seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// Unused refs that the import would create, for a preview without writing.
+pub fn preview(root: &Path) -> Result<Vec<String>, ImportError> {
+    let folder = root.join(LEGACY_DIR);
+    if !folder.is_dir() {
+        return Ok(Vec::new());
+    }
+    let files = read_legacy(&folder)?;
+    let mut ids = BTreeSet::new();
+    for (_, bytes) in files {
+        let value: Value = serde_json::from_slice(bytes.as_slice())
+            .map_err(|error| ImportError::Invalid(error.to_string()))?;
+        if let Some(uid) = value.get("uid").and_then(Value::as_str) {
+            ids.insert(uid.to_string());
+        }
+    }
+    Ok(ids
+        .into_iter()
+        .map(|id| format!("refs/heads/task/{id}"))
+        .collect())
+}

@@ -1,0 +1,810 @@
+//! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use intcad_project::project;
+use intcad_project::work_items::{
+    self, Confirm, CreateDraft, Git, Item, WorkItems, action, deliver, format, integrate, migrate,
+    store,
+};
+use serde_json::json;
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+struct Repo {
+    path: PathBuf,
+}
+
+impl Repo {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "intcad-wi-{label}-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        let repo = Self { path };
+        repo.run(&["init", "-q", "-b", "main", "."]);
+        repo.run(&["config", "user.name", "IntCAD Test"]);
+        repo.run(&["config", "user.email", "test@example.invalid"]);
+        std::fs::write(repo.path.join("README.md"), b"# Synthetic project\n").unwrap();
+        repo.run(&["add", "README.md"]);
+        repo.run(&["commit", "-q", "-m", "baseline"]);
+        repo
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let output = self.try_run(args);
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string()
+    }
+
+    fn try_run(&self, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .current_dir(&self.path)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("git runs")
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let path = self.path.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn read(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.path.join(path)).unwrap()
+    }
+
+    fn commit_all(&self, message: &str) -> String {
+        self.run(&["add", "-A"]);
+        self.run(&["commit", "-q", "-m", message]);
+        self.run(&["rev-parse", "HEAD"])
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn project(label: &str) -> (Repo, Git) {
+    let repo = Repo::new(label);
+    let made = project::attach(&repo.path.join("README.md"))
+        .expect("a project can be attached beside the design");
+    let _ = made;
+    repo.commit_all("project files");
+    let git = Git::open(&repo.path).expect("the repository opens");
+    (repo, git)
+}
+
+fn item_draft(kind: &str, title: &str) -> CreateDraft {
+    CreateDraft {
+        kind: kind.into(),
+        title: title.into(),
+        ..Default::default()
+    }
+}
+
+fn open_store(git: &Git) -> WorkItems {
+    WorkItems::open(git.root()).unwrap()
+}
+
+#[test]
+fn create_commits_a_definition_and_its_task_ref() {
+    let (repo, git) = project("create");
+    let store = open_store(&git);
+    let created = store
+        .create(item_draft("ticket", "Revise the bracket"))
+        .unwrap();
+    let id = created.item.id.clone();
+    assert_eq!(created.branch, format!("refs/heads/task/{id}"));
+    assert_eq!(created.item.key.as_deref(), Some("T01"));
+    let tip = git
+        .ref_target(&format!("refs/heads/task/{id}"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(tip, created.commit);
+    let bytes = git.blob(&tip, &Item::path(&id)).unwrap().unwrap();
+    let read = format::parse_item(&bytes).unwrap();
+    assert_eq!(read, created.item);
+    assert_eq!(
+        git.parents(&created.commit).unwrap(),
+        vec![git.resolve("HEAD").unwrap()]
+    );
+    assert!(
+        repo.read("README.md") == b"# Synthetic project\n",
+        "creation does not touch the work tree"
+    );
+    // A fresh store sees the same item.
+    assert_eq!(
+        open_store(&git).load(&id).unwrap().item.unwrap(),
+        created.item
+    );
+    let discoveries = open_store(&git).discover().unwrap();
+    assert_eq!(discoveries.len(), 1);
+    assert!(
+        discoveries[0]
+            .found
+            .iter()
+            .all(|found| found.source == store::Source::Local)
+    );
+}
+
+#[test]
+fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
+    let (_repo, git) = project("discover");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Same title")).unwrap();
+    let id = created.item.id.clone();
+    let remote_ref = format!("refs/remotes/origin/task/{id}");
+    // A second definition with the same id at a different tip.
+    let mut other = created.item.clone();
+    other.title = "Changed elsewhere".into();
+    let bytes = format::item_bytes(&other).unwrap();
+    let tree = git
+        .tree_from(Some(&created.commit), &[(Item::path(&id), Some(bytes))])
+        .unwrap();
+    let commit = git
+        .commit_object(&tree, &[created.commit.clone()], "elsewhere\n")
+        .unwrap();
+    git.update_ref(&intcad_project::work_items::git::RefUpdate {
+        name: remote_ref.clone(),
+        new: commit,
+        old: "0".repeat(40),
+    })
+    .unwrap();
+    let discoveries = store.discover().unwrap();
+    assert_eq!(discoveries.len(), 1);
+    assert!(discoveries[0].divergent());
+    let error = store.load(&id).unwrap_err();
+    assert!(
+        matches!(error, store::StoreError::Ambiguous { .. }),
+        "{error}"
+    );
+    // A contributor ref is not a task definition.
+    git.update_ref(&intcad_project::work_items::git::RefUpdate {
+        name: format!("refs/heads/work/{id}/alice"),
+        new: created.commit.clone(),
+        old: "0".repeat(40),
+    })
+    .unwrap();
+    let discoveries = store.discover().unwrap();
+    assert_eq!(discoveries.len(), 1);
+}
+
+#[test]
+fn a_malformed_definition_is_reported_and_never_repaired_on_open() {
+    let (repo, git) = project("malformed");
+    let store = open_store(&git);
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let base = git.resolve("HEAD").unwrap();
+    let tree = git
+        .tree_from(
+            Some(&base),
+            &[(Item::path(id), Some(b"{ not json }".to_vec()))],
+        )
+        .unwrap();
+    let commit = git.commit_object(&tree, &[base], "malformed\n").unwrap();
+    git.update_ref(&intcad_project::work_items::git::RefUpdate {
+        name: format!("refs/heads/task/{id}"),
+        new: commit.clone(),
+        old: "0".repeat(40),
+    })
+    .unwrap();
+    let discoveries = store.discover().unwrap();
+    let found = &discoveries[0].found[0];
+    assert!(found.error.is_some());
+    assert!(found.item.is_none());
+    assert_eq!(
+        git.resolve(&format!("refs/heads/task/{id}")).unwrap(),
+        commit,
+        "opening does not rewrite the ref"
+    );
+    assert_eq!(
+        git.blob(&commit, &Item::path(id)).unwrap().unwrap(),
+        b"{ not json }"
+    );
+    let _ = repo;
+}
+
+#[test]
+fn an_action_records_one_commit_for_every_changed_path() {
+    let (repo, git) = project("action");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    let base = writer.base().to_string();
+    let result = writer
+        .commit(
+            "edit the bracket",
+            &[
+                ("bracket.sc".into(), Some(b"model v1".to_vec())),
+                (
+                    ".intcad/work-items/aa/item.json".into(),
+                    Some(b"{}\n".to_vec()),
+                ),
+            ],
+        )
+        .unwrap();
+    assert!(result.recorded);
+    assert_eq!(git.parents(&result.commit).unwrap(), vec![base]);
+    assert_eq!(repo.read("bracket.sc"), b"model v1");
+    assert_eq!(repo.read(".intcad/work-items/aa/item.json"), b"{}\n");
+    assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+    assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "3");
+}
+
+#[test]
+fn an_action_with_no_tree_change_makes_no_commit() {
+    let (_repo, git) = project("nochange");
+    let before = git.resolve("HEAD").unwrap();
+    let mut writer = action::Writer::begin(&git).unwrap();
+    let result = writer
+        .commit(
+            "select only",
+            &[("README.md".into(), Some(b"# Synthetic project\n".to_vec()))],
+        )
+        .unwrap();
+    assert!(!result.recorded);
+    assert_eq!(git.resolve("HEAD").unwrap(), before);
+    assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+}
+
+#[test]
+fn a_dirty_work_tree_stops_before_mutation_but_runtime_cache_does_not() {
+    let (repo, git) = project("dirty");
+    repo.write("uncommitted.txt", b"mine");
+    let error = action::Writer::begin(&git).unwrap_err();
+    assert!(matches!(error, action::ActionError::Dirty(_)), "{error}");
+    std::fs::remove_file(repo.path.join("uncommitted.txt")).unwrap();
+    repo.write(".intcad/cache/temp.bin", b"cache");
+    let writer = action::Writer::begin(&git);
+    assert!(writer.is_ok(), "a cache file is runtime-only");
+}
+
+#[test]
+fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
+    let (repo, git) = project("raced");
+    std::fs::write(repo.path.join("README.md"), b"# Changed\n").unwrap();
+    repo.commit_all("changed");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    // Another writer moves the branch after this writer captured its base. Work Items' own lock
+    // prevents this inside the app; the test simulates an external tool.
+    let base = git.resolve("HEAD").unwrap();
+    git.update_ref(&intcad_project::work_items::git::RefUpdate {
+        name: "refs/heads/main".into(),
+        new: base.clone(),
+        old: base.clone(),
+    })
+    .unwrap();
+    // Rewrite the branch to a different commit through a tree change.
+    let tree = git
+        .tree_from(
+            Some(&base),
+            &[("external.txt".into(), Some(b"external".to_vec()))],
+        )
+        .unwrap();
+    let external = git
+        .commit_object(&tree, &[base.clone()], "external\n")
+        .unwrap();
+    git.update_ref(&intcad_project::work_items::git::RefUpdate {
+        name: "refs/heads/main".into(),
+        new: external.clone(),
+        old: base.clone(),
+    })
+    .unwrap();
+    let outcome = writer.commit("mine", &[("README.md".into(), Some(b"# Mine\n".to_vec()))]);
+    assert!(
+        outcome.is_err(),
+        "an expected-old failure is not a recorded action"
+    );
+    drop(writer);
+    assert_eq!(
+        repo.read("README.md"),
+        b"# Changed\n",
+        "the old bytes are restored"
+    );
+    assert_eq!(
+        git.resolve("HEAD").unwrap(),
+        external,
+        "the external tip is kept"
+    );
+    let journals = std::fs::read_dir(git.git_dir().join("intcad-work-items/journal"))
+        .unwrap()
+        .count();
+    assert_eq!(journals, 1, "the pending journal is kept for inspection");
+    let recovered = action::recover(&git).unwrap();
+    assert_eq!(recovered.len(), 1);
+    let after = std::fs::read_dir(git.git_dir().join("intcad-work-items/journal"))
+        .unwrap()
+        .count();
+    assert_eq!(after, 0, "recovery resolves the journal");
+    assert_eq!(repo.read("README.md"), b"# Changed\n");
+}
+
+#[test]
+fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
+    let (_repo, git) = project("edit");
+    let store = open_store(&git);
+    let mut draft = item_draft("ticket", "T01");
+    draft.extra.insert("future".into(), json!({"kept": true}));
+    let created = store.create(draft).unwrap();
+    let id = created.item.id.clone();
+    let mut item = store.load(&id).unwrap().item.unwrap();
+    item.title = "T01 revised".into();
+    let seen = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
+    let commit = store
+        .edit(&item, Some(&seen), Some("the hole moved"))
+        .unwrap();
+    assert!(commit.recorded);
+    let read = store.load(&id).unwrap().item.unwrap();
+    assert_eq!(read.title, "T01 revised");
+    assert_eq!(read.extra["future"]["kept"], json!(true));
+    let error = store.edit(&read, Some(&seen), None).unwrap_err();
+    assert!(
+        matches!(error, store::StoreError::Conflict { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
+    let (_repo, git) = project("comment");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Comment")).unwrap();
+    let id = created.item.id.clone();
+    let action = format::new_id();
+    let first = store
+        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .unwrap();
+    assert!(first.recorded);
+    let second = store
+        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .unwrap();
+    assert!(!second.recorded);
+    assert_eq!(second.commit, first.commit);
+    let events = store.events(&id).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "comment");
+    assert_eq!(events[0].actor, "alice");
+    let changed = store.load(&id).unwrap().item.unwrap();
+    let tree = git.commit_tree(&first.commit).unwrap();
+    assert_eq!(
+        git.blob(&tree, &Item::path(&id)).unwrap().unwrap(),
+        format::item_bytes(&created.item).unwrap()
+    );
+    let _ = (changed, _repo);
+}
+
+#[test]
+fn legacy_import_maps_ids_and_reruns_without_duplicates() {
+    let (repo, git) = project("import");
+    let legacy = json!({
+        "schemaVersion": 3, "uid": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "id": "T-1",
+        "title": "Revise the bracket", "text": "Move the mounting hole.",
+        "requirements": ["R-1: hole clearance 2 mm"], "parent": null, "goal": "G-1",
+        "waits": [], "attachments": ["drawing.pdf"], "state": "confirmed", "revision": 4
+    });
+    repo.write(
+        ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json",
+        serde_json::to_string(&legacy).unwrap().as_bytes(),
+    );
+    let goal = json!({
+        "schemaVersion": 3, "uid": "bb9994ea-90ae-44e2-ba69-2189ecab382d", "id": "G-1",
+        "title": "Bracket round", "request": "Make it fit.", "checks": ["mass < 50 g"],
+        "rounds": [{"number": 1, "opened": "2026-01-01"}], "state": "open", "revision": 2
+    });
+    repo.write(
+        ".intcad/tickets/bb9994ea-90ae-44e2-ba69-2189ecab382d.json",
+        serde_json::to_string(&goal).unwrap().as_bytes(),
+    );
+    let event = json!({"at": "2026-01-02", "actor": "person", "ticket": "T-1",
+        "uid": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "action": "comment", "note": "Clearance checked", "revision": 2});
+    repo.write(
+        ".intcad/tickets/events.jsonl",
+        format!("{}\n", event).as_bytes(),
+    );
+    repo.run(&["add", ".intcad/tickets"]);
+    repo.run(&["commit", "-q", "-m", "legacy store"]);
+    let report = migrate::import(&repo.path).unwrap();
+    assert_eq!(report.items, 3, "goal, ticket and one requirement");
+    assert_eq!(report.events, 1);
+    assert_eq!(report.requirements, 1);
+    assert!(report.unresolved.is_empty());
+    assert_eq!(report.missing_attachments, vec!["drawing.pdf"]);
+    for (name, _) in &report.refs {
+        let tip = git.ref_target(name).unwrap().unwrap();
+        let id = name.trim_start_matches("refs/heads/task/");
+        assert!(
+            git.blob(&tip, &Item::path(id)).unwrap().is_some(),
+            "{name} holds its definition"
+        );
+    }
+    let ticket_id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let item = WorkItems::open(&repo.path)
+        .unwrap()
+        .load(ticket_id)
+        .unwrap()
+        .item
+        .unwrap();
+    assert_eq!(item.key.as_deref(), Some("T-1"));
+    assert_eq!(item.extra["legacy"]["revision"], json!(4));
+    assert!(
+        item.links
+            .iter()
+            .any(|link| link.rel == "parent" && link.id == "bb9994ea-90ae-44e2-ba69-2189ecab382d")
+    );
+    assert!(item.links.iter().any(|link| link.rel == "requires"));
+    let events = WorkItems::open(&repo.path)
+        .unwrap()
+        .events(ticket_id)
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].text.as_deref(), Some("Clearance checked"));
+    assert!(repo.path.join(&report.receipt).is_file());
+    assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+    let rerun = migrate::import(&repo.path).unwrap();
+    assert!(rerun.rerun);
+    assert_eq!(rerun.items, 3);
+    // A changed legacy input is refused instead of silently rewritten.
+    let mut changed = legacy.clone();
+    changed["text"] = json!("Different");
+    repo.write(
+        ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json",
+        serde_json::to_string(&changed).unwrap().as_bytes(),
+    );
+    let error = migrate::import(&repo.path).unwrap_err();
+    assert!(error.to_string().contains("different inputs"), "{error}");
+}
+
+#[test]
+fn integration_merges_two_histories_with_an_explicit_path_choice() {
+    let (repo, git) = project("integrate");
+    let base = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-q", "-c", "work/alice"]);
+    repo.write("record.json", b"{\"hole\": 10, \"rib\": false}\n");
+    repo.run(&["add", "record.json"]);
+    repo.run(&["commit", "-q", "-m", "alice"]);
+    let alice = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-q", "main"]);
+    repo.write("record.json", b"{\"hole\": 10, \"rib\": true}\n");
+    repo.run(&["add", "record.json"]);
+    repo.run(&["commit", "-q", "-m", "bob"]);
+    let bob = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-q", "-c", "work/bob", &base]);
+    repo.write("record.json", b"{\"hole\": 12, \"rib\": false}\n");
+    repo.run(&["add", "record.json"]);
+    repo.run(&["commit", "-q", "-m", "bob edits hole"]);
+    let bob_edit = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-q", "main"]);
+    let mut integration =
+        integrate::Integration::start(&repo.path, "work/bob", "refs/heads/main").unwrap();
+    assert_eq!(integration.source_tip(), bob_edit);
+    assert_eq!(integration.target_tip(), bob);
+    let conflicts = integration.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let third = b"{\"hole\": 12, \"rib\": true, \"third\": true}\n";
+    let remaining = integration
+        .resolve("record.json", integrate::Choice::Third(third.to_vec()))
+        .unwrap();
+    assert!(remaining.is_empty());
+    let candidate = integration.finish("integrate bob\n").unwrap();
+    assert_eq!(candidate.parents, vec![bob.clone(), bob_edit]);
+    assert_eq!(
+        candidate.base,
+        git.text(&["merge-base", "refs/heads/main", &alice])
+            .unwrap()
+    );
+    assert_eq!(
+        git.blob(&candidate.commit, "record.json").unwrap().unwrap(),
+        third
+    );
+    assert_eq!(
+        git.ref_target("refs/heads/main").unwrap().unwrap(),
+        bob,
+        "integration does not deliver"
+    );
+    let _ = alice;
+}
+
+#[test]
+fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
+    let (repo, git) = project("deliver");
+    repo.run(&["switch", "-q", "-c", "work/alice"]);
+    repo.write("record.json", b"{\"hole\": 12}\n");
+    repo.run(&["add", "record.json"]);
+    repo.run(&["commit", "-q", "-m", "alice"]);
+    let alice = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-q", "main"]);
+    let target = git.resolve("HEAD").unwrap();
+    // Make a candidate tree that is not the current target tree.
+    let tree = git.tree_from(Some(&alice), &[]).unwrap();
+    let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let confirm = Confirm {
+        item: item.into(),
+        source: alice.clone(),
+        target_ref: "refs/heads/main".into(),
+        target: target.clone(),
+        candidate: tree.clone(),
+    };
+    let delivery = deliver::deliver(&repo.path, &confirm, "alice", "approved").unwrap();
+    assert_eq!(git.resolve("HEAD").unwrap(), delivery.commit);
+    assert_eq!(
+        git.resolve("HEAD").unwrap(),
+        delivery.commit,
+        "the checked-out target moved"
+    );
+    assert_eq!(
+        git.text(&["status", "--porcelain"]).unwrap(),
+        "",
+        "the target work tree is synchronized"
+    );
+    assert_eq!(
+        git.blob(&delivery.commit, &delivery.receipt)
+            .unwrap()
+            .is_some(),
+        true
+    );
+    let reconstructed = git
+        .tree_from(Some(&delivery.tree), &[(delivery.receipt.clone(), None)])
+        .unwrap();
+    assert_eq!(reconstructed, tree);
+    // A stale confirmation is refused.
+    let stale = Confirm {
+        item: item.into(),
+        source: alice,
+        target_ref: "refs/heads/main".into(),
+        target: target.clone(),
+        candidate: tree.clone(),
+    };
+    let error = deliver::deliver(&repo.path, &stale, "alice", "approved").unwrap_err();
+    assert!(
+        matches!(error, deliver::DeliveryError::Stale { .. }),
+        "{error}"
+    );
+    let history = deliver::history(&repo.path, item, &delivery.commit).unwrap();
+    assert_eq!(history.receipts.len(), 1);
+    let reverted = deliver::revert(&repo.path, "refs/heads/main", &delivery.commit, None).unwrap();
+    assert_eq!(
+        git.blob(&reverted, &delivery.receipt).unwrap(),
+        None,
+        "undo removes the receipt"
+    );
+    assert_eq!(git.resolve("HEAD").unwrap(), reverted);
+    let _ = (repo, json!({}));
+}
+
+#[test]
+fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
+    let temp = std::env::temp_dir().join(format!("intcad-wi-init-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let made = project::create(&temp, "Bracket", "Bracket").unwrap();
+    let root = made.project.root().to_path_buf();
+    let plan = WorkItems::plan_init(&root).unwrap();
+    assert!(plan.create_repository);
+    assert!(plan.create_baseline);
+    assert!(!root.join(".git").exists(), "the plan writes nothing");
+    // The repository is made and the person's Git identity is configured before the baseline.
+    let git_init = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap();
+    assert!(git_init.status.success());
+    for (key, value) in [
+        ("user.name", "IntCAD Test"),
+        ("user.email", "test@example.invalid"),
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let store = WorkItems::apply_init(&plan).unwrap();
+    let git = store.git();
+    assert!(git.has_head().unwrap());
+    assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+    let created = store.create(item_draft("goal", "First round")).unwrap();
+    assert!(git.ref_target(&created.branch).unwrap().is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_inside_another_repository_is_refused_as_ambiguous() {
+    let repo = Repo::new("nested");
+    let inner = repo.path.join("designs").join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let made = project::create(&inner, "Bracket", "Bracket").unwrap();
+    let error = WorkItems::plan_init(made.project.root()).unwrap_err();
+    assert!(
+        error.to_string().contains("inside another Git repository"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
+    let (repo, git) = project("check");
+    let store = open_store(&git);
+    let created = store
+        .create(item_draft("ticket", "Check the bracket"))
+        .unwrap();
+    let id = created.item.id.clone();
+    let inputs = work_items::Inputs {
+        paths: vec![work_items::check::Pin {
+            path: "bracket.sc".into(),
+            blob: "b1".into(),
+        }],
+        requirements: vec![],
+        selection: serde_json::Value::Null,
+        method: "measure".into(),
+        version: "1".into(),
+        units: "mm".into(),
+    };
+    let check = work_items::Check {
+        inputs: inputs.clone(),
+        measured: Some(12.0),
+        uncovered: vec!["stress is not measured".into()],
+        result: work_items::CheckResult::Pass,
+    };
+    let action = format::new_id();
+    let commit =
+        work_items::check::record(&repo.path, &id, "the app", &check, Some(&action)).unwrap();
+    assert!(commit.recorded);
+    let again =
+        work_items::check::record(&repo.path, &id, "the app", &check, Some(&action)).unwrap();
+    assert!(!again.recorded);
+    let events = store.events(&id).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "check");
+    assert_eq!(events[0].extra["check"]["result"], json!("pass"));
+    // A comment does not change the check's inputs.
+    store.comment(&id, "alice", "Reviewed", None).unwrap();
+    assert!(work_items::check::applies(&inputs, &inputs));
+    let changed = work_items::Inputs {
+        paths: vec![work_items::check::Pin {
+            path: "bracket.sc".into(),
+            blob: "b2".into(),
+        }],
+        ..inputs
+    };
+    assert!(!work_items::check::applies(&check.inputs, &changed));
+}
+
+#[test]
+fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
+    let (repo, git) = project("transport");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Portable")).unwrap();
+    let id = created.item.id.clone();
+    let remote = std::env::temp_dir().join(format!(
+        "intcad-wi-remote-{}-{}",
+        std::process::id(),
+        format::new_id()
+    ));
+    let _ = std::fs::remove_dir_all(&remote);
+    let bare = std::process::Command::new("git")
+        .args([
+            "init",
+            "--bare",
+            "-q",
+            "-b",
+            "main",
+            remote.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(bare.status.success());
+    let spec = work_items::Publish {
+        remote: remote.display().to_string(),
+        refspecs: vec![
+            format!("refs/heads/task/{id}:refs/heads/task/{id}"),
+            "refs/heads/main:refs/heads/main".into(),
+        ],
+        dry_run: false,
+    };
+    let report = work_items::transport::publish(&repo.path, &spec).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    let clone = std::env::temp_dir().join(format!(
+        "intcad-wi-clone-{}-{}",
+        std::process::id(),
+        format::new_id()
+    ));
+    let _ = std::fs::remove_dir_all(&clone);
+    let cloned = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(cloned.status.success());
+    let fetched = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["fetch", "-q", "origin"])
+        .output()
+        .unwrap();
+    assert!(fetched.status.success());
+    let tip = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["rev-parse", &format!("refs/remotes/origin/task/{id}")])
+        .output()
+        .unwrap();
+    assert!(tip.status.success());
+    let tip = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+    assert_eq!(tip, created.commit);
+    // Another publisher moves the remote's main first; the local main is then rejected, not forced.
+    for args in [
+        ["config", "user.name", "Other"],
+        ["config", "user.email", "other@example.invalid"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&clone)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let other = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["commit", "--allow-empty", "-q", "-m", "other publisher"])
+        .output()
+        .unwrap();
+    assert!(other.status.success());
+    let pushed = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["push", "-q", "origin", "main"])
+        .output()
+        .unwrap();
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+    let local = git.resolve("HEAD").unwrap();
+    let raced = work_items::Publish {
+        remote: remote.display().to_string(),
+        refspecs: vec![format!("refs/heads/main:refs/heads/main")],
+        dry_run: false,
+    };
+    let raced = work_items::transport::publish(&repo.path, &raced).unwrap();
+    assert!(
+        !raced.rejected.is_empty(),
+        "a non-fast-forward push is rejected"
+    );
+    assert!(raced.local_commits_remain);
+    assert_eq!(
+        git.resolve("HEAD").unwrap(),
+        local,
+        "a rejection does not rewrite local commits"
+    );
+    let _ = (repo, clone);
+}

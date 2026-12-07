@@ -1,0 +1,400 @@
+//! Checks: pinned inputs, measured values, uncovered conditions, and mass limits.
+//!
+//! A check applies only to the exact dependency blobs, requirement revisions, selection and
+//! method it recorded. A comment does not invalidate it; changing any input does. An imported or
+//! assistant-asserted number is not a measurement, and an unknown mass is never a pass.
+
+use std::fmt;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::action::{self, ActionError};
+use super::format::{self, Event};
+use super::git::{Git, GitError};
+
+/// One pinned model, assembly, material or resource path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Pin {
+    pub path: String,
+    pub blob: String,
+}
+
+/// One requirement definition at the revision the check used.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RequirementPin {
+    pub id: String,
+    pub blob: String,
+}
+
+/// Everything that decides whether a check applies.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Inputs {
+    #[serde(default)]
+    pub paths: Vec<Pin>,
+    #[serde(default)]
+    pub requirements: Vec<RequirementPin>,
+    #[serde(default)]
+    pub selection: Value,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub units: String,
+}
+
+/// What a check concluded, kept separate from the person who reviewed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckResult {
+    /// The measured value meets the limit.
+    Pass,
+    /// The measured value misses the limit.
+    Miss,
+    /// An input is missing or the condition is unsupported; there is no number.
+    NotChecked,
+    /// A person, or a named check, must decide; the app has no passing number.
+    Manual,
+}
+
+/// One recorded check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    pub inputs: Inputs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<f64>,
+    #[serde(default)]
+    pub uncovered: Vec<String>,
+    pub result: CheckResult,
+}
+
+/// Why a check could not be recorded.
+#[derive(Debug)]
+pub enum CheckError {
+    Git(GitError),
+    Action(ActionError),
+    Format(String),
+    /// The item does not have a local task branch.
+    Missing(String),
+}
+
+impl fmt::Display for CheckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Action(error) => write!(f, "{error}"),
+            Self::Format(message) | Self::Missing(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for CheckError {}
+
+impl From<GitError> for CheckError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<ActionError> for CheckError {
+    fn from(error: ActionError) -> Self {
+        Self::Action(error)
+    }
+}
+
+/// Record one check as its own event on the item's task branch. The caller supplies the
+/// measurements taken by the app or a trusted executor; an assistant's reported value is not a
+/// measurement and should not be passed here as one.
+pub fn record(
+    root: &Path,
+    item: &str,
+    actor: &str,
+    check: &Check,
+    action: Option<&str>,
+) -> Result<super::store::Commit, CheckError> {
+    format::safe_id(item).map_err(|error| CheckError::Format(error.to_string()))?;
+    let git = Git::open(root)?;
+    let ref_name = format!("refs/heads/task/{item}");
+    let Some(tip) = git.ref_target(&ref_name)? else {
+        return Err(CheckError::Missing(format!("`{ref_name}` does not exist")));
+    };
+    let id = match action {
+        Some(action) => {
+            format::safe_id(action).map_err(|error| CheckError::Format(error.to_string()))?;
+            action.to_string()
+        }
+        None => format::new_id(),
+    };
+    let path = format::Item::event_path(item, &id);
+    if action.is_some() && git.blob(&tip, &path)?.is_some() {
+        return Ok(super::store::Commit {
+            ref_name,
+            commit: tip.clone(),
+            tree: git.commit_tree(&tip)?,
+            recorded: false,
+        });
+    }
+    let mut event = Event::new("check", actor.into(), None);
+    let mut extra = Map::new();
+    extra.insert(
+        "check".into(),
+        serde_json::to_value(check).map_err(|error| CheckError::Format(error.to_string()))?,
+    );
+    event.extra = extra;
+    let bytes =
+        format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+    let committed = action::commit_on_ref(
+        &git,
+        &ref_name,
+        None,
+        &[(path, Some(bytes))],
+        &format!("Work Items: record a check on {item}\n"),
+        false,
+    )?;
+    Ok(super::store::Commit {
+        ref_name,
+        commit: committed.commit,
+        tree: committed.tree,
+        recorded: committed.recorded,
+    })
+}
+
+/// Whether a recorded check still applies to the current inputs. Matching inputs establish
+/// applicability; they do not establish that the value came from a trusted executor.
+pub fn applies(recorded: &Inputs, current: &Inputs) -> bool {
+    let mut a = recorded.paths.clone();
+    let mut b = current.paths.clone();
+    a.sort();
+    b.sort();
+    let mut ra = recorded.requirements.clone();
+    let mut rb = current.requirements.clone();
+    ra.sort();
+    rb.sort();
+    a == b
+        && ra == rb
+        && recorded.selection == current.selection
+        && recorded.method == current.method
+        && recorded.version == current.version
+        && recorded.units == current.units
+}
+
+/// The parts of current inputs that a recorded check no longer covers.
+pub fn stale_reasons(recorded: &Inputs, current: &Inputs) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let mut recorded_paths: Vec<&Pin> = recorded.paths.iter().collect();
+    let mut current_paths: Vec<&Pin> = current.paths.iter().collect();
+    recorded_paths.sort();
+    current_paths.sort();
+    if recorded_paths != current_paths {
+        reasons.push("model or dependency blobs changed".into());
+    }
+    if recorded.requirements != current.requirements {
+        reasons.push("requirement revisions changed".into());
+    }
+    if recorded.selection != current.selection {
+        reasons.push("the selected faces, instances or configuration changed".into());
+    }
+    if recorded.method != current.method || recorded.version != current.version {
+        reasons.push("the check method or version changed".into());
+    }
+    if recorded.units != current.units {
+        reasons.push("the units changed".into());
+    }
+    reasons
+}
+
+/// How a mass limit may be judged.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mass {
+    /// No material or density result: there is no number.
+    Unknown,
+    /// A legacy assumed density: not a measured pass or miss.
+    Assumed(f64),
+    /// A value the app measured on the pinned design.
+    Measured(f64),
+    /// A bought part's declared unit mass; it counts as measured only after a person confirms it.
+    Declared { mass: f64, confirmed: bool },
+}
+
+/// The outcome of comparing a mass to a limit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MassOutcome {
+    /// An input is missing or unsupported; do not record a pass or a miss.
+    NotChecked(String),
+    /// A measured value that passes or misses.
+    Measured { pass: bool, mass: f64 },
+    /// A confirmed declaration; the comparison says that it includes declared mass.
+    IncludesDeclared { pass: bool, mass: f64 },
+    /// The declaration needs a person's confirmation before it can count.
+    NeedsConfirmation { mass: f64 },
+}
+
+/// Compare a mass limit with the available status. Missing inputs take precedence over a
+/// declaration, and an assumed density never produces a pass or a miss.
+pub fn mass_outcome(limit: f64, mass: &Mass) -> MassOutcome {
+    match mass {
+        Mass::Unknown => MassOutcome::NotChecked("material or mass missing".into()),
+        Mass::Assumed(value) => MassOutcome::NotChecked(format!(
+            "legacy assumed density {value}; not a measured value"
+        )),
+        Mass::Measured(value) => MassOutcome::Measured {
+            pass: *value <= limit,
+            mass: *value,
+        },
+        Mass::Declared {
+            mass,
+            confirmed: false,
+        } => MassOutcome::NeedsConfirmation { mass: *mass },
+        Mass::Declared {
+            mass,
+            confirmed: true,
+        } => MassOutcome::IncludesDeclared {
+            pass: *mass <= limit,
+            mass: *mass,
+        },
+    }
+}
+
+/// The whole-design or subassembly outcome: any missing required input wins over a declaration.
+pub fn mass_outcome_with_inputs(limit: f64, mass: &Mass, missing_inputs: &[String]) -> MassOutcome {
+    if !missing_inputs.is_empty() {
+        return MassOutcome::NotChecked(format!("missing inputs: {}", missing_inputs.join(", ")));
+    }
+    mass_outcome(limit, mass)
+}
+
+/// A recorded receipt for a human review of the exact check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    pub check: String,
+    pub decision: String,
+    #[serde(default)]
+    pub inputs: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(path: &str, blob: &str) -> Pin {
+        Pin {
+            path: path.into(),
+            blob: blob.into(),
+        }
+    }
+
+    #[test]
+    fn a_comment_keeps_applicability_and_a_model_change_removes_it() {
+        let recorded = Inputs {
+            paths: vec![pin("bracket.sc", "b1")],
+            requirements: vec![],
+            selection: Value::Null,
+            method: "measure".into(),
+            version: "1".into(),
+            units: "mm".into(),
+        };
+        let same = recorded.clone();
+        assert!(applies(&recorded, &same));
+        let changed = Inputs {
+            paths: vec![pin("bracket.sc", "b2")],
+            ..same.clone()
+        };
+        assert!(!applies(&recorded, &changed));
+        assert!(
+            stale_reasons(&recorded, &changed)
+                .iter()
+                .any(|reason| reason.contains("blobs"))
+        );
+    }
+
+    #[test]
+    fn sorted_paths_and_requirements_are_the_same_inputs() {
+        let a = Inputs {
+            paths: vec![pin("a.sc", "1"), pin("b.sc", "2")],
+            requirements: vec![
+                RequirementPin {
+                    id: "r1".into(),
+                    blob: "x".into(),
+                },
+                RequirementPin {
+                    id: "r2".into(),
+                    blob: "y".into(),
+                },
+            ],
+            selection: Value::Null,
+            method: "measure".into(),
+            version: "1".into(),
+            units: "mm".into(),
+        };
+        let mut b = a.clone();
+        b.paths.reverse();
+        b.requirements.reverse();
+        assert!(applies(&a, &b));
+    }
+
+    #[test]
+    fn an_unknown_or_assumed_mass_is_never_a_pass() {
+        assert!(matches!(
+            mass_outcome(50.0, &Mass::Unknown),
+            MassOutcome::NotChecked(_)
+        ));
+        assert!(matches!(
+            mass_outcome(50.0, &Mass::Assumed(10.0)),
+            MassOutcome::NotChecked(_)
+        ));
+    }
+
+    #[test]
+    fn a_declared_mass_needs_confirmation_and_says_so() {
+        assert_eq!(
+            mass_outcome(
+                50.0,
+                &Mass::Declared {
+                    mass: 10.0,
+                    confirmed: false
+                }
+            ),
+            MassOutcome::NeedsConfirmation { mass: 10.0 }
+        );
+        assert_eq!(
+            mass_outcome(
+                50.0,
+                &Mass::Declared {
+                    mass: 10.0,
+                    confirmed: true
+                }
+            ),
+            MassOutcome::IncludesDeclared {
+                pass: true,
+                mass: 10.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_input_wins_over_a_declaration() {
+        let outcome = mass_outcome_with_inputs(
+            50.0,
+            &Mass::Declared {
+                mass: 1.0,
+                confirmed: true,
+            },
+            &["material".into()],
+        );
+        assert!(
+            matches!(outcome, MassOutcome::NotChecked(message) if message.contains("material"))
+        );
+    }
+
+    #[test]
+    fn a_measured_miss_stays_a_miss() {
+        assert_eq!(
+            mass_outcome(5.0, &Mass::Measured(7.5)),
+            MassOutcome::Measured {
+                pass: false,
+                mass: 7.5
+            }
+        );
+    }
+}

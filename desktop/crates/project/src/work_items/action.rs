@@ -1,0 +1,681 @@
+//! The action boundary: one lock, one staging area, one verified commit.
+//!
+//! A finished action installs its complete write set, checks the project-owned paths, and records
+//! exactly one ordinary commit if the tree changed. A failure keeps the pending bytes and the old
+//! bytes outside tracked paths so a person can inspect and retry the same action.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::format::{self, FormatError};
+use super::git::{Git, GitError, RefUpdate, StatusEntry};
+use super::lock::{Lock, LockError};
+
+/// Why an action was not recorded.
+#[derive(Debug)]
+pub enum ActionError {
+    /// Git was unavailable or refused a command.
+    Git(GitError),
+    /// Another writer holds the lock.
+    Lock(LockError),
+    /// The repository configuration would rewrite or merge content implicitly.
+    UnsafeConfiguration(Vec<String>),
+    /// The work tree or index was already dirty.
+    Dirty(Vec<StatusEntry>),
+    /// Git has no identity to author a commit.
+    Identity(String),
+    /// A path is not a safe repository-relative path.
+    Path(String),
+    /// Files could not be staged or installed.
+    Io(String),
+    /// The commit did not contain the staged bytes.
+    Verification(String),
+    /// A definition could not be serialized.
+    Format(FormatError),
+}
+
+impl fmt::Display for ActionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::UnsafeConfiguration(found) => {
+                write!(
+                    f,
+                    "this repository configures content rewriting or merge drivers ({}); Work Items will not record while they are active",
+                    found.join("; ")
+                )
+            }
+            Self::Dirty(entries) => {
+                let list: Vec<String> = entries
+                    .iter()
+                    .take(8)
+                    .map(|entry| format!("{} {}", entry.code, entry.path))
+                    .collect();
+                write!(
+                    f,
+                    "the project already has changes that are not committed ({}); inspect, adopt or recover them before recording new work",
+                    list.join(", ")
+                )
+            }
+            Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
+            Self::Path(path) => write!(f, "`{path}` is not a safe repository-relative path"),
+            Self::Io(message) => write!(f, "{message}"),
+            Self::Verification(message) => write!(f, "{message}"),
+            Self::Format(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ActionError {}
+
+impl From<GitError> for ActionError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<LockError> for ActionError {
+    fn from(error: LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+impl From<FormatError> for ActionError {
+    fn from(error: FormatError) -> Self {
+        Self::Format(error)
+    }
+}
+
+/// What one finished action recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionResult {
+    /// The commit that now holds the action, or the base commit when the tree did not change.
+    pub commit: String,
+    /// The tree of that commit.
+    pub tree: String,
+    /// Repository-relative paths in the write set.
+    pub paths: Vec<String>,
+    /// Whether a new commit was made.
+    pub recorded: bool,
+}
+
+/// One file in a write set, kept for recovery.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct JournalPath {
+    path: String,
+    new_sha256: String,
+    old_sha256: Option<String>,
+    old_exists: bool,
+}
+
+/// The record written before any destination is replaced.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Journal {
+    action: String,
+    branch: String,
+    base: String,
+    commit: Option<String>,
+    tree: Option<String>,
+    paths: Vec<JournalPath>,
+    started_unix_nanos: u128,
+}
+
+/// A writer that holds the project lock for one action.
+#[derive(Debug)]
+pub struct Writer<'a> {
+    git: &'a Git,
+    lock: Lock,
+    base: String,
+    branch: String,
+}
+
+impl<'a> Writer<'a> {
+    /// Take the lock and verify that the repository may record an action right now.
+    pub fn begin(git: &'a Git) -> Result<Self, ActionError> {
+        let lock = Lock::acquire(git)?;
+        if !git.has_head()? {
+            return Err(ActionError::Io(
+                "the project has no baseline commit; commit its files before recording Work Items"
+                    .into(),
+            ));
+        }
+        let unsafe_configuration = git.unsafe_configuration()?;
+        if !unsafe_configuration.is_empty() {
+            return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+        }
+        let dirty: Vec<StatusEntry> = git
+            .status()?
+            .into_iter()
+            .filter(|entry| !git.runtime_only(&entry.path))
+            .collect();
+        if !dirty.is_empty() {
+            return Err(ActionError::Dirty(dirty));
+        }
+        let (branch, base) = git.branch_tip()?;
+        let identities = git.identity()?;
+        if identities.iter().any(|identity| identity.trim().is_empty()) {
+            return Err(ActionError::Identity(
+                "configure user.name and user.email".into(),
+            ));
+        }
+        Ok(Self {
+            git,
+            lock,
+            base,
+            branch,
+        })
+    }
+
+    /// The lock this writer holds.
+    pub fn lock(&self) -> &Lock {
+        &self.lock
+    }
+    /// The branch this writer advances.
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+    /// The commit the action starts from.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Install and record one write set. `changes` are `(path, Some(bytes))` writes or
+    /// `(path, None)` deletions.
+    pub fn commit(
+        &mut self,
+        message: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> Result<ActionResult, ActionError> {
+        if changes.is_empty() {
+            return Err(ActionError::Io(
+                "an action with no file changes cannot be recorded".into(),
+            ));
+        }
+        for (path, _) in changes {
+            safe_path(path)?;
+        }
+        let action = format::new_id();
+        let staging = self.git.private(&format!("staging/{action}"))?;
+        let backups = self.git.private(&format!("backups/{action}"))?;
+        let journal_dir = self.git.private("journal")?;
+        let journal_path = journal_dir.join(format!("{action}.json"));
+
+        let mut entries = Vec::with_capacity(changes.len());
+        let mut staged = Vec::with_capacity(changes.len());
+        for (path, bytes) in changes {
+            let destination = self.git.root().join(path);
+            let old = std::fs::read(&destination).ok();
+            if let Some(bytes) = &old {
+                write_synced(&backups.join(path), bytes)?;
+            }
+            entries.push(JournalPath {
+                path: path.clone(),
+                new_sha256: bytes
+                    .as_ref()
+                    .map(|bytes| sha256(bytes))
+                    .unwrap_or_default(),
+                old_sha256: old.as_ref().map(|bytes| sha256(bytes)),
+                old_exists: old.is_some(),
+            });
+            let stage = bytes.as_ref().map(|bytes| {
+                let stage = staging.join(path);
+                let _ = write_synced(&stage, bytes);
+                stage
+            });
+            staged.push(Staged {
+                path: path.clone(),
+                bytes: bytes.clone(),
+                stage,
+                destination,
+            });
+        }
+
+        let mut journal = Journal {
+            action: action.clone(),
+            branch: self.branch.clone(),
+            base: self.base.clone(),
+            commit: None,
+            tree: None,
+            paths: entries,
+            started_unix_nanos: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0),
+        };
+        write_json(&journal_path, &journal)?;
+
+        let outcome = (|| -> Result<ActionResult, ActionError> {
+            install(&staged)?;
+            let mut add_args: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
+            for (path, _) in changes {
+                add_args.push(format!(":(literal){path}"));
+            }
+            let output = self.git.output(&add_args)?;
+            if !output.status.success() {
+                return Err(ActionError::Io(format!(
+                    "`git add` failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            let tree = self.git.text(&["write-tree"])?;
+            let base_tree = self.git.commit_tree(&self.base)?;
+            if tree == base_tree {
+                return Ok(ActionResult {
+                    commit: self.base.clone(),
+                    tree,
+                    paths: changes.iter().map(|(path, _)| path.clone()).collect(),
+                    recorded: false,
+                });
+            }
+            let message = format!("{message}\n\nWork-Items-Action: {action}\n");
+            let commit =
+                self.git
+                    .commit_object(&tree, std::slice::from_ref(&self.base), &message)?;
+            journal.commit = Some(commit.clone());
+            journal.tree = Some(tree.clone());
+            write_json(&journal_path, &journal)?;
+            let update = RefUpdate {
+                name: format!("refs/heads/{}", self.branch),
+                new: commit.clone(),
+                old: self.base.clone(),
+            };
+            self.git.update_ref(&update)?;
+            self.verify(&commit, changes)?;
+            if self.git.resolve(&format!("refs/heads/{}", self.branch))? != commit {
+                return Err(ActionError::Verification(format!(
+                    "the branch `{}` did not advance to {commit}",
+                    self.branch
+                )));
+            }
+            Ok(ActionResult {
+                commit,
+                tree,
+                paths: changes.iter().map(|(path, _)| path.clone()).collect(),
+                recorded: true,
+            })
+        })();
+
+        match outcome {
+            Ok(result) => {
+                let _ = std::fs::remove_file(&journal_path);
+                let _ = std::fs::remove_dir_all(&staging);
+                let _ = std::fs::remove_dir_all(&backups);
+                Ok(result)
+            }
+            Err(error) => {
+                self.restore_after_failure(&action, &staged, &journal_path, &staging, &backups);
+                Err(error)
+            }
+        }
+    }
+
+    /// Verify that the committed tree holds the staged bytes at every path.
+    fn verify(
+        &self,
+        commit: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+    ) -> Result<(), ActionError> {
+        for (path, bytes) in changes {
+            match bytes {
+                Some(bytes) => {
+                    if self.git.blob(commit, path)?.as_deref() != Some(bytes.as_slice()) {
+                        return Err(ActionError::Verification(format!(
+                            "the commit `{commit}` does not hold the staged bytes at `{path}`"
+                        )));
+                    }
+                }
+                None => {
+                    if self.git.blob(commit, path)?.is_some() {
+                        return Err(ActionError::Verification(format!(
+                            "the commit `{commit}` still holds `{path}` after its deletion"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_after_failure(
+        &self,
+        action: &str,
+        staged: &[Staged],
+        journal_path: &Path,
+        staging: &Path,
+        backups: &Path,
+    ) {
+        // Put every destination back to its old bytes; a created file is removed. The index is
+        // reset to the captured base (the work tree was required clean, so nothing else is lost).
+        for entry in staged {
+            let backup = backups.join(&entry.path);
+            if let Ok(bytes) = std::fs::read(&backup) {
+                let _ = write_synced(&entry.destination, &bytes);
+            } else {
+                let _ = std::fs::remove_file(&entry.destination);
+            }
+        }
+        let _ = self.git.output(&["read-tree", &self.base]);
+        // Keep the pending bytes under a private, untracked name for an explicit retry.
+        let pending = self
+            .git
+            .private("pending")
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(action);
+        let _ = copy_tree(staging, &pending);
+        let _ = std::fs::remove_dir_all(staging);
+        let _ = journal_path;
+    }
+}
+
+/// One staged change.
+struct Staged {
+    path: String,
+    bytes: Option<Vec<u8>>,
+    stage: Option<PathBuf>,
+    destination: PathBuf,
+}
+
+fn install(staged: &[Staged]) -> Result<(), ActionError> {
+    for entry in staged {
+        if let Some(parent) = entry.destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ActionError::Io(format!("could not make `{}`: {error}", parent.display()))
+            })?;
+        }
+        match (&entry.bytes, &entry.stage) {
+            (Some(_), Some(stage)) => {
+                std::fs::rename(stage, &entry.destination).map_err(|error| {
+                    ActionError::Io(format!(
+                        "could not install `{}` atomically: {error}",
+                        entry.path
+                    ))
+                })?;
+            }
+            _ => match std::fs::remove_file(&entry.destination) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ActionError::Io(format!(
+                        "could not delete `{}`: {error}",
+                        entry.destination.display()
+                    )));
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+/// The safe form of a path this action may write.
+pub fn safe_path(path: &str) -> Result<(), ActionError> {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return Err(ActionError::Path(path.into()));
+    }
+    if path == ".git"
+        || path.starts_with(".git/")
+        || path.contains("/../")
+        || path == ".."
+        || path.starts_with("../")
+        || path.ends_with('/')
+    {
+        return Err(ActionError::Path(path.into()));
+    }
+    Ok(())
+}
+
+/// Commit a tree change on a named ref without touching the work tree or its index. Used for
+/// item definitions and events on `task/<id>` branches.
+pub fn commit_on_ref(
+    git: &Git,
+    ref_name: &str,
+    base_for_new: Option<&str>,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+    expect_absent: bool,
+) -> Result<ActionResult, ActionError> {
+    for (path, _) in changes {
+        safe_path(path)?;
+    }
+    let _lock = Lock::acquire(git)?;
+    let unsafe_configuration = git.unsafe_configuration()?;
+    if !unsafe_configuration.is_empty() {
+        return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+    }
+    git.identity()?;
+    let base = git.ref_target(ref_name)?;
+    if expect_absent && let Some(base) = &base {
+        return Err(ActionError::Verification(format!(
+            "the ref `{ref_name}` already exists at {base}"
+        )));
+    }
+    let parent = match (&base, base_for_new) {
+        (Some(base), _) => Some(base.clone()),
+        (None, Some(base)) => Some(git.resolve(base)?),
+        (None, None) => None,
+    };
+    let tree = git.tree_from(parent.as_deref(), changes)?;
+    if let Some(base) = &parent
+        && base
+            == &base_for_new
+                .map(str::to_string)
+                .unwrap_or_else(|| base.clone())
+        && git.commit_tree(base)? == tree
+    {
+        return Ok(ActionResult {
+            commit: base.clone(),
+            tree,
+            paths: changes.iter().map(|(path, _)| path.clone()).collect(),
+            recorded: false,
+        });
+    }
+    let parents: Vec<String> = parent.iter().cloned().collect();
+    let commit = git.commit_object(&tree, &parents, message)?;
+    let update = RefUpdate {
+        name: ref_name.into(),
+        new: commit.clone(),
+        old: base.unwrap_or_else(|| "0".repeat(40)),
+    };
+    git.update_ref(&update)?;
+    for (path, bytes) in changes {
+        match bytes {
+            Some(bytes) if git.blob(&commit, path)?.as_deref() != Some(bytes.as_slice()) => {
+                return Err(ActionError::Verification(format!(
+                    "the commit `{commit}` does not hold the bytes at `{path}`"
+                )));
+            }
+            None if git.blob(&commit, path)?.is_some() => {
+                return Err(ActionError::Verification(format!(
+                    "the commit `{commit}` still holds `{path}` after its deletion"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(ActionResult {
+        commit,
+        tree,
+        paths: changes.iter().map(|(path, _)| path.clone()).collect(),
+        recorded: true,
+    })
+}
+
+/// What recovery did with one unfinished journal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recovery {
+    /// The action had committed; cleanup finished without a second commit.
+    Cleaned(String),
+    /// The action had not committed; the old work-tree bytes were restored.
+    Restored(String),
+    /// Neither the old nor the new state could be proven; both were preserved.
+    Manual { action: String, directory: PathBuf },
+}
+
+/// Finish or restore every unfinished action journal. Safe to call at project open.
+pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
+    let _lock = Lock::acquire(git)?;
+    let journal_dir = git.private("journal")?;
+    let mut outcomes = Vec::new();
+    let entries = match std::fs::read_dir(&journal_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(outcomes),
+        Err(error) => return Err(ActionError::Io(error.to_string())),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else {
+            continue;
+        };
+        let backups = git.private(&format!("backups/{}", journal.action))?;
+        let staging = git.private(&format!("staging/{}", journal.action))?;
+        let published = match &journal.commit {
+            Some(commit) if git.object_kind(commit)?.as_deref() == Some("commit") => {
+                let tree = git.commit_tree(commit)?;
+                let branch_tip = git.ref_target(&format!("refs/heads/{}", journal.branch))?;
+                journal.tree.as_deref() == Some(tree.as_str())
+                    && (branch_tip.as_deref() == Some(commit.as_str())
+                        || git.resolve("HEAD").ok().as_deref() == Some(commit.as_str()))
+            }
+            _ => false,
+        };
+        if published {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&backups);
+            let _ = std::fs::remove_dir_all(&staging);
+            outcomes.push(Recovery::Cleaned(journal.action));
+            continue;
+        }
+        let head = git.resolve("HEAD").ok();
+        if head.as_deref() == Some(journal.base.as_str()) {
+            for entry in &journal.paths {
+                let destination = git.root().join(&entry.path);
+                let backup = backups.join(&entry.path);
+                if entry.old_exists {
+                    if let Ok(bytes) = std::fs::read(&backup) {
+                        let _ = write_synced(&destination, &bytes);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&destination);
+                }
+            }
+            let _ = git.output(&["read-tree", journal.base.as_str()]);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&backups);
+            let _ = std::fs::remove_dir_all(&staging);
+            outcomes.push(Recovery::Restored(journal.action));
+            continue;
+        }
+        // Neither state can be proven. Preserve both for a person and never overwrite a file.
+        let recovery = git.private(&format!("recovery/{}", journal.action))?;
+        copy_tree(&backups, &recovery.join("old"))?;
+        copy_tree(&staging, &recovery.join("new"))?;
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&backups);
+        let _ = std::fs::remove_dir_all(&staging);
+        outcomes.push(Recovery::Manual {
+            action: journal.action,
+            directory: recovery,
+        });
+    }
+    Ok(outcomes)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), ActionError> {
+    if !from.exists() {
+        return Ok(());
+    }
+    for entry in walk(from).map_err(|error| ActionError::Io(error.to_string()))? {
+        let relative = entry
+            .strip_prefix(from)
+            .map_err(|_| ActionError::Io("a recovery path escaped its source".into()))?;
+        let destination = to.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&destination)
+                .map_err(|error| ActionError::Io(error.to_string()))?;
+        } else if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| ActionError::Io(error.to_string()))?;
+            std::fs::copy(&entry, &destination)
+                .map_err(|error| ActionError::Io(error.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+fn walk(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                stack.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| ActionError::Io(error.to_string()))?;
+    }
+    let mut file = std::fs::File::create(path).map_err(|error| {
+        ActionError::Io(format!("could not write `{}`: {error}", path.display()))
+    })?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            ActionError::Io(format!("could not flush `{}`: {error}", path.display()))
+        })?;
+    Ok(())
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), ActionError> {
+    let bytes =
+        serde_json::to_vec_pretty(value).map_err(|error| ActionError::Io(error.to_string()))?;
+    write_synced(path, &bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The bytes a path holds today, for diagnostics.
+pub fn current_bytes(git: &Git, path: &str) -> Option<Vec<u8>> {
+    std::fs::read(git.root().join(path)).ok()
+}
+
+/// Every path currently recorded in the index, relative to the root.
+pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError> {
+    let output = git.output(&["ls-files", "--stage", "-z"])?;
+    if !output.status.success() {
+        return Err(ActionError::Git(GitError::Repository(
+            "`git ls-files` failed".into(),
+        )));
+    }
+    let mut paths = BTreeMap::new();
+    for field in output.stdout.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(field);
+        let Some((meta, path)) = text.split_once('\t') else {
+            continue;
+        };
+        let object = meta.split_whitespace().nth(1).unwrap_or("");
+        paths.insert(path.to_string(), object.to_string());
+    }
+    Ok(paths)
+}

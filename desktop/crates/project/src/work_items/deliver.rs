@@ -1,0 +1,405 @@
+//! Formal delivery, receipts, history and undo.
+
+use std::fmt;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::action::{ActionError, safe_path};
+use super::format::{self, Event};
+use super::git::{Git, GitError, RefUpdate};
+use super::lock::{Lock, LockError};
+
+/// Why a delivery or history operation was refused.
+#[derive(Debug)]
+pub enum DeliveryError {
+    Git(GitError),
+    Lock(LockError),
+    /// The item id, ref or candidate is not usable.
+    Invalid(String),
+    /// The target ref moved after the reviewer saw it.
+    Stale {
+        expected: String,
+        found: String,
+    },
+    /// The frozen candidate tree is not an object this repository holds.
+    MissingCandidate(String),
+    /// A path could not be restored.
+    Unresolved(Vec<String>),
+    Io(String),
+}
+
+impl fmt::Display for DeliveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(error) => write!(f, "{error}"),
+            Self::Lock(error) => write!(f, "{error}"),
+            Self::Invalid(message) => write!(f, "{message}"),
+            Self::Stale { expected, found } => write!(
+                f,
+                "the target moved from {expected} to {found}; review the updated candidate before confirming again"
+            ),
+            Self::MissingCandidate(candidate) => write!(
+                f,
+                "the candidate tree `{candidate}` is not in this repository"
+            ),
+            Self::Unresolved(paths) => write!(
+                f,
+                "the operation still has unresolved paths: {}",
+                paths.join(", ")
+            ),
+            Self::Io(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for DeliveryError {}
+
+impl From<GitError> for DeliveryError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+impl From<LockError> for DeliveryError {
+    fn from(error: LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+impl From<ActionError> for DeliveryError {
+    fn from(error: ActionError) -> Self {
+        match error {
+            ActionError::Git(error) => Self::Git(error),
+            ActionError::Lock(error) => Self::Lock(error),
+            ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+/// The human confirmation a delivery records. `candidate` is the frozen tree id `C`; `target`
+/// is the expected target tip `P`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub item: String,
+    pub source: String,
+    pub target_ref: String,
+    pub target: String,
+    pub candidate: String,
+}
+
+/// A recorded delivery.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub commit: String,
+    pub tree: String,
+    pub receipt: String,
+    pub candidate: String,
+}
+
+/// One receipt read back from history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Receipt {
+    pub event: Event,
+    pub path: String,
+    pub commit: String,
+}
+
+/// Read a delivery receipt and its containing commit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    pub receipts: Vec<Receipt>,
+}
+
+/// Publish the confirmed candidate on the target, with a receipt that can be removed to prove
+/// the candidate's exact content.
+pub fn deliver(
+    root: &Path,
+    confirm: &Confirm,
+    actor: &str,
+    decision: &str,
+) -> Result<Delivery, DeliveryError> {
+    format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let git = Git::open(root)?;
+    let _lock = Lock::acquire(&git)?;
+    let unsafe_configuration = git.unsafe_configuration()?;
+    if !unsafe_configuration.is_empty() {
+        return Err(DeliveryError::Invalid(format!(
+            "the repository configures {}; delivery is disabled until it is trusted",
+            unsafe_configuration.join("; ")
+        )));
+    }
+    git.identity()?;
+    let target_tip = git.ref_target(&confirm.target_ref)?.ok_or_else(|| {
+        DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref))
+    })?;
+    if current_ref(&git, &confirm.target_ref) {
+        let dirty: Vec<_> = git
+            .status()?
+            .into_iter()
+            .filter(|entry| !git.runtime_only(&entry.path))
+            .collect();
+        if !dirty.is_empty() {
+            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before delivering".into()));
+        }
+    }
+    if target_tip != confirm.target {
+        return Err(DeliveryError::Stale {
+            expected: confirm.target.clone(),
+            found: target_tip,
+        });
+    }
+    if git.object_kind(&confirm.candidate)?.as_deref() != Some("tree") {
+        return Err(DeliveryError::MissingCandidate(confirm.candidate.clone()));
+    }
+    let event_id = format::new_id();
+    let path = ItemEvent::delivery_path(&confirm.item, &event_id);
+    if git.blob(&confirm.candidate, &path)?.is_some() {
+        return Err(DeliveryError::Invalid(format!(
+            "the candidate already has a receipt at `{path}`"
+        )));
+    }
+    let mut event = Event::new("delivery", actor.into(), None);
+    let mut extra = Map::new();
+    extra.insert("item".into(), Value::String(confirm.item.clone()));
+    extra.insert("source".into(), Value::String(confirm.source.clone()));
+    extra.insert(
+        "target_ref".into(),
+        Value::String(confirm.target_ref.clone()),
+    );
+    extra.insert("target".into(), Value::String(confirm.target.clone()));
+    extra.insert("candidate".into(), Value::String(confirm.candidate.clone()));
+    extra.insert("decision".into(), Value::String(decision.into()));
+    event.extra = extra;
+    let bytes =
+        format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
+    let tree = git.tree_from(Some(&confirm.candidate), &[(path.clone(), Some(bytes))])?;
+    let message = format!(
+        "Work Items: deliver {} to {} at {}\n",
+        confirm.item, confirm.target_ref, confirm.candidate
+    );
+    let commit = git.commit_object(&tree, std::slice::from_ref(&target_tip), &message)?;
+    git.update_ref(&RefUpdate {
+        name: confirm.target_ref.clone(),
+        new: commit.clone(),
+        old: target_tip,
+    })?;
+    sync_current(&git, &confirm.target_ref, &commit)?;
+    // The receipt is the only addition; removing it must reconstruct the frozen candidate.
+    let reconstructed = git.tree_from(Some(&tree), &[(path.clone(), None)])?;
+    if reconstructed != confirm.candidate {
+        return Err(DeliveryError::Invalid(format!(
+            "the receipt changed the candidate tree: {reconstructed} != {}",
+            confirm.candidate
+        )));
+    }
+    Ok(Delivery {
+        commit,
+        tree,
+        receipt: path,
+        candidate: confirm.candidate.clone(),
+    })
+}
+
+/// Every delivery receipt on a tip that names the item.
+pub fn history(root: &Path, item: &str, tip: &str) -> Result<History, DeliveryError> {
+    format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let git = Git::open(root)?;
+    let dir = format::Item::event_dir(item);
+    let output = git.output(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?;
+    if !output.status.success() {
+        return Err(DeliveryError::Git(GitError::Repository(format!(
+            "`{tip}` cannot be read"
+        ))));
+    }
+    let mut receipts = Vec::new();
+    for path in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let Some(bytes) = git.blob(tip, path)? else {
+            continue;
+        };
+        let Ok(event) = format::parse_event(&bytes) else {
+            continue;
+        };
+        if event.kind != "delivery" {
+            continue;
+        }
+        if event.extra.get("item").and_then(Value::as_str) != Some(item) {
+            continue;
+        }
+        receipts.push(Receipt {
+            event,
+            path: path.to_string(),
+            commit: tip.to_string(),
+        });
+    }
+    receipts.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(History { receipts })
+}
+
+/// Add a revert of `commit` to the target ref, using the named mainline for a merge.
+pub fn revert(
+    root: &Path,
+    target_ref: &str,
+    commit: &str,
+    mainline: Option<u32>,
+) -> Result<String, DeliveryError> {
+    let git = Git::open(root)?;
+    let _lock = Lock::acquire(&git)?;
+    let unsafe_configuration = git.unsafe_configuration()?;
+    if !unsafe_configuration.is_empty() {
+        return Err(DeliveryError::Invalid(format!(
+            "the repository configures {}; undo is disabled until it is trusted",
+            unsafe_configuration.join("; ")
+        )));
+    }
+    git.identity()?;
+    let tip = git
+        .ref_target(target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    let worktree = git.private("worktrees")?.join(format::new_id());
+    git.worktree_add(&worktree, &tip)?;
+    let mut args: Vec<String> = vec!["revert".into(), "--no-commit".into()];
+    if let Some(mainline) = mainline {
+        args.push("-m".into());
+        args.push(mainline.to_string());
+    }
+    args.push(commit.into());
+    let output = run_in(
+        &worktree,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    if !output.status.success() {
+        let _ = run_in(&worktree, &["revert", "--abort"]);
+        let _ = git.worktree_remove(&worktree);
+        let conflicts = conflict_paths(&worktree, &git)?;
+        if !conflicts.is_empty() {
+            return Err(DeliveryError::Unresolved(conflicts));
+        }
+        return Err(DeliveryError::Git(GitError::Failed {
+            command: "revert".into(),
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }));
+    }
+    let tree = run_text(&worktree, &["write-tree"])?;
+    let message = format!("Work Items: undo {commit} on {target_ref}\n");
+    let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
+    git.update_ref(&RefUpdate {
+        name: target_ref.into(),
+        new: new_commit.clone(),
+        old: tip,
+    })?;
+    sync_current(&git, target_ref, &new_commit)?;
+    let _ = git.worktree_remove(&worktree);
+    Ok(new_commit)
+}
+
+/// Restore selected paths from a revision onto the target, without touching other paths.
+pub fn restore(
+    root: &Path,
+    target_ref: &str,
+    revision: &str,
+    paths: &[String],
+    message: &str,
+) -> Result<super::action::ActionResult, DeliveryError> {
+    let git = Git::open(root)?;
+    let _lock = Lock::acquire(&git)?;
+    git.identity()?;
+    let tip = git
+        .ref_target(target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    let mut changes = Vec::with_capacity(paths.len());
+    for path in paths {
+        safe_path(path).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+        changes.push((path.clone(), git.blob(revision, path)?));
+    }
+    let tree = git.tree_from(Some(&tip), &changes)?;
+    if tree == git.commit_tree(&tip)? {
+        return Ok(super::action::ActionResult {
+            commit: tip,
+            tree,
+            paths: paths.to_vec(),
+            recorded: false,
+        });
+    }
+    let commit = git.commit_object(&tree, std::slice::from_ref(&tip), message)?;
+    git.update_ref(&RefUpdate {
+        name: target_ref.into(),
+        new: commit.clone(),
+        old: tip,
+    })?;
+    sync_current(&git, target_ref, &commit)?;
+    Ok(super::action::ActionResult {
+        commit,
+        tree,
+        paths: paths.to_vec(),
+        recorded: true,
+    })
+}
+
+struct ItemEvent;
+impl ItemEvent {
+    fn delivery_path(item: &str, event: &str) -> String {
+        format::Item::event_path(item, event)
+    }
+}
+
+fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, DeliveryError> {
+    std::process::Command::new("git")
+        .current_dir(directory)
+        .args(["-c", "core.quotepath=false", "--no-pager"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|error| DeliveryError::Io(format!("could not run `git`: {error}")))
+}
+
+fn run_text(directory: &Path, args: &[&str]) -> Result<String, DeliveryError> {
+    let output = run_in(directory, args)?;
+    if !output.status.success() {
+        return Err(DeliveryError::Git(GitError::Failed {
+            command: args.join(" "),
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
+}
+
+fn current_ref(git: &Git, ref_name: &str) -> bool {
+    git.branch()
+        .map(|branch| format!("refs/heads/{branch}") == ref_name)
+        .unwrap_or(false)
+}
+
+fn sync_current(git: &Git, ref_name: &str, commit: &str) -> Result<(), DeliveryError> {
+    if !current_ref(git, ref_name) {
+        return Ok(());
+    }
+    let output = git.output(&["read-tree", "--reset", "-u", commit])?;
+    if !output.status.success() {
+        return Err(DeliveryError::Git(GitError::Failed {
+            command: "read-tree --reset -u".into(),
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }));
+    }
+    Ok(())
+}
+
+fn conflict_paths(worktree: &Path, _git: &Git) -> Result<Vec<String>, DeliveryError> {
+    let output = run_in(worktree, &["diff", "--name-only", "--diff-filter=U"])?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
