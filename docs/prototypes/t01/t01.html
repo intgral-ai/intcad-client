@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IntCAD · T01 Work Items walkthrough</title>
+<style>
+:root{color-scheme:dark;--bg:#10151e;--bar:#141c28;--panel:#192332;--raised:#223044;--line:#35465d;--muted:#abbcd2;--text:#f2f6fc;--blue:#9ec6ff;--fill:#b4d1ff;--warn:#ffcf82;--green:#99e2ba;--radius:8px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}button,textarea{font:inherit}button{border:1px solid var(--line);padding:8px 12px;border-radius:6px;color:var(--text);background:var(--raised);min-height:38px;cursor:pointer;font-weight:600}button:hover:not(:disabled){border-color:var(--blue);background:#2a3c54}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,textarea:focus-visible,summary:focus-visible,h1:focus-visible{outline:3px solid var(--blue);outline-offset:3px}.primary,.primary:hover:not(:disabled){color:#101d32;background:var(--fill);border-color:var(--fill)} .ghost{background:transparent}.quiet{color:var(--muted)}.mono,code{font:12px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}.small{font-size:12px}.tag{display:inline-block;padding:3px 8px;border:1px solid var(--line);border-radius:5px;font:700 11px/1.4 system-ui;letter-spacing:.04em}.warn{color:var(--warn)}.good{color:var(--green)}.blue{color:var(--blue)}
+header{background:var(--bar);border-bottom:1px solid var(--line)}.top{min-height:58px;padding:10px 22px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}.brand{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:780;letter-spacing:-.03em}.logo{width:27px;height:27px}.grow{flex:1}.nav{padding:9px 22px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #263448}.nav button{background:transparent;color:var(--muted)}.nav button[aria-current=step]{border-color:#7195c6;color:var(--text);background:#253850}.number{display:inline-grid;place-items:center;border-radius:50%;width:20px;height:20px;background:#344b69;margin-right:6px;color:var(--text);font-size:11px}
+main{padding:18px 22px 12px;max-width:1660px;margin:auto}h1,h2,h3,p{margin:0}h1{font-size:27px;line-height:1.2;letter-spacing:-.025em}h2{font-size:17px}h3{font-size:14px}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 14px}.heading p{margin-top:4px}.kicker{display:block;font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:var(--blue);font-weight:750;margin-bottom:5px}.layout{display:grid;gap:12px}.dock-layout{grid-template-columns:310px minmax(0,1fr)}.delivery-layout{grid-template-columns:minmax(290px,1.05fr) minmax(0,1.45fr)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);min-width:0;overflow:hidden}.pad{padding:14px}.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 13px;border-bottom:1px solid var(--line);background:#1d293a}.bar h2,.bar h3{margin:0}.stack>*+*{margin-top:10px}.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.list{display:grid;gap:5px}.ticket{width:100%;text-align:left;display:grid;grid-template-columns:43px 1fr;gap:7px}.ticket strong{color:var(--blue)}.ticket[aria-expanded=true]{border-color:#7195c6}.tile{border:1px solid var(--line);padding:9px 10px;border-radius:6px;background:#16202e}.tile p+p{margin-top:5px}label{display:block;font-weight:650;margin-bottom:4px}textarea{width:100%;min-height:55px;resize:vertical;padding:8px;background:#111a26;color:var(--text);border:1px solid #627996;border-radius:5px}.notice{border-left:3px solid var(--warn);padding:8px 10px;background:#332a21;border-radius:4px}.notice.ok{border-color:var(--green);background:#1b302a}.notice p{margin-top:3px}.footer{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:10px;color:var(--muted);font-size:12px}.scene{position:relative;background:radial-gradient(ellipse at 52% 58%,#354859,#1a2535 65%,#152031);min-height:190px;display:grid;place-items:center;isolation:isolate}.scene svg{display:block;width:100%;max-width:520px;max-height:388px}.large .scene{min-height:358px}.axis{position:absolute;bottom:9px;left:12px;color:#c7d5e5;font:11px ui-monospace,monospace}.caption{position:absolute;top:9px;left:12px;background:#111a26;border:1px solid var(--line);border-radius:4px;padding:3px 8px;font-size:11px}.legend{display:flex;gap:10px;flex-wrap:wrap;padding:8px 13px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.compare .panel{display:flex;flex-direction:column}.compare .scene{flex:1}.compare .pad{min-height:108px}.selected{border-color:#8bbcff}.review-list{display:grid;gap:6px}.review-row{display:grid;grid-template-columns:minmax(100px,.9fr) 1.3fr;gap:8px;padding:9px;border:1px solid var(--line);border-radius:6px}.key{display:flex;align-items:center;justify-content:space-between;gap:6px}.strip{padding:9px 12px;background:#141e2c;border:1px solid var(--line);border-radius:6px}.detail{display:grid;gap:8px}.toolset{display:flex;gap:6px}
+@media(max-width:850px){.compare{grid-template-columns:repeat(2,minmax(0,1fr))}.compare .result{grid-column:1/-1}.delivery-layout{grid-template-columns:1fr}.large .scene{min-height:300px}}
+@media(max-width:610px){main,.top,.nav{padding-left:12px;padding-right:12px}.dock-layout,.compare{grid-template-columns:1fr}.compare .result{grid-column:auto}.heading{align-items:start}.large .scene{min-height:220px}.footer{flex-wrap:wrap}.dock-layout>.panel:last-child{order:-1}}
+/* Match the existing Tickets rail: neutral Mastra surfaces, 44 px rows,
+   compact breadcrumb, card composer, and an inverse primary control. */
+:root{--bg:#151515;--bar:#1b1b1b;--panel:#1f1f1f;--raised:#2b2b2b;--line:#3e3e3e;--muted:#b5b5b5;--text:#f0f0f0;--blue:#a9caff;--fill:#ededed}
+button:hover:not(:disabled){background:#363636;border-color:#696969}.primary,.primary:hover:not(:disabled){color:#171717;background:var(--fill);border-color:var(--fill)}.nav{border-top-color:#333}.nav button[aria-current=step]{background:#303030;border-color:#707070}.number{background:#3b3b3b}.bar{background:#242424;min-height:44px}.tile,.strip{background:#262626}.tag{border-radius:999px}.notice{background:#352a1a}.notice.ok{background:#22332a}textarea{background:transparent;border-color:#666}.caption{background:#202020}.dock-layout{grid-template-columns:minmax(0,1fr) clamp(280px,33vw,400px) 44px;gap:0;min-height:445px;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}.dock-layout>.panel{border:0;border-radius:0}.dock-layout .dock{border-inline:1px solid var(--line);grid-column:2;grid-row:1}.dock-layout .large{grid-column:1;grid-row:1}.dock-layout .large .scene{min-height:358px;height:calc(100% - 79px)}.rail{grid-column:3;grid-row:1;background:#1b1b1b;display:flex;align-items:center;flex-direction:column;gap:5px;padding:5px 3px}.rail span{width:35px;height:35px;display:grid;place-items:center;color:var(--muted);border-radius:6px}.rail .active{color:#fff;background:#373737}.rail svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.6;fill:none}.dock .bar{padding-inline:12px}.dock .bar .crumb{display:flex;align-items:center;gap:7px;min-width:0}.crumb button{border:0;padding:3px 5px;min-height:30px}.dock .pad{padding:12px}.list{gap:0}.dock .ticket{border:none;border-block-end:1px solid var(--line);background:transparent;border-radius:0;height:44px;grid-template-columns:11px 38px 1fr;align-items:center;padding:0 6px}.ticket strong{color:var(--muted);font-size:12px}.dot{width:7px;height:7px;border:1px solid #8eafdf;border-radius:50%;display:inline-block}.composer{border:1px solid var(--line);border-radius:8px;background:#262626;padding:10px}.composer textarea{min-height:67px}.dock .status-row{display:flex;gap:7px;align-items:center}.dock h2.item-title{font-size:21px;letter-spacing:-.02em}
+@media(max-width:610px){.dock-layout{grid-template-columns:minmax(0,1fr) 36px}.dock-layout .large{grid-row:1;grid-column:1}.dock-layout .dock{grid-row:2;grid-column:1;border-inline:0;border-top:1px solid var(--line)}.dock-layout .large .scene{min-height:200px;height:auto}.rail{grid-column:2;grid-row:1/3}.rail span{width:29px}}
+.compare .scene svg{max-height:245px}.compare .pad{min-height:91px}.result .pad{flex:1}.result-options{border:0;padding:0;margin:0}.result-options legend{font-size:12px;color:var(--muted);margin-bottom:4px}.result-options label{font-size:12px;display:inline-flex;align-items:center;gap:4px;margin-right:8px;font-weight:500}
+</style>
+<header>
+ <div class="top"><div class="brand"><svg class="logo" aria-hidden="true" viewBox="0 0 32 32"><path fill="#9ec6ff" d="m16 2 13 7v14l-13 7-13-7V9zm0 4L7 11l9 5 9-5zm-9 8v7l7 4v-7zm18 0-7 4v7l7-4z"/></svg>IntCAD</div><span class="quiet">/</span><span>Bracket project</span><div class="grow"></div><span class="tag blue">INTERACTIVE PROTOTYPE · NO REAL WRITES</span><button class="ghost" data-action="reset">Reset demo</button></div>
+ <nav class="nav" aria-label="Walkthrough screens">
+  <button data-action="dock"><span class="number">1</span>Work Items</button>
+  <button data-action="compare"><span class="number">2</span>Compare files</button>
+  <button data-action="delivery"><span class="number">3</span>Review delivery</button>
+ </nav>
+</header>
+<main id="app"></main>
+<script>
+const start=()=>({page:"dock",item:null,note:"The hole clears.",saved:false,failed:false,pending:false,choice:"",editing:false,ancestor:false,candidate:"",moved:false,reviewed:false});
+let s=start();
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const btn=(a,t,kind="",off=false)=>`<button data-action="${a}" class="${kind}"${off?" disabled":""}>${t}</button>`;
+const title=(eyebrow,text,sub)=>`<div class="heading"><div><span class="kicker">${eyebrow}</span><h1 tabindex="-1">${text}</h1><p class="quiet">${sub}</p></div></div>`;
+let viewId=0;
+function model(kind,label){
+ const moved=["alice","both"].includes(kind), rib=["bob","both"].includes(kind), x=moved?160:127, y=moved?164:154;
+ const id=++viewId;
+ return `<div class="scene"><span class="caption">${label}</span><svg viewBox="0 0 360 242" role="img" aria-label="${moved?"Moved mounting hole":"Original mounting hole"}${rib?", with reinforcing rib":", without reinforcing rib"}">
+ <defs><linearGradient id="steel-${id}" x2=".75" y2="1"><stop stop-color="#b4c9dd"/><stop offset="1" stop-color="#647f9b"/></linearGradient><pattern id="grid-${id}" width="28" height="14" patternUnits="userSpaceOnUse"><path d="m0 7 14-7 14 7-14 7z" fill="none" stroke="#95b4cf" stroke-opacity=".22" stroke-width=".55"/></pattern></defs>
+ <path d="M0 145h360v95H0z" fill="url(#grid-${id})" opacity=".75"/><ellipse cx="180" cy="195" rx="129" ry="19" fill="#0d1722" opacity=".47"/>
+ <path d="m61 157 141 62 94-56v-13l-141-57-94 52z" fill="#435b74" stroke="#15263a" stroke-width="2"/>
+ <path d="m61 145 141 61 94-56-141-57z" fill="url(#steel-${id})" stroke="#b7cfe5" stroke-width="1.4"/>
+ <path d="m155 93 141 57v-73L155 21 144 27v61z" fill="#425b74" stroke="#15263a" stroke-width="2"/>
+ <path d="m144 27 141 57v72l-141-58z" fill="#91abc2" stroke="#c1d8e9" stroke-width="1.4"/>
+ <path d="m144 27 11-6 141 56-11 7z" fill="#cbdaea"/>
+ <ellipse cx="209" cy="80" rx="13" ry="10" transform="rotate(25 209 80)" fill="#293d55" stroke="#c6d9ea" stroke-width="1.4"/>
+ <ellipse cx="${x}" cy="${y}" rx="18" ry="8" transform="rotate(23 ${x} ${y})" fill="#25384d" stroke="${moved?"#ffcf82":"#bcd1e1"}" stroke-width="${moved?2.7:1.6}"/>
+ ${rib?'<path d="m208 174 54-32v-47z" fill="#89d0b4" stroke="#c4f1db" stroke-width="1.6"/><path d="m208 174 9 4 54-32-9-4zm54-79 9 4v47l-9-4z" fill="#528b7c"/>':""}
+ <path d="M22 211v-20m0 20 17 7m-17-7-16 8" fill="none" stroke="#aac1d8" stroke-width="1.3"/></svg><span class="axis">ISO · mm</span></div>`;
+}
+function dock(){
+ return title("Project workspace","Work Items","Open an item from the dock. The model stays in view.")+`<div class="layout dock-layout">
+ <section class="panel large"><div class="bar"><h2>Bracket.sc</h2><span class="tag">${s.item==="T01"?"EDITING · ALICE":"MODEL VIEW"}</span></div>${model("alice","Isometric view")}<div class="legend"><span>Bracket project</span><span>•</span><span>${s.item==="T01"?"T01 · work/T01/alice":"Design preview"}</span></div></section>
+ <section class="panel dock"><div class="bar"><div class="crumb">${s.item?btn("items","‹ Work Items","ghost")+`<span class="quiet">/</span><strong>${s.item}</strong>`:"<h2>Work Items</h2>"}</div><span class="quiet small">${s.item==="T01"?"1 / 2":s.item==="T02"?"2 / 2":"2 items"}</span></div><div class="pad stack">
+ ${!s.item?'<div class="small quiet">In progress</div><div class="list"><button class="ticket" data-action="t01"><span class="dot"></span><strong>T01</strong><span>Revise the bracket</span></button><button class="ticket" data-action="t02"><span class="dot"></span><strong>T02</strong><span>Check fastener drawing</span></button></div>':""}
+ ${s.item==="T01"?`<h2 class="item-title">Revise the bracket</h2><div class="status-row"><span class="tag blue">Editable copy</span><strong>Alice</strong><code>work/T01/alice</code></div>
+ <h3>Activity</h3><div class="composer stack"><label for="note">Comment</label><textarea id="note"${s.saved?" readonly":""}>${esc(s.note)}</textarea>
+ ${s.failed&&!s.saved?`<div class="notice" role="status"><strong class="warn">Not recorded</strong><p>The target changed. Your comment is still here.</p></div>`:""}
+ ${s.saved?`<div class="notice ok" role="status"><strong class="good">Recorded locally</strong><p>${esc(s.note)}</p></div>`:""}
+ ${s.pending&&!s.saved?`<div class="tile"><strong>Pending comment</strong><p>${esc(s.note)}</p></div>`:""}
+ <div class="actions">${s.failed&&!s.saved?btn("pending","Inspect pending work","ghost")+btn("retry","Retry","primary",!s.note.trim()):btn("record","Record comment","primary",s.saved||!s.note.trim())}</div></div>
+ ${btn("compare","Compare Bob’s contribution","ghost")}`:s.item==="T02"?'<div class="tile"><strong>T02 · Check fastener drawing</strong><p class="quiet">No contribution is pending.</p></div>':'<p class="quiet">Choose a work item to view its details.</p>'}</div></section>
+ <aside class="rail" aria-hidden="true"><span title="Files"><svg viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v10H3z"/></svg></span><span class="active" title="Work Items"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m7 12 2 2 4-4m1 5h3"/></svg></span><span title="Review"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg></span><span title="Simulation"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-6 4 12 3-6h4"/></svg></span></aside></div>`;
+}
+function compare(){
+ const k=s.choice;
+ return title("T01 · Revise the bracket","Compare conflicting versions","Bracket.sc · Bob’s contribution → task/T01")+`<div class="strip key"><span><strong>Bracket.sc</strong> · <span class="${k?"good":"warn"}">${k?"Choice ready · 0 unresolved":"1 unresolved file"}</span></span>${btn("ancestor",s.ancestor?"Hide common ancestor":"Show common ancestor","ghost")}</div>
+ <div class="compare" style="margin-top:10px">
+ <section class="panel ${k==="alice"?"selected":""}"><div class="bar"><h2>Current · Alice</h2><span class="tag">TARGET</span></div>${model("alice","Moved mounting hole")}<div class="pad stack"><code>task/T01</code><div>${btn("alice","Keep current file")}</div></div></section>
+ <section class="panel ${k==="bob"?"selected":""}"><div class="bar"><h2>Incoming · Bob</h2><span class="tag">CONTRIBUTION</span></div>${model("bob","Reinforcing rib")}<div class="pad stack"><code>work/T01/bob</code><div>${btn("bob","Take incoming file")}</div></div></section>
+ <section class="panel result ${s.editing?"selected":""}"><div class="bar"><h2>Result preview</h2><span class="tag">${s.editing?"EDITING THIRD RESULT":"READ-ONLY"}</span></div>${k?model(k,"Proposed result"):'<div class="scene"><p class="quiet">No result selected</p></div>'}<div class="pad stack"><p class="quiet">${{alice:"Alice’s moved hole · no Bob rib in this result.",bob:"Bob’s rib · original mounting hole in this result.",both:"Alice’s moved hole and Bob’s rib.",base:"Original mounting hole · no rib."}[k]||"Choose a whole file, or edit a separate result."}</p>${s.editing?`<fieldset class="result-options"><legend>Features in the result</legend><label><input id="hole" type="checkbox" ${["alice","both"].includes(k)?"checked":""}> Alice’s moved hole</label><label><input id="rib" type="checkbox" ${["bob","both"].includes(k)?"checked":""}> Bob’s rib</label></fieldset>`:`<div>${btn("both","Edit third result","primary")}</div>`}</div></section></div>
+ ${s.ancestor?`<section class="panel" style="margin-top:10px"><div class="bar"><h2>Common ancestor · before either edit</h2><span class="tag">READ-ONLY</span></div>${model("base","Original bracket")}</section>`:""}
+ <div class="footer"><span>The choice changes the result file, not either contributor’s copy.</span><div class="actions">${btn("cancel","Cancel","ghost")}${btn("integrate","Integrate contribution","primary",!k)}</div></div>`;
+}
+function delivery(){
+ const advanced=s.moved, latest=s.reviewed;
+ return title("T01 · Revise the bracket","Review delivery","Deliver to the project’s target branch. This is separate from integrating a contribution.")+`<div class="layout delivery-layout">
+ <section class="panel"><div class="bar"><h2>Candidate model</h2><span class="tag">READ-ONLY</span></div>${model(s.candidate||"both","Frozen candidate")}<div class="legend">Candidate tree <code>${latest?"b7f2ad1":"83d027e"}</code> · Bracket.sc${s.candidate?" · Contribution integrated into task/T01":""}</div></section>
+ <section class="panel"><div class="bar"><h2>Delivery checks</h2><span class="tag">${advanced&&!latest?"REVIEW INVALIDATED":"TARGET · MAIN"}</span></div><div class="pad stack">
+ <div class="tile detail"><div class="key"><strong>Target branch</strong><code>main</code></div><div class="key"><span class="quiet">Reviewed tip</span><code>${latest?"5d92c40":"2a61be9"}</code></div>${advanced&&!latest?'<div class="key"><span class="warn">Current target tip</span><code>5d92c40</code></div>':""}</div>
+ <div class="review-list"><div class="review-row"><strong>Hole clearance</strong><span><strong class="warn">Stale</strong><br><span class="quiet">Bracket changed since the last measurement.</span></span></div>
+ <div class="review-row"><strong>Mass limit</strong><span><strong class="warn">Not checked</strong><br><span class="quiet">No material assigned to the bracket.</span></span></div></div>
+ ${advanced&&!latest?'<div class="notice" role="status"><strong class="warn">Target moved since review</strong><p>The previous confirmation can’t be reused.</p></div>':latest?'<div class="notice ok" role="status"><strong class="good">Updated candidate opened</strong><p>Check the new target and resolve the outstanding checks before delivering.</p></div>':'<p class="quiet">Resolve the stale and unchecked results before delivery.</p>'}
+ <div class="actions">${advanced&&!latest?btn("review","Review updated candidate","primary"):btn("confirm","Confirm delivery","primary",true)}${!advanced?btn("move","Simulate target moving","ghost"):""}</div></div></section></div>`;
+}
+function render(focus){
+ document.querySelectorAll("nav button").forEach(b=>b.dataset.action===s.page?b.setAttribute("aria-current","step"):b.removeAttribute("aria-current"));
+ document.querySelector("#app").innerHTML=({dock,compare,delivery})[s.page]()+`<div class="footer"><span>T01 walkthrough · simulated CAD previews and Git state</span><span>Tab to move · Enter to activate · Esc cancels comparison</span></div>`;
+ if(focus) (document.querySelector(`[data-action="${focus}"]`)||document.querySelector("h1")).focus();
+}
+document.addEventListener("input",e=>{if(e.target.id==="note"){s.note=e.target.value;const action=document.querySelector('main [data-action="record"], main [data-action="retry"]');if(action)action.disabled=!s.note.trim()}});
+document.addEventListener("change",e=>{
+ if(!["hole","rib"].includes(e.target.id))return;
+ const hole=document.querySelector("#hole").checked, rib=document.querySelector("#rib").checked;
+ s.choice=hole?(rib?"both":"alice"):(rib?"bob":"base");
+ render();document.querySelector(`#${e.target.id}`).focus();
+});
+document.addEventListener("click",e=>{
+ const a=e.target.closest("button")?.dataset.action;
+ if(!a)return;
+ let focus=a;
+ switch(a){
+  case "reset":s=start();focus="t01";break;
+  case "dock":case "compare":case "delivery":s.page=a;focus="heading";break;
+  case "t01":case "t02":s.item=a.toUpperCase();focus="items";break;
+  case "items":focus=s.item.toLowerCase();s.item=null;break;
+  case "record":if(!s.note.trim())return;s.failed=true;focus="retry";break;
+  case "pending":s.pending=!s.pending;break;
+  case "retry":s.saved=true;focus="heading";break;
+  case "ancestor":s.ancestor=!s.ancestor;break;
+  case "alice":case "bob":s.choice=a;s.editing=false;break;
+  case "both":s.choice=s.choice||"base";s.editing=true;render();document.querySelector("#hole").focus();return;
+  case "cancel":s.page="dock";s.choice="";s.editing=false;s.ancestor=false;focus="compare";break;
+  case "integrate":s.candidate=s.choice;s.page="delivery";s.moved=false;s.reviewed=false;focus="heading";break;
+  case "move":s.moved=true;focus="review";break;
+  case "review":s.reviewed=true;focus="heading";break;
+ }
+ if(a==="cancel"){s.item="T01";render();document.querySelector('main [data-action="compare"]').focus();return}
+ render(focus);
+});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&s.page==="compare"){e.preventDefault();document.querySelector('[data-action="cancel"]').click()}});
+render();
+</script>
+</html>
