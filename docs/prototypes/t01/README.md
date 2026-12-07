@@ -8,8 +8,10 @@ The layout follows the existing IntCAD Tickets panel: right-hand rail, 400 px de
 
 | View | Browser-rendered preview |
 | --- | --- |
-| Right dock and failed recording | [01-work-items.png](01-work-items.png) |
+| Find T01 in the right dock | [01-work-items.png](01-work-items.png) |
+| Open T01 alongside the model | [01b-ticket-details.png](01b-ticket-details.png) |
+| Refresh after a local update, with the comment draft retained | [01c-refresh-work-item.png](01c-refresh-work-item.png) |
 | Enlarged file comparison | [02-compare.png](02-compare.png) |
 | Delivery after the target moves | [03-delivery.png](03-delivery.png) |
 
-Reviewers can record what they tried, what they expected, and any confusing labels directly on #92. The browser prototype does not replace Linux or Windows desktop acceptance.
+The refresh step reads local state only. It does not fetch remote branches or submit the draft automatically. The browser prototype does not replace Linux or Windows desktop acceptance.

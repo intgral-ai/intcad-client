@@ -27,7 +27,7 @@ button:hover:not(:disabled){background:#363636;border-color:#696969}.primary,.pr
 </header>
 <main id="app"></main>
 <script>
-const start=()=>({page:"dock",item:null,note:"The hole clears.",saved:false,failed:false,pending:false,choice:"",editing:false,ancestor:false,candidate:"",moved:false,reviewed:false});
+const start=()=>({page:"dock",item:null,note:"The hole clears.",saved:false,failed:false,refreshed:false,choice:"",editing:false,ancestor:false,candidate:"",moved:false,reviewed:false});
 let s=start();
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const btn=(a,t,kind="",off=false)=>`<button data-action="${a}" class="${kind}"${off?" disabled":""}>${t}</button>`;
@@ -50,16 +50,16 @@ function model(kind,label){
  <path d="M22 211v-20m0 20 17 7m-17-7-16 8" fill="none" stroke="#aac1d8" stroke-width="1.3"/></svg><span class="axis">ISO · mm</span></div>`;
 }
 function dock(){
- return title("Project workspace","Work Items","Open an item from the dock. The model stays in view.")+`<div class="layout dock-layout">
+ return title("Project workspace",s.item==="T01"?"T01 · Ticket details":"Work Items",s.item==="T01"?"Model editing on the left. Ticket details and discussion on the right.":"Open an item from the right-hand dock.")+`<div class="layout dock-layout">
  <section class="panel large"><div class="bar"><h2>Bracket.sc</h2><span class="tag">${s.item==="T01"?"EDITING · ALICE":"MODEL VIEW"}</span></div>${model("alice","Isometric view")}<div class="legend"><span>Bracket project</span><span>•</span><span>${s.item==="T01"?"T01 · work/T01/alice":"Design preview"}</span></div></section>
  <section class="panel dock"><div class="bar"><div class="crumb">${s.item?btn("items","‹ Work Items","ghost")+`<span class="quiet">/</span><strong>${s.item}</strong>`:"<h2>Work Items</h2>"}</div><span class="quiet small">${s.item==="T01"?"1 / 2":s.item==="T02"?"2 / 2":"2 items"}</span></div><div class="pad stack">
  ${!s.item?'<div class="small quiet">In progress</div><div class="list"><button class="ticket" data-action="t01"><span class="dot"></span><strong>T01</strong><span>Revise the bracket</span></button><button class="ticket" data-action="t02"><span class="dot"></span><strong>T02</strong><span>Check fastener drawing</span></button></div>':""}
  ${s.item==="T01"?`<h2 class="item-title">Revise the bracket</h2><div class="status-row"><span class="tag blue">Editable copy</span><strong>Alice</strong><code>work/T01/alice</code></div>
  <h3>Activity</h3><div class="composer stack"><label for="note">Comment</label><textarea id="note"${s.saved?" readonly":""}>${esc(s.note)}</textarea>
- ${s.failed&&!s.saved?`<div class="notice" role="status"><strong class="warn">Not recorded</strong><p>The target changed. Your comment is still here.</p></div>`:""}
+ ${s.failed&&!s.refreshed?`<div class="notice" role="status"><strong class="warn">Comment not submitted</strong><p>This work item was updated locally. Your draft was kept.</p></div>`:""}
+ ${s.refreshed&&!s.saved?'<p class="quiet" role="status">Work item refreshed. You can now submit your comment.</p>':""}
  ${s.saved?`<div class="notice ok" role="status"><strong class="good">Recorded locally</strong><p>${esc(s.note)}</p></div>`:""}
- ${s.pending&&!s.saved?`<div class="tile"><strong>Pending comment</strong><p>${esc(s.note)}</p></div>`:""}
- <div class="actions">${s.failed&&!s.saved?btn("pending","Inspect pending work","ghost")+btn("retry","Retry","primary",!s.note.trim()):btn("record","Record comment","primary",s.saved||!s.note.trim())}</div></div>
+ <div class="actions">${s.failed&&!s.refreshed?btn("refresh","Refresh work item","primary"):btn("record","Submit comment","primary",s.saved||!s.note.trim())}</div></div>
  ${btn("compare","Compare Bob’s contribution","ghost")}`:s.item==="T02"?'<div class="tile"><strong>T02 · Check fastener drawing</strong><p class="quiet">No contribution is pending.</p></div>':'<p class="quiet">Choose a work item to view its details.</p>'}</div></section>
  <aside class="rail" aria-hidden="true"><span title="Files"><svg viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v10H3z"/></svg></span><span class="active" title="Work Items"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m7 12 2 2 4-4m1 5h3"/></svg></span><span title="Review"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg></span><span title="Simulation"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-6 4 12 3-6h4"/></svg></span></aside></div>`;
 }
@@ -89,7 +89,7 @@ function render(focus){
  document.querySelector("#app").innerHTML=({dock,compare,delivery})[s.page]()+`<div class="footer"><span>T01 walkthrough · simulated CAD previews and Git state</span><span>Tab to move · Enter to activate · Esc cancels comparison</span></div>`;
  if(focus) (document.querySelector(`[data-action="${focus}"]`)||document.querySelector("h1")).focus();
 }
-document.addEventListener("input",e=>{if(e.target.id==="note"){s.note=e.target.value;const action=document.querySelector('main [data-action="record"], main [data-action="retry"]');if(action)action.disabled=!s.note.trim()}});
+document.addEventListener("input",e=>{if(e.target.id==="note"){s.note=e.target.value;const action=document.querySelector('main [data-action="record"]');if(action)action.disabled=!s.note.trim()}});
 document.addEventListener("change",e=>{
  if(!["hole","rib"].includes(e.target.id))return;
  const hole=document.querySelector("#hole").checked, rib=document.querySelector("#rib").checked;
@@ -105,9 +105,8 @@ document.addEventListener("click",e=>{
   case "dock":case "compare":case "delivery":s.page=a;focus="heading";break;
   case "t01":case "t02":s.item=a.toUpperCase();focus="items";break;
   case "items":focus=s.item.toLowerCase();s.item=null;break;
-  case "record":if(!s.note.trim())return;s.failed=true;focus="retry";break;
-  case "pending":s.pending=!s.pending;break;
-  case "retry":s.saved=true;focus="heading";break;
+  case "record":if(!s.note.trim())return;if(s.refreshed){s.saved=true;focus="heading"}else{s.failed=true;focus="refresh"}break;
+  case "refresh":s.refreshed=true;focus="record";break;
   case "ancestor":s.ancestor=!s.ancestor;break;
   case "alice":case "bob":s.choice=a;s.editing=false;break;
   case "both":s.choice=s.choice||"base";s.editing=true;render();document.querySelector("#hole").focus();return;
