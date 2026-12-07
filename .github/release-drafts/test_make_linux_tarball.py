@@ -447,7 +447,7 @@ class VerifiedPayloadStageTests(unittest.TestCase):
         with patch.object(self.producer.subprocess, "run",
                           side_effect=AssertionError("staging is byte-only")):
             for format_name, tools in (
-                ("deb", ("nfpm", "dpkg-deb")),
+                ("deb", ("nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh")),
                 ("rpm", ("nfpm", "rpm", "rpm2cpio")),
                 ("appimage", ("appimagetool", "runtime", "unsquashfs")),
             ):
