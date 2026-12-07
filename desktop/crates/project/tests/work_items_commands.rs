@@ -91,6 +91,24 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
     .unwrap()
     .unwrap();
     assert_eq!(edited["item"]["title"], "Revised bracket");
+    let recorded = command::execute(
+        &mut session,
+        &host,
+        "work_item.commit",
+        &json!({"message": "model and record", "changes": [{"path": "Bracket.sc", "text": "{}\n"}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(recorded["recorded"], true);
+    let unchanged = command::execute(
+        &mut session,
+        &host,
+        "work_item.commit",
+        &json!({"message": "same", "changes": [{"path": "Bracket.sc", "text": "{}\n"}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(unchanged["recorded"], false);
     let refused = command::execute(
         &mut session,
         &host,
