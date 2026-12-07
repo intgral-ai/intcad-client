@@ -9,6 +9,7 @@ from pathlib import Path
 import unittest
 
 import release_admission as admission
+from platform_release_eligibility import verify_platform_release_eligibility
 
 
 HERE = Path(__file__).resolve().parent
@@ -44,12 +45,33 @@ class ApprovedPlatformPinTest(unittest.TestCase):
         self.assertEqual(approved.version, "0.1.4")
         self.assertEqual(approved.contract_sha256, digest(CONTRACT.read_bytes()))
         pins = approved.platform_pins
+        self.assertEqual(pins.workflow_id, 442788727)
         self.assertEqual(pins.artifact_id, ARTIFACT)
         self.assertEqual(pins.gate_job_id, GATE_JOB)
         self.assertEqual(pins.archive_sha256, digest(ARCHIVE.read_bytes()))
-        self.assertEqual(pins.record.record_sha256, digest(RECORD.read_bytes()))
-        self.assertEqual(pins.record.run_id, PLATFORM_RUN)
-        self.assertEqual(pins.record.source_revision, ENGINE)
+        record = pins.record
+        self.assertEqual(record.control_sha, "1932375babb9fe5b8f9905d3db48c58bbbce042b")
+        self.assertEqual(record.run_id, PLATFORM_RUN)
+        self.assertEqual(
+            record.policy_sha256,
+            "6fb1ec68c2829812885dfd84cd5fc3596f8ef568bdf2ec460dd0bc30b339ebb5",
+        )
+        self.assertEqual(record.source_revision, ENGINE)
+        self.assertEqual(
+            record.source_tree, "deec47961f6b3a7411ac508d4926ddf6be096fa2",
+        )
+        self.assertEqual(
+            record.source_lock_sha256,
+            "c70683b9fc8614bbefe38149b2047ee2aae4b49ec9493dfdcd12f8e60253d941",
+        )
+        self.assertEqual(record.record_sha256, digest(RECORD.read_bytes()))
+        # The reviewed fixture itself must satisfy the pinned record and Engine.
+        self.assertEqual(
+            verify_platform_release_eligibility(
+                RECORD.read_bytes(), pins=record, locked_engine_revision=ENGINE,
+            ),
+            record.record_sha256,
+        )
 
     def test_the_pin_selects_only_the_frozen_revision(self):
         for other in ("0" * 40, SOURCE_TREE):

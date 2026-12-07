@@ -280,7 +280,7 @@ class ReleaseAdmissionTests(unittest.TestCase):
                         policy,
                     )
 
-    def test_empty_owner_channel_fails_closed_before_any_provider_read(self):
+    def test_unapproved_source_fails_closed_before_any_provider_read(self):
         script = Path(__file__).resolve().parent / "release_admission.py"
         approvals = Path(__file__).resolve().parent / "platform_eligibility_approvals.json"
         output = self.root / "output"
