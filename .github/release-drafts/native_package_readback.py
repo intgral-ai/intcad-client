@@ -193,17 +193,22 @@ def verify_msi_identity(raw, file_ids):
 def verify_msi_tables(tables, version):
     """Enforce the frozen install/upgrade behavior from the produced database."""
     upgrades = tables["Upgrade"]
-    _require(any(code.strip("{}").upper() == MSI_UPGRADE_CODE and maximum == version and
+    _require(any(code.strip("{}").upper() == MSI_UPGRADE_CODE and minimum == "" and maximum == version and
                  flags.isdecimal() and int(flags) & 512 and not int(flags) & 2 and
                  action == "WIX_UPGRADE_DETECTED"
-                 for code, maximum, flags, action in upgrades),
+                 for code, minimum, maximum, flags, action in upgrades),
              "MSI same-version upgrade removal is missing")
     _require(("INSTALLFOLDER", "PreviousInstallFolder") in tables["AppSearch"] and
              ("PreviousInstallFolder", "2", r"Software\Intcad", "InstallDir", "18") in tables["RegLocator"],
              "MSI install-directory registry lookup is missing")
-    sequence = {action: int(value) for action, value in tables["InstallExecuteSequence"] if value.isdecimal()}
-    _require(0 < sequence.get("FindRelatedProducts", 0) < sequence.get("RemoveExistingProducts", 0) and
-             0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0),
+    # WiX MajorUpgrade's default is afterInstallValidate. The frozen
+    # recipe does not narrow these actions with conditions.
+    sequence = {action: int(value) for action, condition, value in tables["InstallExecuteSequence"]
+                if condition == "" and value.isdecimal()}
+    _require(0 < sequence.get("FindRelatedProducts", 0) < sequence.get("InstallValidate", 0) <
+             sequence.get("RemoveExistingProducts", 0) < sequence.get("InstallInitialize", 0) and
+             0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0) <
+             sequence.get("InstallValidate", 0),
              "MSI upgrade or install-directory search is not scheduled")
     files = dict(tables["File"])
     _require(("Main", "1") in tables["Feature"] and all(

@@ -21,11 +21,14 @@ class NativeInstallerReadbackTests(unittest.TestCase):
     def test_msi_tables_require_upgrade_reinstallation_and_main_feature_members(self):
         version = "0.1.4"
         tables = {
-            "Upgrade": [(native.MSI_UPGRADE_CODE, version, "512", "WIX_UPGRADE_DETECTED")],
+            "Upgrade": [(native.MSI_UPGRADE_CODE, "", version, "512", "WIX_UPGRADE_DETECTED")],
             "AppSearch": [("INSTALLFOLDER", "PreviousInstallFolder")],
             "RegLocator": [("PreviousInstallFolder", "2", "Software\\Intcad", "InstallDir", "18")],
-            "InstallExecuteSequence": [("FindRelatedProducts", "25"), ("RemoveExistingProducts", "1501"),
-                                       ("AppSearch", "50"), ("CostFinalize", "1000")],
+            "InstallExecuteSequence": [
+                ("FindRelatedProducts", "", "25"), ("AppSearch", "", "50"),
+                ("CostFinalize", "", "1000"), ("InstallValidate", "", "1400"),
+                ("RemoveExistingProducts", "", "1401"), ("InstallInitialize", "", "1500"),
+            ],
             "Feature": [("Main", "1")],
             "FeatureComponents": [("Main", "SolidcraftApp"), ("Main", "SolidcraftCli")],
             "File": [("SolidcraftExe", "SolidcraftApp"), ("SolidcraftCliExe", "SolidcraftCli")],
@@ -36,8 +39,19 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 native.verify_msi_tables(tables | {name: []}, version)
         with self.assertRaisesRegex(native.Refused, "same-version"):
             native.verify_msi_tables(tables | {"Upgrade": [
-                (native.MSI_UPGRADE_CODE, version, "514", "WIX_UPGRADE_DETECTED"),
+                (native.MSI_UPGRADE_CODE, "", version, "514", "WIX_UPGRADE_DETECTED"),
             ]}, version)
+        with self.assertRaisesRegex(native.Refused, "same-version"):
+            native.verify_msi_tables(tables | {"Upgrade": [
+                (native.MSI_UPGRADE_CODE, "9.0.0", version, "512", "WIX_UPGRADE_DETECTED"),
+            ]}, version)
+        for condition, order in (("0", "1401"), ("", "9999"), ("", "1501")):
+            with self.subTest(condition=condition, order=order):
+                rows = [(action, condition, order) if action == "RemoveExistingProducts"
+                        else (action, guard, number)
+                        for action, guard, number in tables["InstallExecuteSequence"]]
+                with self.assertRaisesRegex(native.Refused, "upgrade or install-directory"):
+                    native.verify_msi_tables(tables | {"InstallExecuteSequence": rows}, version)
 
     def test_client_artifact_storage_redirects_never_receive_the_token(self):
         request = Request("https://api.github.com/repos/intgral-ai/intcad-client/actions/artifacts/42/zip",

@@ -7,10 +7,10 @@ from make_linux_tarball import Refused, _require
 
 
 TABLES = {
-    "Upgrade": ("UpgradeCode", "VersionMax", "Attributes", "ActionProperty"),
+    "Upgrade": ("UpgradeCode", "VersionMin", "VersionMax", "Attributes", "ActionProperty"),
     "AppSearch": ("Property", "Signature_"),
     "RegLocator": ("Signature_", "Root", "Key", "Name", "Type"),
-    "InstallExecuteSequence": ("Action", "Sequence"),
+    "InstallExecuteSequence": ("Action", "Condition", "Sequence"),
     "Feature": ("Feature", "Level"),
     "FeatureComponents": ("Feature_", "Component_"),
     "File": ("File", "Component_"),
