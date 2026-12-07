@@ -576,10 +576,12 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
         return Ok(None);
     }
     let mut candidate = root.to_path_buf();
-    for component in path.split('/') {
+    let mut components = path.split('/').peekable();
+    while let Some(component) = components.next() {
         candidate.push(component);
         match std::fs::symlink_metadata(&candidate) {
-            Ok(meta) if meta.is_symlink() => return Ok(None),
+            Ok(meta) if (components.peek().is_some() && !meta.is_dir())
+                || (components.peek().is_none() && !meta.is_file()) => return Ok(None),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ImportError::Io(format!("could not inspect `{path}`: {error}"))),

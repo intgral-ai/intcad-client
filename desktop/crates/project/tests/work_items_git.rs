@@ -658,13 +658,13 @@ fn legacy_import_reports_linked_evidence_as_unknown() {
     repo.write("original.txt", b"project file\n");
     std::os::unix::fs::symlink("original.txt", repo.path.join("alias.txt")).unwrap();
     repo.write(&format!(".intcad/tickets/{id}.json"), json!({
-        "uid": id, "id": "T-1", "title": "Bracket", "attachments": ["alias.txt"]
+        "uid": id, "id": "T-1", "title": "Bracket", "attachments": ["alias.txt", "original.txt/missing.png"]
     }).to_string().as_bytes());
     repo.commit_all("legacy store with linked evidence");
 
     let report = migrate::import(&repo.path).unwrap();
     assert_eq!(report.items, 1);
-    assert_eq!(report.missing_attachments, ["alias.txt"]);
+    assert_eq!(report.missing_attachments, ["alias.txt", "original.txt/missing.png"]);
 }
 
 #[test]
