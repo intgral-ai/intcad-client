@@ -133,9 +133,12 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let found = store
         .load(id)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
-    let events = store
+    let mut events = store
         .events(id)
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
+    for event in &mut events {
+        work_items::check::label_git_check(event);
+    }
     let discoveries = store
         .discover()
         .map_err(|error| bad("work_item.inspect", error.to_string()))?;

@@ -255,9 +255,20 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
     let git = Git::open(root)?.without_replacements();
-    if git.object_kind(candidate)?.as_deref() != Some("commit") {
-        return Err(invalid("the candidate is not a commit in this project"));
+    // hash-object without -w reports the repository's native hash size, including
+    // on Git versions predating rev-parse --show-object-format.
+    let format_probe = git.output_stdin(&["hash-object", "--stdin"], b"")?;
+    if !format_probe.status.success()
+        || String::from_utf8_lossy(&format_probe.stdout).trim_end().len() != candidate.len()
+    {
+        return Err(invalid("`candidate` must be an exact commit object ID in the repository's object format"));
     }
+    let resolved = git.resolve(&format!("{candidate}^{{commit}}"))
+        .map_err(|_| invalid("the candidate is not a commit in this project"))?;
+    if !resolved.eq_ignore_ascii_case(candidate) {
+        return Err(invalid("`candidate` must be an exact commit object ID, not a ref or tag"));
+    }
+    let candidate = resolved.as_str();
     let read_object = |blob: &str| -> Result<Vec<u8>, CheckError> {
         let output = git.output(&["cat-file", "blob", blob])?;
         if !output.status.success() {
@@ -316,6 +327,13 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
         "Work Items: record local Engine volume evidence\n", true,
     )?;
     Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+}
+
+/// A Git record may preserve a claim but cannot attest that this application ran it.
+pub(crate) fn label_git_check(event: &mut Event) {
+    if event.kind == "check" || event.kind.starts_with("check_") || event.extra.contains_key("check") {
+        event.extra.insert("provenance".into(), Value::String("reported_unverified".into()));
+    }
 }
 
 fn single_box_volume(bytes: &[u8]) -> Result<f64, String> {
@@ -465,6 +483,27 @@ mod tests {
         let dependency = include_str!("../../../../Cargo.toml").lines()
             .find(|line| line.starts_with("solidcraft-engine = {")).unwrap();
         assert!(dependency.contains(&format!("rev = \"{VOLUME_ENGINE}\"")));
+    }
+
+    #[test]
+    fn sha256_check_rejects_a_resolvable_forty_digit_abbreviation() {
+        if super::super::git::version().unwrap() < super::super::git::Version(2, 29, 0) {
+            return; // SHA-256 repository creation is newer than the Work Items Git floor.
+        }
+        let root = crate::work_items::test_support::scratch_repo();
+        let repo = root.join("sha256");
+        let init = std::process::Command::new("git").args(["init", "--quiet", "--object-format=sha256"])
+            .arg(&repo).output().unwrap();
+        assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+        let git = Git::open(&repo).unwrap();
+        git.text(&["-c", "user.name=Check Test", "-c", "user.email=check@example.invalid",
+            "commit", "--allow-empty", "-qm", "sha256 candidate"]).unwrap();
+        let full = git.resolve("HEAD").unwrap();
+        assert_eq!(full.len(), 64);
+        assert_eq!(git.resolve(&full[..40]).unwrap(), full);
+        let error = measure_volume(&repo, &full[..40], "ticket", "requirement").unwrap_err();
+        assert!(error.to_string().contains("exact commit object ID"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn pin(path: &str, blob: &str) -> Pin {

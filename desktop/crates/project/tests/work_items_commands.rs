@@ -145,6 +145,25 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
     ).unwrap().unwrap();
     assert_eq!(inspected["events"][0]["type"], "check_report");
     assert_eq!(inspected["events"][0]["check"]["result"], "pass");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let item = id.as_str().unwrap();
+    let reference = format!("refs/heads/task/{item}");
+    let base = git.resolve(&reference).unwrap();
+    let mut imported = intcad_project::work_items::Event::new("check_measurement", "intcad.engine".into(), None);
+    imported.extra.insert("check".into(), inspected["events"][0]["check"].clone());
+    imported.extra.insert("candidate".into(), json!(base));
+    imported.extra.insert("provenance".into(), json!("locally_recomputed"));
+    let event_path = intcad_project::work_items::Item::event_path(item, "imported-measurement");
+    let bytes = intcad_project::work_items::format::event_bytes(&imported).unwrap();
+    let tree = git.tree_from(Some(&base), &[(event_path, Some(bytes))]).unwrap();
+    let tip = git.commit_object(&tree, &[base], "import foreign measurement\n").unwrap();
+    git.text(&["update-ref", &reference, &tip]).unwrap();
+    let inspected = command::execute(&mut session, &host, "work_item.inspect", &json!({"id":item})).unwrap().unwrap();
+    let imported = inspected["events"].as_array().unwrap().iter()
+        .find(|event| event["type"] == "check_measurement").unwrap();
+    assert_eq!(imported["actor"], "intcad.engine");
+    assert_eq!(imported["check"]["result"], "pass", "preserve the claim");
+    assert_eq!(imported["provenance"], "reported_unverified", "Git-supplied provenance must not be trusted");
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -182,6 +201,14 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
         "item":item,"source":"volume-contributor","target":task
     })).unwrap();
     let candidate = frozen["commit"].as_str().unwrap();
+
+    let other_size = if candidate.len() == 40 { 64 } else { 40 };
+    let alias = "a".repeat(other_size);
+    git.text(&["update-ref", &format!("refs/heads/{alias}"), candidate]).unwrap();
+    let malformed = call(&mut caller, "work_item.measure_volume", json!({
+        "item":item,"candidate":alias,"requirement":requirement
+    })).unwrap_err();
+    assert!(malformed.to_string().contains("exact commit object ID"), "{malformed}");
 
     // A different live model must not influence the fixed candidate's measurement.
     let mut live = Session::default();
