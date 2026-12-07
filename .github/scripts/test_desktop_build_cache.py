@@ -810,7 +810,7 @@ class SessionProtocolTests(unittest.TestCase):
             self.assertEqual(cache._oidc_token(Mock(), session_environ()), token)
 
     def test_matching_job_workflow_ref_is_accepted(self):
-        token = jwt(oidc_claims(job_workflow_ref=cache.WORKFLOW_REF))
+        token = jwt(oidc_claims(job_workflow_ref=cache.WORKFLOW_REF, ref_protected="true"))
         record = json.dumps({"value": token}).encode()
 
         class Response(io.BytesIO):
@@ -838,6 +838,9 @@ class SessionProtocolTests(unittest.TestCase):
             "repository-id": oidc_claims(repository_id="1"),
             "ref": oidc_claims(ref="refs/heads/topic"),
             "unprotected": oidc_claims(ref_protected=False),
+            "unprotected-wire": oidc_claims(ref_protected="false"),
+            "noncanonical-protection": oidc_claims(ref_protected="TRUE"),
+            "numeric-protection": oidc_claims(ref_protected=1),
             "missing-protection": {key: value for key, value in oidc_claims().items()
                                    if key != "ref_protected"},
             "missing-workflow": {key: value for key, value in oidc_claims().items()

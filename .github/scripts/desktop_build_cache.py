@@ -1154,10 +1154,12 @@ def _validate_claims(claims, environ):
         "run_attempt": attempt,
         "actor_id": actor,
     }
+    protected = claims.get("ref_protected")
     _require(
         "environment" not in claims
         and all(claims.get(name) == value for name, value in expected.items())
-        and claims.get("ref_protected") is True
+        # GitHub's JWT may serialize this flag as a string, unlike the Actions context.
+        and (protected is True or protected == "true")
         and claims.get("event_name") in EVENTS,
         "GitHub OIDC claims do not match the protected Client run",
     )
