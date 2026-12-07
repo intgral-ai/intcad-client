@@ -274,6 +274,8 @@ impl<'a> Writer<'a> {
                     "the project no longer matches the captured branch and index; inspect the pending action before retrying".into(),
                 ));
             }
+            #[cfg(test)]
+            tests::interrupt_at("before-install");
             install(&staged)?;
             let mut add_args: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
             for (path, _) in changes {
@@ -312,7 +314,11 @@ impl<'a> Writer<'a> {
             if self.git.text(&["write-tree"])? != tree {
                 return Err(ActionError::Verification("the index changed before publication; inspect the pending action before retrying".into()));
             }
+            #[cfg(test)]
+            tests::interrupt_at("before-ref");
             self.git.update_ref(&update)?;
+            #[cfg(test)]
+            tests::interrupt_at("after-ref");
             if self.git.resolve(&format!("refs/heads/{}", self.branch))? != commit {
                 return Err(ActionError::Verification(format!(
                     "the branch `{}` did not advance to {commit}",
@@ -429,6 +435,8 @@ fn install(staged: &[Staged]) -> Result<(), ActionError> {
                 }
             },
         }
+        #[cfg(test)]
+        tests::interrupt_at(&format!("installed:{}", entry.path));
     }
     Ok(())
 }
@@ -813,6 +821,80 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn interrupt_at(point: &str) {
+        if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
+            // Exit without unwinding the writer or unlinking its lock and journals.
+            std::process::exit(77);
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_actual_interrupted_install_and_publication() {
+        for stop in ["before-install", "installed:first.txt", "installed:second.txt", "before-ref", "after-ref"] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            for path in ["first.txt", "second.txt"] {
+                std::fs::write(root.join(path), b"old\n").unwrap();
+            }
+            git.text(&["add", "--", "first.txt", "second.txt"]).unwrap();
+            git.text(&["commit", "-qm", "original pair"]).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "work_items::action::tests::interrupt_writer_child"])
+                .env("INTCAD_TEST_ACTION_ROOT", &root).env("INTCAD_TEST_ACTION_STOP", stop)
+                .spawn().unwrap();
+            let pid = child.id();
+            let exit = child.wait_with_output().unwrap();
+            assert_eq!(exit.status.code(), Some(77), "{stop}");
+            let lock = git.private("lock").unwrap().join("writer.lock");
+            let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+            assert_eq!(holder.pid, pid);
+            assert!(recover(&git).is_err(), "a stale lock still requires explicit inspection");
+            // The test owns this lock and has already joined its writer process.
+            std::fs::remove_file(lock).unwrap();
+            let tip = git.resolve("HEAD").unwrap();
+            assert_eq!(tip == base, stop != "after-ref");
+            let first = std::fs::read(root.join("first.txt")).unwrap();
+            let second = std::fs::read(root.join("second.txt")).unwrap();
+            assert_eq!(first, if stop == "before-install" { b"old\n" } else { b"new\n" });
+            assert_eq!(second, if matches!(stop, "before-install" | "installed:first.txt") { b"old\n" } else { b"new\n" });
+            let index = git.text(&["write-tree"]).unwrap();
+            let outcome = recover(&git).unwrap();
+            let archive = match (stop, outcome.as_slice()) {
+                ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
+                ("after-ref", [Recovery::Cleaned(_)]) => None,
+                ("installed:first.txt" | "installed:second.txt" | "before-ref",
+                    [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
+                _ => panic!("{stop}: {outcome:?}"),
+            };
+            if let Some(archive) = archive {
+                for path in ["first.txt", "second.txt"] {
+                    assert_eq!(std::fs::read(archive.join("old").join(path)).unwrap(), b"old\n");
+                    assert_eq!(std::fs::read(archive.join("new").join(path)).unwrap(), b"new\n");
+                }
+            } else {
+                assert_eq!(git.parents(&tip).unwrap(), [base]);
+            }
+            assert_eq!(git.resolve("HEAD").unwrap(), tip);
+            assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+            assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), first);
+            assert_eq!(std::fs::read(root.join("second.txt")).unwrap(), second);
+            assert!(recover(&git).unwrap().is_empty());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "launched and joined by recovery_preserves_actual_interrupted_install_and_publication"]
+    fn interrupt_writer_child() {
+        let path = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+        let git = Git::open(Path::new(&path)).unwrap();
+        Writer::begin(&git).unwrap().commit("interrupted save", &[
+            ("first.txt".into(), Some(b"new\n".to_vec())),
+            ("second.txt".into(), Some(b"new\n".to_vec())),
+        ]).unwrap();
+    }
 
     #[test]
     fn recovery_only_cleans_a_published_action_when_its_checkout_matches() {
