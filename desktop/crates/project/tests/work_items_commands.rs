@@ -199,11 +199,47 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
     assert_eq!(git.resolve(&target_ref).unwrap(), target);
     git.text(&["update-ref", &candidate_ref, candidate, &source]).unwrap();
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for configured in [true, false] {
+            let hooks = if configured { git.private("test-hooks").unwrap() } else { git.git_dir().join("hooks") };
+            std::fs::create_dir_all(&hooks).unwrap();
+            let hook = hooks.join("reference-transaction");
+            std::fs::write(&hook, b"#!/bin/sh\nprintf ran > ran-publication-hook\n").unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if configured { git.text(&["config", "core.hooksPath", hooks.to_str().unwrap()]).unwrap(); }
+            let result = publish(&mut session, request.clone());
+            assert!(!path.join("ran-publication-hook").exists(), "publication ran a Git hook");
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("hook"), "{error}");
+            assert_eq!(git.resolve(&target_ref).unwrap(), target);
+            if configured { git.text(&["config", "--unset", "core.hooksPath"]).unwrap(); }
+            std::fs::remove_file(hook).unwrap();
+        }
+    }
+
     let other_checkout = git.private("test-checkouts").unwrap().join("owner");
     git.text(&["worktree", "add", "-q", other_checkout.to_str().unwrap(), &format!("task/{item}")]).unwrap();
     let error = publish(&mut session, request.clone()).unwrap_err();
     assert!(error.to_string().contains("another worktree"), "{error}");
     assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    let conflicting_tree = git.tree_from(Some(&main), &[
+        (intcad_project::work_items::Item::path(item), Some(b"conflicting task record\n".to_vec())),
+    ]).unwrap();
+    let conflicting_base = git.commit_object(&conflicting_tree, &[main.clone()], "conflicting base\n").unwrap();
+    let rebase = Command::new("git").current_dir(&other_checkout)
+        .args(["rebase", "--onto", &conflicting_base, &main])
+        .env("GIT_EDITOR", "false").output().unwrap();
+    assert!(!rebase.status.success(), "the rebase must stop on a real conflict");
+    let admin = Command::new("git").current_dir(&other_checkout)
+        .args(["rev-parse", "--absolute-git-dir"]).output().unwrap();
+    let admin = PathBuf::from(String::from_utf8(admin.stdout).unwrap().trim());
+    assert!(admin.join("rebase-merge/head-name").is_file() || admin.join("rebase-apply/head-name").is_file());
+    let error = publish(&mut session, request.clone()).unwrap_err();
+    assert!(error.to_string().contains("in-progress"), "{error}");
+    assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    assert!(Command::new("git").current_dir(&other_checkout).args(["rebase", "--abort"]).output().unwrap().status.success());
     git.worktree_remove(&other_checkout).unwrap();
 
     let published = publish(&mut session, request).unwrap();
@@ -216,6 +252,31 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
     assert_eq!(git.resolve("HEAD").unwrap(), main);
     assert!(!path.join("record.txt").exists());
     assert_eq!(git.text(&["diff-tree", "--no-commit-id", "-r", "--name-only", published["previous"].as_str().unwrap(), candidate]).unwrap(), "record.txt");
+
+    // A task owned by this checkout uses the journaled index/worktree publication path.
+    git.text(&["checkout", "-qb", "contributor-2", candidate]).unwrap();
+    std::fs::write(path.join("next.txt"), b"second contribution\n").unwrap();
+    git.text(&["add", "--", "next.txt"]).unwrap();
+    git.text(&["commit", "-qm", "second contribution"]).unwrap();
+    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+    assert!(!path.join("next.txt").exists());
+    let next = call(&mut session, "work_item.integrate", json!({
+        "source":"contributor-2", "target":target_ref, "item":item
+    })).unwrap();
+    let next_request = json!({"item":item,"review":next["review"],"expectedTarget":next["expectedTarget"]});
+    let journal = git.private("journal").unwrap().join("pending-test.json");
+    std::fs::write(&journal, b"{}").unwrap();
+    let error = publish(&mut session, next_request.clone()).unwrap_err();
+    assert!(error.to_string().contains("unfinished action"), "{error}");
+    assert_eq!(git.resolve("HEAD").unwrap(), candidate);
+    assert!(!path.join("next.txt").exists());
+    std::fs::remove_file(journal).unwrap();
+    let next_published = publish(&mut session, next_request).unwrap();
+    assert_eq!(next_published["commit"], next["commit"]);
+    assert_eq!(git.resolve("HEAD").unwrap(), next["commit"].as_str().unwrap());
+    assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
+    assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
+    assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
     std::fs::remove_dir_all(path).unwrap();
 }
 

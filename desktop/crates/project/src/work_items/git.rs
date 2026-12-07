@@ -541,7 +541,10 @@ impl Git {
     /// Update one ref only if it still has the expected object; 40 zeroes require absence.
     pub fn update_ref(&self, update: &RefUpdate) -> Result<(), GitError> {
         // A single expected-old update does not need the newer explicit transaction commands.
-        self.text(&["update-ref", "--no-deref", &update.name, &update.new, &update.old])?;
+        self.text(&[
+            OsStr::new("-c"), self.no_hooks_option().as_os_str(), OsStr::new("update-ref"),
+            OsStr::new("--no-deref"), update.name.as_ref(), update.new.as_ref(), update.old.as_ref(),
+        ])?;
         Ok(())
     }
 
@@ -582,11 +585,22 @@ impl Git {
                 ));
             }
         }
-        let output = self.output_stdin(&["update-ref", "--stdin"], script.as_bytes())?;
+        let output = self.output_stdin(&[
+            OsStr::new("-c"), self.no_hooks_option().as_os_str(),
+            OsStr::new("update-ref"), OsStr::new("--stdin"),
+        ], script.as_bytes())?;
         if !output.status.success() {
             return Err(git_failed("update-ref --stdin", &output));
         }
         Ok(())
+    }
+
+    pub(super) fn no_hooks_option(&self) -> OsString {
+        // HEAD is a file, so no hook path beneath it can resolve. Use an absolute path
+        // rather than an empty hooksPath, which some Git versions resolve at the root.
+        let mut option = OsString::from("core.hooksPath=");
+        option.push(self.git_dir.join("HEAD"));
+        option
     }
 
     /// The object id a ref currently points to, or `None` when absent.

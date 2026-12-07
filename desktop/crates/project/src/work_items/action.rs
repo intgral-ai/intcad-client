@@ -421,12 +421,65 @@ pub(super) fn ensure_target_checkout(git: &Git, reference: &str) -> Result<(), A
             "`{reference}` is checked out in another worktree; finish the operation in that checkout"
         )));
     }
+    if reference.starts_with("refs/heads/") && worktree_operation_owns(git, reference)? {
+        return Err(ActionError::Verification(format!(
+            "`{reference}` belongs to an in-progress rebase or bisect; finish that operation before publishing"
+        )));
+    }
+    Ok(())
+}
+
+fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionError> {
+    let common = git.root().join(git.text(&["rev-parse", "--git-common-dir"])?);
+    let mut registrations = vec![common.clone()];
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+                let kind = entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?;
+                if kind.is_dir() {
+                    registrations.push(entry.path());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ActionError::Io(error.to_string())),
+    }
+    let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    for registration in registrations {
+        for marker in ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"] {
+            match std::fs::read_to_string(registration.join(marker)) {
+                Ok(branch) if branch.trim_end_matches(['\r', '\n']) == reference
+                    || (marker == "BISECT_START" && branch.trim_end_matches(['\r', '\n']) == short) => return Ok(true),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ActionError::Io(format!("could not check `{marker}`: {error}"))),
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
+    let configured = git.output(&["config", "--get", "core.hooksPath"])?;
+    if configured.status.code() != Some(1) {
+        return Err(ActionError::Verification("Git hook configuration prevents Work Items publication".into()));
+    }
+    for hook in ["reference-transaction", "post-index-change"] {
+        let path = git.text(&["rev-parse", "--git-path", &format!("hooks/{hook}")])?;
+        match std::fs::symlink_metadata(git.root().join(path)) {
+            Ok(_) => return Err(ActionError::Verification(format!("the Git `{hook}` hook prevents Work Items publication"))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ActionError::Io(error.to_string())),
+        }
+    }
     Ok(())
 }
 
 /// Publish locally without switching checkouts. The caller holds the writer lock.
 pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
     require_no_unfinished_action(git)?;
+    require_no_publication_hooks(git)?;
     ensure_target_checkout(git, &update.name)?;
     if current_ref(git, &update.name) {
         publish_checked_out(git, &update, expected)
@@ -513,12 +566,17 @@ fn publish_checkout(
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(test)]
     tests::interrupt_at("publication-journal");
+    ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
-    git.text(&["read-tree", "-m", "-u", &update.old, &update.new])?;
+    use std::ffi::OsStr;
+    git.text(&[
+        OsStr::new("-c"), git.no_hooks_option().as_os_str(), OsStr::new("read-tree"),
+        OsStr::new("-m"), OsStr::new("-u"), update.old.as_ref(), update.new.as_ref(),
+    ])?;
     #[cfg(test)]
     tests::interrupt_at("publication-checkout");
     after_checkout()?;
@@ -532,6 +590,7 @@ fn publish_checkout(
     {
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
     }
+    ensure_target_checkout(git, &update.name)?;
     if expected.is_empty() {
         git.update_ref(update)?;
     } else {
