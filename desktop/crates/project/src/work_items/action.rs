@@ -532,17 +532,16 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(outcomes),
         Err(error) => return Err(ActionError::Io(error.to_string())),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|error| ActionError::Io(format!("could not list recovery journals: {error}")))?;
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else {
-            continue;
-        };
+        let bytes = std::fs::read(&path)
+            .map_err(|error| ActionError::Io(format!("could not read recovery journal `{}`: {error}", path.display())))?;
+        let journal: Journal = serde_json::from_slice(&bytes)
+            .map_err(|error| ActionError::Verification(format!("could not parse recovery journal `{}`: {error}", path.display())))?;
         format::safe_id(&journal.action)?;
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;

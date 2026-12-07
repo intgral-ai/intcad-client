@@ -413,6 +413,17 @@ fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
 }
 
 #[test]
+fn recovery_reports_an_unreadable_journal_instead_of_a_clean_result() {
+    let (_repo, git) = project("recovery-invalid-journal");
+    let path = git.private("journal").unwrap().join("truncated.json");
+    std::fs::write(&path, b"{\"action\":").unwrap();
+
+    let error = action::recover(&git).unwrap_err();
+    assert!(error.to_string().contains("truncated.json"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), b"{\"action\":");
+}
+
+#[test]
 fn recovery_keeps_its_journal_when_pending_bytes_do_not_match() {
     let (_repo, git) = project("recovery-corrupt-pending");
     interrupted_action_at_its_original_base(&git);
