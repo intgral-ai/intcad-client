@@ -143,6 +143,9 @@ pub struct Integration {
     target: String,
     target_tip: String,
     base: String,
+    item: Option<String>,
+    registration: Option<String>,
+    last_snapshot: Option<Snapshot>,
     lock: Option<Lock>,
     finished: bool,
     preserve: bool,
@@ -156,8 +159,17 @@ struct Checkpoint {
     target: String,
     target_tip: String,
     base: String,
+    #[serde(default)]
+    item: Option<String>,
+    registration: String,
+    snapshot: Snapshot,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Snapshot {
     index: String,
     files: String,
+    merge: Vec<Option<String>>,
 }
 
 impl Integration {
@@ -187,7 +199,7 @@ impl Integration {
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
         git.worktree_add(&worktree, &target_tip)?;
-        let integration = Self {
+        let mut integration = Self {
             git,
             id,
             worktree,
@@ -196,10 +208,18 @@ impl Integration {
             target,
             target_tip,
             base,
+            item: None,
+            registration: None,
+            last_snapshot: None,
             lock: Some(lock),
             finished: false,
             preserve: false,
         };
+        let admin = owned_worktree(&integration.git, &integration.worktree)?;
+        let registration = format::new_id();
+        std::fs::write(admin.join("intcad-integration-owner"), &registration)
+            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        integration.registration = Some(registration);
         let merge = run_in(
             &integration.worktree,
             &["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip],
@@ -213,13 +233,17 @@ impl Integration {
                 stderr: message,
             }));
         }
+        integration.last_snapshot = Some(snapshot(&integration.worktree, &admin)?);
         Ok(integration)
     }
 
     /// Keep this exact merge and release the project writer lock.
     pub fn checkpoint(mut self) -> Result<String, IntegrationError> {
-        let admin = owned_worktree(&self.git, &self.worktree)?;
+        // Even a failed checkpoint must leave partial resolutions available for inspection.
+        self.preserve = true;
+        let admin = self.verify_registration()?;
         self.check_parents(&admin)?;
+        self.verify_snapshot(&admin)?;
         let record = Checkpoint {
             version: 1,
             source: self.source.clone(),
@@ -227,8 +251,9 @@ impl Integration {
             target: self.target.clone(),
             target_tip: self.target_tip.clone(),
             base: self.base.clone(),
-            index: index_digest(&self.worktree, &admin)?,
-            files: worktree_digest(&self.worktree)?,
+            item: self.item.clone(),
+            registration: self.registration.clone().expect("started integration has an owner"),
+            snapshot: self.last_snapshot.take().expect("started integration has a snapshot"),
         };
         let path = self.checkpoint_path();
         let temporary = path.with_extension(format!("{}.tmp", format::new_id()));
@@ -244,7 +269,6 @@ impl Integration {
             let _ = std::fs::remove_file(&temporary);
             return Err(IntegrationError::Io(format!("could not save integration checkpoint: {error}")));
         }
-        self.preserve = true;
         #[cfg(unix)]
         std::fs::File::open(path.parent().expect("checkpoint has a parent"))
             .and_then(|file| file.sync_all()).map_err(|error| IntegrationError::Io(error.to_string()))?;
@@ -272,18 +296,59 @@ impl Integration {
         let integration = Self {
             git, id: id.into(), worktree, lock: Some(lock), finished: false, preserve: true,
             source: record.source, source_tip: record.source_tip,
-            target: record.target, target_tip: record.target_tip, base: record.base,
+            target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
+            registration: Some(record.registration), last_snapshot: Some(record.snapshot),
         };
+        integration.verify_registration()?;
         integration.check_parents(&admin)?;
-        if index_digest(&integration.worktree, &admin)? != record.index || worktree_digest(&integration.worktree)? != record.files {
-            return Err(IntegrationError::Invalid("the pending integration index or files changed; the scratch worktree was preserved".into()));
-        }
+        integration.verify_snapshot(&admin)?;
         integration.conflicts()?;
         Ok(integration)
     }
 
+    pub(crate) fn bind_review_item(&mut self, item: Option<&str>) -> Result<(), IntegrationError> {
+        if self.preserve {
+            if item.is_some() && self.item.as_deref() != item {
+                return Err(IntegrationError::Invalid("the review item cannot change while resuming an integration".into()));
+            }
+        } else if let Some(item) = item {
+            format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+            self.item = Some(item.into());
+        }
+        Ok(())
+    }
+
     fn checkpoint_path(&self) -> PathBuf {
         self.worktree.with_file_name(format!("{}.json", self.id))
+    }
+
+    fn verify_registration(&self) -> Result<PathBuf, IntegrationError> {
+        let admin = owned_worktree(&self.git, &self.worktree)?;
+        if let Some(owner) = &self.registration
+            && read_regular(&admin.join("intcad-integration-owner"))? != owner.as_bytes()
+        {
+            return Err(IntegrationError::Invalid("the integration worktree registration was replaced".into()));
+        }
+        Ok(admin)
+    }
+
+    fn verify_snapshot(&self, admin: &Path) -> Result<(), IntegrationError> {
+        let current = snapshot(&self.worktree, admin)?;
+        if self.last_snapshot.as_ref() != Some(&current) {
+            return Err(IntegrationError::Invalid("the pending integration index, files or merge state changed; the scratch worktree was preserved".into()));
+        }
+        Ok(())
+    }
+
+    fn verify_before_edit(&mut self) -> Result<PathBuf, IntegrationError> {
+        let result = self.verify_registration().and_then(|admin| {
+            self.verify_snapshot(&admin)?;
+            Ok(admin)
+        });
+        if result.is_err() {
+            self.preserve = true;
+        }
+        result
     }
 
     fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
@@ -338,6 +403,7 @@ impl Integration {
         choice: Choice,
     ) -> Result<Vec<Conflict>, IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let admin = self.verify_before_edit()?;
         let conflicts = self.conflicts()?;
         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
             .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
@@ -358,6 +424,7 @@ impl Integration {
                             stderr: String::from_utf8_lossy(&remove.stderr).into_owned(),
                         }));
                     }
+                    self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
                     return self.conflicts();
                 }
                 let checkout = run_in(&self.worktree, &["--literal-pathspecs", "checkout", flag, "--", path])?;
@@ -389,6 +456,7 @@ impl Integration {
                 stderr: String::from_utf8_lossy(&add.stderr).into_owned(),
             }));
         }
+        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
         self.conflicts()
     }
 
@@ -399,6 +467,9 @@ impl Integration {
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
     pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+        self.bind_review_item(item)?;
+        self.verify_before_edit()?;
+        let item = self.item.as_deref();
         if let Some(item) = item {
             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
         }
@@ -473,14 +544,24 @@ impl Integration {
         if self.lock.is_none() {
             return Ok(());
         }
-        owned_worktree(&self.git, &self.worktree)?;
-        self.git.worktree_remove(&self.worktree)?;
-        match std::fs::remove_file(self.checkpoint_path()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        self.verify_registration()?;
+        let path = self.checkpoint_path();
+        let retired = path.with_extension(format!("{}.retired", format::new_id()));
+        let had_checkpoint = match std::fs::rename(&path, &retired) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(IntegrationError::Io(error.to_string())),
+        };
+        if let Err(error) = self.git.worktree_remove(&self.worktree) {
+            if had_checkpoint {
+                std::fs::rename(&retired, &path).map_err(|error| IntegrationError::Io(error.to_string()))?;
+            }
+            return Err(error.into());
         }
         self.lock.take();
+        if had_checkpoint {
+            let _ = std::fs::remove_file(retired);
+        }
         Ok(())
     }
 }
@@ -531,6 +612,19 @@ fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationErro
         return Err(IntegrationError::Invalid("integration checkpoints do not support a split index".into()));
     }
     Ok(format!("{:x}", Sha256::digest(read_regular(&admin.join("index"))?)))
+}
+
+fn snapshot(worktree: &Path, admin: &Path) -> Result<Snapshot, IntegrationError> {
+    let mut merge = Vec::new();
+    for name in ["HEAD", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD"] {
+        let path = admin.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => merge.push(Some(format!("{:x}", Sha256::digest(read_regular(&path)?)))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => merge.push(None),
+            Err(error) => return Err(IntegrationError::Io(error.to_string())),
+        }
+    }
+    Ok(Snapshot { index: index_digest(worktree, admin)?, files: worktree_digest(worktree)?, merge })
 }
 
 fn worktree_digest(root: &Path) -> Result<String, IntegrationError> {

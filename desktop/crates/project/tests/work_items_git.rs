@@ -765,7 +765,7 @@ fn integration_resume_preserves_one_of_two_resolutions() {
 
 #[test]
 fn integration_resume_refuses_external_changes() {
-    for case in ["source", "target", "index", "files", "manifest", "registration", "merge-head"] {
+    for case in ["source", "target", "index", "files", "manifest", "registration", "merge-head", "merge-mode"] {
         let (repo, git, source, target) = resumable_conflicts(case);
         let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
         integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
@@ -790,10 +790,14 @@ fn integration_resume_refuses_external_changes() {
             "files" => std::fs::write(scratch.join("first.txt"), b"external\n").unwrap(),
             "manifest" => std::fs::write(scratch.with_file_name(format!("{id}.json")), b"{").unwrap(),
             "registration" => std::fs::write(scratch.join(".git"), format!("gitdir: {}\n", git.git_dir().display())).unwrap(),
-            "merge-head" => {
+            "merge-head" | "merge-mode" => {
                 let pointer = std::fs::read_to_string(scratch.join(".git")).unwrap();
                 let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
-                std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap();
+                if case == "merge-head" {
+                    std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap();
+                } else {
+                    std::fs::remove_file(admin.join("MERGE_MODE")).unwrap();
+                }
             }
             _ => unreachable!(),
         }
@@ -803,6 +807,39 @@ fn integration_resume_refuses_external_changes() {
         assert_eq!(git.resolve("refs/heads/main").unwrap(), expected_target);
         assert_eq!(git.resolve("refs/heads/incoming").unwrap(), expected_source);
     }
+}
+
+#[test]
+fn integration_checkpoint_preserves_stale_or_externally_edited_work() {
+    for case in ["source", "files"] {
+        let (repo, _, source, target) = resumable_conflicts(case);
+        let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+        integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
+        let scratch = integration.worktree().to_path_buf();
+        if case == "source" {
+            repo.run(&["update-ref", "refs/heads/incoming", &target, &source]);
+        } else {
+            std::fs::write(scratch.join("first.txt"), b"external edit\n").unwrap();
+        }
+        let before = std::fs::read(scratch.join("first.txt")).unwrap();
+        assert!(integration.checkpoint().is_err(), "{case}");
+        assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), before, "{case}");
+    }
+}
+
+#[test]
+fn integration_cancel_refuses_a_replacement_at_the_same_path() {
+    let (repo, git, _, target) = resumable_conflicts("resume-replacement");
+    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    let scratch = integration.worktree().to_path_buf();
+    let displaced = scratch.with_extension("displaced");
+    repo.run(&["worktree", "move", scratch.to_str().unwrap(), displaced.to_str().unwrap()]);
+    git.worktree_add(&scratch, &target).unwrap();
+
+    assert!(integration.cancel().is_err());
+    drop(integration);
+    assert!(scratch.join("first.txt").is_file());
+    assert!(displaced.join("first.txt").is_file());
 }
 
 #[test]

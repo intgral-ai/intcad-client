@@ -26,6 +26,7 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
         "work_item.init",
         "work_item.migrate",
         "work_item.integrate",
+        "work_item.integrate_cancel",
         "work_item.deliver",
         "work_item.publish",
         "work_item.revert",

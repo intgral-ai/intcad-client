@@ -149,6 +149,76 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn integration_command_resumes_only_the_named_checkpoint() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let write = |text: &[u8]| {
+        for name in ["first.txt", "second.txt"] { std::fs::write(path.join(name), text).unwrap(); }
+        git.text(&["add", "--", "first.txt", "second.txt"]).unwrap();
+        git.text(&["commit", "-qm", "write both files"]).unwrap();
+    };
+    write(b"base\n");
+    git.text(&["checkout", "-qb", "incoming"]).unwrap();
+    write(b"incoming\n");
+    let source = git.resolve("HEAD").unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    write(b"current\n");
+    let target = git.resolve("HEAD").unwrap();
+    let begin = json!({"source":"incoming", "target":"main"});
+    let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
+    assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
+    let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
+    let mut reopened = Session::default();
+    reopened.path = session.path.clone();
+    let run = |session: &mut Session, p| command::execute(session, &host, "work_item.integrate", &p).unwrap();
+    assert!(run(&mut reopened, json!({"integrationId":id, "source":"incoming", "target":"main"})).is_err());
+    assert!(run(&mut reopened, json!({"integrationId":id, "item":"substituted"})).is_err());
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "resume_checkpoint_in_child", "--nocapture"])
+        .env("INTCAD_TEST_RESUME_ROOT", &path).env("INTCAD_TEST_RESUME_ID", id)
+        .output().unwrap();
+    let output = String::from_utf8(child.stdout).unwrap();
+    assert!(child.status.success(), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
+    let partial: serde_json::Value = serde_json::from_str(output.lines()
+        .find_map(|line| line.strip_prefix("RESUMED: ")).expect("child returned a checkpoint reply")).unwrap();
+    assert_eq!(partial["integrationId"], id);
+    assert_eq!(partial["conflicts"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["conflicts"][0]["path"], "second.txt");
+    git.text(&["update-ref", "refs/heads/incoming", &target, &source]).unwrap();
+    let stale = run(&mut reopened, json!({"integrationId":id})).unwrap_err();
+    assert!(stale.to_string().contains("moved"), "{stale}");
+    git.text(&["update-ref", "refs/heads/incoming", &source, &target]).unwrap();
+    let done = run(&mut reopened, json!({"integrationId":id, "resolutions":[{"path":"second.txt","choice":"current"}]})).unwrap();
+    let commit = done["commit"].as_str().unwrap();
+    assert_eq!(git.parents(commit).unwrap(), [target.clone(), source.clone()]);
+    assert_eq!(git.blob(commit, "first.txt").unwrap().unwrap(), b"incoming\n");
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
+    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
+
+    let stopped = run(&mut reopened, begin).unwrap();
+    let stop_id = &stopped["integrationId"];
+    let result = command::execute(&mut reopened, &host, "work_item.integrate_cancel", &json!({"integrationId":stop_id})).unwrap().unwrap();
+    assert_eq!(result["cancelled"], true);
+    assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+#[ignore = "run in a fresh process by integration_command_resumes_only_the_named_checkpoint"]
+fn resume_checkpoint_in_child() {
+    let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
+    let id = std::env::var("INTCAD_TEST_RESUME_ID").unwrap();
+    let mut session = Session::default();
+    session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
+    let host = Host { enabled: true, ..Default::default() };
+    let reply = command::execute(&mut session, &host, "work_item.integrate",
+        &json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
+    ).unwrap().unwrap();
+    println!("RESUMED: {reply}");
+}
+
+#[test]
 fn initialization_command_requires_the_confirmation_from_its_preview() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };

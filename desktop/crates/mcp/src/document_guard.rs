@@ -118,6 +118,7 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                     | "work_item.init"
                     | "work_item.migrate"
                     | "work_item.integrate"
+                    | "work_item.integrate_cancel"
                     | "work_item.deliver"
                     | "work_item.publish"
                     | "work_item.revert"

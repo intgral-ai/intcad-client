@@ -41,7 +41,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
-        .params("source; target; item? (required for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts"),
+        .params("source + target, or integrationId; item? (set at start for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts and integrationId"),
+    CommandSpec::new("work_item.integrate_cancel", "Cancel a Pending Integration", |s, host, p| integrate_cancel(s, host, p))
+        .doc_only()
+        .params("integrationId; path? → cancelled"),
     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
         .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
@@ -349,17 +352,16 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.integrate")?;
-    let source = str_(p, "source").ok_or_else(|| bad("work_item.integrate", "missing `source`"))?;
-    let target = str_(p, "target").ok_or_else(|| bad("work_item.integrate", "missing `target`"))?;
-    let resolutions = p
-        .get("resolutions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut integration = work_items::integrate::Integration::start(&root, source, target)
-        .map_err(|error| bad("work_item.integrate", error.to_string()))?;
-    for resolution in &resolutions {
+    const ID: &str = "work_item.integrate";
+    let root = root(s, host, p, ID)?;
+    let optional_text = |name: &str| p.get(name).map(|value| {
+        value.as_str().ok_or_else(|| bad(ID, format!("`{name}` must be text")))
+    }).transpose();
+    let item = optional_text("item")?;
+    let resolutions = p.get("resolutions").map(|value| value.as_array().map(Vec::as_slice)
+        .ok_or_else(|| bad(ID, "`resolutions` must be an array"))).transpose()?.unwrap_or_default();
+    let mut choices = std::collections::BTreeMap::new();
+    for resolution in resolutions {
         let path = resolution
             .get("path")
             .and_then(Value::as_str)
@@ -386,9 +388,30 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
                 ));
             }
         };
-        integration
-            .resolve(path, choice)
-            .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+        if choices.insert(path, choice).is_some() {
+            return Err(bad(ID, format!("duplicate resolution for `{path}`")));
+        }
+    }
+    let mut integration = if let Some(id) = optional_text("integrationId")? {
+        if p.get("source").is_some() || p.get("target").is_some() {
+            return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
+        }
+        work_items::integrate::Integration::resume(&root, id)
+    } else {
+        let source = optional_text("source")?.ok_or_else(|| bad(ID, "missing `source`"))?;
+        let target = optional_text("target")?.ok_or_else(|| bad(ID, "missing `target`"))?;
+        work_items::integrate::Integration::start(&root, source, target)
+    }.map_err(|error| bad(ID, error.to_string()))?;
+    integration.bind_review_item(item).map_err(|error| bad(ID, error.to_string()))?;
+    let initial = integration.conflicts().map_err(|error| bad(ID, error.to_string()))?;
+    for path in choices.keys() {
+        work_items::action::safe_path(path).map_err(|error| bad(ID, error.to_string()))?;
+        if !initial.iter().any(|conflict| conflict.path == *path) {
+            return Err(bad(ID, format!("`{path}` is not a conflicted path")));
+        }
+    }
+    for (path, choice) in choices {
+        integration.resolve(path, choice).map_err(|error| bad(ID, error.to_string()))?;
     }
     let conflicts = integration
         .conflicts()
@@ -398,14 +421,14 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             "path": conflict.path,
             "stages": conflict.stages.iter().map(|stage| json!({"stage": stage.stage, "mode": stage.mode, "object": stage.object, "bytes": stage.bytes})).collect::<Vec<_>>()
         })).collect();
-        let _ = integration.cancel();
+        let id = integration.checkpoint().map_err(|error| bad(ID, error.to_string()))?;
         return reply(
-            json!({"conflicts": listed, "candidate": Value::Null}),
+            json!({"integrationId": id, "conflicts": listed, "candidate": Value::Null}),
             "work_item.integrate",
         );
     }
     let candidate = integration
-        .finish_review(str_(p, "item"), &format!("Work Items: integrate {source} into {target}\n"))
+        .finish_review(None, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({
@@ -414,6 +437,15 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         }),
         "work_item.integrate",
     )
+}
+
+fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.integrate_cancel";
+    let root = root(s, host, p, ID)?;
+    let id = str_(p, "integrationId").ok_or_else(|| bad(ID, "missing `integrationId`"))?;
+    work_items::integrate::Integration::resume(&root, id)
+        .and_then(|mut integration| integration.cancel()).map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({"integrationId": id, "cancelled": true}), ID)
 }
 
 fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
