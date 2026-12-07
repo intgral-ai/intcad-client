@@ -124,6 +124,12 @@ impl Lock {
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
                     result => result,
                 });
+                #[cfg(test)]
+                if published.is_ok()
+                    && std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok("guard-published")
+                {
+                    std::process::exit(77);
+                }
                 let _ = std::fs::remove_file(&temporary);
                 published.map_err(guard_io)?;
                 if !std::fs::symlink_metadata(&guard_path).map_err(guard_io)?.is_file() {
@@ -153,6 +159,25 @@ impl Lock {
         super::format::safe_id(&token).map_err(|_| LockError::Io {
             path: guard_path.clone(), message: "the existing writer guard has no valid token; repair the guard before retrying".into(),
         })?;
+        #[cfg(unix)]
+        if recover {
+            use std::os::unix::fs::MetadataExt;
+            // Only retire the token-named staging entry if it is another name
+            // for this exact locked guard. Never scan or remove unrelated files.
+            let temporary = dir.join(format!("{token}.guard-preparing"));
+            match std::fs::symlink_metadata(&temporary) {
+                Ok(meta) if meta.is_file() && identity == Some([meta.dev(), meta.ino()]) => {
+                    match std::fs::remove_file(&temporary) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(guard_io(error)),
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(guard_io(error)),
+            }
+        }
         if recover {
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => {
@@ -275,6 +300,44 @@ mod tests {
         drop(first);
         let again = Lock::acquire(&git).unwrap();
         drop(again);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scoped_write_can_resume_after_interrupted_guard_publication() {
+        use crate::project::tickets::{self, Actor, Draft, Limit, Person, Who};
+        use solidcraft_io::vfs::{self, PathScope};
+        use std::os::unix::fs::MetadataExt;
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::lock::tests::interrupt_guard_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", &root)
+            .env("INTCAD_TEST_ACTION_STOP", "guard-published")
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77));
+        let guard = git.private("lock").unwrap().join("writer.guard");
+        assert_eq!(std::fs::metadata(&guard).unwrap().nlink(), 2);
+        let unrelated = guard.with_file_name("other.guard-preparing");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+        assert!(super::super::action::recover(&git).unwrap().is_empty());
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated");
+        let person = Person { account: "fixture".into(), name: "Pat".into() };
+        std::fs::create_dir_all(root.join(".intcad")).unwrap();
+        vfs::scoped(Some(PathScope::new([root.clone()])), || {
+            tickets::create(&root, Draft { title: "After recovery".into(), ..Default::default() },
+                &Who::of(Actor::Person, Some(&person)), &Limit::default()).unwrap();
+        });
+        assert_eq!(std::fs::metadata(&guard).unwrap().nlink(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "launched by scoped_write_can_resume_after_interrupted_guard_publication"]
+    fn interrupt_guard_child() {
+        let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+        Lock::acquire(&Git::open(std::path::Path::new(&root)).unwrap()).unwrap();
     }
 
     #[test]
