@@ -108,10 +108,31 @@ impl Lock {
         let guard_io = |error: std::io::Error| LockError::Io {
             path: guard_path.clone(), message: error.to_string(),
         };
-        if std::fs::symlink_metadata(&guard_path).is_ok_and(|meta| !meta.is_file()) {
-            return Err(LockError::Io { path: guard_path, message: "expected a regular writer guard".into() });
+        match std::fs::symlink_metadata(&guard_path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(LockError::Io { path: guard_path, message: "expected a regular writer guard".into() }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Publish a fully seeded guard without ever writing into an existing file.
+                // An existing file can be a hard link even when its path is in scope.
+                let token = super::format::new_id();
+                let temporary = dir.join(format!("{token}.guard-preparing"));
+                let mut file = OpenOptions::new().write(true).create_new(true)
+                    .open(&temporary).map_err(guard_io)?;
+                let prepared = file.write_all(token.as_bytes()).and_then(|()| file.sync_all());
+                drop(file);
+                let published = prepared.and_then(|()| match std::fs::hard_link(&temporary, &guard_path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                    result => result,
+                });
+                let _ = std::fs::remove_file(&temporary);
+                published.map_err(guard_io)?;
+                if !std::fs::symlink_metadata(&guard_path).map_err(guard_io)?.is_file() {
+                    return Err(LockError::Io { path: guard_path, message: "expected a regular writer guard".into() });
+                }
+            }
+            Err(error) => return Err(guard_io(error)),
         }
-        let guard = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        let guard = OpenOptions::new().read(true).write(true)
             .open(&guard_path).map_err(guard_io)?;
         match guard.try_lock() {
             Ok(()) => {}
@@ -129,10 +150,9 @@ impl Lock {
         let identity = None;
         let mut token = String::new();
         guard.0.read_to_string(&mut token).map_err(guard_io)?;
-        if token.is_empty() {
-            token = super::format::new_id();
-            guard.0.write_all(token.as_bytes()).and_then(|()| guard.0.sync_all()).map_err(guard_io)?;
-        }
+        super::format::safe_id(&token).map_err(|_| LockError::Io {
+            path: guard_path.clone(), message: "the existing writer guard has no valid token; repair the guard before retrying".into(),
+        })?;
         if recover {
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => {
@@ -255,6 +275,20 @@ mod tests {
         drop(first);
         let again = Lock::acquire(&git).unwrap();
         drop(again);
+    }
+
+    #[test]
+    fn acquisition_does_not_seed_an_existing_empty_guard() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let file = root.join("unrelated.txt");
+        std::fs::write(&file, b"").unwrap();
+        let dir = git.private("lock").unwrap();
+        std::fs::hard_link(&file, dir.join("writer.guard")).unwrap();
+        assert!(Lock::acquire(&git).is_err());
+        assert!(std::fs::read(&file).unwrap().is_empty());
+        assert!(!dir.join("writer.lock").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

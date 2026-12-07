@@ -26,10 +26,12 @@ fn guarded_legacy_creation_does_not_write_a_lock_outside_the_project() {
         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
         ..Default::default()
     };
-    let scope = PathScope::new([root.to_path_buf()]);
-    let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft",
-        &json!({"title":"Must not write"})).unwrap().unwrap_err();
-    assert!(error.to_string().contains("file scope"), "{error}");
+    for allowed in [root, scratch.0.as_path()] {
+        let scope = PathScope::new([allowed.to_path_buf()]);
+        let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft",
+            &json!({"title":"Must not write"})).unwrap().unwrap_err();
+        assert!(error.to_string().contains("file scope"), "{error}");
+    }
     assert!(!external.join("intcad-work-items").exists());
     assert!(tickets::list(root).unwrap().is_empty());
     assert!(tickets::events(root, None).unwrap().is_empty());
