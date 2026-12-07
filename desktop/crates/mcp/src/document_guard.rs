@@ -112,6 +112,7 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                     | "goal.update"
                     | "work_item.create"
                     | "work_item.comment"
+                    | "work_item.commit"
                     | "work_item.edit"
                     | "work_item.check"
                     | "work_item.init"

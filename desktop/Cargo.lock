@@ -4951,6 +4951,7 @@ dependencies = [
  "intcad-agent-setup",
  "intcad-client-dfm",
  "intcad-entitlement",
+ "intcad-project",
  "intcad-render-provider",
  "log",
  "serde_json",

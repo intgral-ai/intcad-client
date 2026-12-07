@@ -20,6 +20,7 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
         "goal.update",
         "work_item.create",
         "work_item.comment",
+        "work_item.commit",
         "work_item.edit",
         "work_item.check",
         "work_item.init",

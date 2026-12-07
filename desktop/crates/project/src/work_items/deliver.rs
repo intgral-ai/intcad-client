@@ -257,8 +257,16 @@ pub fn revert(
         )));
     }
     git.identity()?;
+    let target_ref = full_ref(&git, target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    if current_ref(&git, &target_ref) {
+        let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
+        if !dirty.is_empty() {
+            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before undo".into()));
+        }
+    }
     let tip = git
-        .ref_target(target_ref)?
+        .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     let worktree = git.private("worktrees")?.join(format::new_id());
     git.worktree_add(&worktree, &tip)?;
@@ -289,7 +297,7 @@ pub fn revert(
     let message = format!("Work Items: undo {commit} on {target_ref}\n");
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
     git.update_ref(&RefUpdate {
-        name: target_ref.into(),
+        name: target_ref.clone(),
         new: new_commit.clone(),
         old: tip,
     })?;
@@ -309,8 +317,16 @@ pub fn restore(
     let git = Git::open(root)?;
     let _lock = Lock::acquire(&git)?;
     git.identity()?;
+    let target_ref = full_ref(&git, target_ref)?
+        .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    if current_ref(&git, &target_ref) {
+        let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
+        if !dirty.is_empty() {
+            return Err(DeliveryError::Invalid("the target work tree has uncommitted changes; inspect and record them before restoring paths".into()));
+        }
+    }
     let tip = git
-        .ref_target(target_ref)?
+        .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     let mut changes = Vec::with_capacity(paths.len());
     for path in paths {
@@ -328,7 +344,7 @@ pub fn restore(
     }
     let commit = git.commit_object(&tree, std::slice::from_ref(&tip), message)?;
     git.update_ref(&RefUpdate {
-        name: target_ref.into(),
+        name: target_ref.clone(),
         new: commit.clone(),
         old: tip,
     })?;

@@ -60,6 +60,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.publish", "Publish Named Branches", |s, host, p| publish(s, host, p))
         .doc_only()
         .params("remote; refspecs: explicit source:destination pairs; dryRun?: preview only; path? → pushed, rejected, messages"),
+    CommandSpec::new("work_item.commit", "Record a Project Action", |s, host, p| commit(s, host, p))
+        .doc_only()
+        .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing"),
     CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
         .doc_only()
         .params("path? → recovered [{action, outcome, directory?}]; never overwrites ambiguous files"),
@@ -475,6 +478,27 @@ fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         json!({"commit": result.commit, "tree": result.tree, "recorded": result.recorded}),
         "work_item.restore",
     )
+}
+
+fn commit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    let root = root(s, host, p, "work_item.commit")?;
+    let message = str_(p, "message").ok_or_else(|| bad("work_item.commit", "missing `message`"))?;
+    let entries = p.get("changes").and_then(Value::as_array).ok_or_else(|| bad("work_item.commit", "missing `changes`"))?;
+    if entries.is_empty() { return Err(bad("work_item.commit", "`changes` is empty")); }
+    let mut changes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = entry.get("path").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each change needs `path`"))?;
+        if entry.get("delete").and_then(Value::as_bool) == Some(true) {
+            changes.push((path.to_string(), None));
+        } else {
+            let text = entry.get("text").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each written change needs `text`, or `delete: true`"))?;
+            changes.push((path.to_string(), Some(text.as_bytes().to_vec())));
+        }
+    }
+    let git = work_items::Git::open(&root).map_err(|error| bad("work_item.commit", error.to_string()))?;
+    let mut writer = work_items::action::Writer::begin(&git).map_err(|error| bad("work_item.commit", error.to_string()))?;
+    let result = writer.commit(message, &changes).map_err(|error| bad("work_item.commit", error.to_string()))?;
+    reply(json!({"commit": result.commit, "tree": result.tree, "paths": result.paths, "recorded": result.recorded}), "work_item.commit")
 }
 
 fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {

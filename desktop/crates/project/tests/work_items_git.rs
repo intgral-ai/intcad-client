@@ -578,7 +578,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     );
     let history = deliver::history(&repo.path, item, &delivery.commit).unwrap();
     assert_eq!(history.receipts.len(), 1);
-    let reverted = deliver::revert(&repo.path, "refs/heads/main", &delivery.commit, None).unwrap();
+    let reverted = deliver::revert(&repo.path, "main", &delivery.commit, None).unwrap();
     assert_eq!(
         git.blob(&reverted, &delivery.receipt).unwrap(),
         None,
