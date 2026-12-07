@@ -719,6 +719,29 @@ fn legacy_import_does_not_publish_unrelated_staged_changes() {
 }
 
 #[test]
+#[cfg(unix)]
+fn integration_refuses_unrepresentable_conflicts_and_cleans_the_scratch_worktree() {
+    use std::os::unix::ffi::OsStrExt;
+    let (repo, _) = project("integrate-non-utf8");
+    let invalid = repo.path.join(std::ffi::OsStr::from_bytes(b"record-\xff.txt"));
+    std::fs::write(&invalid, b"base\n").unwrap();
+    repo.write("record-\u{fffd}.txt", b"separate record\n");
+    repo.commit_all("add both records");
+    repo.run(&["switch", "-q", "-c", "remove-record"]);
+    std::fs::remove_file(&invalid).unwrap();
+    repo.commit_all("remove non-UTF-8 record");
+    repo.run(&["switch", "-q", "main"]);
+    std::fs::write(&invalid, b"modified\n").unwrap();
+    repo.commit_all("edit non-UTF-8 record");
+    let worktrees = repo.run(&["worktree", "list", "--porcelain"]);
+
+    let error = integrate::Integration::start(&repo.path, "remove-record", "main").unwrap_err();
+    assert!(error.to_string().contains("UTF-8"), "{error}");
+    assert_eq!(repo.run(&["worktree", "list", "--porcelain"]), worktrees);
+    assert_eq!(repo.read("record-\u{fffd}.txt"), b"separate record\n");
+}
+
+#[test]
 fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
     let (repo, git) = project("integrate-deleted-side");
     repo.write("record.txt", b"before\n");

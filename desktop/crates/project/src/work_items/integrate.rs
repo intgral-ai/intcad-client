@@ -171,21 +171,7 @@ impl Integration {
             })?;
         let worktree = git.private("worktrees")?.join(format::new_id());
         git.worktree_add(&worktree, &target_tip)?;
-        let merge = run_in(
-            &worktree,
-            &["merge", "--no-ff", "--no-commit", "--no-edit", &source_tip],
-        )?;
-        let conflicts = conflicts_in(&worktree, &git)?;
-        if !merge.status.success() && conflicts.is_empty() {
-            let message = String::from_utf8_lossy(&merge.stderr).trim().to_string();
-            let _ = git.worktree_remove(&worktree);
-            return Err(IntegrationError::Git(GitError::Failed {
-                command: "merge".into(),
-                status: merge.status.code(),
-                stderr: message,
-            }));
-        }
-        Ok(Self {
+        let integration = Self {
             git,
             worktree,
             source,
@@ -195,7 +181,21 @@ impl Integration {
             base,
             lock: Some(lock),
             finished: false,
-        })
+        };
+        let merge = run_in(
+            &integration.worktree,
+            &["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip],
+        )?;
+        let conflicts = integration.conflicts()?;
+        if !merge.status.success() && conflicts.is_empty() {
+            let message = String::from_utf8_lossy(&merge.stderr).trim().to_string();
+            return Err(IntegrationError::Git(GitError::Failed {
+                command: "merge".into(),
+                status: merge.status.code(),
+                stderr: message,
+            }));
+        }
+        Ok(integration)
     }
 
     /// The worktree this integration may be inspected in.
@@ -412,7 +412,9 @@ fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, Integration
         if field.is_empty() {
             continue;
         }
-        let text = String::from_utf8_lossy(field);
+        let text = std::str::from_utf8(field).map_err(|_| {
+            IntegrationError::Invalid("a conflicted path is not UTF-8; resolve it with Git before retrying".into())
+        })?;
         let Some((meta, path)) = text.split_once('\t') else {
             continue;
         };
