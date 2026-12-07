@@ -9,6 +9,11 @@ import { Notice } from '@/ds/components/Notice';
 export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words: TicketsState['strings'] }) {
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
+  const prefixCounts = new Map<string, number>();
+  for (const { id } of items) {
+    const prefix = id.slice(0, 8);
+    prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+  }
   const open = (id: string) => post({ type: 'ticket_work_items_open', context, id });
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | null>(null);
@@ -40,12 +45,14 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
             {items.map(row => {
               const diagnostic = row.divergent ? words.workItemsDivergent : row.locations.some(location => location.error) ? words.workItemsRepair : null;
+              const prefix = row.id.slice(0, 8);
+              const label = prefixCounts.get(prefix) === 1 ? prefix : row.id;
               return (
                 <li key={row.id}>
                   <button type="button" data-work-item={row.id} ref={node => { if (node) rows.current.set(row.id, node); else rows.current.delete(row.id); }}
                     onClick={() => open(row.id)} className="flex min-h-11 w-full items-center gap-2 rounded px-1 py-2 text-left hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus">
                     <span className="min-w-0 flex-1">
-                      <span className="block break-all text-xs text-muted-foreground" title={row.id}>{row.key ? `${row.key} · ${row.id.slice(0, 8)}` : row.id}</span>
+                      <span className="block break-all text-xs text-muted-foreground" title={row.id}>{row.key ? `${row.key} · ${label}` : row.id}</span>
                       <span className="block break-words text-sm font-medium">{diagnostic ?? row.title}</span>
                     </span>
                     {row.kind && <Badge variant="neutral" emphasis="subtle" size="sm">{row.kind}</Badge>}
