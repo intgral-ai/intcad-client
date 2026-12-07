@@ -41,10 +41,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
-        .params("source; target; resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, or conflicts when unresolved"),
+        .params("source; target; resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts"),
     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
-        .params("item; source; target; expectedTarget; candidate; actor; decision; path? → commit, receipt, candidate"),
+        .params("review; item; source; target; expectedTarget; candidate; actor; decision; path? → commit, receipt, candidate"),
     CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
         .doc_only()
         .params("item; ref? (default: the current branch); path? → receipts"),
@@ -409,7 +409,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({
-            "candidate": candidate.tree, "commit": candidate.commit, "parents": candidate.parents,
+        "candidate": candidate.tree, "review": candidate.review, "commit": candidate.commit, "parents": candidate.parents,
             "source": candidate.source, "target": candidate.target, "base": candidate.base
         }),
         "work_item.integrate",
@@ -419,6 +419,9 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.deliver")?;
     let confirm = work_items::Confirm {
+        review: str_(p, "review")
+            .ok_or_else(|| bad("work_item.deliver", "missing the frozen `review` from work_item.integrate"))?
+            .to_string(),
         item: str_(p, "item")
             .ok_or_else(|| bad("work_item.deliver", "missing `item`"))?
             .to_string(),

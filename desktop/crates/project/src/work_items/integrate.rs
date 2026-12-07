@@ -1,7 +1,10 @@
 //! Isolated integration of one contribution into a target, with explicit per-path choices.
 
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use super::action::{ActionError, safe_path};
 use super::format;
@@ -105,6 +108,7 @@ pub struct Conflict {
 /// A frozen candidate with two histories.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
+    pub review: String,
     pub commit: String,
     pub tree: String,
     pub source: String,
@@ -112,6 +116,18 @@ pub struct Candidate {
     pub base: String,
     pub parents: Vec<String>,
     pub conflicts: Vec<Conflict>,
+}
+
+/// Local record of the refs and object IDs presented for review.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct FrozenReview {
+    pub source_ref: String,
+    pub source: String,
+    pub target_ref: String,
+    pub target: String,
+    pub commit: String,
+    pub tree: String,
+    pub parents: Vec<String>,
 }
 
 /// An in-progress integration, held in its own detached worktree.
@@ -141,13 +157,16 @@ impl Integration {
                 unsafe_configuration.join("; ")
             )));
         }
-        let source_tip = resolve_ref(&git, source)?;
-        let target_tip = resolve_ref(&git, target)?;
+        let (source, source_tip) = resolve_ref(&git, source)?;
+        let (target, target_tip) = resolve_ref(&git, target)?;
+        if source == target {
+            return Err(IntegrationError::Invalid("source and target are the same ref".into()));
+        }
         let base = git
             .text(&["merge-base", &target_tip, &source_tip])
             .map_err(|_| IntegrationError::Unrelated {
-                source: source.into(),
-                target: target.into(),
+                source: source.clone(),
+                target: target.clone(),
             })?;
         let worktree = git.private("worktrees")?.join(format::new_id());
         git.worktree_add(&worktree, &target_tip)?;
@@ -168,9 +187,9 @@ impl Integration {
         Ok(Self {
             git,
             worktree,
-            source: source.into(),
+            source,
             source_tip,
-            target: target.into(),
+            target,
             target_tip,
             base,
             lock: Some(lock),
@@ -263,9 +282,28 @@ impl Integration {
             ));
         }
         let tree = run_text(&self.worktree, &["write-tree"])?;
-        let parents = vec![self.target_tip.clone(), self.source_tip.clone()];
+        let mut parents = vec![self.target_tip.clone()];
+        if self.base != self.source_tip {
+            parents.push(self.source_tip.clone());
+        }
         let commit = self.git.commit_object(&tree, &parents, message)?;
-        let candidate_ref = format!("refs/intcad/candidates/{}", format::new_id());
+        let review = format::new_id();
+        let candidate_ref = format!("refs/intcad/candidates/{review}");
+        let record = FrozenReview {
+            source_ref: self.source.clone(),
+            source: self.source_tip.clone(),
+            target_ref: self.target.clone(),
+            target: self.target_tip.clone(),
+            commit: commit.clone(),
+            tree: tree.clone(),
+            parents: parents.clone(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        let path = self.git.private("reviews")?.join(format!("{review}.json"));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        file.write_all(&bytes).and_then(|()| file.sync_all())
+            .map_err(|error| IntegrationError::Io(error.to_string()))?;
         self.git.update_ref(&super::git::RefUpdate {
             name: candidate_ref,
             new: commit.clone(),
@@ -273,6 +311,7 @@ impl Integration {
         })?;
         self.finished = true;
         Ok(Candidate {
+            review,
             commit,
             tree,
             source: self.source.clone(),
@@ -311,7 +350,7 @@ impl Drop for Integration {
     }
 }
 
-fn resolve_ref(git: &Git, name: &str) -> Result<String, IntegrationError> {
+fn resolve_ref(git: &Git, name: &str) -> Result<(String, String), IntegrationError> {
     let candidates = [
         name.to_string(),
         format!("refs/heads/{name}"),
@@ -319,8 +358,10 @@ fn resolve_ref(git: &Git, name: &str) -> Result<String, IntegrationError> {
         format!("refs/heads/task/{name}"),
     ];
     for candidate in candidates {
-        if let Ok(tip) = git.resolve(&candidate) {
-            return Ok(tip);
+        if (candidate.starts_with("refs/heads/") || candidate.starts_with("refs/remotes/"))
+            && let Some(tip) = git.ref_target(&candidate)?
+        {
+            return Ok((candidate, tip));
         }
     }
     Err(IntegrationError::Missing(name.into()))

@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use super::action::{ActionError, safe_path};
 use super::format::{self, Event};
 use super::git::{Git, GitError, RefUpdate};
+use super::integrate::FrozenReview;
 use super::lock::{Lock, LockError};
 
 /// Why a delivery or history operation was refused.
@@ -18,12 +19,13 @@ pub enum DeliveryError {
     Lock(LockError),
     /// The item id, ref or candidate is not usable.
     Invalid(String),
-    /// The target ref moved after the reviewer saw it.
+    /// A reviewed ref moved after the reviewer saw it.
     Stale {
+        reference: String,
         expected: String,
         found: String,
     },
-    /// The frozen candidate tree is not an object this repository holds.
+    /// The local frozen review no longer exists.
     MissingCandidate(String),
     /// A path could not be restored.
     Unresolved(Vec<String>),
@@ -36,13 +38,13 @@ impl fmt::Display for DeliveryError {
             Self::Git(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Invalid(message) => write!(f, "{message}"),
-            Self::Stale { expected, found } => write!(
+            Self::Stale { reference, expected, found } => write!(
                 f,
-                "the target moved from {expected} to {found}; review the updated candidate before confirming again"
+                "`{reference}` moved from {expected} to {found}; review the updated candidate before confirming again"
             ),
             Self::MissingCandidate(candidate) => write!(
                 f,
-                "the candidate tree `{candidate}` is not in this repository"
+                "frozen review `{candidate}` is not in this repository"
             ),
             Self::Unresolved(paths) => write!(
                 f,
@@ -81,6 +83,8 @@ impl From<ActionError> for DeliveryError {
 /// is the expected target tip `P`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirm {
+    /// The local frozen review issued by the integration operation.
+    pub review: String,
     pub item: String,
     pub source: String,
     pub target_ref: String,
@@ -147,12 +151,19 @@ pub fn deliver(
     }
     if target_tip != confirm.target {
         return Err(DeliveryError::Stale {
+            reference: target_ref.clone(),
             expected: confirm.target.clone(),
             found: target_tip,
         });
     }
-    if git.object_kind(&confirm.candidate)?.as_deref() != Some("tree") {
-        return Err(DeliveryError::MissingCandidate(confirm.candidate.clone()));
+    let frozen = read_review(&git, confirm, &target_ref)?;
+    let current_source = git.ref_target(&frozen.source_ref)?;
+    if current_source.as_deref() != Some(frozen.source.as_str()) {
+        return Err(DeliveryError::Stale {
+            reference: frozen.source_ref.clone(),
+            expected: frozen.source.clone(),
+            found: current_source.unwrap_or_else(|| "missing source ref".into()),
+        });
     }
     let event_id = format::new_id();
     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
@@ -163,6 +174,8 @@ pub fn deliver(
     }
     let mut event = Event::new("delivery", actor.into(), None);
     let mut extra = Map::new();
+    extra.insert("actor_provenance".into(), Value::String("reported_unverified".into()));
+    extra.insert("source_ref".into(), Value::String(frozen.source_ref.clone()));
     extra.insert("item".into(), Value::String(confirm.item.clone()));
     extra.insert("source".into(), Value::String(confirm.source.clone()));
     extra.insert(
@@ -188,13 +201,15 @@ pub fn deliver(
             confirm.candidate
         )));
     }
-    let commit = git.commit_object(&tree, std::slice::from_ref(&target_tip), &message)?;
+    let commit = git.commit_object(&tree, &frozen.parents, &message)?;
     ensure_target_checkout(&git, &target_ref)?;
-    git.update_ref(&RefUpdate {
-        name: target_ref.clone(),
-        new: commit.clone(),
-        old: target_tip,
-    })?;
+    git.update_refs_guarded(
+        &[RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip }],
+        &[
+            (&frozen.source_ref, &frozen.source),
+            (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
+        ],
+    )?;
     sync_current(&git, &target_ref, &commit)?;
     Ok(Delivery {
         commit,
@@ -202,6 +217,38 @@ pub fn deliver(
         receipt: path,
         candidate: confirm.candidate.clone(),
     })
+}
+
+fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenReview, DeliveryError> {
+    format::safe_id(&confirm.review).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let record = git.git_dir().join("intcad-work-items/reviews").join(format!("{}.json", confirm.review));
+    let bytes = std::fs::read(record).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            DeliveryError::MissingCandidate(confirm.review.clone())
+        } else {
+            DeliveryError::Io(error.to_string())
+        }
+    })?;
+    let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let reference = format!("refs/intcad/candidates/{}", confirm.review);
+    if !target_ref.starts_with("refs/heads/")
+        || review.target_ref != target_ref || review.target != confirm.target
+        || review.source != confirm.source
+        || review.source_ref == target_ref || review.tree != confirm.candidate
+        || git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
+        || git.commit_tree(&review.commit)? != review.tree
+        || git.parents(&review.commit)? != review.parents
+    {
+        return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
+    }
+    let definition = format::Item::path(&confirm.item);
+    let bytes = git.blob(&review.commit, &definition)?
+        .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
+    let item = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    if item.id != confirm.item {
+        return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
+    }
+    Ok(review)
 }
 
 /// Every delivery receipt on a tip that names the item.

@@ -640,26 +640,62 @@ fn integration_merges_two_histories_with_an_explicit_path_choice() {
 }
 
 #[test]
+fn delivery_refuses_a_tree_that_was_not_frozen_for_review() {
+    let (repo, git) = project("delivery-never-reviewed");
+    let target = git.resolve("HEAD").unwrap();
+    let tree = git.tree_from(Some(&target), &[("README.md".into(), Some(b"unreviewed\n".to_vec()))]).unwrap();
+    let confirm = Confirm {
+        review: "no-frozen-review".into(),
+        item: "aa9994ea-90ae-44e2-ba69-2189ecab382d".into(),
+        source: target.clone(),
+        target_ref: "refs/heads/main".into(),
+        target: target.clone(),
+        candidate: tree,
+    };
+
+    assert!(deliver::deliver(&repo.path, &confirm, "alice", "approved").is_err());
+    assert_eq!(git.resolve("HEAD").unwrap(), target);
+    assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
+}
+
+#[test]
 fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let (repo, git) = project("deliver");
-    repo.run(&["switch", "-q", "-c", "work/alice"]);
+    let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
+    repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
     repo.write("record.json", b"{\"hole\": 12}\n");
     repo.run(&["add", "record.json"]);
     repo.run(&["commit", "-q", "-m", "alice"]);
     let alice = git.resolve("HEAD").unwrap();
     repo.run(&["switch", "-q", "main"]);
     let target = git.resolve("HEAD").unwrap();
-    // Make a candidate tree that is not the current target tree.
-    let tree = git.tree_from(Some(&alice), &[]).unwrap();
-    let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+        .finish("review alice\n").unwrap();
+    let tree = candidate.tree.clone();
+    let item = task.item.id.as_str();
     let confirm = Confirm {
+        review: candidate.review.clone(),
         item: item.into(),
         source: alice.clone(),
         target_ref: "refs/heads/main".into(),
         target: target.clone(),
         candidate: tree.clone(),
     };
+    let mut substituted = confirm.clone();
+    substituted.candidate = git.commit_tree(&target).unwrap();
+    assert!(deliver::deliver(&repo.path, &substituted, "alice", "approved").is_err());
+    assert_eq!(git.resolve("HEAD").unwrap(), target);
+
+    let source_ref = "refs/heads/work/alice";
+    repo.run(&["update-ref", source_ref, &target, &alice]);
+    assert!(matches!(
+        deliver::deliver(&repo.path, &confirm, "alice", "approved"),
+        Err(deliver::DeliveryError::Stale { .. })
+    ));
+    assert_eq!(git.resolve("HEAD").unwrap(), target);
+    repo.run(&["update-ref", source_ref, &alice, &target]);
     let delivery = deliver::deliver(&repo.path, &confirm, "alice", "approved").unwrap();
+    assert_eq!(git.parents(&delivery.commit).unwrap(), [target.clone(), alice.clone()]);
     assert_eq!(git.resolve("HEAD").unwrap(), delivery.commit);
     assert_eq!(
         git.resolve("HEAD").unwrap(),
@@ -678,6 +714,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert_eq!(reconstructed, tree);
     // A stale confirmation is refused.
     let stale = Confirm {
+        review: candidate.review,
         item: item.into(),
         source: alice,
         target_ref: "refs/heads/main".into(),
@@ -691,7 +728,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     );
     let history = deliver::history(&repo.path, item, &delivery.commit).unwrap();
     assert_eq!(history.receipts.len(), 1);
-    let reverted = deliver::revert(&repo.path, "main", &delivery.commit, None).unwrap();
+    let reverted = deliver::revert(&repo.path, "main", &delivery.commit, Some(1)).unwrap();
     assert_eq!(
         git.blob(&reverted, &delivery.receipt).unwrap(),
         None,
@@ -767,6 +804,9 @@ fn initialization_refuses_to_collect_files_from_nested_roots() {
     let nested = project::create(&repo.path, "Other", "Other").unwrap();
     assert!(nested.design.is_file());
     assert!(WorkItems::plan_init_with_paths(&repo.path, &["Other/Other.sc".into()]).is_err());
+
+    repo.run(&["init", "-q", "--bare", "nested.git"]);
+    assert!(WorkItems::plan_init_with_paths(&repo.path, &["nested.git/config".into()]).is_err());
 }
 
 #[test]

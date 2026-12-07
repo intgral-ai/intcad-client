@@ -539,11 +539,23 @@ impl Git {
 
     /// Update a set of refs in one transaction. `create` is used for an expected-absent ref.
     pub fn update_refs(&self, updates: &[RefUpdate]) -> Result<(), GitError> {
+        self.update_refs_guarded(updates, &[])
+    }
+
+    /// Check read-only refs and publish the selected updates in the same transaction.
+    pub(super) fn update_refs_guarded(&self, updates: &[RefUpdate], expected: &[(&str, &str)]) -> Result<(), GitError> {
         if updates.is_empty() {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
         let mut script = String::from("start\n");
+        for (name, object) in expected {
+            self.text(&["check-ref-format", name])?;
+            if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(GitError::Repository("expected a pinned Git object id".into()));
+            }
+            script.push_str(&format!("verify {name} {object}\n"));
+        }
         for update in updates {
             if update.old == zero {
                 script.push_str(&format!("create {} {}\n", update.name, update.new));

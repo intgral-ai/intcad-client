@@ -767,12 +767,11 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
             return Err(StoreError::NotAProject(format!("`{path}` must name a regular file inside the project, not a link")));
         }
         if directory {
-            for marker in [".git", ".intcad/project.toml"] {
-                match std::fs::symlink_metadata(file.join(marker)) {
-                    Ok(_) => return Err(StoreError::NotAProject(format!("`{path}` crosses a nested repository or project"))),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(StoreError::Io(format!("could not check the project boundary for `{path}`: {error}"))),
-                }
+            if marker_exists(&file.join(".git"))?
+                || marker_exists(&file.join(".intcad/project.toml"))?
+                || (marker_exists(&file.join("HEAD"))? && marker_exists(&file.join("objects"))?)
+            {
+                return Err(StoreError::NotAProject(format!("`{path}` crosses a nested repository or project")));
             }
         } else {
             #[cfg(unix)]
@@ -788,6 +787,14 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
         }
     }
     Err(StoreError::NotAProject(format!("`{path}` does not name a regular file")))
+}
+
+fn marker_exists(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(StoreError::Io(format!("could not check `{}`: {error}", path.display()))),
+    }
 }
 
 fn init_digest(bytes: &[u8]) -> String {
