@@ -342,6 +342,7 @@ impl Integration {
 
     fn verify_before_edit(&mut self) -> Result<PathBuf, IntegrationError> {
         let result = self.verify_registration().and_then(|admin| {
+            self.check_refs()?;
             self.verify_snapshot(&admin)?;
             Ok(admin)
         });
@@ -351,7 +352,7 @@ impl Integration {
         result
     }
 
-    fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
+    fn check_refs(&self) -> Result<(), IntegrationError> {
         for (reference, expected) in [(&self.source, &self.source_tip), (&self.target, &self.target_tip)] {
             if !(reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/"))
                 || self.git.ref_target(reference)?.as_deref() != Some(expected)
@@ -359,6 +360,11 @@ impl Integration {
                 return Err(IntegrationError::Invalid(format!("`{reference}` moved since integration started; the checkpoint was not resumed")));
             }
         }
+        Ok(())
+    }
+
+    fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
+        self.check_refs()?;
         let head = read_regular(&admin.join("HEAD"))?;
         let merge_head = read_regular(&admin.join("MERGE_HEAD"))?;
         if head.strip_suffix(b"\n") != Some(self.target_tip.as_bytes())
@@ -515,11 +521,13 @@ impl Integration {
             .map_err(|error| IntegrationError::Io(error.to_string()))?;
         file.write_all(&bytes).and_then(|()| file.sync_all())
             .map_err(|error| IntegrationError::Io(error.to_string()))?;
-        self.git.update_ref(&super::git::RefUpdate {
-            name: candidate_ref,
-            new: commit.clone(),
-            old: "0".repeat(40),
-        })?;
+        if let Err(error) = self.git.update_refs_guarded(
+            &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
+            &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],
+        ) {
+            self.preserve = true;
+            return Err(error.into());
+        }
         self.finished = true;
         self.preserve = false;
         Ok(Candidate {
@@ -536,6 +544,10 @@ impl Integration {
 
     /// Abandon the integration. The target and the contribution are untouched.
     pub fn cancel(&mut self) -> Result<(), IntegrationError> {
+        if self.lock.is_none() {
+            return Ok(());
+        }
+        self.verify_before_edit()?;
         self.close()?;
         Ok(())
     }
@@ -568,6 +580,9 @@ impl Integration {
 
 impl Drop for Integration {
     fn drop(&mut self) {
+        if !self.preserve && !self.finished && self.lock.is_some() && self.last_snapshot.is_some() {
+            let _ = self.verify_before_edit();
+        }
         if !self.preserve {
             let _ = self.close();
         }
@@ -602,6 +617,14 @@ fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
     if canonical(&admin.join(backlink))? != expected.join(".git") {
         return Err(invalid());
     }
+    let common_pointer = read_regular(&admin.join("commondir"))?;
+    let common_pointer = std::str::from_utf8(&common_pointer).map_err(|_| invalid())?.trim_end_matches(['\r', '\n']);
+    if common_pointer.is_empty() || canonical(&admin.join(common_pointer))? != common
+        || canonical(&path.join(run_text(path, &["rev-parse", "--git-common-dir"])?))? != common
+        || canonical(Path::new(&run_text(path, &["rev-parse", "--show-toplevel"])?))? != expected
+    {
+        return Err(invalid());
+    }
     Ok(admin)
 }
 
@@ -616,7 +639,7 @@ fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationErro
 
 fn snapshot(worktree: &Path, admin: &Path) -> Result<Snapshot, IntegrationError> {
     let mut merge = Vec::new();
-    for name in ["HEAD", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD"] {
+    for name in ["HEAD", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "MERGE_AUTOSTASH", "AUTO_MERGE", "ORIG_HEAD"] {
         let path = admin.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => merge.push(Some(format!("{:x}", Sha256::digest(read_regular(&path)?)))),
@@ -745,6 +768,7 @@ fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, Integ
         .args(["-c", "core.quotepath=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")

@@ -153,6 +153,13 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };
     let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let definition = intcad_project::work_items::Item::new(item.into(), "ticket", "Bracket".into());
+    let item_path = intcad_project::work_items::Item::path(item);
+    let full = path.join(&item_path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, intcad_project::work_items::format::item_bytes(&definition).unwrap()).unwrap();
+    git.text(&["add", "--", &item_path]).unwrap();
     let write = |text: &[u8]| {
         for name in ["first.txt", "second.txt"] { std::fs::write(path.join(name), text).unwrap(); }
         git.text(&["add", "--", "first.txt", "second.txt"]).unwrap();
@@ -165,7 +172,7 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     git.text(&["checkout", "-q", "main"]).unwrap();
     write(b"current\n");
     let target = git.resolve("HEAD").unwrap();
-    let begin = json!({"source":"incoming", "target":"main"});
+    let begin = json!({"source":"incoming", "target":"main", "item":item});
     let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
     assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
     let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
@@ -191,6 +198,9 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     git.text(&["update-ref", "refs/heads/incoming", &source, &target]).unwrap();
     let done = run(&mut reopened, json!({"integrationId":id, "resolutions":[{"path":"second.txt","choice":"current"}]})).unwrap();
     let commit = done["commit"].as_str().unwrap();
+    let review = git.git_dir().join("intcad-work-items/reviews").join(format!("{}.json", done["review"].as_str().unwrap()));
+    let frozen: serde_json::Value = serde_json::from_slice(&std::fs::read(review).unwrap()).unwrap();
+    assert_eq!(frozen["item"], item, "the item was fixed at start and omitted on resume");
     assert_eq!(git.parents(commit).unwrap(), [target.clone(), source.clone()]);
     assert_eq!(git.blob(commit, "first.txt").unwrap().unwrap(), b"incoming\n");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
