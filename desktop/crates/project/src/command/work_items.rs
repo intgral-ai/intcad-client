@@ -161,7 +161,7 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         key: str_(p, "key").map(str::to_string),
         description: str_(p, "description").unwrap_or_default().to_string(),
         links: parse_links(p)?,
-        extra: serde_json::Map::new(),
+        extra: p.get("extra").and_then(Value::as_object).cloned().unwrap_or_default(),
     };
     let created = store
         .create(draft)
@@ -172,18 +172,20 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     )
 }
 
-fn parse_links(p: &Value) -> Result<Vec<Link>> {
+fn parse_links(p: &Value) -> Result<Vec<Link>> { parse_links_for(p, "work_item.create") }
+
+fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
     let mut links = Vec::new();
     if let Some(entries) = p.get("links").and_then(Value::as_array) {
         for entry in entries {
             let rel = entry
                 .get("rel")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad("work_item.create", "each link needs `rel`"))?;
+                .ok_or_else(|| bad(command, "each link needs `rel`"))?;
             let id = entry
                 .get("id")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad("work_item.create", "each link needs `id`"))?;
+                .ok_or_else(|| bad(command, "each link needs `id`"))?;
             links.push(Link {
                 rel: rel.into(),
                 id: id.into(),
@@ -225,6 +227,9 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     }
     if let Some(description) = str_(p, "description") {
         item.description = description.to_string();
+    }
+    if p.get("links").is_some() {
+        item.links = parse_links_for(p, "work_item.edit")?;
     }
     let seen = str_(p, "seen");
     let why = str_(p, "why");
