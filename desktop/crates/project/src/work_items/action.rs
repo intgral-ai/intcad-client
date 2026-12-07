@@ -529,6 +529,7 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else {
             continue;
         };
+        format::safe_id(&journal.action)?;
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
         let published = match &journal.commit {
@@ -548,21 +549,24 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             outcomes.push(Recovery::Cleaned(journal.action));
             continue;
         }
-        let head = git.resolve("HEAD").ok();
-        if head.as_deref() == Some(journal.base.as_str()) {
+        if can_restore_original(git, &journal, &backups)? {
+            // Keep the intended writes and the deletion manifest after restoring the old files.
+            let pending = git.private(&format!("pending/{}", journal.action))?;
+            copy_tree(&staging, &pending.join("new"))?;
+            write_json(&pending.join("action.json"), &journal)?;
             for entry in &journal.paths {
                 let destination = git.root().join(&entry.path);
                 let backup = backups.join(&entry.path);
                 if entry.old_exists {
-                    if let Ok(bytes) = std::fs::read(&backup) {
-                        let _ = write_synced(&destination, &bytes);
+                    let bytes = std::fs::read(&backup).map_err(|error| ActionError::Io(error.to_string()))?;
+                    write_synced(&destination, &bytes)?;
+                } else if let Err(error) = std::fs::remove_file(&destination) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        return Err(ActionError::Io(error.to_string()));
                     }
-                } else {
-                    let _ = std::fs::remove_file(&destination);
                 }
             }
-            let _ = git.output(&["read-tree", journal.base.as_str()]);
-            let _ = std::fs::remove_file(&path);
+            std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
             let _ = std::fs::remove_dir_all(&backups);
             let _ = std::fs::remove_dir_all(&staging);
             outcomes.push(Recovery::Restored(journal.action));
@@ -572,7 +576,8 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         let recovery = git.private(&format!("recovery/{}", journal.action))?;
         copy_tree(&backups, &recovery.join("old"))?;
         copy_tree(&staging, &recovery.join("new"))?;
-        let _ = std::fs::remove_file(&path);
+        write_json(&recovery.join("action.json"), &journal)?;
+        std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
         let _ = std::fs::remove_dir_all(&backups);
         let _ = std::fs::remove_dir_all(&staging);
         outcomes.push(Recovery::Manual {
@@ -581,6 +586,52 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         });
     }
     Ok(outcomes)
+}
+
+fn can_restore_original(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
+    let branch = format!("refs/heads/{}", journal.branch);
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.resolve("HEAD").ok().as_deref() != Some(journal.base.as_str())
+        || git.text(&["write-tree"]).ok().as_deref() != Some(git.commit_tree(&journal.base)?.as_str())
+    {
+        return Ok(false);
+    }
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        let old = entry.old_sha256.as_deref();
+        let new = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
+        let current = regular_file_digest(git.root(), &entry.path)?;
+        if (current.as_deref() != old && current.as_deref() != new)
+            || entry.old_exists != old.is_some()
+            || regular_file_digest(backups, &entry.path)?.as_deref() != old
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Read only a regular file inside the recovery scope; never follow a replaced link.
+fn regular_file_digest(root: &Path, path: &str) -> Result<Option<String>, ActionError> {
+    let mut at = root.to_path_buf();
+    let mut components = Path::new(path).components().peekable();
+    while let Some(component) = components.next() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ActionError::Path(path.into()));
+        };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if components.peek().is_some() && meta.is_dir() => {}
+            Ok(meta) if components.peek().is_none() && meta.is_file() => {
+                return std::fs::read(&at).map(|bytes| Some(sha256(&bytes)))
+                    .map_err(|error| ActionError::Io(error.to_string()));
+            }
+            Ok(_) => return Err(ActionError::Path(path.into())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ActionError::Io(error.to_string())),
+        }
+    }
+    Err(ActionError::Path(path.into()))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), ActionError> {

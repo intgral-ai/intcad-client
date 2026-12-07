@@ -346,6 +346,65 @@ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
 }
 
 #[test]
+fn recovery_does_not_replace_a_later_worktree_edit_when_head_matches_the_journal() {
+    let (repo, git) = project("recovery-later-edit");
+    let writer = interrupted_action_at_its_original_base(&git);
+    repo.write("README.md", b"external worktree edit\n");
+
+    let recovered = action::recover(&git).unwrap();
+
+    assert!(matches!(recovered.as_slice(), [action::Recovery::Manual { .. }]));
+    assert_eq!(repo.read("README.md"), b"external worktree edit\n");
+    assert_eq!(git.resolve("HEAD").unwrap(), writer);
+}
+
+#[test]
+fn recovery_keeps_the_pending_payload_after_restoring_a_proven_base() {
+    let (repo, git) = project("recovery-pending");
+    interrupted_action_at_its_original_base(&git);
+    repo.write("README.md", b"pending action\n");
+
+    let recovered = action::recover(&git).unwrap();
+
+    let [action::Recovery::Restored(id)] = recovered.as_slice() else {
+        panic!("the original branch and index should permit automatic recovery: {recovered:?}");
+    };
+    let pending = git.git_dir().join("intcad-work-items/pending").join(id);
+    assert_eq!(std::fs::read(pending.join("new/README.md")).unwrap(), b"pending action\n");
+    assert!(pending.join("action.json").is_file());
+    assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
+}
+
+#[test]
+fn recovery_does_not_reset_an_unrelated_staged_edit() {
+    let (repo, git) = project("recovery-later-index");
+    interrupted_action_at_its_original_base(&git);
+    repo.write("unrelated.md", b"externally staged\n");
+    repo.run(&["add", "unrelated.md"]);
+    let index_tree = repo.run(&["write-tree"]);
+
+    let recovered = action::recover(&git).unwrap();
+
+    assert!(matches!(recovered.as_slice(), [action::Recovery::Manual { .. }]));
+    assert_eq!(repo.run(&["write-tree"]), index_tree);
+    assert_eq!(repo.read("unrelated.md"), b"externally staged\n");
+}
+
+fn interrupted_action_at_its_original_base(git: &Git) -> String {
+    use intcad_project::work_items::git::RefUpdate;
+
+    let mut writer = action::Writer::begin(git).unwrap();
+    let base = writer.base().to_string();
+    let tree = git.commit_tree(&base).unwrap();
+    let moved = git.commit_object(&tree, std::slice::from_ref(&base), "external tip\n").unwrap();
+    git.update_ref(&RefUpdate { name: "refs/heads/main".into(), new: moved.clone(), old: base.clone() }).unwrap();
+    assert!(writer.commit("pending action", &[("README.md".into(), Some(b"pending action\n".to_vec()))]).is_err());
+    drop(writer);
+    git.update_ref(&RefUpdate { name: "refs/heads/main".into(), new: base.clone(), old: moved }).unwrap();
+    base
+}
+
+#[test]
 fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
     let (_repo, git) = project("edit");
     let store = open_store(&git);
