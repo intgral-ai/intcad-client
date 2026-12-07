@@ -329,6 +329,18 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
+    def test_only_release_readiness_waits_for_all_eight_packages(self):
+        formats = {"windows_msi", "macos_dmg", "linux_deb", "linux_rpm",
+                   "linux_appimage", "linux_tar", "linux_arch", "linux_flatpak"}
+        gate = self.jobs["release_readiness"]
+        self.assertEqual(set(needs(gate)), formats | {"linux_tar_policy", "release_admission"})
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
+        self.assertIn("INTCAD_RELEASE_ACCEPTANCE_PIN", gate)
+        self.assertIn("active_release_aggregate.py", gate)
+        self.assertNotIn("upload-artifact", gate)
+        for name in formats:
+            self.assertFalse(set(needs(self.jobs[name])) & formats)
+
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
         for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
             job = self.jobs[name]
