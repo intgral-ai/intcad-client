@@ -7,10 +7,12 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path, PurePosixPath
 
+import desktop_build_cache as desktop_cache
 import desktop_build_policy as policy
 
 
@@ -30,12 +32,6 @@ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
 
 
 REGULAR_MODES = {b"100644", b"100755"}
-CLIENT_CACHE_KEYS = (
-    "RUSTC_WRAPPER",
-    "SCCACHE_DIR",
-    "SCCACHE_CACHE_SIZE",
-    "SCCACHE_IGNORE_SERVER_IO_ERROR",
-)
 
 
 def _git_bytes(candidate, *args, input=None):
@@ -133,7 +129,7 @@ def verify_source(candidate, admitted):
     verify_raw_tree(candidate)
 
 
-def child_environment(scratch, environ=None):
+def child_environment(scratch, environ=None, *, platform=None, receipt=None):
     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
     # paths, inherited wrappers or credentials from the normal home directory.
     # The cache allowlist names only credential-free local-disk client values.
@@ -147,13 +143,8 @@ def child_environment(scratch, environ=None):
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
         "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
     )
-    # Do not revive an ambient RUSTC_WRAPPER on an uncached build. Only the
-    # complete local-disk configuration installed by materialize is useful.
-    cache_env = {key: environ[key] for key in CLIENT_CACHE_KEYS if environ.get(key)}
-    if (len(cache_env) != len(CLIENT_CACHE_KEYS) or
-            cache_env.get("SCCACHE_CACHE_SIZE") != "2G" or
-            cache_env.get("SCCACHE_IGNORE_SERVER_IO_ERROR") != "1"):
-        cache_env = {}
+    approved = desktop_cache.approved_local_cache(environ, platform, receipt)
+    cache_env = approved[0] if approved else {}
     return {key: environ[key] for key in native_keys if key in environ} | {
         "HOME": str(home), "USERPROFILE": str(home),
         "APPDATA": str(home / "appdata"), "LOCALAPPDATA": str(home / "localappdata"),
@@ -233,7 +224,7 @@ def receipt(facts, runner, target, durations):
     }
 
 
-def main():
+def main(cache_receipt=None):
     facts = policy.run_facts()
     control = Path(__file__).resolve().parents[2]
     policy.require(policy.git(control, "rev-parse", "HEAD") == facts["workflow_sha"], "wrong control checkout")
@@ -245,7 +236,8 @@ def main():
     _, _, _, target, suffix = NATIVE[label]
     scratch = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-native"
     scratch.mkdir()
-    env = child_environment(scratch)
+    lane = "windows-x64" if suffix else "macos-arm64"
+    env = child_environment(scratch, platform=lane, receipt=cache_receipt)
     durations = {}
 
     def timed(phase, operation):
@@ -292,7 +284,9 @@ def main():
         timed("binary-smoke", smoke)
     finally:
         print(f"::{marker}::", flush=True)
-        stop_compiler_cache(env)
+        if "RUSTC_WRAPPER" in env and desktop_cache.approved_local_cache(
+                os.environ, lane, cache_receipt):
+            stop_compiler_cache(env)
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
@@ -301,4 +295,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(os.environ.get("INTCAD_CACHE_RECEIPT") if sys.argv[1:] == ["--materialized-cache"] else None)

@@ -1217,7 +1217,13 @@ class MaterializeTests(unittest.TestCase):
             self.assertTrue(result)
             self.assertNotIn("FALLBACK", stdout)
             self.assertEqual(set(environment), CLIENT_KEYS)
-            self.assertEqual(output, {"enabled": "true"})
+            self.assertEqual(set(output), {"enabled", "materialization"})
+            self.assertEqual(output["enabled"], "true")
+            receipt = json.loads(output["materialization"])
+            self.assertEqual(receipt["platform"], "linux-x64")
+            self.assertEqual(receipt["wrapper"], environment["RUSTC_WRAPPER"])
+            self.assertEqual(receipt["sha256"], digest(Path(receipt["wrapper"]).read_bytes()))
+            self.assertEqual(receipt["directory"], environment["SCCACHE_DIR"])
             self.assertEqual(environment["SCCACHE_CACHE_SIZE"], "2G")
             self.assertEqual(environment["SCCACHE_IGNORE_SERVER_IO_ERROR"], "1")
             cache_dir = Path(environment["SCCACHE_DIR"])
@@ -1920,21 +1926,31 @@ class MaterializeDeadlineTests(unittest.TestCase):
 
 class ControllerAllowlistTests(unittest.TestCase):
     def test_native_child_environment_forwards_only_local_cache_variables(self):
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
-            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
-            "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
-            "SCCACHE_SERVER_UDS": "/cache/sccache.sock", "SCCACHE_BUCKET": "bucket",
-            "AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "session",
-            "GH_TOKEN": "token",
-        }, clear=False):
-            env = native.child_environment(Path(temporary))
-            self.assertEqual(
-                {key: env[key] for key in CLIENT_KEYS if key in env},
-                {"RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
-                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
-            )
-            self.assertFalse(set(env) & (AWS_KEYS - CLIENT_KEYS))
-            self.assertNotIn("GH_TOKEN", env)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env_file, output = root / "env", root / "out"
+            environ = snapshot_environ(root, output, env_file, "macos-arm64",
+                                       INTCAD_CACHE_RESTORE_STATE="cold")
+            wrapper = fake_wrapper(root)
+            with patch.object(cache, "provision", return_value=wrapper):
+                self.assertTrue(cache.materialize_from_environment(environ))
+            receipt = read_output(output)["materialization"]
+            local = read_environment(env_file)
+            parent = environ | local | {"GH_TOKEN": "private", "AWS_SESSION_TOKEN": "private"}
+            for i, (pin, overrides, allowed) in enumerate((
+                    (None, {}, False), (receipt, {}, True),
+                    (receipt, {"SCCACHE_DIR": str(root)}, False),
+                    (receipt, {"RUSTC_WRAPPER": str(fake_wrapper(root))}, False))):
+                scratch = root / str(i)
+                scratch.mkdir()
+                child = native.child_environment(scratch, parent | overrides,
+                                                 platform="macos-arm64", receipt=pin)
+                self.assertEqual({k: child[k] for k in CLIENT_KEYS if k in child},
+                                 local if allowed else {})
+                self.assertFalse(set(child) & AWS_KEYS)
+                self.assertNotIn("GH_TOKEN", child)
+            wrapper.write_bytes(b"changed bytes")
+            self.assertIsNone(cache.approved_local_cache(parent, "macos-arm64", receipt))
 
     def test_run_controller_uses_a_sandbox_local_socket_without_a_host_mount(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1954,15 +1970,12 @@ class ControllerAllowlistTests(unittest.TestCase):
                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
                 "SCCACHE_BUCKET": "bucket", "AWS_SECRET_ACCESS_KEY": "secret",
             }
-            self.assertEqual(
-                build.cache_environment(environ),
-                {"RUSTC_WRAPPER": str(wrapper), "SCCACHE_DIR": str(cache_dir),
-                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
-            )
             scratch = root / "scratch"
             scratch.mkdir()
             (scratch / "cache").mkdir()
-            prepared = build.prepare_sandbox_cache(scratch, environ=environ)
+            receipt, _ = cache._materialization("linux-x64", runner_temp, wrapper, cache_dir)
+            self.assertIsNone(build.prepare_sandbox_cache(scratch, environ=environ))
+            prepared = build.prepare_sandbox_cache(scratch, environ=environ, receipt=receipt)
             self.assertIsNotNone(prepared)
             self.assertEqual(list((scratch / "cache").iterdir()), [])
             self.assertEqual(prepared["env"], {

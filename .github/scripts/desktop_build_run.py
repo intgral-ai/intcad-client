@@ -98,21 +98,7 @@ def timed_phase(name):
     return _TimedPhase(name)
 
 
-def cache_environment(environ=None):
-    """Forward only the credential-free local cache client fields."""
-    environ = os.environ if environ is None else environ
-    return {key: environ[key] for key in desktop_cache.CLIENT_KEYS if key in environ}
-
-
-def _is_beneath(path, root):
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
-def prepare_sandbox_cache(scratch, environ=None):
+def prepare_sandbox_cache(scratch, environ=None, receipt=None):
     """Bind the pinned wrapper and a local cache directory into bwrap.
 
     The sccache daemon and every compiler run inside the sandbox and use only
@@ -123,38 +109,19 @@ def prepare_sandbox_cache(scratch, environ=None):
     unprovable setup returns ``None`` and the build runs without a wrapper.
     """
     environ = os.environ if environ is None else environ
-    values = cache_environment(environ)
-    if not values.get("RUSTC_WRAPPER"):
+    approved = desktop_cache.approved_local_cache(environ, "linux-x64", receipt)
+    if approved is None:
         return None
+    values, verified_bytes = approved
+    cache = Path(values["SCCACHE_DIR"])
     try:
-        policy.require(set(values) == set(desktop_cache.CLIENT_KEYS),
-                       "incomplete cache client environment")
-        runner_temp = Path(environ.get("RUNNER_TEMP", ""))
-        policy.require(runner_temp.is_absolute() and runner_temp.is_dir()
-                       and not runner_temp.is_symlink(), "invalid cache runner temp")
-        runner_temp = runner_temp.resolve()
-        wrapper = Path(values["RUSTC_WRAPPER"])
-        policy.require(wrapper.is_absolute() and not wrapper.is_symlink()
-                       and wrapper.is_file(), "invalid cache wrapper")
-        policy.require(wrapper.resolve(strict=True) == wrapper and _is_beneath(wrapper, runner_temp),
-                       "cache wrapper is outside the runner temp")
-        desktop_cache.verify_version(wrapper)
-        cache = Path(values["SCCACHE_DIR"])
-        policy.require(cache.is_absolute() and cache.resolve(strict=True) == cache
-                       and cache.is_dir() and not cache.is_symlink()
-                       and _is_beneath(cache, runner_temp),
-                       "cache directory is outside the runner temp")
-        policy.require(values["SCCACHE_CACHE_SIZE"] == desktop_cache.CACHE_SIZE,
-                       "unbounded cache size")
-        policy.require(values["SCCACHE_IGNORE_SERVER_IO_ERROR"] == "1",
-                       "cache I/O errors are not ignored")
         binary_dir = scratch / "sccache-bin"
         binary_dir.mkdir(mode=0o755)
         binary_dir.chmod(0o755)
         binary = binary_dir / "sccache"
-        shutil.copyfile(wrapper, binary)
+        with binary.open("xb") as stream:
+            stream.write(verified_bytes)
         binary.chmod(0o555)
-        policy.require(policy.sha256(binary) == policy.sha256(wrapper), "cache wrapper changed")
         # Bubblewrap creates this top-level destination in its fresh root.
         # Do not prepare mountpoints via the producer-writable Cargo tree.
         return {
@@ -344,7 +311,7 @@ def publish_binaries(tested, out, expected):
     policy.require(binary_hashes(out) == expected, "upload binaries differ from tested bytes")
 
 
-def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None):
+def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runner=None, cache_receipt=None):
     # Copy only source bytes into an explicit, read-only mount. The `.git`
     # checkout (including configuration), runner home and control are absent.
     source = scratch / "src"
@@ -372,7 +339,7 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
             limit=32 * 1024 * 1024, timeout=180, **offline,
         )
     engine = policy.resolved_engine(json.loads(metadata))
-    sandbox_cache = prepare_sandbox_cache(scratch)
+    sandbox_cache = prepare_sandbox_cache(scratch, receipt=cache_receipt)
     with timed_phase("cargo-release-build"):
         argv = policy.DESKTOP_RELEASE_ARGV
         if release_runner is not None:
@@ -445,7 +412,7 @@ def build_inventory(*, run, runner, toolchain, native_dependencies, qualificatio
     }
 
 
-def main():
+def main(cache_receipt=None):
     run = policy.run_facts()
     candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
     policy.verify_checkout(candidate)
@@ -469,7 +436,7 @@ def main():
         env, toolchain_dir, toolchain = install_toolchain(rust)
     with timed_phase("platform-verification"):
         qualification = verify_platform(candidate / "desktop", env)
-    build_result = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
+    build_result = build_and_test(sandbox, candidate, toolchain_dir, scratch, out, cache_receipt=cache_receipt)
     policy.verify_checkout(candidate)
     inventory = build_inventory(run=run, runner=runner, toolchain=toolchain, native_dependencies=native_dependencies,
                                 qualification=qualification, build_result=build_result)
@@ -480,4 +447,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(os.environ.get("INTCAD_CACHE_RECEIPT") if sys.argv[1:] == ["--materialized-cache"] else None)
