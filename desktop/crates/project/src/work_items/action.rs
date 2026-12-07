@@ -860,6 +860,21 @@ mod tests {
             assert_eq!(first, if stop == "before-install" { b"old\n" } else { b"new\n" });
             assert_eq!(second, if matches!(stop, "before-install" | "installed:first.txt") { b"old\n" } else { b"new\n" });
             let index = git.text(&["write-tree"]).unwrap();
+            let expected_index = if matches!(stop, "before-ref" | "after-ref") {
+                git.tree_from(Some(&base), &[
+                    ("first.txt".into(), Some(b"new\n".to_vec())),
+                    ("second.txt".into(), Some(b"new\n".to_vec())),
+                ]).unwrap()
+            } else {
+                git.commit_tree(&base).unwrap()
+            };
+            assert_eq!(index, expected_index, "{stop}: index at interruption");
+            let active_dir = git.private("journal").unwrap();
+            let active: Vec<_> = std::fs::read_dir(&active_dir).unwrap().map(Result::unwrap).collect();
+            assert_eq!(active.len(), 1, "{stop}: active journal count");
+            let manifest: Journal = serde_json::from_slice(&std::fs::read(active[0].path()).unwrap()).unwrap();
+            assert_eq!(manifest.base, base);
+            assert_eq!(manifest.paths.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["first.txt", "second.txt"]);
             let outcome = recover(&git).unwrap();
             let archive = match (stop, outcome.as_slice()) {
                 ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
@@ -869,6 +884,11 @@ mod tests {
                 _ => panic!("{stop}: {outcome:?}"),
             };
             if let Some(archive) = archive {
+                let saved: Journal = serde_json::from_slice(&std::fs::read(archive.join("action.json")).unwrap()).unwrap();
+                assert_eq!(saved.action, manifest.action);
+                assert_eq!(saved.base, manifest.base);
+                assert_eq!(saved.commit, manifest.commit);
+                assert_eq!(saved.tree, manifest.tree);
                 for path in ["first.txt", "second.txt"] {
                     assert_eq!(std::fs::read(archive.join("old").join(path)).unwrap(), b"old\n");
                     assert_eq!(std::fs::read(archive.join("new").join(path)).unwrap(), b"new\n");
@@ -876,6 +896,7 @@ mod tests {
             } else {
                 assert_eq!(git.parents(&tip).unwrap(), [base]);
             }
+            assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 0);
             assert_eq!(git.resolve("HEAD").unwrap(), tip);
             assert_eq!(git.text(&["write-tree"]).unwrap(), index);
             assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), first);
