@@ -845,6 +845,22 @@ fn selected_path_restore_rejects_an_unknown_revision_without_changing_the_target
 }
 
 #[test]
+fn selected_path_restore_defers_to_the_worktree_that_owns_the_target() {
+    let (repo, git) = project("restore-owned");
+    let first = git.resolve("HEAD").unwrap();
+    repo.write("README.md", b"updated\n");
+    let target_tip = repo.commit_all("update readme");
+    let checkout = repo.path.join(".git/other-checkout");
+    repo.run(&["worktree", "add", "-qb", "review", checkout.to_str().unwrap()]);
+
+    let result = deliver::restore(&repo.path, "review", &first, &["README.md".into()], "restore file");
+
+    assert!(result.unwrap_err().to_string().contains("another worktree"));
+    assert_eq!(git.resolve("refs/heads/review").unwrap(), target_tip);
+    assert_eq!(std::fs::read(checkout.join("README.md")).unwrap(), b"updated\n");
+}
+
+#[test]
 fn selected_path_restore_preserves_the_source_file_mode() {
     let (repo, git) = project("restore-mode");
     repo.write("tool", b"content\n");

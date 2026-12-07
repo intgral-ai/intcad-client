@@ -132,6 +132,7 @@ pub fn deliver(
     git.identity()?;
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
+    ensure_target_checkout(&git, &target_ref)?;
     let target_tip = git.ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     if current_ref(&git, &target_ref) {
@@ -259,6 +260,7 @@ pub fn revert(
     git.identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    ensure_target_checkout(&git, &target_ref)?;
     if current_ref(&git, &target_ref) {
         let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
         if !dirty.is_empty() {
@@ -319,6 +321,7 @@ pub fn restore(
     git.identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    ensure_target_checkout(&git, &target_ref)?;
     if current_ref(&git, &target_ref) {
         let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
         if !dirty.is_empty() {
@@ -395,6 +398,20 @@ fn full_ref(git: &Git, name: &str) -> Result<Option<String>, DeliveryError> {
         if git.ref_target(&candidate)?.is_some() { return Ok(Some(candidate)); }
     }
     Ok(None)
+}
+
+fn ensure_target_checkout(git: &Git, ref_name: &str) -> Result<(), DeliveryError> {
+    let listings = git.text(&["worktree", "list", "--porcelain"])?;
+    let checked_out = listings
+        .lines()
+        .filter(|line| line.strip_prefix("branch ") == Some(ref_name))
+        .count();
+    if checked_out > usize::from(current_ref(git, ref_name)) {
+        return Err(DeliveryError::Invalid(format!(
+            "`{ref_name}` is checked out in another worktree; finish the operation in that checkout"
+        )));
+    }
+    Ok(())
 }
 
 fn current_ref(git: &Git, ref_name: &str) -> bool {
