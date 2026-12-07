@@ -719,6 +719,29 @@ fn legacy_import_does_not_publish_unrelated_staged_changes() {
 }
 
 #[test]
+fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
+    let (repo, git) = project("integrate-deleted-side");
+    repo.write("record.txt", b"before\n");
+    repo.commit_all("add record");
+    repo.run(&["switch", "-q", "-c", "remove-record"]);
+    repo.run(&["rm", "record.txt"]);
+    let source = repo.commit_all("remove record");
+    repo.run(&["switch", "-q", "main"]);
+    repo.write("record.txt", b"modified\n");
+    let target = repo.commit_all("edit record");
+    let mut integration = integrate::Integration::start(&repo.path, "remove-record", "main").unwrap();
+
+    assert_eq!(integration.conflicts().unwrap()[0].path, "record.txt");
+    assert!(integration.resolve("record.txt", integrate::Choice::Incoming).unwrap().is_empty());
+    let candidate = integration.finish("accept removal\n").unwrap();
+    assert_eq!(candidate.parents, [target.clone(), source.clone()]);
+    assert_eq!(git.blob(&candidate.commit, "record.txt").unwrap(), None);
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
+    assert_eq!(git.resolve("refs/heads/remove-record").unwrap(), source);
+    assert_eq!(repo.read("record.txt"), b"modified\n");
+}
+
+#[test]
 fn integration_merges_two_histories_with_an_explicit_path_choice() {
     let (repo, git) = project("integrate");
     let base = git.resolve("HEAD").unwrap();

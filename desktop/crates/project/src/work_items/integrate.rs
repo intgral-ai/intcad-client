@@ -231,15 +231,29 @@ impl Integration {
         choice: Choice,
     ) -> Result<Vec<Conflict>, IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let conflicts = self.conflicts()?;
+        let conflict = conflicts.iter().find(|conflict| conflict.path == path)
+            .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
         let destination = self.worktree.join(path);
         match &choice {
             Choice::Current | Choice::Incoming => {
-                let flag = if matches!(choice, Choice::Current) {
-                    "--ours"
+                let (stage, flag) = if matches!(choice, Choice::Current) {
+                    (2, "--ours")
                 } else {
-                    "--theirs"
+                    (3, "--theirs")
                 };
-                let checkout = run_in(&self.worktree, &["checkout", flag, "--", path])?;
+                if !conflict.stages.iter().any(|entry| entry.stage == stage) {
+                    let remove = run_in(&self.worktree, &["--literal-pathspecs", "rm", "-f", "--", path])?;
+                    if !remove.status.success() {
+                        return Err(IntegrationError::Git(GitError::Failed {
+                            command: "rm".into(),
+                            status: remove.status.code(),
+                            stderr: String::from_utf8_lossy(&remove.stderr).into_owned(),
+                        }));
+                    }
+                    return self.conflicts();
+                }
+                let checkout = run_in(&self.worktree, &["--literal-pathspecs", "checkout", flag, "--", path])?;
                 if !checkout.status.success() {
                     return Err(IntegrationError::Invalid(format!(
                         "`{path}` is not a conflicted path, or Git could not take it: {}",
