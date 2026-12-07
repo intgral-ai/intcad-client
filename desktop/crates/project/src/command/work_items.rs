@@ -44,7 +44,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path?; additionalPaths?; confirmation from work_item.init_preview → commit; creates only the reviewed baseline"),
     CommandSpec::new("work_item.migrate_preview", "Preview the Legacy Ticket Import", |s, host, p| migrate_preview(s, host, p))
         .doc_only()
-        .params("path? → baseline, confirmation, schemaVersions, counts, refs, unresolved links, missing attachments, estimatedBytes; read-only"),
+        .params("path? → targetRef, baseline, confirmation, schemaVersions, counts, refs, unresolved links, missing attachments, estimatedBytes; read-only"),
     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
         .params("confirmation from work_item.migrate_preview; path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),

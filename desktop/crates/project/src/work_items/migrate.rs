@@ -123,6 +123,7 @@ pub struct ImportReport {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     baseline: String,
+    target_ref: String,
     confirmation: String,
     schema_versions: BTreeMap<String, usize>,
     tickets: usize,
@@ -182,6 +183,9 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     };
     let legacy = root.join(LEGACY_DIR);
     if !legacy.is_dir() {
+        if matches!(mode, Mode::Apply(Some(_))) {
+            return Err(ImportError::Changed("the migration preview no longer matches: the legacy source directory is missing".into()));
+        }
         if git.has_head()? && !receipt_paths(&git, &git.resolve("HEAD")?)?.is_empty() {
             return Err(ImportError::Changed("the import receipt exists but the legacy source directory is missing".into()));
         }
@@ -190,7 +194,8 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
             Mode::Apply(_) => Outcome::Applied(ImportReport::default()),
         });
     }
-    let base = git.resolve("HEAD")?;
+    let (branch, base) = git.branch_tip()?;
+    let target_ref = format!("refs/heads/{branch}");
 
     let files = read_legacy(&legacy)?;
     let mut source_files = Vec::new();
@@ -315,11 +320,13 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
                 .map(|legacy| (legacy.to_string(), record.id.clone()))
         })
         .collect();
+    // Schema 3 writes UIDs; older files may hold the human-facing ticket or goal key.
+    let resolve_link = |value: &str| ids.get(value).or_else(|| legacy_ids.get(value));
 
     let import = stable_id(&format!("import:{input_hashes}"));
     let receipt_path = format!("{RECEIPT_DIR}/{import}.json");
     let inputs = sha256(input_hashes.as_bytes());
-    let confirmation_data = serde_json::to_vec(&(git.root(), &base, &source_files, &missing_attachments))
+    let confirmation_data = serde_json::to_vec(&(git.root(), &target_ref, &base, &source_files, &missing_attachments))
         .map_err(|error| ImportError::Io(error.to_string()))?;
     let confirmation = sha256(&confirmation_data);
     if let Mode::Apply(Some(confirmed)) = mode
@@ -400,7 +407,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         }
         item.extra = extra;
         if let Some(parent) = record.value.get("parent").and_then(Value::as_str) {
-            match legacy_ids.get(parent) {
+            match resolve_link(parent) {
                 Some(target) => item.links.push(Link {
                     rel: "parent".into(),
                     id: target.clone(),
@@ -410,7 +417,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
             }
         }
         if let Some(goal) = record.value.get("goal").and_then(Value::as_str) {
-            match legacy_ids.get(goal) {
+            match resolve_link(goal) {
                 Some(target) => item.links.push(Link {
                     rel: "parent".into(),
                     id: target.clone(),
@@ -427,7 +434,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
             .flatten()
             .filter_map(Value::as_str)
         {
-            match legacy_ids.get(wait) {
+            match resolve_link(wait) {
                 Some(target) => item.links.push(Link {
                     rel: "requires".into(),
                     id: target.clone(),
@@ -541,7 +548,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         estimated_bytes += plans.iter().flat_map(|plan| &plan.changes)
             .filter_map(|(_, bytes)| bytes.as_ref()).map(|bytes| bytes.len() as u64).sum::<u64>();
         return Ok(Outcome::Preview(Preview {
-            baseline: base, confirmation, schema_versions, tickets: records.len() - goals, goals,
+            baseline: base, target_ref, confirmation, schema_versions, tickets: records.len() - goals, goals,
             requirements: requirement_count, events: event_count, refs, unresolved, missing_attachments,
             estimated_bytes,
         }));
@@ -606,7 +613,9 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         "Work Items: record the legacy import\n",
     )?;
     require_clean_import_base(&git, &base)?;
-    let branch = git.branch()?;
+    if git.branch()? != branch {
+        return Err(ImportError::Changed("the checked-out import branch changed; review a new preview".into()));
+    }
     let full_path = root.join(&receipt_path);
     if let Some(parent) = full_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| ImportError::Io(error.to_string()))?;
@@ -634,7 +643,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         ));
     }
     updates.push(RefUpdate {
-        name: format!("refs/heads/{branch}"),
+        name: target_ref,
         new: receipt_commit.clone(),
         old: base.clone(),
     });

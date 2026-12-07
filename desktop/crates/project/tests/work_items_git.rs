@@ -536,6 +536,31 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
 }
 
 #[test]
+fn legacy_import_preserves_uid_links_written_in_schema_three() {
+    let (repo, _) = project("import-uid-links");
+    let child = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let parent = "bb9994ea-90ae-44e2-ba69-2189ecab382d";
+    let goal = "cc9994ea-90ae-44e2-ba69-2189ecab382d";
+    for (uid, record) in [
+        (child, json!({"schemaVersion":3,"uid":child,"id":"T-2","title":"Child","parent":parent,"goal":goal,"waits":[parent]})),
+        (parent, json!({"schemaVersion":3,"uid":parent,"id":"T-1","title":"Parent"})),
+        (goal, json!({"schemaVersion":3,"uid":goal,"id":"G-1","title":"Goal","request":"Review"})),
+    ] {
+        repo.write(&format!(".intcad/tickets/{uid}.json"), &serde_json::to_vec(&record).unwrap());
+    }
+    repo.commit_all("schema three links");
+    let preview = serde_json::to_value(migrate::preview(&repo.path).unwrap()).unwrap();
+    assert_eq!(preview["schemaVersions"], json!({"3":3}));
+    assert_eq!(preview["unresolved"], json!([]));
+    let report = migrate::import(&repo.path).unwrap();
+    assert!(report.unresolved.is_empty());
+    let item = WorkItems::open(&repo.path).unwrap().load(child).unwrap().item.unwrap();
+    for (rel, id) in [("parent", parent), ("parent", goal), ("requires", parent)] {
+        assert!(item.links.iter().any(|link| link.rel == rel && link.id == id), "{rel} {id}");
+    }
+}
+
+#[test]
 fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     let (repo, git) = project("import");
     let legacy = json!({

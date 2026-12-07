@@ -187,7 +187,7 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     let base = git.resolve("HEAD").unwrap();
     let count = git.text(&["count-objects", "-v"]).unwrap();
     let refs = git.text(&["for-each-ref"]).unwrap();
-    let index = git.text(&["write-tree"]).unwrap();
+    let index = std::fs::read(git.git_dir().join("index")).unwrap();
     let preview = call(&mut session, "work_item.migrate_preview", json!({})).unwrap();
     assert_eq!(preview["baseline"], base);
     assert_eq!(preview["tickets"], 1);
@@ -199,9 +199,22 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     assert!(preview["estimatedBytes"].as_u64().unwrap() > 0);
     assert_eq!(git.text(&["count-objects", "-v"]).unwrap(), count);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
-    assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
     assert!(git.text(&["status", "--porcelain"]).unwrap().is_empty());
     assert!(call(&mut session, "work_item.migrate", json!({})).is_err());
+    let original_branch = git.branch().unwrap();
+    git.text(&["checkout", "-qb", "other-import-base"]).unwrap();
+    let switched = call(&mut session, "work_item.migrate", json!({"confirmation":preview["confirmation"]})).unwrap_err();
+    assert!(switched.to_string().contains("preview"), "{switched}");
+    assert_eq!(git.resolve("HEAD").unwrap(), base);
+    git.text(&["checkout", "-q", &original_branch]).unwrap();
+    let source = path.join(".intcad/tickets");
+    let moved = path.join(".intcad/tickets-saved");
+    std::fs::rename(&source, &moved).unwrap();
+    let removed = call(&mut session, "work_item.migrate", json!({"confirmation":preview["confirmation"]})).unwrap_err();
+    assert!(removed.to_string().contains("preview"), "{removed}");
+    std::fs::rename(&moved, &source).unwrap();
+    assert_eq!(preview["targetRef"], format!("refs/heads/{original_branch}"));
 
     tickets::comment(&path, &legacy.id, &host.person(), "Before cutover", &[], false).unwrap();
     git.text(&["add", "--", ".intcad/tickets"]).unwrap();
