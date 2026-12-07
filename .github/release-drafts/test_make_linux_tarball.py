@@ -422,6 +422,23 @@ class VerifiedPayloadStageTests(unittest.TestCase):
         self.save()
         self.rejects("verified payload")
 
+    def test_verified_binary_handoff_is_byte_exact_and_never_executes_a_tool(self):
+        with patch.object(self.producer.subprocess, "run",
+                          side_effect=AssertionError("handoff must not execute a tool")):
+            with self.producer.verified_binary_handoff(
+                    self.payload, self.facts_path, self.binding_path,
+                    workspace=self.payload.parent) as bins:
+                self.assertEqual({path.name: path.read_bytes() for path in bins.iterdir()},
+                                 self.binaries)
+            self.assertFalse(bins.exists())
+
+            self.payload.write_bytes(self.archive[:-1] + bytes([self.archive[-1] ^ 1]))
+            with self.assertRaisesRegex(self.producer.Refused, "archive digest mismatch"):
+                with self.producer.verified_binary_handoff(
+                        self.payload, self.facts_path, self.binding_path,
+                        workspace=self.payload.parent):
+                    self.fail("a changed archive must not reach the consumer")
+
     def test_substituted_or_missing_auxiliary_snapshot_member_is_refused(self):
         notice = self.aux / "share/doc/intcad/NOTICE"
         notice.write_bytes(b"substituted auxiliary bytes")

@@ -497,6 +497,31 @@ def produce(stage, expected_binding, approval_path, approval_sha256, output):
         raise Refused("cannot read or write verified inputs") from None
 
 
+def _verified_inputs(verified_facts, expected_binding):
+    expected = _json(expected_binding, 16 * 1024)
+    _validate_binding(expected)
+    facts = _json(verified_facts, FACTS_LIMIT)
+    _validate_facts(facts)
+    _facts_match_binding(facts, expected)
+    return facts, expected
+
+
+@contextmanager
+def verified_binary_handoff(payload_zip, verified_facts, expected_binding, *, workspace):
+    """Expose only the two verified ELF files in a fresh, private staging tree.
+
+    This binds binary bytes to the protected release, not to a format approval.
+    Consumers still need their own approved layout, auxiliary files and tools.
+    """
+    facts, _ = _verified_inputs(verified_facts, expected_binding)
+    with tempfile.TemporaryDirectory(dir=workspace) as work:
+        stage = Path(work)
+        binaries = stage / "bin"
+        binaries.mkdir()
+        _stage_payload(payload_zip, stage, facts)
+        yield binaries
+
+
 def produce_from_verified_payload(*, payload_zip, verified_facts, expected_binding,
                                   approval_path, approval_sha256, auxiliary_snapshot,
                                   output):
@@ -515,14 +540,10 @@ def produce_from_verified_payload(*, payload_zip, verified_facts, expected_bindi
         _require(not os.path.lexists(output), "output directory must not exist")
         _require(_matches(SHA, approval_sha256),
                  "missing or invalid pinned approval digest")
-        expected = _json(expected_binding, 16 * 1024)
-        _validate_binding(expected)
+        facts, expected = _verified_inputs(verified_facts, expected_binding)
         approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
         directories = _validate_approval(approval)
         _require(approval["binding"] == expected, "binding mismatch")
-        facts = _json(verified_facts, FACTS_LIMIT)
-        _validate_facts(facts)
-        _facts_match_binding(facts, expected)
         _approval_matches_facts(approval, facts)
 
         with tempfile.TemporaryDirectory(dir=output.parent) as work:
