@@ -159,7 +159,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -194,7 +194,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -229,7 +229,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -592,7 +592,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -626,7 +626,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -660,7 +660,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
