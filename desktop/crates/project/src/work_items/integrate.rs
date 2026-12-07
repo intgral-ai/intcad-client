@@ -121,6 +121,7 @@ pub struct Candidate {
 /// Local record of the refs and object IDs presented for review.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FrozenReview {
+    pub item: Option<String>,
     pub source_ref: String,
     pub source: String,
     pub target_ref: String,
@@ -272,6 +273,14 @@ impl Integration {
 
     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
     pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review(None, message)
+    }
+
+    /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
+    pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+        if let Some(item) = item {
+            format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        }
         let conflicts = self.conflicts()?;
         if !conflicts.is_empty() {
             return Err(IntegrationError::Unresolved(
@@ -282,6 +291,15 @@ impl Integration {
             ));
         }
         let tree = run_text(&self.worktree, &["write-tree"])?;
+        if let Some(item) = item {
+            let definition = format::Item::path(item);
+            let bytes = self.git.blob(&tree, &definition)?
+                .ok_or_else(|| IntegrationError::Invalid("the candidate does not contain the work item being reviewed".into()))?;
+            let parsed = format::parse_item(&bytes).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+            if parsed.id != item {
+                return Err(IntegrationError::Invalid("the candidate definition has a different work item id".into()));
+            }
+        }
         let mut parents = vec![self.target_tip.clone()];
         if self.base != self.source_tip {
             parents.push(self.source_tip.clone());
@@ -290,6 +308,7 @@ impl Integration {
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");
         let record = FrozenReview {
+            item: item.map(str::to_string),
             source_ref: self.source.clone(),
             source: self.source_tip.clone(),
             target_ref: self.target.clone(),

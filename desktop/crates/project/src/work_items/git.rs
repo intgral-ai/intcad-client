@@ -735,6 +735,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_verification_in_the_ref_transaction_does_not_publish_its_update() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.commit_tree(&base).unwrap();
+        let next = git.commit_object(&tree, std::slice::from_ref(&base), "next\n").unwrap();
+        let source = "refs/heads/source";
+        git.update_ref(&RefUpdate { name: source.into(), new: next.clone(), old: "0".repeat(40) }).unwrap();
+
+        let update = RefUpdate { name: "refs/heads/main".into(), new: next, old: base.clone() };
+        assert!(git.update_refs_guarded(&[update], &[(source, &base)]).is_err());
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn status_entries_parse_renames_and_spaces() {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();

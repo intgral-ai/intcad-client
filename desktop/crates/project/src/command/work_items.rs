@@ -41,10 +41,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
-        .params("source; target; resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts"),
+        .params("source; target; item? (required for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts"),
     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
-        .params("review; item; source; target; expectedTarget; candidate; actor; decision; path? → commit, receipt, candidate"),
+        .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
     CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
         .doc_only()
         .params("item; ref? (default: the current branch); path? → receipts"),
@@ -405,7 +405,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         );
     }
     let candidate = integration
-        .finish(&format!("Work Items: integrate {source} into {target}\n"))
+        .finish_review(str_(p, "item"), &format!("Work Items: integrate {source} into {target}\n"))
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({
@@ -454,20 +454,20 @@ fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let item = str_(p, "item").ok_or_else(|| bad("work_item.history", "missing `item`"))?;
     let git = work_items::Git::open(&root)
         .map_err(|error| bad("work_item.history", error.to_string()))?;
-    let tip = match str_(p, "ref") {
-        Some(name) => git
-            .resolve(name)
-            .map_err(|error| bad("work_item.history", error.to_string()))?,
-        None => git
-            .resolve("HEAD")
+    let target = match str_(p, "ref") {
+        Some(name) if name.starts_with("refs/heads/") => name.to_string(),
+        Some(name) => format!("refs/heads/{name}"),
+        None => git.text(&["symbolic-ref", "--quiet", "HEAD"])
             .map_err(|error| bad("work_item.history", error.to_string()))?,
     };
-    let history = work_items::deliver::history(&root, item, &tip)
+    let tip = git.ref_target(&target).map_err(|error| bad("work_item.history", error.to_string()))?
+        .ok_or_else(|| bad("work_item.history", "the named target branch does not exist"))?;
+    let history = work_items::deliver::history(&root, item, &target, &tip)
         .map_err(|error| bad("work_item.history", error.to_string()))?;
     reply(
         json!({"receipts": history.receipts.iter().map(|receipt| json!({
             "path": receipt.path, "event": receipt.event, "commit": receipt.commit,
-            "present": receipt.present, "actorVerified": false
+            "present": receipt.present, "undone": receipt.undone, "actorVerified": false
         })).collect::<Vec<_>>()}),
         "work_item.history",
     )

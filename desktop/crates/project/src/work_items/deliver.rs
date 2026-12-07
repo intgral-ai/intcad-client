@@ -1,6 +1,6 @@
 //! Formal delivery, receipts, history and undo.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +110,8 @@ pub struct Receipt {
     pub commit: String,
     /// Whether the original receipt bytes remain in the current target tree.
     pub present: bool,
+    /// A recorded undo is still in effect, regardless of whether the receipt file was restored.
+    pub undone: bool,
 }
 
 /// Read a delivery receipt and its containing commit.
@@ -127,6 +129,9 @@ pub fn deliver(
     decision: &str,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    if decision != "approved" {
+        return Err(DeliveryError::Invalid("delivery requires an affirmative `approved` decision".into()));
+    }
     let git = Git::open(root)?;
     let _lock = Lock::acquire(&git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
@@ -168,8 +173,9 @@ pub fn deliver(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    if history_at(&git, &confirm.item, &target_tip)?.receipts.into_iter().any(|receipt| {
-        !receipt.present && receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
+    if history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts.into_iter().any(|receipt| {
+        (receipt.undone || !receipt.present)
+            && receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
     }) {
         return Err(DeliveryError::Invalid(
             "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
@@ -241,7 +247,7 @@ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenR
     })?;
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let reference = format!("refs/intcad/candidates/{}", confirm.review);
-    if !target_ref.starts_with("refs/heads/")
+    if review.item.as_deref() != Some(confirm.item.as_str()) || !target_ref.starts_with("refs/heads/")
         || review.target_ref != target_ref || review.target != confirm.target
         || review.source != confirm.source
         || review.source_ref == target_ref || review.tree != confirm.candidate
@@ -262,17 +268,18 @@ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenR
 }
 
 /// Verified receipt contents on the first-parent history. Actor identity is not inferred.
-pub fn history(root: &Path, item: &str, tip: &str) -> Result<History, DeliveryError> {
+pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let git = Git::open(root)?;
-    if tip.is_empty() || tip.starts_with('-') {
+    if !target_ref.starts_with("refs/heads/") || tip.is_empty() || tip.starts_with('-') {
         return Err(DeliveryError::Invalid("expected a history revision".into()));
     }
+    git.text(&["check-ref-format", target_ref])?;
     let tip = git.resolve(&format!("{tip}^{{commit}}"))?;
-    history_at(&git, item, &tip)
+    history_at(&git, item, target_ref, &tip)
 }
 
-fn history_at(git: &Git, item: &str, tip: &str) -> Result<History, DeliveryError> {
+fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
     let dir = format::Item::event_dir(item);
     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
     let mut receipts = Vec::new();
@@ -288,6 +295,7 @@ fn history_at(git: &Git, item: &str, tip: &str) -> Result<History, DeliveryError
             let Ok(event) = format::parse_event(&bytes) else { continue };
             if event.kind != "delivery"
                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
+                || event.extra.get("target_ref").and_then(Value::as_str) != Some(target_ref)
                 || !verify_historical_receipt(git, commit, &parents, path, &event)?
             {
                 continue;
@@ -298,10 +306,30 @@ fn history_at(git: &Git, item: &str, tip: &str) -> Result<History, DeliveryError
                 path: path.to_string(),
                 commit: commit.to_string(),
                 present: git.blob(tip, path)?.as_deref() == Some(bytes.as_slice()),
+                undone: false,
             });
         }
     }
+    if !receipts.is_empty() {
+        read_undo_history(git, tip, &mut receipts)?;
+    }
     Ok(History { receipts })
+}
+
+fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(), DeliveryError> {
+    let log = git.text(&["log", "--first-parent", "--reverse", "--format=%H%x00%B%x00", tip])?;
+    let mut effects: BTreeMap<String, (usize, bool)> = receipts.iter().enumerate()
+        .map(|(index, receipt)| (receipt.commit.clone(), (index, false))).collect();
+    let mut fields = log.split('\0');
+    while let Some((commit, body)) = fields.next().zip(fields.next()) {
+        let Some(previous) = body.lines().find_map(|line| line.strip_prefix("Work-Items-Reverts: ")) else {
+            continue;
+        };
+        let Some(&(index, prior)) = effects.get(previous) else { continue };
+        receipts[index].undone = !prior;
+        effects.insert(commit.trim().to_string(), (index, !prior));
+    }
+    Ok(())
 }
 
 fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {
@@ -359,6 +387,10 @@ pub fn revert(
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+    if commit.is_empty() || commit.starts_with('-') {
+        return Err(DeliveryError::Invalid("expected a revision to undo".into()));
+    }
+    let commit = git.resolve(&format!("{commit}^{{commit}}"))?;
     let scratch = RevertWorktree::create(&git, &tip)?;
     let worktree = scratch.path.as_path();
     let mut args: Vec<String> = vec!["revert".into(), "--no-commit".into()];
@@ -366,7 +398,7 @@ pub fn revert(
         args.push("-m".into());
         args.push(mainline.to_string());
     }
-    args.push(commit.into());
+    args.push(commit.clone());
     let output = run_in(
         worktree,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -383,7 +415,7 @@ pub fn revert(
         }));
     }
     let tree = run_text(worktree, &["write-tree"])?;
-    let message = format!("Work Items: undo {commit} on {target_ref}\n");
+    let message = format!("Work Items: undo {commit} on {target_ref}\n\nWork-Items-Reverts: {commit}\n");
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
     ensure_target_checkout(&git, &target_ref)?;
     git.update_ref(&RefUpdate {

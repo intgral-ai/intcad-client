@@ -666,7 +666,7 @@ fn delivery_history_does_not_treat_an_unsupported_claim_as_a_receipt() {
     repo.write(&path, format!(r#"{{"v":1,"type":"delivery","actor":"unknown","item":"{item}"}}"#).as_bytes());
     let commit = repo.commit_all("external claim");
 
-    assert!(deliver::history(&repo.path, item, &commit).unwrap().receipts.is_empty());
+    assert!(deliver::history(&repo.path, item, "refs/heads/main", &commit).unwrap().receipts.is_empty());
     assert!(git.blob(&commit, &path).unwrap().is_some(), "the claim is preserved as data");
 }
 
@@ -676,15 +676,18 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
     repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
     repo.write("record.json", b"{\"hole\": 12}\n");
+    let other = Item::new(format::new_id(), "ticket", "Another item".into());
+    repo.write(&Item::path(&other.id), &format::item_bytes(&other).unwrap());
     repo.run(&["add", "record.json"]);
+    repo.run(&["add", &Item::path(&other.id)]);
     repo.run(&["commit", "-q", "-m", "alice"]);
     let alice = git.resolve("HEAD").unwrap();
     repo.run(&["switch", "-q", "main"]);
     let target = git.resolve("HEAD").unwrap();
-    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish("review alice\n").unwrap();
-    let tree = candidate.tree.clone();
     let item = task.item.id.as_str();
+    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+        .finish_review(Some(item), "review alice\n").unwrap();
+    let tree = candidate.tree.clone();
     let confirm = Confirm {
         review: candidate.review.clone(),
         item: item.into(),
@@ -693,6 +696,11 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         target: target.clone(),
         candidate: tree.clone(),
     };
+    let mut different_item = confirm.clone();
+    different_item.item = other.id;
+    assert!(deliver::deliver(&repo.path, &different_item, "alice", "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &confirm, "alice", "rejected").is_err());
+    assert_eq!(git.resolve("HEAD").unwrap(), target);
     let mut substituted = confirm.clone();
     substituted.candidate = git.commit_tree(&target).unwrap();
     assert!(deliver::deliver(&repo.path, &substituted, "alice", "approved").is_err());
@@ -738,7 +746,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         matches!(error, deliver::DeliveryError::Stale { .. }),
         "{error}"
     );
-    let history = deliver::history(&repo.path, item, &delivery.commit).unwrap();
+    let history = deliver::history(&repo.path, item, "refs/heads/main", &delivery.commit).unwrap();
     assert_eq!(history.receipts.len(), 1);
     assert!(history.receipts[0].present);
     assert_eq!(history.receipts[0].event.extra["actor_provenance"], "reported_unverified");
@@ -749,15 +757,18 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         "undo removes the receipt"
     );
     assert_eq!(git.resolve("HEAD").unwrap(), reverted);
-    let retained = deliver::history(&repo.path, item, &reverted).unwrap();
+    let retained = deliver::history(&repo.path, item, "refs/heads/main", &reverted).unwrap();
     assert_eq!(retained.receipts.len(), 1, "reverting does not erase delivery history");
     assert_eq!(retained.receipts[0].commit, delivery.commit, "history identifies the introducing commit");
     assert!(!retained.receipts[0].present);
+    assert!(retained.receipts[0].undone);
+    assert!(deliver::history(&repo.path, item, "refs/heads/another", &reverted).unwrap().receipts.is_empty());
     let restored = deliver::restore(
-        &repo.path, "main", &task.commit, &[Item::path(item)], "restore only the work item definition",
+        &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
+        "restore only the work record and receipt",
     ).unwrap();
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish("review an already reachable source\n").unwrap();
+        .finish_review(Some(item), "review an already reachable source\n").unwrap();
     assert_eq!(candidate.parents, [restored.commit.clone()]);
     let repeated = Confirm {
         review: candidate.review,
