@@ -159,7 +159,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -167,8 +167,18 @@ jobs:
       available: ${{ steps.restore.outputs.available }}
       sha256: ${{ steps.restore.outputs.sha256 }}
       bytes: ${{ steps.restore.outputs.bytes }}
+    # A transient checkout failure in this fail-soft cache job must not
+    # redden an otherwise successful protected run. The helper step is
+    # continued on error as well and still reports available=false.
     steps:
-      - *control
+      - &control_failsoft
+        name: Check out the trusted workflow revision
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
+          persist-credentials: false
       - name: Restore the private sccache snapshot
         id: restore
         continue-on-error: true
@@ -196,7 +206,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -205,7 +215,7 @@ jobs:
       sha256: ${{ steps.restore.outputs.sha256 }}
       bytes: ${{ steps.restore.outputs.bytes }}
     steps:
-      - *control
+      - *control_failsoft
       - name: Restore the private sccache snapshot
         id: restore
         continue-on-error: true
@@ -233,7 +243,7 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -242,7 +252,7 @@ jobs:
       sha256: ${{ steps.restore.outputs.sha256 }}
       bytes: ${{ steps.restore.outputs.bytes }}
     steps:
-      - *control
+      - *control_failsoft
       - name: Restore the private sccache snapshot
         id: restore
         continue-on-error: true
@@ -607,12 +617,12 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
     steps:
-      - *control
+      - *control_failsoft
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true
@@ -642,12 +652,12 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
     steps:
-      - *control
+      - *control_failsoft
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true
@@ -677,12 +687,12 @@ jobs:
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
     steps:
-      - *control
+      - *control_failsoft
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true

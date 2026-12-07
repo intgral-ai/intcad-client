@@ -1,15 +1,24 @@
 """Contract for the manual release caller and the shared build gate.
 
-These checks read and evaluate workflow text only. They do not run GitHub
-Actions, enforce hosted permissions or the hosted scheduler, dispatch, upload,
-package, or read a credential. Concurrency configuration is inspected only;
-its live queueing behavior is a hosted property.
+These checks read and evaluate workflow text. One effective-permission model
+also calls the offline credential parser with a reconstructed environment to
+show that the cache path is inert when the caller grant is absent. Nothing
+here runs GitHub Actions, enforces hosted permissions or the hosted scheduler,
+dispatches, uploads, packages, or reads a real credential. Concurrency
+configuration is inspected only; its live queueing behavior is a hosted
+property.
 """
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import re
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+
+import desktop_build_cache as cache
 
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +33,11 @@ SOURCE = "c" * 40
 WORKFLOW_SHA = "a" * 40
 RUN_ID = "17"
 BUILDERS = ("build", "windows", "macos")
+TRUSTED_CACHE_JOBS = (
+    "cache_restore_linux_x64", "cache_restore_windows_x64",
+    "cache_restore_macos_arm64", "cache_save_linux_x64",
+    "cache_save_windows_x64", "cache_save_macos_arm64",
+)
 INVALID_FACT = {
     "event_name": "push",
     "workflow_ref": BUILD_REF,
@@ -41,6 +55,58 @@ def split_workflow(path):
     top, body = text.split("\njobs:\n", 1)
     parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", body, flags=re.M)
     return text, top, dict(zip(parts[1::2], parts[2::2]))
+
+
+def permission_scopes(block, indent="    "):
+    """Read one literal ``permissions:`` mapping from a workflow block."""
+    match = re.search(
+        rf"^{indent}permissions:\n((?:{indent}  [a-z-]+: (?:read|write)\n)+)",
+        block,
+        flags=re.M,
+    )
+    if match is None:
+        return {}
+    scopes = {}
+    for line in match.group(1).splitlines():
+        name, value = line.strip().split(": ", 1)
+        scopes[name] = value
+    return scopes
+
+
+def effective_oidc(caller_permissions, called_permissions):
+    """GitHub intersects caller and called permissions; OIDC needs both write.
+
+    Text-level model only: a called workflow can never elevate the token it
+    receives from the caller. Hosted permission evaluation is not exercised.
+    """
+    return (
+        caller_permissions.get("id-token") == "write"
+        and called_permissions.get("id-token") == "write"
+    )
+
+
+def step_environment(block):
+    """Collect every literal step-level ``env:`` mapping in a job block."""
+    values = {}
+    for match in re.finditer(
+        r"^        env:\n((?:          [^\n]*\n)+)", block, flags=re.M,
+    ):
+        for line in match.group(1).splitlines():
+            content = line.strip()
+            if not content or content.startswith("#") or ":" not in content:
+                continue
+            name, _, value = content.partition(":")
+            values[name.strip()] = value.strip()
+    return values
+
+
+def read_output(path):
+    values = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        name, separator, value = line.partition("=")
+        if separator:
+            values[name] = value
+    return values
 
 
 def _field_parts(block, name):
@@ -200,15 +266,20 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
         self.assertNotIn("secrets: inherit", self.text)
         self.assertIsNone(re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", self.text))
 
-    def test_caller_permissions_are_read_only_but_cover_nested_readback(self):
+    def test_caller_permissions_grant_oidc_only_to_the_step_free_job(self):
         self.assertIn("permissions:\n  contents: read\n", self.top)
         self.assertIn(
             "    permissions:\n"
             "      actions: read\n"
-            "      contents: read\n",
+            "      contents: read\n"
+            "      id-token: write\n",
             self.jobs["qualify"],
         )
-        self.assertNotIn("id-token", self.text)
+        # The only OIDC grant is on the caller's one reusable-call job, which
+        # has no step of its own where a token could be used.
+        self.assertEqual(self.text.count("id-token"), 1)
+        self.assertNotIn("steps:", self.jobs["qualify"])
+        self.assertNotIn("runs-on:", self.jobs["qualify"])
         self.assertNotIn("environment:", self.text)
         self.assertIsNone(re.search(
             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
@@ -225,6 +296,118 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, self.text)
+
+
+class BuildOidcScopeTests(unittest.TestCase):
+    """Text-level model of caller/called permission intersection.
+
+    These tests do not run GitHub Actions or claim hosted behavior. They check
+    that OIDC is declared only where the reviewed cache path needs it, and that
+    the credential path is inert when the caller grant is absent.
+    """
+
+    def setUp(self):
+        _, _, self.caller_jobs = split_workflow(CALLER)
+        self.build_text, _, self.build_jobs = split_workflow(BUILD)
+
+    def test_build_oidc_is_confined_to_the_trusted_cache_jobs(self):
+        granted = {
+            name for name, job in self.build_jobs.items()
+            if "id-token: write" in job
+        }
+        self.assertEqual(granted, set(TRUSTED_CACHE_JOBS))
+        self.assertEqual(self.build_text.count("id-token"), len(TRUSTED_CACHE_JOBS))
+        for builder in BUILDERS:
+            with self.subTest(builder=builder):
+                job = self.build_jobs[builder]
+                self.assertIn("permissions:\n      contents: read\n", job)
+                self.assertNotIn("id-token", job)
+                self.assertNotIn("ACTIONS_ID_TOKEN", job)
+                self.assertNotIn("AWS_", job)
+
+    def test_candidate_build_job_and_step_environments_gain_no_oidc_or_aws(self):
+        forbidden = (
+            "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+        )
+        for builder in BUILDERS:
+            with self.subTest(builder=builder):
+                job = self.build_jobs[builder]
+                environment = step_environment(job)
+                for name in forbidden:
+                    self.assertNotIn(name, environment)
+                for name in environment:
+                    self.assertNotIn("AWS_", name)
+                    self.assertNotIn("ACTIONS_ID_TOKEN", name)
+
+    def test_effective_oidc_needs_the_caller_and_called_write_grant(self):
+        caller = permission_scopes(self.caller_jobs["qualify"])
+        self.assertTrue(effective_oidc(caller, permission_scopes(
+            self.build_jobs["cache_restore_linux_x64"],
+        )))
+        without_caller_grant = dict(caller)
+        without_caller_grant.pop("id-token")
+        self.assertIn("id-token: write", self.build_jobs["cache_restore_linux_x64"])
+        self.assertFalse(effective_oidc(
+            without_caller_grant,
+            permission_scopes(self.build_jobs["cache_restore_linux_x64"]),
+        ))
+
+    def test_oidc_is_functional_only_with_the_caller_grant(self):
+        platform = "linux-x64"
+        caller = permission_scopes(self.caller_jobs["qualify"])
+        called = permission_scopes(self.build_jobs["cache_restore_linux_x64"])
+        granted = effective_oidc(caller, called)
+        self.assertTrue(granted)
+
+        environment = {
+            cache.SWITCHES[platform]: "true",
+            "ACTIONS_ID_TOKEN_REQUEST_URL": (
+                "https://token.actions.githubusercontent.com/actions/"
+                "oidc?api-version=2.0"
+            ),
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-request-token",
+        }
+        request = cache._oidc_request(environment)
+        self.assertTrue(request.full_url.endswith(
+            f"audience={cache.AUDIENCE}",
+        ))
+        with patch.object(cache, "_oidc_token", return_value="token") as token, \
+                patch.object(cache, "_sts_credentials",
+                             return_value={
+                                 "AWS_ACCESS_KEY_ID": "access",
+                                 "AWS_SECRET_ACCESS_KEY": "secret",
+                                 "AWS_SESSION_TOKEN": "session",
+                             }) as sts:
+            self.assertEqual(
+                set(cache._exchange_session(environment, platform)),
+                {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"},
+            )
+        token.assert_called_once()
+        sts.assert_called_once()
+
+        without_caller_grant = dict(caller)
+        without_caller_grant.pop("id-token")
+        self.assertFalse(effective_oidc(without_caller_grant, called))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "output"
+            output.write_text("", encoding="utf-8")
+            environ = {
+                cache.SWITCHES[platform]: "true",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_OUTPUT": str(output),
+            }
+            with self.assertRaises(cache.CacheError):
+                cache._oidc_request(environ)
+            with patch.object(cache, "_s3_connection",
+                              side_effect=AssertionError("network")), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.restore_from_environment(environ, platform)
+                )
+            self.assertEqual(stdout.getvalue().strip(), cache.SNAPSHOT_FALLBACK_LINE)
+            self.assertEqual(read_output(output), {"available": "false"})
 
 
 class RootCallerGuardTests(unittest.TestCase):

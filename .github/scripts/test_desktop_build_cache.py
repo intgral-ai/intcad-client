@@ -1661,6 +1661,124 @@ class SaveTests(unittest.TestCase):
                         )
 
 
+class HelperTotalDeadlineTests(unittest.TestCase):
+    """The helper must reach its fallback before the cache-job timeout."""
+
+    def setUp(self):
+        self.raw = tar_archive([("0/0/abc", b"compiled object", "file")])
+
+    def assert_restore_fallback(self, output, stdout):
+        self.assertEqual(stdout.getvalue().strip(), cache.SNAPSHOT_FALLBACK_LINE)
+        self.assertEqual(read_output(output), {"available": "false"})
+
+    def test_constant_stays_below_the_sixty_minute_job_timeout(self):
+        self.assertLess(cache.HELPER_WALL_SECONDS, 60 * 60)
+        self.assertGreater(cache.HELPER_WALL_SECONDS, cache.TRANSFER_TIMEOUT_SECONDS)
+
+    def test_restore_total_deadline_stops_before_oidc_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "output"
+            output.write_text("", encoding="utf-8")
+            environ = snapshot_environ(root, output=output)
+            environ.update({
+                "ACTIONS_ID_TOKEN_REQUEST_URL": (
+                    "https://token.actions.githubusercontent.com/actions/"
+                    "oidc?api-version=2.0"
+                ),
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-request-token",
+            })
+            with patch.object(cache, "HELPER_WALL_SECONDS", -1), \
+                    patch.object(cache, "_oidc_token",
+                                 side_effect=AssertionError("OIDC network")), \
+                    patch.object(cache, "_s3_connection",
+                                 side_effect=AssertionError("network")), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.restore_from_environment(environ, "linux-x64")
+                )
+            self.assert_restore_fallback(output, stdout)
+            self.assertFalse(list(root.glob("intcad-sccache-restore-*")))
+
+    def test_restore_total_deadline_spans_the_download(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "output"
+            output.write_text("", encoding="utf-8")
+            environ = snapshot_environ(root, output=output)
+            connection = FakeConnection(get_response(self.raw))
+            with patch.object(cache, "HELPER_WALL_SECONDS", -1), \
+                    patch.object(cache, "_exchange_session",
+                                 return_value=CREDENTIALS), \
+                    patch.object(cache, "_s3_connection",
+                                 return_value=connection), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.restore_from_environment(environ, "linux-x64")
+                )
+            self.assert_restore_fallback(output, stdout)
+            self.assertFalse(list(root.glob("intcad-sccache-restore-*")))
+
+    def save_environ(self, root):
+        artifact = write_snapshot(root, self.raw)
+        environ = snapshot_environ(root)
+        environ["INTCAD_CACHE_ARTIFACT"] = str(artifact)
+        return artifact, environ
+
+    def test_save_total_deadline_spans_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, environ = self.save_environ(root)
+            with patch.object(cache, "HELPER_WALL_SECONDS", -1), \
+                    patch.object(cache, "_exchange_session",
+                                 side_effect=AssertionError("OIDC")), \
+                    patch.object(cache, "_s3_connection",
+                                 side_effect=AssertionError("network")), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.save_from_environment(environ, "linux-x64")
+                )
+            self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
+
+    def test_save_total_deadline_spans_the_fingerprint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, environ = self.save_environ(root)
+            with patch.object(cache, "HELPER_WALL_SECONDS", -1), \
+                    patch.object(cache, "validate_snapshot_file",
+                                 return_value=None), \
+                    patch.object(cache, "_exchange_session",
+                                 return_value=CREDENTIALS), \
+                    patch.object(cache, "_s3_connection",
+                                 side_effect=AssertionError("network")), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.save_from_environment(environ, "linux-x64")
+                )
+            self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
+
+    def test_save_total_deadline_spans_the_put(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, environ = self.save_environ(root)
+            connection = FakeConnection(FakeResponse(200, b""))
+            with patch.object(cache, "HELPER_WALL_SECONDS", -1), \
+                    patch.object(cache, "validate_snapshot_file",
+                                 return_value=None), \
+                    patch.object(cache, "_exchange_session",
+                                 return_value=CREDENTIALS), \
+                    patch.object(cache, "_file_fingerprint",
+                                 return_value=(digest(self.raw), len(self.raw))), \
+                    patch.object(cache, "_s3_connection",
+                                 return_value=connection), \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertFalse(
+                    cache.save_from_environment(environ, "linux-x64")
+                )
+            self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
+            self.assertEqual(connection.requests, [])
+
+
 class WorkflowCacheBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text(encoding="utf-8")
@@ -1681,7 +1799,7 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
                         "permissions:\n      contents: read\n      id-token: write\n",
                         job,
                     )
-                    self.assertIn("steps:\n      - *control\n", job)
+                    self.assertIn("steps:\n      - ", job)
                     self.assertNotIn("path: candidate", job)
                     self.assertNotIn("candidate/", job)
                     for forbidden in ("AWS_", "SCCACHE_BUCKET", "aws-actions/",
@@ -1744,6 +1862,52 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
                 self.assertIn(
                     f"desktop_build_cache.py save --platform {platform}", save_step,
                 )
+
+    def test_trusted_cache_jobs_use_a_sixty_minute_timeout(self):
+        for platform, values in CACHE_JOBS.items():
+            for name in (values["restore"], values["save"]):
+                job = self.jobs[name]
+                with self.subTest(platform=platform, job=name):
+                    self.assertIn("    timeout-minutes: 60\n", job)
+                    self.assertNotIn("    timeout-minutes: 30\n", job)
+        # The helper's total budget must expire before the hosted job timeout.
+        self.assertLess(cache.HELPER_WALL_SECONDS, 60 * 60)
+        self.assertGreater(cache.HELPER_WALL_SECONDS, 0)
+
+    def test_cache_checkout_is_fail_soft_but_build_checkout_is_not(self):
+        first = self.jobs["cache_restore_linux_x64"]
+        self.assertIn("steps:\n      - &control_failsoft\n", first)
+        anchor = "      - &control_failsoft\n"
+        start = first.index(anchor)
+        end = first.index("\n      - ", start + 1)
+        checkout = first[start:end]
+        self.assertIn("        name: Check out the trusted workflow revision\n", checkout)
+        self.assertIn("        continue-on-error: true\n", checkout)
+        self.assertIn(
+            "        uses: actions/checkout@"
+            "11d5960a326750d5838078e36cf38b85af677262\n", checkout,
+        )
+        self.assertIn("          path: control\n", checkout)
+        self.assertIn("          persist-credentials: false", checkout)
+
+        for platform, values in CACHE_JOBS.items():
+            for name in (values["restore"], values["save"]):
+                if name == "cache_restore_linux_x64":
+                    continue
+                with self.subTest(platform=platform, job=name):
+                    self.assertIn("steps:\n      - *control_failsoft\n", self.jobs[name])
+                    self.assertNotIn("steps:\n      - *control\n", self.jobs[name])
+
+        admit = self.jobs["admit"]
+        control_start = admit.index("      - &control\n")
+        control_end = admit.index("\n      - ", control_start + 1)
+        control = admit[control_start:control_end]
+        self.assertIn("        name: Check out the trusted workflow revision\n", control)
+        self.assertNotIn("continue-on-error", control)
+        for builder in ("build", "windows", "macos"):
+            with self.subTest(builder=builder):
+                self.assertIn("steps:\n      - *control\n", self.jobs[builder])
+                self.assertNotIn("*control_failsoft", self.jobs[builder])
 
     def test_candidate_build_lanes_have_no_cloud_identity_or_restore_save(self):
         for platform, values in CACHE_JOBS.items():
@@ -2082,7 +2246,7 @@ class WorkflowHelperEnvironmentTests(unittest.TestCase):
                 seed = make_cache(root)
                 raw = cache.create_snapshot(seed, root).read_bytes()
 
-                def transfer(_platform, destination, _credentials):
+                def transfer(_platform, destination, _credentials, _check=None):
                     destination.write_bytes(raw)
 
                 with patch.object(cache, "_exchange_session",

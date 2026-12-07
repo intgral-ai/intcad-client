@@ -71,6 +71,11 @@ MAX_CACHE_BYTES = CACHE_SIZE_BYTES + 256 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 TRANSFER_TIMEOUT_SECONDS = 600
 SNAPSHOT_WALL_SECONDS = 600
+# One total wall-clock budget per helper invocation. It stays below the
+# 60-minute cache-job timeout so this helper always reaches its fixed
+# fallback line and exits 0 before GitHub can fail the job. The per-phase caps
+# are composed with this deadline rather than replacing it.
+HELPER_WALL_SECONDS = 50 * 60
 
 BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
 REGION = "eu-west-2"
@@ -509,6 +514,23 @@ def _wall_clock(seconds):
     return check
 
 
+def _phase_check(seconds, total=None):
+    """Bound one phase both by its own limit and the command-wide deadline."""
+    phase = _wall_clock(seconds)
+    if total is None:
+        return phase
+
+    def check():
+        phase()
+        total()
+
+    return check
+
+
+def _helper_deadline():
+    return _wall_clock(HELPER_WALL_SECONDS)
+
+
 def _snapshot_deadline():
     return _wall_clock(SNAPSHOT_WALL_SECONDS)
 
@@ -733,7 +755,7 @@ def create_snapshot(cache, parent):
         raise
 
 
-def validate_snapshot_file(path):
+def validate_snapshot_file(path, check=None):
     """Validate a snapshot's bounds and members without extracting it."""
     path = Path(path)
     try:
@@ -743,7 +765,7 @@ def validate_snapshot_file(path):
     _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
              and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
              "snapshot file is not a bounded regular file")
-    check = _snapshot_deadline()
+    check = _phase_check(SNAPSHOT_WALL_SECONDS, check)
     try:
         with tarfile.open(path, mode="r:gz") as archive:
             members = _snapshot_members(archive, check)
@@ -758,7 +780,7 @@ def validate_snapshot_file(path):
 
 def _file_fingerprint(path, check=None):
     path = Path(path)
-    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS) if check is None else check
+    check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
     try:
         info = path.lstat()
     except OSError:
@@ -927,7 +949,7 @@ def _snapshot_length(response):
     return int(length)
 
 
-def download_snapshot(platform, destination, credentials):
+def download_snapshot(platform, destination, credentials, check=None):
     """Download exactly one bounded snapshot object with a signed range GET."""
     _require(platform in SNAPSHOTS)
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
@@ -938,7 +960,7 @@ def download_snapshot(platform, destination, credentials):
         "GET", SNAPSHOTS[platform], credentials, _EMPTY_SHA256,
         extra_headers={"range": f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}"},
     )
-    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS)
+    check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
     connection = _s3_connection()
     response = None
     completed = False
@@ -993,18 +1015,18 @@ def download_snapshot(platform, destination, credentials):
                 pass
 
 
-def upload_snapshot(snapshot, platform, credentials):
+def upload_snapshot(snapshot, platform, credentials, check=None):
     """Upload one bounded snapshot object with a single signed PutObject."""
     _require(platform in SNAPSHOTS)
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
     snapshot = Path(snapshot)
-    payload_hash, size = _file_fingerprint(snapshot)
+    check = _phase_check(TRANSFER_TIMEOUT_SECONDS, check)
+    payload_hash, size = _file_fingerprint(snapshot, check)
     uri, headers = _signed_request(
         "PUT", SNAPSHOTS[platform], credentials, payload_hash,
         extra_headers={"x-amz-server-side-encryption": "AES256"},
     )
     headers["content-length"] = str(size)
-    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS)
     connection = _s3_connection()
     response = None
     try:
@@ -1183,9 +1205,17 @@ def _sts_credentials(token, environ, platform):
     }
 
 
-def _exchange_session(environ, platform):
+def _exchange_session(environ, platform, check=None):
     request = _oidc_request(environ)
-    return _sts_credentials(_oidc_token(request, environ), environ, platform)
+    if check is not None:
+        check()
+    token = _oidc_token(request, environ)
+    if check is not None:
+        check()
+    credentials = _sts_credentials(token, environ, platform)
+    if check is not None:
+        check()
+    return credentials
 
 
 def _switch_enabled(environ, platform):
@@ -1287,6 +1317,7 @@ def restore_from_environment(environ=None, platform=None):
         _require(platform in ASSETS)
         if not _switch_enabled(environ, platform):
             return False
+        check = _helper_deadline()
         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         directory = Path(tempfile.mkdtemp(
@@ -1294,10 +1325,10 @@ def restore_from_environment(environ=None, platform=None):
         ))
         directory.chmod(0o700)
         destination = directory / "snapshot.tar.gz"
-        credentials = _exchange_session(environ, platform)
-        download_snapshot(platform, destination, credentials)
+        credentials = _exchange_session(environ, platform, check)
+        download_snapshot(platform, destination, credentials, check)
         del credentials
-        digest_value, size = _file_fingerprint(destination)
+        digest_value, size = _file_fingerprint(destination, check)
         _append_lines(output_path, [
             "available=true",
             f"snapshot={destination}",
@@ -1409,12 +1440,13 @@ def save_from_environment(environ=None, platform=None):
         _require(platform in ASSETS)
         if not _switch_enabled(environ, platform):
             return False
+        check = _helper_deadline()
         artifact = _absolute_file(
             environ.get("INTCAD_CACHE_ARTIFACT"), "INTCAD_CACHE_ARTIFACT",
         )
-        validate_snapshot_file(artifact)
-        credentials = _exchange_session(environ, platform)
-        upload_snapshot(artifact, platform, credentials)
+        validate_snapshot_file(artifact, check)
+        credentials = _exchange_session(environ, platform, check)
+        upload_snapshot(artifact, platform, credentials, check)
         del credentials
         return True
     except Exception:
