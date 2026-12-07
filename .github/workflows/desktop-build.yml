@@ -1826,3 +1826,147 @@ jobs:
           INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
         run: |
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+
+  windows_msi:
+    name: Produce and verify private MSI
+    needs: [linux_tar_policy, release_admission, windows]
+    if: >-
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.windows.result == 'success' &&
+      needs.windows.outputs.package_payload_id != '' &&
+      needs.windows.outputs.package_binary_pins != ''
+    runs-on: windows-2025
+    timeout-minutes: 35
+    environment:
+      name: intcad-linux-tarball-approval
+    permissions:
+      contents: read
+      actions: read
+    env:
+      INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+      RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+      PAYLOAD_ID: ${{ needs.windows.outputs.package_payload_id }}
+      PAYLOAD_SHA256: ${{ needs.windows.outputs.package_payload_sha256 }}
+      PAYLOAD_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
+      NATIVE_PIN_NAME: INTCAD_MSI_ENVIRONMENT_PIN
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      package_sha256: ${{ steps.stage.outputs.sha256 }}
+      package_bytes: ${{ steps.stage.outputs.bytes }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+    steps:
+      - *control
+      - name: Read pinned native build and approval artifacts by ID
+        id: prepare
+        shell: bash
+        env:
+          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
+          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi prepare
+      - name: Package approved bytes and verify the private installer
+        id: stage
+        shell: bash
+        env:
+          NATIVE_APPROVAL_SHA256: ${{ steps.prepare.outputs.approval_sha256 }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi stage
+      - name: Upload only the private installer
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-private-msi
+          path: ${{ steps.stage.outputs.package }}
+          retention-days: 7
+          if-no-files-found: error
+      - name: Read back the private installer by ID and digest
+        id: readback
+        shell: bash
+        env:
+          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+          PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}
+          PACKAGE_ARCHIVE_SHA256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          PACKAGE_NAME: ${{ steps.stage.outputs.name }}
+          PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
+          PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi readback
+
+  macos_dmg:
+    name: Produce and verify private DMG
+    needs: [linux_tar_policy, release_admission, macos]
+    if: >-
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.macos.result == 'success' &&
+      needs.macos.outputs.package_payload_id != '' &&
+      needs.macos.outputs.package_binary_pins != ''
+    runs-on: macos-15
+    timeout-minutes: 35
+    environment:
+      name: intcad-linux-tarball-approval
+    permissions:
+      contents: read
+      actions: read
+    env:
+      INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+      RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+      PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
+      PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
+      PAYLOAD_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
+      NATIVE_PIN_NAME: INTCAD_DMG_ENVIRONMENT_PIN
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      package_sha256: ${{ steps.stage.outputs.sha256 }}
+      package_bytes: ${{ steps.stage.outputs.bytes }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+    steps:
+      - *control
+      - name: Read pinned native build and approval artifacts by ID
+        id: prepare
+        shell: bash
+        env:
+          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
+          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg prepare
+      - name: Package approved bytes and verify the private installer
+        id: stage
+        shell: bash
+        env:
+          NATIVE_APPROVAL_SHA256: ${{ steps.prepare.outputs.approval_sha256 }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg stage
+      - name: Upload only the private installer
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-private-dmg
+          path: ${{ steps.stage.outputs.package }}
+          retention-days: 7
+          if-no-files-found: error
+      - name: Read back the private installer by ID and digest
+        id: readback
+        shell: bash
+        env:
+          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+          PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}
+          PACKAGE_ARCHIVE_SHA256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          PACKAGE_NAME: ${{ steps.stage.outputs.name }}
+          PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
+          PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg readback

@@ -329,6 +329,19 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
+    def test_native_installer_jobs_only_wait_for_their_own_build(self):
+        for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
+            job = self.jobs[name]
+            self.assertEqual(needs(job), ["linux_tar_policy", "release_admission", build])
+            self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
+            self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
+            self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+            self.assertIn(f"native_package_workflow.py {kind} readback", job)
+            stage = job.split("Package approved bytes and verify the private installer")[1].split(
+                "Upload only the private installer")[0]
+            self.assertNotIn("github.token", stage)
+            self.assertNotIn("cargo", job)
+
     def test_native_packaging_payload_is_default_off_and_uses_build_step_pins(self):
         windows = self.jobs["windows"]
         self.assertIn("INTCAD_NATIVE_PACKAGE_PAYLOAD: ${{ needs.linux_tar_policy.result == 'success' && "

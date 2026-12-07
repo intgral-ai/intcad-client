@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import native_package_readback as native
+import native_package_workflow as workflow
 
 
 def metadata(raw, mode="0755"):
@@ -15,6 +17,34 @@ def metadata(raw, mode="0755"):
 
 
 class NativeInstallerReadbackTests(unittest.TestCase):
+    def test_owner_pin_requires_same_format_and_same_attempt(self):
+        context = {"run_id": 21, "attempt": 1, "workflow_sha": "a" * 40}
+        digest = metadata(b"binding")["sha256"]
+        pin = {"format": "msi", "runId": 21, "runAttempt": 1, "workflowSha": "a" * 40,
+               "bindingSha256": digest, "artifactId": 71,
+               "archiveSha256": digest, "approvalSha256": digest}
+        self.assertEqual(workflow.select_approval(json.dumps(pin).encode(), "msi", context, digest), pin)
+        for format_name, attempt in (("dmg", 1), ("msi", 2)):
+            with self.assertRaisesRegex(workflow.intake.Refused, "protected attempt"):
+                workflow.select_approval(json.dumps(pin).encode(), format_name,
+                                         context | {"attempt": attempt}, digest)
+
+    def test_native_artifact_download_refuses_same_size_digest_swap(self):
+        class Provider:
+            def download(self, route, limit, out):
+                self.route = route
+                out.write(b"changed")
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+                workflow.intake, "_artifact_record",
+                return_value={"size_in_bytes": 7}) as metadata_lookup:
+            expected = metadata(b"correct")["sha256"]
+            context = {"run_id": 21}
+            with self.assertRaisesRegex(workflow.intake.Refused, "archive digest mismatch"):
+                workflow.download(Provider(), 99, "native-kit", expected,
+                                  Path(temporary) / "artifact.zip", same_run=context)
+            self.assertEqual(metadata_lookup.call_args.kwargs["same_run"], context)
+
     def test_msi_cabinet_member_ids_bind_to_the_approved_install_layout(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

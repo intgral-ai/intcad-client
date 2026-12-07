@@ -221,20 +221,15 @@ def _sha(data):
 
 def _read_regular(path, limit, label):
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with producer._regular(path) as stream:
+            info = os.fstat(stream.fileno())
+            _require(info.st_nlink == 1, f"{label} must be a regular single-link file")
+            _require(0 < info.st_size <= limit, f"{label} exceeds its size limit")
+            raw = stream.read(limit + 1)
     except FileNotFoundError:
         raise
-    except OSError:
+    except (OSError, producer.Refused):
         raise Refused(f"{label} is not readable") from None
-    try:
-        info = os.fstat(descriptor)
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
-                 f"{label} must be a regular single-link file")
-        _require(0 < info.st_size <= limit, f"{label} exceeds its size limit")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            raw = stream.read(limit + 1)
-    finally:
-        os.close(descriptor)
     _require(len(raw) == info.st_size, f"{label} changed while reading")
     return raw
 
