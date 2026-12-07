@@ -25,6 +25,8 @@ WORKFLOW_SHA = "a" * 40
 RUN_ID = "17"
 SHARED_GROUP = "int1501-protected-desktop-build"
 BUILDERS = ("build", "windows", "macos")
+LANES = {"build": ("linux_x64", "LINUX"), "windows": ("windows_x64", "WINDOWS"),
+         "macos": ("macos_arm64", "MACOS")}
 INVALID_FACT = {
     "event_name": "push",
     "workflow_ref": BUILD_REF,
@@ -112,11 +114,12 @@ def translate(expression):
     return "".join(translated)
 
 
-def evaluate(condition, github, contexts=None, *, cancelled=False):
+def evaluate(condition, github, contexts=None, *, cancelled=False, variables=None):
     namespace = {
         "github": SimpleNamespace(**github),
         "needs": SimpleNamespace(**(contexts or {})),
         "cancelled": lambda: cancelled,
+        "vars": SimpleNamespace(**(variables or {})),
         "format": gh_format,
         "__builtins__": {},
     }
@@ -235,11 +238,11 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
         self.assertNotIn("secrets: inherit", self.text)
         self.assertIsNone(re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", self.text))
 
-    def test_caller_permissions_are_read_only_and_minimal(self):
+    def test_only_step_free_caller_can_delegate_oidc(self):
         self.assertIn("permissions:\n  contents: read\n", self.top)
-        self.assertNotIn("permissions:", self.jobs["qualify"])
+        self.assertIn("permissions:\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
         self.assertNotIn("actions: read", self.text)
-        self.assertNotIn("id-token", self.text)
+        self.assertEqual(self.text.count("id-token:"), 1)
         self.assertNotIn("environment:", self.text)
         self.assertIsNone(re.search(
             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
@@ -326,10 +329,61 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
+    def test_cache_gates_require_matching_release_and_successful_handoff(self):
+        for builder, (suffix, switch) in LANES.items():
+            restore = "cache_restore_" + suffix
+            save = "cache_save_" + suffix
+            self.assertIn(restore, self.jobs)
+            self.assertEqual(needs(self.jobs[restore]), ["admit", "release_admission"])
+            self.assertEqual(needs(self.jobs[save]), [builder, restore])
+            context = github_context(event=SimpleNamespace(repository=SimpleNamespace(visibility="private")))
+            flag = "INTCAD_DESKTOP_CACHE_" + switch
+            def allowed(job, facts, value="true", **overrides):
+                return evaluate(gate_value(self.jobs, job), context | overrides, facts,
+                                variables={flag: value})
+            ok = build_contexts(release=True)
+            self.assertTrue(allowed(restore, ok))
+            for change in ({"approved": "false"}, {"result": "failure"}, {"run_id": "18"},
+                           {"run_attempt": "2"}, {"workflow_sha": SOURCE}, {"source_revision": WORKFLOW_SHA}):
+                self.assertFalse(allowed(restore, build_contexts(release=True, **change)))
+            self.assertFalse(allowed(restore, ok, workflow_ref=BUILD_REF))
+            self.assertFalse(allowed(restore, ok, event=SimpleNamespace(repository=SimpleNamespace(visibility="public"))))
+            for value in ("", "false"):
+                self.assertFalse(allowed(restore, ok, value))
+            for result, upload, state, expected in (("success", "42", "true", True),
+                    ("success", "42", "cold", True), ("failure", "42", "true", False),
+                    ("success", "", "true", False), ("success", "42", "false", False)):
+                facts = {builder: SimpleNamespace(result=result, outputs=SimpleNamespace(cache_handoff=upload)),
+                         restore: SimpleNamespace(result="success", outputs=SimpleNamespace(available=state))}
+                self.assertEqual(allowed(save, facts), expected)
+            self.assertIn("permissions:\n      contents: read\n", self.jobs[builder])
+            for forbidden in ("id-token:", "AWS_", "secrets.", "desktop_build_cache.py save", "desktop_build_cache.py restore"):
+                self.assertNotIn(forbidden, self.jobs[builder])
+
+    def test_only_verified_handoffs_reach_helpers(self):
+        for builder, (suffix, switch) in LANES.items():
+            restore, save = "cache_restore_" + suffix, "cache_save_" + suffix
+            lane = self.jobs[builder]
+            native = self.jobs["windows"] if builder == "macos" else lane
+            if builder == "macos":
+                self.assertIn("- *native-build", lane)
+            self.assertIn("--materialized-cache", native)
+            self.assertIn("INTCAD_CACHE_RECEIPT: ${{ steps.cache_materialize.outcome == 'success' && "
+                          "steps.cache_materialize.outputs.enabled == 'true' && "
+                          "steps.cache_materialize.outputs.materialization || '' }}", native)
+            self.assertIn("steps.build.outcome == 'success'", lane)
+            self.assertIn("if: steps.cache_package.outputs.packed == 'true'", lane)
+            self.assertIn(f"artifact-ids: ${{{{ needs.{restore}.outputs.snapshot_id }}}}", lane)
+            self.assertIn(f"artifact-ids: ${{{{ needs.{builder}.outputs.cache_handoff }}}}", self.jobs[save])
+            self.assertIn("if: steps.cache_download.outcome == 'success'", self.jobs[save])
+            flag = "INTCAD_DESKTOP_CACHE_" + switch
+            passed = flag + ": ${{ vars." + flag + " }}"
+            self.assertEqual([self.jobs[job].count(passed) for job in (restore, builder, save)], [1, 2, 1])
+
     def test_all_three_builders_require_the_admission_but_stay_siblings(self):
         for builder in BUILDERS:
             with self.subTest(builder=builder):
-                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission"])
+                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission", "cache_restore_" + LANES[builder][0]])
         for builder in BUILDERS:
             for sibling in BUILDERS:
                 if sibling != builder:
@@ -472,10 +526,17 @@ class ProtectedBuildGateTests(unittest.TestCase):
             "linux_tarball_workflow", "cargo package", "cargo publish",
             "dpkg-deb", "rpmbuild", "appimagetool", "makepkg", "flatpak-builder",
             "upload release", "gh release", "softprops/action-gh-release",
-            "id-token", "aws-actions", "vars.",
+            "aws-actions",
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, self.text)
+        trusted = {f"cache_{phase}_{suffix}" for suffix, _ in LANES.values() for phase in ("restore", "save")}
+        self.assertEqual({job for job, block in self.jobs.items() if "id-token:" in block}, trusted)
+        self.assertEqual(set(re.findall(r"vars\.(\w+)", self.text)),
+                         {"INTCAD_DESKTOP_CACHE_" + key for _, key in LANES.values()})
+        for job in trusted:
+            self.assertIn("permissions:\n      contents: read\n      id-token: write\n", self.jobs[job])
+            self.assertNotIn("path: candidate", self.jobs[job])
         caller_text = CALLER.read_text(encoding="utf-8")
         self.assertNotIn("package_linux_tarball", caller_text)
         for forbidden in ("upload-artifact", "gh release", "cargo package", ".deb", ".rpm"):

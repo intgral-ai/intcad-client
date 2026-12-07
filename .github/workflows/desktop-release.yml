@@ -1,7 +1,7 @@
 # Manual, protected, same-revision release qualification caller.
 #
 # This file is the only registered entry root for the release admission. It
-# adds no dispatch inputs, package lane, environment, write permission or
+# adds no dispatch inputs, package lane, environment or
 # secret inheritance: it only reuses the reviewed desktop build at this same
 # revision and forwards the one read-only Platform evidence credential.
 name: Protected Client release qualification
@@ -22,6 +22,10 @@ jobs:
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
+    # The step-free caller permits OIDC only so trusted cache jobs can use it.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/desktop-build.yml
     secrets:
       PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}

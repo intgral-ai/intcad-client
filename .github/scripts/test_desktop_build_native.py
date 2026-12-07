@@ -15,6 +15,7 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
+CACHE_LANES = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
 
 
@@ -76,7 +77,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
         lanes = dict(zip(parts[1::2], parts[2::2]))
-        self.assertEqual(set(lanes), {"admit", "release_admission", "build", "windows", "macos"})
+        self.assertEqual(set(lanes), {"admit", "release_admission", *CACHE_LANES} |
+                         {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
+                          for phase in ("restore", "save")})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -128,7 +131,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("intcad-desktop-build-jammy", lanes["release_admission"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn("needs: [admit, release_admission]\n", lanes[job])
+                self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}]\n", lanes[job])
                 if job == "build":
                     self.assertIn("if: &build_gate >-", lanes[job])
                 else:
@@ -178,7 +181,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
         for member in ("intcad", "intcad-cli", "inventory.json"):
             self.assertIn(f"/intcad-desktop-evidence/{member}\n", text)
-        native = text.split("\n  windows:\n", 1)
+        native = text.split("\n  cache_save_linux_x64:\n", 1)[0].split("\n  windows:\n", 1)
         self.assertEqual(len(native), 2, "native release lane is missing")
         self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", native[1])
         self.assertIn("GIT_CONFIG_VALUE_0: 'false'", native[1])
@@ -190,18 +193,19 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
         text = WORKFLOW.read_text()
         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
-        self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
+        self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 3)
         self.assertEqual(build.count("id: evidence"), 1)
-        self.assertNotIn("permissions:", build)
+        self.assertIn("permissions:\n      contents: read\n", build)
         self.assertNotIn("secrets.", build)
-        self.assertNotIn("continue-on-error", build)
+        self.assertEqual(build.count("continue-on-error: true"), 4)
 
         start = build.index("      - name: Upload only the private build evidence\n")
         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
         self.assertLess(start, middle)
         self.assertLess(middle, end)
-        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:].split("\n      # Credential-free local packaging", 1)[0]
+        self.assertNotIn("continue-on-error", evidence + receipt + upload)
         self.assertIn("        id: evidence\n", evidence)
         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
         self.assertIn(
@@ -241,7 +245,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}\n"
             "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
             "      run_id: ${{ github.run_id }}\n"
-            "      run_attempt: ${{ github.run_attempt }}\n",
+            "      run_attempt: ${{ github.run_attempt }}\n"
+            "      cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}\n",
         )
         receipt_upload = steps.split("      - name: Upload only the private Jammy upload receipt\n", 1)[1]
         self.assertTrue(
@@ -250,14 +255,18 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
             "receipt upload step must expose its own upload identity",
         )
-        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 10)
         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
         self.assertEqual(step_names, [
             "Check out the independently pinned candidate commit",
+            "Download the verified sccache snapshot",
+            "Materialize the local sccache cache",
             "Build and verify the exact staged Desktop and CLI",
             "Upload only the private build evidence",
             "Emit the authenticated producer upload receipt",
             "Upload only the private Jammy upload receipt",
+            "Package the local sccache snapshot",
+            "Upload the local sccache snapshot",
         ])
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):
