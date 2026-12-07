@@ -269,7 +269,7 @@ impl<'a> Writer<'a> {
             if !dirty.is_empty() {
                 return Err(ActionError::Dirty(dirty));
             }
-            if !can_restore_original(self.git, &journal, &backups)? {
+            if !original_is_intact(self.git, &journal, &backups)? {
                 return Err(ActionError::Verification(
                     "the project no longer matches the captured branch and index; inspect the pending action before retrying".into(),
                 ));
@@ -516,13 +516,13 @@ pub fn commit_on_ref(
 pub enum Recovery {
     /// The action had committed; cleanup finished without a second commit.
     Cleaned(String),
-    /// The action had not committed; the old work-tree bytes were restored.
-    Restored(String),
+    /// The action had not committed; the original work-tree bytes were already intact.
+    OriginalIntact(String),
     /// Neither the old nor the new state could be proven; both were preserved.
     Manual { action: String, directory: PathBuf },
 }
 
-/// Finish or restore every unfinished action journal. Safe to call at project open.
+/// Finish or archive every unfinished action journal without rewriting the worktree.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let _lock = Lock::acquire(git)?;
     let journal_dir = git.private("journal")?;
@@ -563,37 +563,15 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             outcomes.push(Recovery::Cleaned(journal.action));
             continue;
         }
-        if can_restore_original(git, &journal, &backups)? {
-            // Keep the intended writes and the deletion manifest after restoring the old files.
+        if original_is_intact(git, &journal, &backups)? {
             let pending = git.private(&format!("pending/{}", journal.action))?;
-            copy_tree(&staging, &pending.join("new"))?;
-            write_json(&pending.join("action.json"), &journal)?;
-            for entry in &journal.paths {
-                let destination = git.root().join(&entry.path);
-                let backup = backups.join(&entry.path);
-                if entry.old_exists {
-                    let bytes = std::fs::read(&backup).map_err(|error| ActionError::Io(error.to_string()))?;
-                    write_synced(&destination, &bytes)?;
-                } else if let Err(error) = std::fs::remove_file(&destination) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        return Err(ActionError::Io(error.to_string()));
-                    }
-                }
-            }
-            std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
-            let _ = std::fs::remove_dir_all(&backups);
-            let _ = std::fs::remove_dir_all(&staging);
-            outcomes.push(Recovery::Restored(journal.action));
+            archive_action(git, &journal, &path, &backups, &staging, &pending)?;
+            outcomes.push(Recovery::OriginalIntact(journal.action));
             continue;
         }
         // Neither state can be proven. Preserve both for a person and never overwrite a file.
         let recovery = git.private(&format!("recovery/{}", journal.action))?;
-        copy_tree(&backups, &recovery.join("old"))?;
-        copy_tree(&staging, &recovery.join("new"))?;
-        write_json(&recovery.join("action.json"), &journal)?;
-        std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
-        let _ = std::fs::remove_dir_all(&backups);
-        let _ = std::fs::remove_dir_all(&staging);
+        archive_action(git, &journal, &path, &backups, &staging, &recovery)?;
         outcomes.push(Recovery::Manual {
             action: journal.action,
             directory: recovery,
@@ -602,7 +580,7 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     Ok(outcomes)
 }
 
-fn can_restore_original(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
+fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
     let branch = format!("refs/heads/{}", journal.branch);
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.resolve("HEAD").ok().as_deref() != Some(journal.base.as_str())
@@ -613,9 +591,10 @@ fn can_restore_original(git: &Git, journal: &Journal, backups: &Path) -> Result<
     for entry in &journal.paths {
         safe_path(&entry.path)?;
         let old = entry.old_sha256.as_deref();
-        let new = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
         let current = regular_file_digest(git.root(), &entry.path)?;
-        if (current.as_deref() != old && current.as_deref() != new)
+        // Matching the intended bytes does not prove this writer installed them.
+        // Without installation evidence, only an already intact original is automatic.
+        if current.as_deref() != old
             || entry.old_exists != old.is_some()
             || regular_file_digest(backups, &entry.path)?.as_deref() != old
         {
@@ -648,41 +627,68 @@ fn regular_file_digest(root: &Path, path: &str) -> Result<Option<String>, Action
     Err(ActionError::Path(path.into()))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), ActionError> {
-    if !from.exists() {
-        return Ok(());
-    }
-    for entry in walk(from).map_err(|error| ActionError::Io(error.to_string()))? {
-        let relative = entry
-            .strip_prefix(from)
-            .map_err(|_| ActionError::Io("a recovery path escaped its source".into()))?;
-        let destination = to.join(relative);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&destination)
-                .map_err(|error| ActionError::Io(error.to_string()))?;
-        } else if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| ActionError::Io(error.to_string()))?;
-            std::fs::copy(&entry, &destination)
-                .map_err(|error| ActionError::Io(error.to_string()))?;
+fn archive_action(
+    git: &Git,
+    journal: &Journal,
+    journal_path: &Path,
+    backups: &Path,
+    staging: &Path,
+    archive: &Path,
+) -> Result<(), ActionError> {
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        for (source, label, expected) in [
+            (backups, "old", entry.old_sha256.as_deref()),
+            (staging, "new", (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str())),
+        ] {
+            if regular_file_digest(source, &entry.path)?.as_deref() != expected {
+                return Err(ActionError::Verification(format!(
+                    "the {label} recovery bytes for `{}` do not match the journal",
+                    entry.path
+                )));
+            }
+            if let Some(expected) = expected {
+                let bytes = std::fs::read(source.join(&entry.path))
+                    .map_err(|error| ActionError::Io(error.to_string()))?;
+                let destination = archive.join(label);
+                write_synced(&destination.join(&entry.path), &bytes)?;
+                if regular_file_digest(&destination, &entry.path)?.as_deref() != Some(expected) {
+                    return Err(ActionError::Verification(format!(
+                        "the archived {label} bytes for `{}` failed verification",
+                        entry.path
+                    )));
+                }
+                sync_archive_parents(&destination.join(&entry.path), git.git_dir())?;
+            }
         }
+    }
+    let manifest = archive.join("action.json");
+    write_json(&manifest, journal)?;
+    sync_archive_parents(&manifest, git.git_dir())?;
+    // Without a directory sync, retain the original payload and an original manifest too.
+    #[cfg(not(unix))]
+    write_json(&staging.join("action.json"), journal)?;
+    std::fs::remove_file(journal_path).map_err(|error| ActionError::Io(error.to_string()))?;
+    #[cfg(unix)]
+    {
+        sync_archive_parents(journal_path, git.git_dir())?;
+        let _ = std::fs::remove_dir_all(backups);
+        let _ = std::fs::remove_dir_all(staging);
     }
     Ok(())
 }
 
-fn walk(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                stack.push(path.clone());
-            }
-            found.push(path);
+fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
+    #[cfg(unix)]
+    for directory in _path.ancestors().skip(1) {
+        std::fs::File::open(directory)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| ActionError::Io(format!("could not sync `{}`: {error}", directory.display())))?;
+        if directory == _root {
+            break;
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {

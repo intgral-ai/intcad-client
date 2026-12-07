@@ -383,20 +383,46 @@ fn recovery_does_not_replace_a_later_worktree_edit_when_head_matches_the_journal
 }
 
 #[test]
-fn recovery_keeps_the_pending_payload_after_restoring_a_proven_base() {
-    let (repo, git) = project("recovery-pending");
-    interrupted_action_at_its_original_base(&git);
-    repo.write("README.md", b"pending action\n");
+fn recovery_does_not_remove_an_external_create_that_matches_the_pending_bytes() {
+    let (repo, git) = project("recovery-identical-external");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    repo.write("new-note.md", b"unrelated draft\n");
+    assert!(writer.commit("pending", &[("new-note.md".into(), Some(b"same bytes\n".to_vec()))]).is_err());
+    drop(writer);
+    repo.write("new-note.md", b"same bytes\n");
 
     let recovered = action::recover(&git).unwrap();
 
-    let [action::Recovery::Restored(id)] = recovered.as_slice() else {
-        panic!("the original branch and index should permit automatic recovery: {recovered:?}");
+    assert!(matches!(recovered.as_slice(), [action::Recovery::Manual { .. }]));
+    assert_eq!(repo.read("new-note.md"), b"same bytes\n");
+}
+
+#[test]
+fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
+    let (repo, git) = project("recovery-pending");
+    interrupted_action_at_its_original_base(&git);
+    let recovered = action::recover(&git).unwrap();
+
+    let [action::Recovery::OriginalIntact(id)] = recovered.as_slice() else {
+        panic!("the original branch and index should permit automatic archival: {recovered:?}");
     };
     let pending = git.git_dir().join("intcad-work-items/pending").join(id);
     assert_eq!(std::fs::read(pending.join("new/README.md")).unwrap(), b"pending action\n");
     assert!(pending.join("action.json").is_file());
     assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
+}
+
+#[test]
+fn recovery_keeps_its_journal_when_pending_bytes_do_not_match() {
+    let (_repo, git) = project("recovery-corrupt-pending");
+    interrupted_action_at_its_original_base(&git);
+    let state = git.git_dir().join("intcad-work-items");
+    let staged = std::fs::read_dir(state.join("staging")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(staged.join("README.md"), b"incomplete payload\n").unwrap();
+
+    assert!(action::recover(&git).is_err());
+    assert_eq!(std::fs::read_dir(state.join("journal")).unwrap().count(), 1);
+    assert_eq!(std::fs::read(staged.join("README.md")).unwrap(), b"incomplete payload\n");
 }
 
 #[test]
