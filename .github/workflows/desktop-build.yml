@@ -1727,15 +1727,24 @@ jobs:
           if-no-files-found: error
 
   linux_arch:
-    name: Hold Arch packaging on the verified input
+    name: Produce and verify private Arch
     needs: [linux_tar_input, release_admission]
     if: *fanout_gate
     runs-on: ubuntu-22.04
     env: *fanout_inputs
-    timeout-minutes: 15
+    timeout-minutes: 35
+    environment:
+      name: intcad-linux-tarball-approval
     permissions:
       actions: read
       contents: read
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      package_sha256: ${{ steps.produce.outputs.sha256 }}
+      package_bytes: ${{ steps.produce.outputs.size }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
     steps:
       - *control
 
@@ -1753,24 +1762,65 @@ jobs:
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
 
-      - name: Hold the lifecycle until its recipe and authorization exist
+      - name: Acquire approved format tools by ID and hash
+        id: kit
         env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          FORMAT_PIN_NAME: INTCAD_LINUX_ARCH_ENVIRONMENT_PIN
+          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
+          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py arch prepare
+
+      - name: Produce and verify from the same Linux tar
+        id: produce
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
           INTCAD_LINUX_TAR_CONSUMER: arch
           INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
           INTCAD_LINUX_TAR_INTAKE_SHA256: ${{ steps.intake.outputs.receipt_sha256 }}
-        run: |
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+          FORMAT_APPROVAL_SHA256: ${{ steps.kit.outputs.approval_sha256 }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py arch build
+
+      - name: Upload only the private format package
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-private-arch
+          path: ${{ steps.produce.outputs.package }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Read back the private format package by ID
+        id: readback
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+          FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}
+          FORMAT_ARCHIVE_SHA256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          FORMAT_PACKAGE_NAME: ${{ steps.produce.outputs.name }}
+          FORMAT_PACKAGE_SHA256: ${{ steps.produce.outputs.sha256 }}
+          FORMAT_PACKAGE_BYTES: ${{ steps.produce.outputs.size }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py arch readback
 
   linux_flatpak:
-    name: Hold Flatpak packaging on the verified input
+    name: Produce and verify private Flatpak
     needs: [linux_tar_input, release_admission]
     if: *fanout_gate
     runs-on: ubuntu-22.04
     env: *fanout_inputs
-    timeout-minutes: 15
+    timeout-minutes: 35
+    environment:
+      name: intcad-linux-tarball-approval
     permissions:
       actions: read
       contents: read
+    outputs:
+      verified: ${{ steps.readback.outputs.verified }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      package_sha256: ${{ steps.produce.outputs.sha256 }}
+      package_bytes: ${{ steps.produce.outputs.size }}
+      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
     steps:
       - *control
 
@@ -1788,13 +1838,45 @@ jobs:
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py intake
 
-      - name: Hold the lifecycle until its recipe and authorization exist
+      - name: Acquire approved format tools by ID and hash
+        id: kit
         env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          FORMAT_PIN_NAME: INTCAD_LINUX_FLATPAK_ENVIRONMENT_PIN
+          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
+          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py flatpak prepare
+
+      - name: Produce and verify from the same Linux tar
+        id: produce
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
           INTCAD_LINUX_TAR_CONSUMER: flatpak
           INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}
           INTCAD_LINUX_TAR_INTAKE_SHA256: ${{ steps.intake.outputs.receipt_sha256 }}
-        run: |
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py track
+          FORMAT_APPROVAL_SHA256: ${{ steps.kit.outputs.approval_sha256 }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py flatpak build
+
+      - name: Upload only the private format package
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-private-flatpak
+          path: ${{ steps.produce.outputs.package }}
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Read back the private format package by ID
+        id: readback
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+          FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}
+          FORMAT_ARCHIVE_SHA256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          FORMAT_PACKAGE_NAME: ${{ steps.produce.outputs.name }}
+          FORMAT_PACKAGE_SHA256: ${{ steps.produce.outputs.sha256 }}
+          FORMAT_PACKAGE_BYTES: ${{ steps.produce.outputs.size }}
+        run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py flatpak readback
 
   windows_msi:
     name: Produce and verify private MSI

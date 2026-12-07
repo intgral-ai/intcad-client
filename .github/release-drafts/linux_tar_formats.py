@@ -1,0 +1,252 @@
+"""Producers for formats that consume the verified one-build Linux tar."""
+
+import hashlib
+import configparser
+import argparse
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tarfile
+import tempfile
+import sys
+
+import linux_tarball_workflow as intake
+from linux_format_readback import copy_pinned_tool, verify_tar_members
+from make_linux_tarball import _regular, _snapshot
+from native_package_readback import verify_installer_tree
+from native_package_workflow import Reader, download
+
+
+Refused = intake.Refused
+
+
+def stage_for_format(kind, env, destination):
+    """Recheck same-run intake and materialize exact tar bytes without execution."""
+    intake._require(kind in {"arch", "flatpak"}, "invalid tar packaging format")
+    intake._refuse_remote_credentials(env)
+    context = intake._current_context(env)
+    receipt, work = intake._load_intake(env, kind, context)
+    tarball = receipt["tarball"]
+    name = tarball["name"]
+    intake._require(name == f"intcad-{intake.payload.PRODUCT_VERSION}-linux-x86_64.tar.gz",
+                    "unexpected Linux release tar name")
+    inventory = intake._install_tarball(work / "tar" / name, destination, name.removesuffix(".tar.gz"),
+                                        expected_sha256=tarball["sha256"], expected_bytes=tarball["bytes"])
+    return receipt, {row["path"]: {k: v for k, v in row.items() if k != "path"}
+                     for row in inventory["files"]}
+
+
+def verify_arch_payload(stream, expected):
+    try:
+        verify_tar_members(stream, expected)
+    except ValueError as error:
+        raise Refused(str(error)) from error
+
+
+def produce_arch(stage, inventory, *, version, dependencies, zstd, zstd_digest, output):
+    """Create an Arch package from the pinned tree without running makepkg or Cargo."""
+    output = Path(output)
+    intake._require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                    and output.is_absolute() and not os.path.lexists(output),
+                    "invalid Arch destination or version")
+    intake._require(bool(dependencies) and len(dependencies) == len(set(dependencies)) and
+                    all(re.fullmatch(r"[a-z0-9@_+.-]+(?:[<>=]{1,2}[a-zA-Z0-9:._+-]+)?", dep)
+                        for dep in dependencies), "invalid Arch dependency list")
+    try:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            work = Path(temporary)
+            tool = copy_pinned_tool(zstd, work / "zstd", zstd_digest, executable=True)
+            directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
+            tree = work / "verified"
+            _snapshot(stage, tree, inventory, directories)
+            total = sum(row["size"] for row in inventory.values())
+            info = ("pkgname = intcad\npkgbase = intcad\n"
+                    f"pkgver = {version}-1\npkgdesc = Intcad Desktop CAD and CLI\n"
+                    f"size = {total}\narch = x86_64\n"
+                    + "".join(f"depend = {dep}\n" for dep in dependencies)).encode()
+            metadata = work / ".PKGINFO"
+            metadata.write_bytes(info)
+            metadata.chmod(0o644)
+            expected = {"usr/" + name: row for name, row in inventory.items()}
+            expected[".PKGINFO"] = {"size": len(info), "mode": "0644",
+                                    "sha256": "sha256:" + hashlib.sha256(info).hexdigest()}
+            source = work / "package.tar"
+            with tarfile.open(source, mode="x", format=tarfile.PAX_FORMAT) as archive:
+                for name, file in ((".PKGINFO", metadata),
+                                   *((f"usr/{name}", tree / name) for name in sorted(inventory))):
+                    item = archive.gettarinfo(str(file), arcname=name)
+                    item.uid = item.gid = item.mtime = 0
+                    item.uname = item.gname = "root"
+                    with _regular(file) as raw:
+                        archive.addfile(item, raw)
+            packed = work / "package.pkg.tar.zst"
+            decoded = work / "readback.tar"
+            for args, destination in ((["-q", "-c", source], packed),
+                                      (["-q", "-d", "-c", packed], decoded)):
+                with destination.open("xb") as target:
+                    subprocess.run([tool, *args], cwd=work, env={"LC_ALL": "C"},
+                                   stdin=subprocess.DEVNULL, stdout=target, stderr=subprocess.DEVNULL,
+                                   timeout=180, check=True)
+            with _regular(decoded) as stream:
+                verify_arch_payload(stream, expected)
+            os.link(packed, output)
+        return output
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise Refused("Arch package production or readback failed") from error
+
+
+APP_ID = "ai.intgral.intcad"
+FLATPAK_REF = f"app/{APP_ID}/x86_64/stable"
+RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+
+def produce_flatpak(stage, inventory, *, assets, pins, output):
+    """Export pinned tar content locally and reimport the bundle for byte verification."""
+    output = Path(output)
+    intake._require(output.is_absolute() and not os.path.lexists(output) and
+                    set(assets) == set(pins) == {"flatpak", "ostree", "metadata"},
+                    "invalid Flatpak output or tool inventory")
+    try:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            work = Path(temporary)
+            tools, build = work / "tools", work / "build"
+            tools.mkdir()
+            build.mkdir()
+            for name, source in sorted(assets.items()):
+                copy_pinned_tool(source, (build if name == "metadata" else tools) / name,
+                                 pins[name], executable=name != "metadata")
+            metadata = build / "metadata"
+            parsed = configparser.ConfigParser(interpolation=None)
+            parsed.read_string(metadata.read_text(encoding="utf-8"))
+            intake._require(parsed["Application"]["name"] == APP_ID and
+                            parsed["Application"]["runtime"] == "org.gnome.Platform/x86_64/51" and
+                            parsed["Application"]["sdk"] == "org.gnome.Sdk/x86_64/51" and
+                            parsed["Application"]["command"] == "intcad",
+                            "Flatpak metadata differs from the approved runtime contract")
+            directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
+            _snapshot(stage, build / "files", inventory, directories)
+            repo, read_repo, checkout = (work / name for name in ("repo", "readback", "checkout"))
+            candidate = work / output.name
+            flatpak, ostree = tools / "flatpak", tools / "ostree"
+            commands = (
+                [flatpak, "build-finish", build],
+                [flatpak, "build-export", "--arch=x86_64", repo, build, "stable"],
+                [flatpak, "build-bundle", "--runtime-repo=" + RUNTIME_REPO, repo, candidate, APP_ID, "stable"],
+                [ostree, f"--repo={read_repo}", "init", "--mode=archive-z2"],
+                [flatpak, "build-import-bundle", read_repo, candidate],
+                [ostree, f"--repo={read_repo}", "checkout", "--user-mode", "--force-copy", FLATPAK_REF, checkout],
+            )
+            for argv in commands:
+                subprocess.run(argv, cwd=work,
+                               env={"HOME": str(work), "LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=180, check=True)
+            verify_installer_tree(checkout / "files", inventory)
+            with _regular(checkout / "metadata") as read, _regular(metadata) as finished:
+                intake._require(_measure(read, byte_limit=64 * 1024) == _measure(finished, byte_limit=64 * 1024),
+                                "Flatpak readback metadata differs from the exported bytes")
+            os.link(candidate, output)
+        return output
+    except (OSError, ValueError, KeyError, configparser.Error, subprocess.SubprocessError) as error:
+        raise Refused("Flatpak production or readback failed") from error
+
+
+TOOLS = {"arch": ("zstd",), "flatpak": ("flatpak", "ostree", "metadata")}
+
+
+def _approval(kind, path, digest, env):
+    raw = intake._read_regular(path, 64 * 1024, "format approval")
+    intake._require(intake._sha(raw) == digest, "format approval digest mismatch")
+    approved = intake._json(raw, "format approval")
+    fields = {"format", "bindingSha256", "tarballSha256", "tools"}
+    fields.add("dependencies" if kind == "arch" else "runtimeAbiSha256")
+    intake._require(type(approved) is dict and set(approved) == fields and
+                    approved["format"] == kind and
+                    approved["bindingSha256"] == env["RELEASE_BINDING_SHA256"] and
+                    approved["tarballSha256"] == env["INTCAD_LINUX_TAR_TARBALL_SHA256"] and
+                    type(approved["tools"]) is dict and set(approved["tools"]) == set(TOOLS[kind]) and
+                    all(intake._matches(intake.SHA, value) for value in approved["tools"].values()),
+                    "approval is not bound to this format and tar")
+    if kind == "flatpak":
+        intake._require(intake._matches(intake.SHA, approved["runtimeAbiSha256"]),
+                        "missing Flatpak ABI approval")
+    return approved
+
+
+def prepare_format(kind, env, work):
+    pin = intake._json(env["FORMAT_RUNTIME_PIN"].encode(), "format runtime pin")
+    fields = {"format", "runId", "runAttempt", "workflowSha", "bindingSha256",
+              "artifactId", "archiveSha256", "approvalSha256"}
+    context = intake._current_context(env)
+    intake._require(type(pin) is dict and set(pin) == fields and pin["format"] == kind and
+                    pin["runId"] == context["run_id"] and pin["runAttempt"] == context["attempt"] and
+                    pin["workflowSha"] == context["workflow_sha"] and
+                    pin["bindingSha256"] == env["RELEASE_BINDING_SHA256"] and
+                    intake._positive(pin["artifactId"]) and
+                    all(intake._matches(intake.SHA, pin[key]) for key in ("archiveSha256", "approvalSha256")),
+                    "format runtime pin is not for this protected attempt")
+    work.mkdir(mode=0o700)
+    archive = work / "kit.zip"
+    download(Reader(env["FORMAT_ARTIFACT_TOKEN"]), pin["artifactId"], f"intcad-{kind}-approval",
+             pin["archiveSha256"], archive)
+    members = intake._read_zip_entries(
+        archive, {"approval.json": 64 * 1024} |
+        {name: 64 * 1024 if name == "metadata" else 128 * 1024 * 1024 for name in TOOLS[kind]})
+    approval = intake._write_input(work, "approval.json", members["approval.json"])
+    pins = _approval(kind, approval, pin["approvalSha256"], env)
+    for name in TOOLS[kind]:
+        intake._require(intake._sha(members[name]) == pins["tools"][name], "format tool digest mismatch")
+        intake._write_input(work, name, members[name])
+    intake._write_output(env, {"approval_sha256": pin["approvalSha256"]})
+
+
+def build_format(kind, env, work):
+    approval = _approval(kind, work / "approval.json", env["FORMAT_APPROVAL_SHA256"], env)
+    stage = work / "stage"
+    _, inventory = stage_for_format(kind, env, stage)
+    version = intake.payload.PRODUCT_VERSION
+    suffix = "pkg.tar.zst" if kind == "arch" else "flatpak"
+    package = work / f"intcad-{version}-linux-x86_64.{suffix}"
+    if kind == "arch":
+        produce_arch(stage, inventory, version=version, dependencies=approval["dependencies"],
+                     zstd=work / "zstd", zstd_digest=approval["tools"]["zstd"], output=package)
+    else:
+        produce_flatpak(stage, inventory, assets={name: work / name for name in TOOLS[kind]},
+                        pins=approval["tools"], output=package)
+    record = intake._file_record(package)
+    intake._write_output(env, {"package": str(package), "name": package.name,
+                              "size": record["bytes"], "sha256": record["sha256"]})
+
+
+def readback(kind, env, work):
+    path = work / "readback.zip"
+    context = intake._current_context(env)
+    download(Reader(env["FORMAT_ARTIFACT_TOKEN"]), int(env["FORMAT_PACKAGE_ID"]),
+             f"intcad-private-{kind}", env["FORMAT_ARCHIVE_SHA256"], path, same_run=context)
+    with _regular(path) as stream:
+        intake.check_zip_members(stream, {
+            env["FORMAT_PACKAGE_NAME"]: (env["FORMAT_PACKAGE_SHA256"], int(env["FORMAT_PACKAGE_BYTES"])),
+        })
+    intake._write_output(env, {"verified": "true"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kind", choices=TOOLS)
+    parser.add_argument("phase", choices=("prepare", "build", "readback"))
+    args = parser.parse_args()
+    env = os.environ
+    try:
+        intake._load_policy(env, require_enabled=True)
+        work = intake._runner_temp(env) / f"intcad-format-{args.kind}"
+        {"prepare": prepare_format, "build": build_format, "readback": readback}[args.phase](
+            args.kind, env, work)
+    except Exception:
+        print("Tar format operation refused; check approved inputs, tools and digests.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

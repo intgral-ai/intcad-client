@@ -29,7 +29,11 @@ def copy_pinned_tool(source, destination, digest, *, executable):
 
 def verify_deb_data(stream, approved_files):
     """Verify the complete dpkg-deb data tar, without extracting or running it."""
-    expected = {"usr/" + name: facts for name, facts in approved_files.items()}
+    verify_tar_members(stream, {"usr/" + name: facts for name, facts in approved_files.items()})
+
+
+def verify_tar_members(stream, expected):
+    """Validate a streamed package tar against a canonical installed layout."""
     directories = {str(parent) for name in expected for parent in PurePosixPath(name).parents}
     seen, files = set(), set()
     try:

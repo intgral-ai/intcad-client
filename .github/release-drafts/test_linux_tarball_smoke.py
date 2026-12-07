@@ -329,6 +329,26 @@ else:
         self.assertFalse(self.evidence_path().exists())
 
 
+class RepackagingInputTests(SmokeFixture):
+    def test_arch_and_flatpak_materialize_the_same_tar_and_refuse_tampering(self):
+        import linux_tar_formats as formats
+        _, readback = self.authenticated_upload()
+        identities = []
+        for name in ("arch", "flatpak"):
+            status, values = self.intake(self.intake_environment(name, readback))
+            self.assertEqual(status, 0)
+            env = self.track_environment(name, values)
+            with patch.object(formats.subprocess, "run", side_effect=AssertionError("no compile")):
+                receipt, files = formats.stage_for_format(name, env, self.root / f"stage-{name}")
+                identities.append((receipt["artifact"]["id"], receipt["tarball"]["sha256"], files))
+                tarball = Path(values["tarball"])
+                raw = tarball.read_bytes()
+                tarball.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+                with self.assertRaisesRegex(consumer.Refused, "tarball changed"):
+                    formats.stage_for_format(name, env, self.root / f"changed-{name}")
+        self.assertEqual(*identities)
+
+
 class SmokeSuccessTests(SmokeFixture):
     def test_installs_exact_bytes_and_runs_version_and_save_reopen(self):
         intake = self.intake_tar()
