@@ -237,7 +237,23 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
         "item":item, "current":current, "evidence":evidence, "event":event_id, "requirement":requirement
     })).unwrap();
     let evidence_refs = git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap();
+    let recomputed = verify(&mut caller, candidate, evidence);
+    assert_eq!(recomputed["status"], "locally_recomputed");
+    assert_eq!(recomputed["check"]["measured"], 24.0);
+    assert_eq!(recomputed["check"]["result"], "miss");
+    let graft_path = git.git_dir().join("info/grafts");
+    std::fs::create_dir_all(graft_path.parent().unwrap()).unwrap();
+    let graft_parent = git.resolve("HEAD").unwrap();
+    std::fs::write(&graft_path, format!("{evidence} {graft_parent}\n")).unwrap();
+    assert_eq!(git.parents(evidence).unwrap(), [graft_parent], "the fixture changes Git's traversed ancestry");
     assert_eq!(verify(&mut caller, candidate, evidence)["status"], "locally_recomputed");
+    std::fs::remove_file(graft_path).unwrap();
+    for (current, evidence) in [("HEAD", evidence), (candidate, "HEAD")] {
+        let invalid = call(&mut caller, "work_item.verify_volume", json!({
+            "item":item,"current":current,"evidence":evidence,"event":event_id,"requirement":requirement
+        })).unwrap_err();
+        assert!(invalid.to_string().contains("exact commit object ID"), "{invalid}");
+    }
     let mut forged = event;
     forged.extra.get_mut("check").unwrap()["measured"] = json!(1.0);
     forged.extra.get_mut("check").unwrap()["result"] = json!("pass");
@@ -254,7 +270,10 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     let comment = git.commit_object(&comment_tree, &[candidate.into()], "comment only\n").unwrap();
     let same: Check = serde_json::from_value(evaluate(&mut caller, &comment)["check"].clone()).unwrap();
     assert!(check::applies(&first.inputs, &same.inputs));
-    assert_eq!(verify(&mut caller, &comment, evidence)["status"], "locally_recomputed");
+    let checked_comment = verify(&mut caller, &comment, evidence);
+    assert_eq!(checked_comment["status"], "locally_recomputed");
+    assert_eq!(checked_comment["check"]["measured"], 24.0);
+    assert_eq!(checked_comment["check"]["result"], "miss");
     let changed_tree = git.tree_from(Some(candidate), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&live.doc)))]).unwrap();
     let changed = git.commit_object(&changed_tree, &[candidate.into()], "changed model\n").unwrap();
     let stale = verify(&mut caller, &changed, evidence);
@@ -285,6 +304,15 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     let missing = git.commit_object(&missing_tree, &[candidate.into()], "missing design\n").unwrap();
     assert!(call(&mut caller, "work_item.measure_volume",
         json!({"item":item,"candidate":missing,"requirement":requirement})).is_err());
+    let absent = verify(&mut caller, &missing, evidence);
+    assert_eq!(absent["status"], "stale");
+    assert!(absent.get("check").is_none());
+    assert!(absent["reasons"][0].as_str().unwrap().contains("Bracket.sc"));
+    git.text(&["config", "remote.fixture.promisor", "true"]).unwrap();
+    let unavailable = call(&mut caller, "work_item.verify_volume", json!({
+        "item":item,"current":candidate,"evidence":evidence,"event":event_id,"requirement":requirement
+    })).unwrap_err();
+    assert!(unavailable.to_string().contains("partial clone"), "{unavailable}");
     assert_eq!(git.resolve(&task).unwrap(), tip);
     std::fs::remove_dir_all(path).unwrap();
 }

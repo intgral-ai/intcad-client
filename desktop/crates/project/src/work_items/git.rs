@@ -88,7 +88,7 @@ pub struct Git {
     git_dir: PathBuf,
     version: Version,
     index: Option<PathBuf>,
-    no_replacements: bool,
+    exact_local_objects: bool,
 }
 
 impl Git {
@@ -122,7 +122,7 @@ impl Git {
             git_dir,
             version,
             index: None,
-            no_replacements: false,
+            exact_local_objects: false,
         })
     }
 
@@ -196,7 +196,7 @@ impl Git {
 
     /// Run a command and return its complete output without judging the status.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
-        run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.no_replacements)
+        run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.exact_local_objects)
     }
 
     /// Run a command with bytes on standard input.
@@ -205,12 +205,12 @@ impl Git {
         args: &[S],
         input: &[u8],
     ) -> Result<Output, GitError> {
-        run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.no_replacements)
+        run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
     }
 
-    /// Treat Git object IDs as content addresses, not names in the replace-ref overlay.
-    pub(super) fn without_replacements(mut self) -> Self {
-        self.no_replacements = true;
+    /// Read exact Git objects without replacement refs or lazy network fetches.
+    pub(super) fn exact_local_objects(mut self) -> Self {
+        self.exact_local_objects = true;
         self
     }
 
@@ -712,14 +712,14 @@ fn run_git_with<S: AsRef<OsStr>>(
     args: &[S],
     input: Option<&[u8]>,
     index: Option<&Path>,
-    no_replacements: bool,
+    exact_local_objects: bool,
 ) -> Result<Output, GitError> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
         .args(["-c", "core.quotepath=false", "--no-pager"]);
-    if no_replacements {
-        command.arg("--no-replace-objects");
+    if exact_local_objects {
+        command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
     }
     command
         .args(args)

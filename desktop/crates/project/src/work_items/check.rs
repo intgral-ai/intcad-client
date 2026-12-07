@@ -204,7 +204,7 @@ fn pin_inputs_after_resolve(
     if revision.is_empty() || revision.starts_with('-') {
         return Err(CheckError::Format("expected a check revision, not a Git option".into()));
     }
-    let git = Git::open(root)?.without_replacements();
+    let git = open_local_evidence(root)?;
     let tip = git.resolve(&format!("{revision}^{{commit}}"))?;
     after_resolve()?;
     let regular_blob = |path: &str| -> Result<String, CheckError> {
@@ -247,7 +247,7 @@ fn pin_inputs_after_resolve(
 /// Measure a single self-contained box from a pinned commit. The task and typed limit must
 /// both be present there. Neither caller measurements nor the current workspace are inputs.
 pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &str) -> Result<VolumeRun, CheckError> {
-    let git = Git::open(root)?.without_replacements();
+    let git = open_local_evidence(root)?;
     let (candidate, check, limit) = recompute_volume(&git, candidate, item, requirement)?;
     let id = format::new_id();
     let event_path = format::Item::event_path(item, &id);
@@ -284,6 +284,33 @@ fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
     Ok(resolved)
 }
 
+fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
+    let git = Git::open(root)?.exact_local_objects();
+    // Older Git versions do not honor GIT_NO_LAZY_FETCH. Do not enter a promisor
+    // repository on either implementation when measuring or verifying evidence.
+    let config = git.output(&["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"])?;
+    match config.status.code() {
+        Some(1) => Ok(git),
+        Some(0) => Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into())),
+        _ => Err(CheckError::Format("could not verify the repository's partial clone configuration".into())),
+    }
+}
+
+fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {
+    let output = git.output(&["cat-file", "commit", commit])?;
+    if !output.status.success() {
+        return Err(CheckError::Missing(format!("could not read evidence commit `{commit}`")));
+    }
+    output.stdout.split(|&byte| byte == b'\n').take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix(b"parent "))
+        .map(|parent| {
+            if parent.len() != commit.len() || !parent.iter().all(u8::is_ascii_hexdigit) {
+                return Err(CheckError::Format("invalid parent ID in the evidence commit".into()));
+            }
+            String::from_utf8(parent.to_vec()).map_err(|error| CheckError::Format(error.to_string()))
+        }).collect()
+}
+
 fn recompute_volume(git: &Git, revision: &str, item: &str, requirement: &str) -> Result<(String, Check, f64), CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     for id in [item, requirement] {
@@ -315,7 +342,7 @@ fn recompute_volume(git: &Git, revision: &str, item: &str, requirement: &str) ->
     };
     let task = read_definition(item)?;
     if !task.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
-        return Err(invalid("the named requirement is not linked to this work item"));
+        return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
     }
     let rule = read_definition(requirement)?;
     if rule.kind != "requirement" {
@@ -356,14 +383,14 @@ pub fn verify_volume(
     for id in [item, event_id, requirement] {
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
-    let git = Git::open(root)?.without_replacements();
+    let git = open_local_evidence(root)?;
     let evidence = exact_commit(&git, evidence)?;
     let path = format::Item::event_path(item, event_id);
     let bytes = git.blob(&evidence, &path)?
         .ok_or_else(|| CheckError::Missing("the named measurement event is not in the evidence commit".into()))?;
     let stored = format::parse_event(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
     let unverified = |message: &str| VolumeVerification::ReportedUnverified { reasons: vec![message.into()] };
-    let parents = git.parents(&evidence)?;
+    let parents = raw_commit_parents(&git, &evidence)?;
     if stored.kind != "check_measurement" || !matches!(parents.as_slice(), [parent]
         if stored.extra.get("candidate").and_then(Value::as_str) == Some(parent.as_str())) {
         return Ok(unverified("the stored event does not identify its measured candidate"));
@@ -371,7 +398,11 @@ pub fn verify_volume(
     let Some(recorded) = stored.extra.get("check").cloned().and_then(|check| serde_json::from_value::<Check>(check).ok()) else {
         return Ok(unverified("the stored event does not contain a typed measurement claim"));
     };
-    let (_, fresh, limit) = recompute_volume(&git, current, item, requirement)?;
+    let (_, fresh, limit) = match recompute_volume(&git, current, item, requirement) {
+        Ok(fresh) => fresh,
+        Err(CheckError::Missing(reason)) => return Ok(VolumeVerification::Stale { reasons: vec![reason] }),
+        Err(error) => return Err(error),
+    };
     let reasons = stale_reasons(&recorded.inputs, &fresh.inputs);
     if !reasons.is_empty() {
         return Ok(VolumeVerification::Stale { reasons });
