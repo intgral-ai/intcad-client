@@ -149,6 +149,22 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn initialization_command_requires_the_confirmation_from_its_preview() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+    assert!(refused.is_err());
+
+    let preview = command::execute(&mut session, &host, "work_item.init_preview", &json!({})).unwrap().unwrap();
+    let confirmation = preview["confirmation"].as_str().unwrap();
+    let result = command::execute(
+        &mut session, &host, "work_item.init", &json!({"confirmation": confirmation}),
+    ).unwrap().unwrap();
+    assert!(result["commit"].is_string());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn work_items_stay_behind_the_part_tickets_switch() {
     let (_path, mut session) = project();
     let host = Host::default();

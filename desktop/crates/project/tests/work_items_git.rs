@@ -733,13 +733,48 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
                 .success()
         );
     }
-    let store = WorkItems::apply_init(&plan).unwrap();
+    let store = WorkItems::apply_init(&WorkItems::plan_init(&root).unwrap()).unwrap();
     let git = store.git();
     assert!(git.has_head().unwrap());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
     let created = store.create(item_draft("goal", "First round")).unwrap();
     assert!(git.ref_target(&created.branch).unwrap().is_some());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn initialization_does_not_commit_an_unselected_neighbour_file() {
+    let repo = unborn_project("init-neighbour");
+    repo.write("unrelated.txt", b"private notes\n");
+    let plan = WorkItems::plan_init(&repo.path).unwrap();
+
+    let store = WorkItems::apply_init(&plan).unwrap();
+
+    assert!(store.git().blob("HEAD", "Bracket.sc").unwrap().is_some());
+    assert_eq!(store.git().blob("HEAD", "unrelated.txt").unwrap(), None);
+    assert_eq!(repo.read("unrelated.txt"), b"private notes\n");
+}
+
+#[test]
+fn initialization_requires_a_fresh_preview_when_a_selected_file_changes() {
+    let repo = unborn_project("init-stale");
+    let plan = WorkItems::plan_init(&repo.path).unwrap();
+    repo.write("requirements.md", b"changed after preview\n");
+
+    let result = WorkItems::apply_init(&plan);
+
+    assert!(result.is_err());
+    assert!(!Git::open(&repo.path).unwrap().has_head().unwrap());
+    assert_eq!(repo.run(&["ls-files"]), "");
+}
+
+fn unborn_project(label: &str) -> Repo {
+    let repo = Repo::new(label);
+    repo.run(&["update-ref", "-d", "refs/heads/main"]);
+    repo.run(&["read-tree", "--empty"]);
+    repo.write("Bracket.sc", b"synthetic design\n");
+    project::attach(&repo.path.join("Bracket.sc")).unwrap();
+    repo
 }
 
 #[test]

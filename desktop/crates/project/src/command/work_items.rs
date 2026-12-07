@@ -32,10 +32,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("item; actor; inputs or paths; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
         .doc_only()
-        .params("path? → createRepository, createBaseline, trackedFiles, pending, exclusions; writes nothing"),
+        .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
     CommandSpec::new("work_item.init", "Initialize Work Items", |s, host, p| init(s, host, p))
         .doc_only()
-        .params("path? → initialized, commit; creates a repository and a baseline when the preview proposed them"),
+        .params("path?; additionalPaths?; confirmation from work_item.init_preview → commit; creates only the reviewed baseline"),
     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
@@ -244,19 +244,37 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 
 fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init_preview")?;
-    let plan = WorkItems::plan_init(&root).map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+    let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init_preview")?)
+        .map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+    let confirmation = plan.confirmation().map_err(|error| bad("work_item.init_preview", error.to_string()))?;
     reply(json!({
         "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
-        "createBaseline": plan.create_baseline, "trackedFiles": plan.tracked_files, "pending": plan.pending, "exclusions": plan.exclusions
+        "createBaseline": plan.create_baseline, "trackedFiles": plan.tracked_files,
+        "pending": plan.pending, "exclusions": plan.exclusions, "baselineFiles": plan.baseline_files, "confirmation": confirmation
     }), "work_item.init_preview")
 }
 
 fn init(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let root = root(s, host, p, "work_item.init")?;
-    let plan = WorkItems::plan_init(&root).map_err(|error| bad("work_item.init", error.to_string()))?;
+    let expected = str_(p, "confirmation").ok_or_else(|| bad("work_item.init", "review work_item.init_preview first and supply its confirmation"))?;
+    let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init")?)
+        .map_err(|error| bad("work_item.init", error.to_string()))?;
+    let actual = plan.confirmation().map_err(|error| bad("work_item.init", error.to_string()))?;
+    if expected != actual {
+        return Err(bad("work_item.init", "the preview no longer matches; review a new initialization plan"));
+    }
     let store = WorkItems::apply_init(&plan).map_err(|error| bad("work_item.init", error.to_string()))?;
-    let commit = store.git().resolve("HEAD").ok();
+    let commit = store.git().resolve("HEAD").map_err(|error| bad("work_item.init", error.to_string()))?;
     reply(json!({"root": root.display().to_string(), "createRepository": plan.create_repository, "commit": commit}), "work_item.init")
+}
+
+fn init_paths(p: &Value, command: &str) -> Result<Vec<String>> {
+    let Some(paths) = p.get("additionalPaths") else {
+        return Ok(Vec::new());
+    };
+    paths.as_array().ok_or_else(|| bad(command, "additionalPaths must be an array"))?.iter()
+        .map(|path| path.as_str().map(str::to_string).ok_or_else(|| bad(command, "each additional path must be text")))
+        .collect()
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {

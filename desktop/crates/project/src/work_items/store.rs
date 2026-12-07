@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use super::action::{self, ActionError};
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
@@ -158,7 +160,7 @@ impl Discovery {
 }
 
 /// The proposed initialization, shown before anything is written.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InitPlan {
     pub root: PathBuf,
     pub create_repository: bool,
@@ -167,6 +169,18 @@ pub struct InitPlan {
     /// Changes already in the work tree that must be inspected or committed first.
     pub pending: Vec<String>,
     pub exclusions: Vec<String>,
+    /// The exact first-baseline files, with their byte digests.
+    pub baseline_files: BTreeMap<String, String>,
+    additional_paths: Vec<String>,
+    observed_head: Option<String>,
+}
+
+impl InitPlan {
+    /// A confirmation for this project, file set and revision, not a write permission.
+    pub fn confirmation(&self) -> Result<String, StoreError> {
+        let bytes = serde_json::to_vec(self).map_err(|error| StoreError::Io(error.to_string()))?;
+        Ok(init_digest(&bytes))
+    }
 }
 
 /// A commit's relation to a Work Items ref.
@@ -211,11 +225,16 @@ impl WorkItems {
 
     /// What initialization would create. Nothing is written.
     pub fn plan_init(root: &Path) -> Result<InitPlan, StoreError> {
+        Self::plan_init_with_paths(root, &[])
+    }
+
+    /// Preview the project manifest's files and explicit additional dependency paths.
+    pub fn plan_init_with_paths(root: &Path, additional_paths: &[String]) -> Result<InitPlan, StoreError> {
         let project = crate::project::Project::open(root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
-        let root = project.root();
+        let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
         let output = std::process::Command::new("git")
-            .current_dir(root)
+            .current_dir(&root)
             .args(["rev-parse", "--show-toplevel"])
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -246,37 +265,56 @@ impl WorkItems {
             }
             true
         };
-        let tracked_files = if create_repository {
-            0
+        let (observed_head, tracked_files, pending) = if create_repository {
+            (None, 0, Vec::new())
         } else {
-            count_tracked(root)?
+            let git = Git::open(&root)?;
+            let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
+            let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
+            let pending = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path))
+                .map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+            (head, tracked, pending)
         };
-        let pending = if create_repository {
-            Vec::new()
+        let create_baseline = observed_head.is_none();
+        let additional_paths: Vec<String> = additional_paths.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let baseline_files = if create_baseline {
+            baseline_paths(&root, &project, &additional_paths)?.into_iter()
+                .map(|path| init_file(&root, &path).map(|bytes| (path, init_digest(&bytes))))
+                .collect::<Result<_, _>>()?
         } else {
-            Git::open(root)?.status()?.into_iter().filter(|entry| !entry.path.starts_with(".intcad/cache/")).map(|entry| format!("{} {}", entry.code, entry.path)).collect()
+            if !additional_paths.is_empty() {
+                return Err(StoreError::NotAProject("an existing baseline cannot be extended by initialization".into()));
+            }
+            BTreeMap::new()
         };
         let exclusions = vec![
             ".intcad/cache/ (local cache, never committed)".to_string(),
             "draft staging and recovery journals under .git/intcad-work-items/".to_string(),
+            "Files not named in the baseline preview are excluded. Select additional project dependencies explicitly.".to_string(),
         ];
         Ok(InitPlan {
-            root: root.to_path_buf(),
+            root,
             create_repository,
-            create_baseline: create_repository || tracked_files == 0,
+            create_baseline,
             tracked_files,
             pending,
             exclusions,
+            baseline_files,
+            additional_paths,
+            observed_head,
         })
     }
 
     /// Apply a previewed initialization. A repository is made at the project root; a baseline
     /// commit is written before any task branch exists.
     pub fn apply_init(plan: &InitPlan) -> Result<Self, StoreError> {
+        if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
+            return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
+        }
         if plan.create_repository {
             let output = std::process::Command::new("git")
                 .current_dir(&plan.root)
-                .args(["init", "-q", "-b", "main"])
+                .args(["-c", "init.templateDir=", "init", "-q"])
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
                 .env("LC_ALL", "C")
@@ -291,6 +329,9 @@ impl WorkItems {
         }
         let git = Git::open(&plan.root)?;
         let _guard = lock::Lock::acquire(&git)?;
+        if plan.create_repository && !git.has_head()? {
+            git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
+        }
         let unsafe_configuration = git.unsafe_configuration()?;
         if !unsafe_configuration.is_empty() {
             return Err(StoreError::Action(ActionError::UnsafeConfiguration(
@@ -298,31 +339,37 @@ impl WorkItems {
             )));
         }
         git.identity()?;
-        if !git.has_head()? {
+        let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
+        if head != plan.observed_head {
+            return Err(StoreError::NotAProject("the project baseline moved after the preview".into()));
+        }
+        if plan.create_baseline {
             let status = git.status()?;
-            if status.iter().any(|entry| entry.code.contains('U')) {
-                return Err(StoreError::NotAProject("the index has unresolved conflicts; resolve them before initializing Work Items".into()));
+            if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
+                return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
             }
-            let add = git.output(&["add", "-A"])?;
-            if !add.status.success() {
-                return Err(StoreError::Io(format!(
-                    "`git add` failed: {}",
-                    String::from_utf8_lossy(&add.stderr).trim()
-                )));
+            let mut selected = Vec::with_capacity(plan.baseline_files.len());
+            for (path, digest) in &plan.baseline_files {
+                let bytes = init_file(&plan.root, path)?;
+                if init_digest(&bytes) != *digest {
+                    return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
+                }
+                selected.push((path.clone(), Some(bytes)));
             }
-            let tree = git.text(&["write-tree"])?;
+            let tree = git.tree_from(None, &selected)?;
             let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
-            let branch = git.branch()?;
+            let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
             git.update_ref(&super::git::RefUpdate {
-                name: format!("refs/heads/{branch}"),
+                name: branch,
                 new: commit.clone(),
                 old: "0".repeat(40),
             })?;
+            git.text(&["read-tree", &tree])?;
         } else {
             let dirty: Vec<_> = git
                 .status()?
                 .into_iter()
-                .filter(|entry| !git.runtime_only(&entry.path) && !entry.code.contains('U'))
+                .filter(|entry| !git.runtime_only(&entry.path))
                 .collect();
             if !dirty.is_empty() {
                 return Err(StoreError::Action(ActionError::Dirty(dirty)));
@@ -664,20 +711,48 @@ fn task_ref_parts(name: &str) -> Option<(Source, String)> {
     Some((Source::Remote(remote.to_string()), id.to_string()))
 }
 
-fn count_tracked(root: &Path) -> Result<usize, StoreError> {
-    let output = std::process::Command::new("git")
-        .current_dir(root)
-        .args(["ls-files"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|error| StoreError::Io(format!("could not run `git`: {error}")))?;
-    if !output.status.success() {
-        return Ok(0);
+fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
+    let mut paths = BTreeSet::from([".intcad/project.toml".into(), ".intcad/ci.toml".into()]);
+    paths.extend(project.manifest().designs.iter().cloned());
+    if !project.ci().data.file.is_empty() {
+        paths.insert(project.ci().data.file.clone());
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .count())
+    for path in [".intcad/.gitignore", ".intcad/critical.toml", ".intcad/tickets.toml", "requirements.md", "design-intent.md"] {
+        match std::fs::symlink_metadata(root.join(path)) {
+            Ok(_) => { paths.insert(path.into()); }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(StoreError::Io(format!("could not inspect `{path}`: {error}"))),
+        }
+    }
+    paths.extend(extra.iter().cloned());
+    Ok(paths)
+}
+
+fn init_file(root: &Path, path: &str) -> Result<Vec<u8>, StoreError> {
+    action::safe_path(path)?;
+    let normalized = path.to_ascii_lowercase();
+    if path.contains(':')
+        || normalized.split('/').any(|component| component.is_empty() || component == "." || component == ".." || component == ".git")
+        || [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
+    {
+        return Err(StoreError::NotAProject(format!("`{path}` cannot be selected for the project baseline")));
+    }
+    let mut file = root.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(StoreError::NotAProject(format!("`{path}` is not a project-relative file")));
+        };
+        file.push(name);
+        let meta = std::fs::symlink_metadata(&file)
+            .map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
+        if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+            return Err(StoreError::NotAProject(format!("`{path}` must name a regular file inside the project, not a link")));
+        }
+    }
+    std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))
+}
+
+fn init_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
