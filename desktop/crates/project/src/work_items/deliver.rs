@@ -367,36 +367,54 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
     }
     // A clean text revert can preserve later edits to the same file. Replay just the inverse
     // three-way text merge and compare its output; do not invoke repository merge drivers.
-    let paths = |from: &str, to: &str| git.text(&[
-        "diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to,
-    ]);
-    let expected_paths = paths(change, mainline)?;
-    if expected_paths != paths(target, undo)? {
+    let expected = raw_delta_entries(&expected)?;
+    let actual = raw_delta_entries(&actual)?;
+    if !expected.keys().eq(actual.keys()) {
         return Ok(false);
     }
-    for path in expected_paths.split_terminator('\0') {
-        let (old, new, current, result) = (
-            git.regular_tree_entry(change, path)?,
-            git.regular_tree_entry(mainline, path)?,
-            git.regular_tree_entry(target, path)?,
-            git.regular_tree_entry(undo, path)?,
-        );
-        if old == current && new == result {
+    for (path, inverse) in expected {
+        let observed = actual[path];
+        if inverse == observed {
             continue;
         }
-        let (Some((old_mode, _)), Some((new_mode, _)), Some((current_mode, _)), Some((result_mode, _))) =
-            (old, new, current, result) else { return Ok(false) };
-        if old_mode != new_mode || old_mode != current_mode || old_mode != result_mode {
+        let Some((mode, base, incoming)) = modified_blob_pair(inverse) else { return Ok(false) };
+        let Some((current_mode, current, result)) = modified_blob_pair(observed) else { return Ok(false) };
+        if mode != current_mode {
             return Ok(false);
         }
-        let (Some(base), Some(incoming), Some(current), Some(result)) = (
-            git.blob(change, path)?, git.blob(mainline, path)?, git.blob(target, path)?, git.blob(undo, path)?,
-        ) else { return Ok(false) };
-        if !matches_text_revert(git, [&current, &base, &incoming], &result)? {
+        let load = |object| -> Result<Vec<u8>, DeliveryError> {
+            let output = git.output(&["cat-file", "blob", object])?;
+            if !output.status.success() {
+                return Err(DeliveryError::Invalid("could not load an undo verification blob".into()));
+            }
+            Ok(output.stdout)
+        };
+        if !matches_text_revert(git, [&load(current)?, &load(base)?, &load(incoming)?], &load(result)?)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn raw_delta_entries(bytes: &[u8]) -> Result<BTreeMap<&[u8], &[u8]>, DeliveryError> {
+    let invalid = || DeliveryError::Invalid("could not parse the undo's recorded tree change".into());
+    let mut fields = bytes.strip_suffix(b"\0").ok_or_else(invalid)?.split(|&byte| byte == 0);
+    let mut entries = BTreeMap::new();
+    while let Some(metadata) = fields.next() {
+        let path = fields.next().ok_or_else(invalid)?;
+        if !metadata.starts_with(b":") || path.is_empty() || entries.insert(path, metadata).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(entries)
+}
+
+fn modified_blob_pair(metadata: &[u8]) -> Option<(&str, &str, &str)> {
+    let mut fields = std::str::from_utf8(metadata).ok()?.strip_prefix(':')?.split(' ');
+    let mode = fields.next()?;
+    let (new_mode, old, new, status) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    (matches!(mode, "100644" | "100755") && mode == new_mode && status == "M"
+        && fields.next().is_none()).then_some((mode, old, new))
 }
 
 fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bool, DeliveryError> {
@@ -409,18 +427,22 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
             let _ = std::fs::remove_dir(&self.0);
         }
     }
-    let dir = git.private("undo-verification")?.join(format::new_id());
-    std::fs::create_dir(&dir).map_err(|error| DeliveryError::Io(error.to_string()))?;
+    let dir = std::env::temp_dir().join(format!("intcad-undo-{}", format::new_id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(|error| DeliveryError::Io(error.to_string()))?;
     let scratch = Scratch(dir);
     let files = ["current", "base", "incoming"].map(|name| scratch.0.join(name));
     for (file, bytes) in files.iter().zip(blobs) {
         std::fs::write(file, bytes).map_err(|error| DeliveryError::Io(error.to_string()))?;
     }
-    let names = files.each_ref().map(|file| file.to_str());
-    let [Some(current), Some(base), Some(incoming)] = names else {
-        return Err(DeliveryError::Invalid("the undo verification path is not UTF-8".into()));
-    };
-    let output = git.output(&["merge-file", "--stdout", "--", current, base, incoming])?;
+    let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
+    use std::ffi::OsStr;
+    let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
     Ok(output.status.success() && output.stdout == result)
 }
 

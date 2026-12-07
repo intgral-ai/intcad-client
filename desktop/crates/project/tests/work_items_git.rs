@@ -758,6 +758,11 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     repo.write(&Item::path(&other.id), &format::item_bytes(&other).unwrap());
     repo.run(&["add", "record.json", "notes.txt"]);
     repo.run(&["add", &Item::path(&other.id)]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("notes.txt", repo.path.join("notes-link")).unwrap();
+        repo.run(&["add", "notes-link"]);
+    }
     repo.run(&["commit", "-q", "-m", "alice"]);
     let alice = git.resolve("HEAD").unwrap();
     repo.run(&["switch", "-q", "main"]);
@@ -850,6 +855,10 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert_eq!(retained.receipts[0].commit, delivery.commit, "history identifies the introducing commit");
     assert!(!retained.receipts[0].present);
     assert!(retained.receipts[0].undone);
+    let wrong_tree = git.tree_from(Some(&reverted), &[("notes.txt".into(), Some(b"unrelated replacement\n".to_vec()))]).unwrap();
+    let fake_undo = git.commit_object(&wrong_tree, &git.parents(&reverted).unwrap(), &claimed).unwrap();
+    let forged = deliver::history(&repo.path, item, "refs/heads/main", &fake_undo).unwrap();
+    assert!(!forged.receipts[0].undone, "the right paths with the wrong content do not prove an undo");
     assert!(deliver::history(&repo.path, item, "refs/heads/another", &reverted).unwrap().receipts.is_empty());
     let restored = deliver::restore(
         &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
