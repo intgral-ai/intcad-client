@@ -680,7 +680,7 @@ pub enum Recovery {
 
 /// Finish or archive every unfinished action journal without rewriting the worktree.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
-    let _lock = Lock::acquire(git)?;
+    let _lock = Lock::acquire_for_recovery(git)?;
     let journal_dir = git.private("journal")?;
     let mut outcomes = Vec::new();
     let entries = match std::fs::read_dir(&journal_dir) {
@@ -1039,7 +1039,7 @@ mod tests {
             let lock = git.private("lock").unwrap().join("writer.lock");
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
             assert_eq!(holder.pid, pid);
-            std::fs::remove_file(lock).unwrap();
+            assert!(Writer::begin(&git).is_err(), "ordinary writes wait for explicit recovery");
             let head = git.resolve("HEAD").unwrap();
             let expected_index = if matches!(stop, "publication-manifest-prepared" | "publication-journal") {
                 git.commit_tree(&base).unwrap()
@@ -1055,6 +1055,7 @@ mod tests {
                 let journal: Journal = serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
                 assert_eq!(journal.base, base);
                 assert!(recover(&git).unwrap().is_empty());
+                assert!(!lock.exists());
                 assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
                 std::fs::remove_dir_all(root).unwrap();
                 continue;
@@ -1066,8 +1067,9 @@ mod tests {
             let installed = std::fs::read(root.join("model.txt")).unwrap();
             let retry_revision = if head == base { &incoming } else { &base };
             let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
-            assert!(retry.to_string().contains("unfinished action"), "{retry}");
+            assert!(retry.to_string().contains("holds the project lock"), "{retry}");
             let outcomes = recover(&git).unwrap();
+            assert!(!lock.exists());
             let archive = match (stop, external, outcomes.as_slice()) {
                 ("publication-journal", false, [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
                 ("publication-ref", false, [Recovery::Cleaned(_)]) => None,
@@ -1190,9 +1192,7 @@ mod tests {
             let lock = git.private("lock").unwrap().join("writer.lock");
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
             assert_eq!(holder.pid, pid);
-            assert!(recover(&git).is_err(), "a stale lock still requires explicit inspection");
-            // The test owns this lock and has already joined its writer process.
-            std::fs::remove_file(lock).unwrap();
+            assert!(Writer::begin(&git).is_err(), "ordinary writes cannot bypass explicit recovery");
             let tip = git.resolve("HEAD").unwrap();
             assert_eq!(tip == base, stop != "after-ref");
             let first = std::fs::read(root.join("first.txt")).unwrap();
@@ -1216,6 +1216,7 @@ mod tests {
             assert_eq!(manifest.base, base);
             assert_eq!(manifest.paths.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["first.txt", "second.txt"]);
             let outcome = recover(&git).unwrap();
+            assert!(!lock.exists(), "recovery releases the reclaimed writer lock");
             let archive = match (stop, outcome.as_slice()) {
                 ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
                 ("after-ref", [Recovery::Cleaned(_)]) => None,
