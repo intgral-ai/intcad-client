@@ -1,11 +1,16 @@
 """Read a pinned Platform eligibility archive through a trusted GitHub client."""
 
+from datetime import datetime
 import json
 import re
 
 from platform_eligibility_artifact import PlatformEligibilityArtifactPins
 from platform_release_eligibility import PlatformEligibilityPins
-from release_candidate_qualification import CandidateQualificationError, qualify_release_candidate
+from release_candidate_qualification import (
+    CandidateQualificationError,
+    admit_release,
+    qualify_release_candidate,
+)
 
 
 _API = "repos/intgral-ai/intcad-platform/actions/"
@@ -51,13 +56,7 @@ def _metadata(fetch, path):
     return response
 
 
-def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_pins, now, fetch):
-    """Qualify from fixed by-ID routes; the caller authenticates and bounds transport.
-
-    ``fetch(path, limit)`` must return bytes from the exact GitHub API route,
-    not follow caller-controlled endpoints, and stop reading at the limit.
-    The run, job, artifact, and digests must be approved independently of it.
-    """
+def _provider_evidence(*, platform_pins, fetch):
     if type(platform_pins) is not PlatformEligibilityArtifactPins or type(platform_pins.record) is not PlatformEligibilityPins:
         raise CandidateQualificationError("Invalid Platform eligibility provider pins.")
     run_id = platform_pins.record.run_id
@@ -66,8 +65,10 @@ def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_p
                for value in (run_id, platform_pins.workflow_id, job_id, artifact_id)):
         raise CandidateQualificationError("Invalid Platform eligibility provider IDs.")
 
-    run = _metadata(fetch, f"runs/{run_id}")
-    attempt_jobs = _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
+    # Read the initial snapshot before the slow log/ZIP reads; the final
+    # run, attempt-jobs and artifact snapshots below are authoritative.
+    _metadata(fetch, f"runs/{run_id}")
+    _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
     artifact = _metadata(fetch, f"artifacts/{artifact_id}")
     size = artifact.get("size_in_bytes")
     if type(size) is not int or not 0 < size <= _ARCHIVE_BYTES:
@@ -80,8 +81,43 @@ def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_p
     if receipts != [expected]:
         raise CandidateQualificationError("Platform gate upload receipt does not match the approved artifact.")
     raw_archive = _read(fetch, f"artifacts/{artifact_id}/zip", _ARCHIVE_BYTES)
+    # The log and ZIP reads are the slowest steps. Re-read the current run,
+    # attempt-jobs and artifact snapshots afterwards so a rerun, status change,
+    # expiry or replacement before the grant is refused by the verifier.
+    run = _metadata(fetch, f"runs/{run_id}")
+    attempt_jobs = _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
+    artifact = _metadata(fetch, f"artifacts/{artifact_id}")
+    return {
+        "run": run, "attempt_jobs": attempt_jobs, "artifact": artifact, "raw_archive": raw_archive,
+    }
+
+
+def _sample_now(now):
+    value = now() if callable(now) else now
+    if type(value) is not datetime:
+        raise CandidateQualificationError("Invalid Platform eligibility admission time.")
+    return value
+
+
+def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_pins, now, fetch):
+    """Qualify from fixed by-ID routes; the caller authenticates and bounds transport.
+
+    ``fetch(path, limit)`` must return bytes from the exact GitHub API route,
+    not follow caller-controlled endpoints, and stop reading at the limit.
+    The run, job, artifact, and digests must be approved independently of it.
+    ``now`` may be a callable; it is sampled only after the final snapshots.
+    """
+    evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
     return qualify_release_candidate(
         approved_binding=approved_binding, source_pins=source_pins, checkout=checkout,
-        run=run, attempt_jobs=attempt_jobs, artifact=artifact, raw_archive=raw_archive,
-        platform_pins=platform_pins, now=now,
+        platform_pins=platform_pins, now=_sample_now(now), **evidence,
     )
+
+
+def admit_from_provider(*, admissions, platform_pins, now, fetch):
+    """Read one approved Platform record once and bind distinct Client admissions.
+
+    ``now`` may be a callable; it is sampled only after the final snapshots.
+    """
+    evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
+    return admit_release(admissions=admissions, platform_pins=platform_pins, now=_sample_now(now), **evidence)
