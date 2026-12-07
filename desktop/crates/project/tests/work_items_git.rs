@@ -659,6 +659,18 @@ fn delivery_refuses_a_tree_that_was_not_frozen_for_review() {
 }
 
 #[test]
+fn delivery_history_does_not_treat_an_unsupported_claim_as_a_receipt() {
+    let (repo, git) = project("delivery-reported-only");
+    let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let path = Item::event_path(item, "external");
+    repo.write(&path, format!(r#"{{"v":1,"type":"delivery","actor":"unknown","item":"{item}"}}"#).as_bytes());
+    let commit = repo.commit_all("external claim");
+
+    assert!(deliver::history(&repo.path, item, &commit).unwrap().receipts.is_empty());
+    assert!(git.blob(&commit, &path).unwrap().is_some(), "the claim is preserved as data");
+}
+
+#[test]
 fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let (repo, git) = project("deliver");
     let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
@@ -728,6 +740,8 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     );
     let history = deliver::history(&repo.path, item, &delivery.commit).unwrap();
     assert_eq!(history.receipts.len(), 1);
+    assert!(history.receipts[0].present);
+    assert_eq!(history.receipts[0].event.extra["actor_provenance"], "reported_unverified");
     let reverted = deliver::revert(&repo.path, "main", &delivery.commit, Some(1)).unwrap();
     assert_eq!(
         git.blob(&reverted, &delivery.receipt).unwrap(),
@@ -735,6 +749,27 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         "undo removes the receipt"
     );
     assert_eq!(git.resolve("HEAD").unwrap(), reverted);
+    let retained = deliver::history(&repo.path, item, &reverted).unwrap();
+    assert_eq!(retained.receipts.len(), 1, "reverting does not erase delivery history");
+    assert_eq!(retained.receipts[0].commit, delivery.commit, "history identifies the introducing commit");
+    assert!(!retained.receipts[0].present);
+    let restored = deliver::restore(
+        &repo.path, "main", &task.commit, &[Item::path(item)], "restore only the work item definition",
+    ).unwrap();
+    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+        .finish("review an already reachable source\n").unwrap();
+    assert_eq!(candidate.parents, [restored.commit.clone()]);
+    let repeated = Confirm {
+        review: candidate.review,
+        item: item.into(),
+        source: stale.source,
+        target_ref: "refs/heads/main".into(),
+        target: restored.commit.clone(),
+        candidate: candidate.tree,
+    };
+    let error = deliver::deliver(&repo.path, &repeated, "alice", "approved").unwrap_err();
+    assert!(error.to_string().contains("delivered before"), "{error}");
+    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
     let _ = (repo, json!({}));
 }
 

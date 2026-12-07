@@ -548,15 +548,23 @@ impl Git {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
-        let mut script = String::from("start\n");
+        // The implicit stdin transaction supports create/update/verify as far back as Git 2.20.
+        let mut script = String::new();
         for (name, object) in expected {
             self.text(&["check-ref-format", name])?;
             if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(GitError::Repository("expected a pinned Git object id".into()));
             }
-            script.push_str(&format!("verify {name} {object}\n"));
+            script.push_str(&format!("option no-deref\nverify {name} {object}\n"));
         }
         for update in updates {
+            self.text(&["check-ref-format", &update.name])?;
+            if [&update.new, &update.old].into_iter().any(|id| {
+                !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                return Err(GitError::Repository("expected pinned object ids for the ref update".into()));
+            }
+            script.push_str("option no-deref\n");
             if update.old == zero {
                 script.push_str(&format!("create {} {}\n", update.name, update.new));
             } else {
@@ -566,7 +574,6 @@ impl Git {
                 ));
             }
         }
-        script.push_str("prepare\ncommit\n");
         let output = self.output_stdin(&["update-ref", "--stdin"], script.as_bytes())?;
         if !output.status.success() {
             return Err(git_failed("update-ref --stdin", &output));

@@ -465,7 +465,10 @@ fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let history = work_items::deliver::history(&root, item, &tip)
         .map_err(|error| bad("work_item.history", error.to_string()))?;
     reply(
-        json!({"receipts": history.receipts.iter().map(|receipt| json!({"path": receipt.path, "event": receipt.event})).collect::<Vec<_>>()}),
+        json!({"receipts": history.receipts.iter().map(|receipt| json!({
+            "path": receipt.path, "event": receipt.event, "commit": receipt.commit,
+            "present": receipt.present, "actorVerified": false
+        })).collect::<Vec<_>>()}),
         "work_item.history",
     )
 }

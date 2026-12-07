@@ -1,5 +1,6 @@
 //! Formal delivery, receipts, history and undo.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -107,6 +108,8 @@ pub struct Receipt {
     pub event: Event,
     pub path: String,
     pub commit: String,
+    /// Whether the original receipt bytes remain in the current target tree.
+    pub present: bool,
 }
 
 /// Read a delivery receipt and its containing commit.
@@ -164,6 +167,13 @@ pub fn deliver(
             expected: frozen.source.clone(),
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
+    }
+    if history_at(&git, &confirm.item, &target_tip)?.receipts.into_iter().any(|receipt| {
+        !receipt.present && receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
+    }) {
+        return Err(DeliveryError::Invalid(
+            "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
+        ));
     }
     let event_id = format::new_id();
     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
@@ -251,42 +261,73 @@ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenR
     Ok(review)
 }
 
-/// Every delivery receipt on a tip that names the item.
+/// Verified receipt contents on the first-parent history. Actor identity is not inferred.
 pub fn history(root: &Path, item: &str, tip: &str) -> Result<History, DeliveryError> {
     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let git = Git::open(root)?;
+    if tip.is_empty() || tip.starts_with('-') {
+        return Err(DeliveryError::Invalid("expected a history revision".into()));
+    }
+    let tip = git.resolve(&format!("{tip}^{{commit}}"))?;
+    history_at(&git, item, &tip)
+}
+
+fn history_at(git: &Git, item: &str, tip: &str) -> Result<History, DeliveryError> {
     let dir = format::Item::event_dir(item);
-    let output = git.output(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?;
-    if !output.status.success() {
-        return Err(DeliveryError::Git(GitError::Repository(format!(
-            "`{tip}` cannot be read"
-        ))));
-    }
+    let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
     let mut receipts = Vec::new();
-    for path in String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-    {
-        let Some(bytes) = git.blob(tip, path)? else {
-            continue;
-        };
-        let Ok(event) = format::parse_event(&bytes) else {
-            continue;
-        };
-        if event.kind != "delivery" {
-            continue;
+    let mut seen = BTreeSet::new();
+    for commit in commits.lines().filter(|commit| !commit.is_empty()) {
+        let parents = git.parents(commit)?;
+        let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?;
+        for path in paths.split_terminator('\0') {
+            if seen.contains(path) || format::event_id(path, item).is_none() {
+                continue;
+            }
+            let Some(bytes) = git.blob(commit, path)? else { continue };
+            let Ok(event) = format::parse_event(&bytes) else { continue };
+            if event.kind != "delivery"
+                || event.extra.get("item").and_then(Value::as_str) != Some(item)
+                || !verify_historical_receipt(git, commit, &parents, path, &event)?
+            {
+                continue;
+            }
+            seen.insert(path.to_string());
+            receipts.push(Receipt {
+                event,
+                path: path.to_string(),
+                commit: commit.to_string(),
+                present: git.blob(tip, path)?.as_deref() == Some(bytes.as_slice()),
+            });
         }
-        if event.extra.get("item").and_then(Value::as_str) != Some(item) {
-            continue;
-        }
-        receipts.push(Receipt {
-            event,
-            path: path.to_string(),
-            commit: tip.to_string(),
-        });
     }
-    receipts.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(History { receipts })
+}
+
+fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {
+    let field = |name| event.extra.get(name).and_then(Value::as_str);
+    let (Some(target), Some(source), Some(candidate), Some(reference)) =
+        (field("target"), field("source"), field("candidate"), field("target_ref"))
+    else {
+        return Ok(false);
+    };
+    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if parents.first().map(String::as_str) != Some(target)
+        || !reference.starts_with("refs/heads/")
+        || !valid_id(source)
+        || !valid_id(candidate)
+        || git.object_kind(candidate)?.as_deref() != Some("tree")
+    {
+        return Ok(false);
+    }
+    match parents {
+        [_, second] if second == source => {}
+        [first] if git.output(&["merge-base", "--is-ancestor", source, first])?.status.success() => {}
+        _ => return Ok(false),
+    }
+    let tree = git.commit_tree(commit)?;
+    let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", candidate, &tree])?;
+    Ok(diff.status.success() && diff.stdout == format!("A\0{path}\0").as_bytes())
 }
 
 /// Add a revert of `commit` to the target ref, using the named mainline for a merge.
