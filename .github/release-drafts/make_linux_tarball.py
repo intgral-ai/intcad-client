@@ -522,6 +522,47 @@ def verified_binary_handoff(payload_zip, verified_facts, expected_binding, *, wo
         yield binaries
 
 
+FORMAT_TOOLS = {
+    "deb": {"nfpm", "dpkg-deb"},
+    "rpm": {"nfpm", "rpm", "rpm2cpio"},
+    "appimage": {"appimagetool", "runtime", "unsquashfs"},
+}
+
+
+@contextmanager
+def verified_format_stage(format_name, *, payload_zip, verified_facts, expected_binding,
+                          approval_path, approval_sha256, auxiliary_snapshot, workspace):
+    """Stage the approved logical Linux layout without invoking the packager."""
+    _require(format_name in FORMAT_TOOLS, "unknown Linux package format")
+    _require(_matches(SHA, approval_sha256), "missing or invalid pinned approval digest")
+    facts, expected = _verified_inputs(verified_facts, expected_binding)
+    approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
+    _require(_fields(approval, APPROVAL_FIELDS)
+             and type(approval["schemaVersion"]) is int and approval["schemaVersion"] == 1
+             and approval["kind"] == f"intcad-client-linux-{format_name}-approval"
+             and approval["scope"] == f"private-linux-{format_name}"
+             and approval["format"] == format_name and approval["target"] == payload.TARGET,
+             "invalid Linux format approval")
+    _require(approval["binding"] == expected, "binding mismatch")
+    _require(_fields(approval["evidence"], EVIDENCE)
+             and all(_matches(SHA, value) for value in approval["evidence"].values()),
+             "incomplete approval evidence")
+    _require(_fields(approval["tools"], FORMAT_TOOLS[format_name])
+             and all(_matches(SHA, value) for value in approval["tools"].values()),
+             "missing or invalid tool approval")
+    directories = _validate_files(approval["files"])
+    _approval_matches_facts(approval, facts)
+    with tempfile.TemporaryDirectory(dir=workspace) as work:
+        stage = Path(work)
+        for name in sorted(directories):
+            path = stage / name
+            path.mkdir()
+            path.chmod(0o755)
+        _stage_payload(payload_zip, stage, facts)
+        _stage_auxiliary(auxiliary_snapshot, stage, approval["files"])
+        yield stage, approval
+
+
 def produce_from_verified_payload(*, payload_zip, verified_facts, expected_binding,
                                   approval_path, approval_sha256, auxiliary_snapshot,
                                   output):

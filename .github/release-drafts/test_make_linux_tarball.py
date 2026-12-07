@@ -439,6 +439,37 @@ class VerifiedPayloadStageTests(unittest.TestCase):
                         workspace=self.payload.parent):
                     self.fail("a changed archive must not reach the consumer")
 
+    def test_native_linux_staging_requires_its_own_format_and_tool_approval(self):
+        stage = self.producer.verified_format_stage
+        args = dict(payload_zip=self.payload, verified_facts=self.facts_path,
+                    expected_binding=self.binding_path, approval_path=self.approval,
+                    auxiliary_snapshot=self.aux, workspace=self.payload.parent)
+        with patch.object(self.producer.subprocess, "run",
+                          side_effect=AssertionError("staging is byte-only")):
+            for format_name, tools in (
+                ("deb", ("nfpm", "dpkg-deb")),
+                ("rpm", ("nfpm", "rpm", "rpm2cpio")),
+                ("appimage", ("appimagetool", "runtime", "unsquashfs")),
+            ):
+                with self.subTest(format=format_name):
+                    self.approved.update(kind=f"intcad-client-linux-{format_name}-approval",
+                                         scope=f"private-linux-{format_name}", format=format_name,
+                                         tools={name: sha(name.encode()) for name in tools})
+                    self.save()
+                    with stage(format_name, approval_sha256=self.pin, **args) as (root, pins):
+                        self.assertEqual(pins["tools"], self.approved["tools"])
+                        for name, raw in self.binaries.items():
+                            self.assertEqual((root / "bin" / name).read_bytes(), raw)
+                    wrong_format = "rpm" if format_name == "deb" else "deb"
+                    with self.assertRaisesRegex(self.producer.Refused, "format approval"):
+                        with stage(wrong_format, approval_sha256=self.pin, **args):
+                            self.fail("wrong format reached the packager")
+                    self.approved["tools"].pop(tools[-1])
+                    self.save()
+                    with self.assertRaisesRegex(self.producer.Refused, "tool approval"):
+                        with stage(format_name, approval_sha256=self.pin, **args):
+                            self.fail("missing tool pin reached the packager")
+
     def test_substituted_or_missing_auxiliary_snapshot_member_is_refused(self):
         notice = self.aux / "share/doc/intcad/NOTICE"
         notice.write_bytes(b"substituted auxiliary bytes")
