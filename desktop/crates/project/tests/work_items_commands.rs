@@ -184,7 +184,8 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     for bad_revision in [serde_json::Value::Null, json!(42)] {
         let mut invalid = request.clone();
         invalid["revision"] = bad_revision;
-        assert!(command::execute(&mut session, &host, "work_item.check", &invalid).unwrap().is_err());
+        let error = command::execute(&mut session, &host, "work_item.check", &invalid).unwrap().unwrap_err();
+        assert!(error.to_string().contains("`revision` must be text"), "{error}");
     }
     let latest = git.resolve("HEAD").unwrap();
     let replacement_requirement = git.resolve(&format!("{latest}:{requirements_path}")).unwrap();
