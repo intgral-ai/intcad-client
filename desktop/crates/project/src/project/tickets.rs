@@ -1236,8 +1236,28 @@ fn file_name(name: &str) -> String {
 /// Write bytes to a new project file, adding a numeric suffix if the name is already taken.
 fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
     let name = file_name(name);
-    let dir = folder.split('/').fold(root.to_path_buf(), |dir, part| dir.join(part));
-    fs::create_dir_all(&dir).map_err(|error| io(&dir, &error))?;
+    let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let mut dir = base.clone();
+    // Check each parent before creating the next directory. A symlink or junction
+    // may resolve outside the project even when the final file does not exist yet.
+    for part in folder.split('/') {
+        let child = dir.join(part);
+        check_store_path(root, &child, false)?;
+        match fs::symlink_metadata(&child) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&child).map_err(|error| io(&child, &error))?;
+            }
+            Err(error) => return Err(io(&child, &error)),
+        }
+        dir = fs::canonicalize(&child).map_err(|error| io(&child, &error))?;
+        if !dir.starts_with(&base) || (folder == ATTACHMENTS && dir.starts_with(base.join(super::FOLDER))) {
+            return Err(TicketError::Refused(format!("{folder}/ resolves outside the project's allowed attachment folders")));
+        }
+        if !dir.is_dir() {
+            return Err(TicketError::Refused(format!("{folder}/ is not a directory")));
+        }
+    }
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
         _ => (name.clone(), String::new()),
@@ -1245,6 +1265,7 @@ fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Resul
     for n in 1..=1000 {
         let candidate = if n == 1 { name.clone() } else { format!("{stem}-{n}{extension}") };
         let path = dir.join(&candidate);
+        check_store_path(root, &path, false)?;
         if fs::symlink_metadata(&path).is_ok() {
             continue;
         }
@@ -2353,6 +2374,7 @@ pub fn attach_file(root: &Path, id: &str, source: &Path, by: &Who) -> Result<Tic
         compound_write_tests::probe(root);
         Ok(path)
     })?;
+    let path = project_file(root, &path, "attachment")?;
     if ticket.attachments.contains(&path) {
         return Ok(ticket);
     }
@@ -2694,13 +2716,38 @@ mod compound_write_tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn picked_file_refuses_an_external_attachment_directory_before_copying() {
+        let root = scratch_repo();
+        let external = scratch_repo();
+        let outside = external.join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(ATTACHMENTS)).unwrap();
+        let source = external.join("picked.txt");
+        fs::write(&source, b"picked file").unwrap();
+        let person = Person { account: "fixture".into(), name: "Pat".into() };
+        let human = Who::of(Actor::Person, Some(&person));
+        let ticket = create(&root, Draft { title: "Bracket".into(), ..Default::default() },
+            &human, &Limit::default()).unwrap();
+        let history = fs::read(folder(&root).join(EVENTS)).unwrap();
+        let error = attach_file(&root, &ticket.id, &source, &human).unwrap_err();
+        assert!(error.to_string().contains("outside the project"), "{error}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(load(&root, &ticket.id).unwrap().revision, ticket.revision);
+        assert_eq!(fs::read(folder(&root).join(EVENTS)).unwrap(), history);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(external).unwrap();
+    }
+
+    #[test]
     fn compound_legacy_writes_hold_one_guard_across_attachment_and_record() {
         let root = scratch_repo();
         let person = Person { account: "fixture".into(), name: "Pat".into() };
         let human = Who::of(Actor::Person, Some(&person));
         let agent = Who::of(Actor::Agent, Some(&person));
-        let ticket = create(&root, Draft { title: "Bracket".into(), ..Default::default() },
-            &human, &Limit::default()).unwrap();
+        let ticket = draft(&root, Draft { title: "Bracket".into(), view: true, ..Default::default() },
+            &agent, &Limit::default()).unwrap();
+        assert!(ticket.wants_view);
         let request = comment(&root, &ticket.id, &agent, "Show the part", &[], true).unwrap();
         let goal = create_goal(&root, NewGoal { title: "Release".into(), request: "Review the part".into(),
             ..Default::default() }, &human).unwrap();
@@ -2713,6 +2760,8 @@ mod compound_write_tests {
         let closed = close_goal(&root, &goal.id, Close { design: Some("model.sc".into()), ..Default::default() }, &human).unwrap();
         let pictured = attach_round_picture(&root, &goal.id, b"round picture").unwrap();
         let drafted = attach_view(&root, &ticket.id, b"draft picture").unwrap();
+        assert!(!drafted.wants_view);
+        assert!(!load(&root, &ticket.id).unwrap().wants_view);
         let attached = attach_file(&root, &ticket.id, &picked, &human).unwrap();
         PROBE.with(|remaining| assert_eq!(remaining.get(), 0));
         assert_eq!(load(&root, &ticket.id).unwrap().attachments, attached.attachments);
