@@ -1017,7 +1017,14 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("secrets.", policy)
         self.assertNotIn("github.token", policy)
         self.assertNotIn("actions: read", policy)
-        self.assertEqual(needs("linux_tar_policy"), ["linux_build_payload", "release_admission"])
+        # Native formats must be able to use this gate without waiting for Linux.
+        self.assertEqual(needs("linux_tar_policy"), ["admit", "release_admission"])
+        for fact, expected in (
+            ("run_id", "github.run_id"), ("run_attempt", "github.run_attempt"),
+            ("workflow_sha", "github.workflow_sha"),
+            ("source_revision", "needs.admit.outputs.source_commit"),
+        ):
+            self.assertIn(f"needs.release_admission.outputs.{fact} == {expected}", policy)
         self.assertIn("linux_tarball_workflow.py policy", policy)
 
     def test_tar_job_references_the_named_environment_only_after_enable(self):
