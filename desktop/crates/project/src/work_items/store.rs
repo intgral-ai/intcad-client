@@ -225,6 +225,14 @@ impl WorkItems {
     pub fn git(&self) -> &Git {
         &self.git
     }
+
+    pub(super) fn exact_local_reads(self) -> Result<Self, StoreError> {
+        let git = self.git.exact_local_objects();
+        if git.is_partial_clone()? {
+            return Err(StoreError::NotAProject("read-only discovery requires a complete local repository, not a partial clone".into()));
+        }
+        Ok(Self { git })
+    }
     /// The project root.
     pub fn root(&self) -> &Path {
         self.git.root()

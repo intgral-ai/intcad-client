@@ -1,0 +1,22 @@
+{
+  "en": {
+    "ui.work_items_title": "Work Items",
+    "ui.work_items_refresh": "Refresh",
+    "ui.work_items_read_only": "Read-only",
+    "ui.work_items_empty": "No Work Items found in this checkout.",
+    "ui.work_items_repair": "Work item needs repair",
+    "ui.work_items_divergent": "Versions differ",
+    "ui.work_items_locations": "Branches and revisions",
+    "ui.work_items_unverified": "Reported, not verified"
+  },
+  "zh": {
+    "ui.work_items_title": "工作项",
+    "ui.work_items_refresh": "刷新",
+    "ui.work_items_read_only": "只读",
+    "ui.work_items_empty": "当前工作区没有发现工作项。",
+    "ui.work_items_repair": "工作项需要修复",
+    "ui.work_items_divergent": "版本有分歧",
+    "ui.work_items_locations": "分支和版本",
+    "ui.work_items_unverified": "已报告，未验证"
+  }
+}

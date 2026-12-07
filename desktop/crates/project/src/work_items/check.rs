@@ -287,14 +287,7 @@ fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
 
 fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     let git = Git::open(root)?.exact_local_objects();
-    // Older Git versions do not honor GIT_NO_LAZY_FETCH. Do not enter a promisor
-    // repository on either implementation when measuring or verifying evidence.
-    let extension = git.output(&["config", "--get", "extensions.partialclone"])?;
-    let remotes = git.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
-    if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
-        return Err(CheckError::Format("could not verify the repository's partial clone configuration".into()));
-    }
-    if extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")) {
+    if git.is_partial_clone()? {
         return Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into()));
     }
     Ok(git)

@@ -28,6 +28,8 @@ use crate::i18n::{format as trf, tr};
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
 pub struct State {
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items: intcad_project::work_items::panel::Panel,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -177,6 +179,12 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
         app.tickets.started_bodies.clear();
     }
     app.tickets.root.clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn observe_work_items(app: &mut SolveApp) {
+    let root = root(app);
+    app.tickets.work_items.observe(root.as_deref());
 }
 
 /// Read the tickets again when the store was written or the project changed.
@@ -962,6 +970,10 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    observe_work_items(app);
+    if app.tickets.work_items.snapshot().is_some() {
+        return; // Do not run legacy automation for the read-only Work Items view.
+    }
     let Some(root) = root(app) else { return };
     refresh(app);
     // Moves are looked for only when the store was read again.
@@ -1006,6 +1018,15 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
+    observe_work_items(app);
+    if let Some(work_items) = app.tickets.work_items.snapshot() {
+        return serde_json::json!({
+            "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
+            "language": app.preferences.language, "strings": page_strings(),
+            "workItemsContext": app.tickets.work_items.context(),
+            "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+        }).to_string();
+    }
     let project = root(app).is_some();
     refresh(app);
     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
@@ -1038,6 +1059,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let names = Names::of(&tickets.events);
     serde_json::json!({
         "view": "tickets",
+        "workItemsContext": tickets.work_items.context(),
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),
@@ -1279,9 +1301,24 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    observe_work_items(app);
     app.tickets.error = None;
     app.tickets.refusal = None;
-    let done = if kind.starts_with("ticket_") { act(app, ctx, kind, &action) } else { Err(format!("unknown action {kind}")) };
+    let done = match kind {
+        "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
+            let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let accepted = match kind {
+                "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| app.tickets.work_items.open(context, id)),
+                "ticket_work_items_refresh" => app.tickets.work_items.refresh(context),
+                _ => app.tickets.work_items.close(context),
+            };
+            accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
+        }
+        _ if app.tickets.work_items.snapshot().is_some() => Err("the Work Items view is read-only".into()),
+        _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),
+        _ => Err(format!("unknown action {kind}")),
+    };
     answer(app, (n, ask, done.is_ok() && app.tickets.error.is_none()));
     ctx.request_repaint();
     done
@@ -1733,6 +1770,14 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
+        ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsRefresh", "ui.work_items_refresh"),
+        ("workItemsReadOnly", "ui.work_items_read_only"),
+        ("workItemsEmpty", "ui.work_items_empty"),
+        ("workItemsRepair", "ui.work_items_repair"),
+        ("workItemsDivergent", "ui.work_items_divergent"),
+        ("workItemsLocations", "ui.work_items_locations"),
+        ("workItemsUnverified", "ui.work_items_unverified"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

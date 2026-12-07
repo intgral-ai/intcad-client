@@ -13,6 +13,7 @@ pub mod git;
 pub mod integrate;
 pub mod lock;
 pub mod migrate;
+pub mod panel;
 pub mod store;
 pub mod transport;
 

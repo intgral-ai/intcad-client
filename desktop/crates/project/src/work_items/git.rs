@@ -214,6 +214,17 @@ impl Git {
         self
     }
 
+    /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
+    /// on a path that promises not to fetch, even on the supported Git floor.
+    pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+        let extension = self.output(&["config", "--get", "extensions.partialclone"])?;
+        let remotes = self.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
+        if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
+            return Err(GitError::Repository("could not verify the repository's partial clone configuration".into()));
+        }
+        Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
+    }
+
     /// The status entries of the work tree and index.
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[

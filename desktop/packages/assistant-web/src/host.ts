@@ -488,7 +488,28 @@ export type TicketStringKey =
   | 'assignee' | 'creator' | 'goal' | 'inDesign' | 'doneBy' | 'request' | 'requestOf' | 'changeTickets'
   | 'voidIt' | 'voidTitle' | 'voidWhy' | 'voided' | 'deleteForever' | 'purgeTitle' | 'purgeWithSubs' | 'purgeBody'
   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
-  | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture';
+  | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
+  | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
+  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified';
+
+interface WorkItemLocation { reference: string; tip: string; error: string | null }
+
+export interface WorkItemsSnapshot {
+  context: string;
+  items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
+  detail: {
+    id: string;
+    definition: { id: string; key?: string; title: string; description?: string; kind: string; links: { rel: string; id: string }[] } | null;
+    events: { type: string; actor: string; text?: string; provenance?: string }[];
+    locations: WorkItemLocation[];
+    error: string | null;
+  } | null;
+  error: string | null;
+}
+
+type WorkItemsReadAction =
+  | { type: 'ticket_work_items_open'; context: string; id: string }
+  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string };
 
 export interface TicketsState {
   view: 'tickets';
@@ -498,6 +519,8 @@ export interface TicketsState {
   strings: Record<TicketStringKey, string>;
   /** The open design is in a project folder: without one there is nowhere to keep tickets. */
   project: boolean;
+  workItems?: WorkItemsSnapshot;
+  workItemsContext?: string;
   tickets: Ticket[];
   /** The ticket whose page is open, and its record, oldest first. */
   selected: string | null;
@@ -588,7 +611,7 @@ export function pictureUrl(key: string) {
   return `picture/${encodeURIComponent(key)}`;
 }
 
-export function post(action: Action | TicketAction) {
+export function post(action: Action | TicketAction | WorkItemsReadAction) {
   window.ipc?.postMessage(JSON.stringify(action));
 }
 
@@ -631,7 +654,12 @@ export function hear(state: TicketsState) {
 export function useAssistant(): PageState | null {
   const [state, setState] = useState<PageState | null>(null);
   useEffect(() => {
-    window.__assistantHost = { state: setState };
+    window.__assistantHost = { state: next => setState(current => {
+      if (current?.view === 'tickets' && next.view === 'tickets'
+        && current.workItemsContext && next.workItemsContext
+        && BigInt(next.workItemsContext) < BigInt(current.workItemsContext)) return current;
+      return next;
+    }) };
     post({ type: 'ready' });
     return () => {
       window.__assistantHost = undefined;

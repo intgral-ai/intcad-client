@@ -12,6 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
+import { WorkItemsView } from './WorkItemsView';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
@@ -110,6 +111,11 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 }
 
 export function Tickets({ state }: { state: TicketsState }) {
+  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} />;
+  return <LegacyTickets key={state.workItemsContext} state={state} />;
+}
+
+function LegacyTickets({ state }: { state: TicketsState }) {
   // `undefined`: no form; `null`: a new top ticket; an id: a new sub-ticket of that ticket.
   const [creating, setCreating] = useState<string | null | undefined>(undefined);
   const tickets = state.tickets.map(full);

@@ -168,6 +168,76 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+    use intcad_project::work_items::{Git, Item, format, panel::Panel};
+    let (root, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
+    let id = created["item"]["id"].as_str().unwrap();
+    let reference = format!("refs/heads/task/{id}");
+    let git = Git::open(&root).unwrap();
+    command::execute(&mut session, &host, "work_item.comment",
+        &json!({"id":id,"actor":"Alice","text":"On this exact tip"})).unwrap().unwrap();
+    let tip = git.resolve(&reference).unwrap();
+    let fetched = format!("refs/remotes/origin/task/{id}");
+    git.text(&["update-ref", &fetched, &tip]).unwrap();
+    let refs = git.text(&["for-each-ref"]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let first = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let context = first["context"].as_str().unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["id"], id);
+    assert_eq!(first["items"][0]["locations"].as_array().unwrap().len(), 2);
+    assert_eq!(first["items"][0]["divergent"], false);
+    assert!(!panel.open(context, "T01"));
+    assert!(panel.open(context, id));
+    let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(detail["detail"]["definition"]["id"], id);
+    assert_eq!(detail["detail"]["events"][0]["text"], "On this exact tip");
+    assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
+
+    let mut alternative = format::parse_item(&git.blob(&tip, &Item::path(id)).unwrap().unwrap()).unwrap();
+    alternative.title = "Different title".into();
+    let tree = git.tree_from(Some(&tip), &[(Item::path(id), Some(format::item_bytes(&alternative).unwrap()))]).unwrap();
+    let fork = git.commit_object(&tree, &[tip.clone()], "fetched alternative\n").unwrap();
+    git.text(&["update-ref", &fetched, &fork, &tip]).unwrap();
+    assert!(panel.refresh(context));
+    let divergent = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(divergent["items"][0]["divergent"], true);
+    assert!(divergent["detail"]["definition"].is_null());
+    assert_eq!(divergent["detail"]["locations"].as_array().unwrap().len(), 2);
+    assert_eq!(divergent["detail"]["events"], json!([]));
+
+    let linked = root.with_extension("linked");
+    git.text(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap(), "HEAD"]).unwrap();
+    panel.observe(Some(&linked));
+    assert!(!panel.open(context, id));
+    assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
+    panel.observe(Some(&root));
+    assert!(!panel.open(context, id), "switching back must not revive the first context");
+    assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
+    let current = panel.context();
+    let broken = git.commit_object(&git.commit_tree("HEAD").unwrap(), &[tip.clone()], "missing definition\n").unwrap();
+    git.text(&["update-ref", &fetched, &broken, &fork]).unwrap();
+    assert!(panel.open(&current, id));
+    let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert!(invalid["detail"]["definition"].is_null());
+    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"].is_string()));
+    git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
+    assert!(panel.refresh(&current));
+    let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert!(partial["error"].as_str().unwrap().contains("partial clone"));
+    assert!(partial["detail"].is_null());
+    git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
+    panel.observe(None);
+    assert!(panel.snapshot().is_none());
+    git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     use intcad_project::project::tickets;
     let (path, mut session) = project();

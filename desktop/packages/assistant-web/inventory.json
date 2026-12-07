@@ -257,6 +257,7 @@
     "src/tickets/GoalView.tsx",
     "src/tickets/TicketView.tsx",
     "src/tickets/View.tsx",
+    "src/tickets/WorkItemsView.tsx",
     "src/tickets/icons.tsx",
     "src/tickets/parts.tsx",
     "src/tickets/shared.ts",
@@ -857,7 +858,7 @@
       "name": "lucide-react",
       "version": "1.67.0",
       "licence": "ISC",
-      "modulesInScript": 69,
+      "modulesInScript": 70,
       "licenceFiles": [
         "LICENSE"
       ]
@@ -1532,16 +1533,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1867037,
-      "sha256": "5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae"
+      "bytes": 1872034,
+      "sha256": "2fa8a6f82ede3e5d877a7df714c2c5f3fd92b26c457dafd0186d80291055ac2b"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367326,
-      "sha256": "b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc"
+      "bytes": 367479,
+      "sha256": "b9cb3272f86ccce78b56ad3253a6d16f997f7f8086f3b4c448d33c90e55c04d0"
     }
   }
 }
