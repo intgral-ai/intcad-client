@@ -132,9 +132,16 @@ def _unique(pairs):
 
 @contextmanager
 def _regular(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.lstat(path)
+    _require(stat.S_ISREG(before.st_mode)
+             and not (getattr(before, "st_file_attributes", 0) &
+                      getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)), "non-regular input")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as stream:
-        _require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "non-regular input")
+        opened = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened),
+                 "non-regular input or file changed while opening")
         yield stream
 
 

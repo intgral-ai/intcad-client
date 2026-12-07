@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import subprocess
 import tempfile
@@ -109,3 +110,65 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
         return output
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused("DMG production or readback failed") from error
+
+
+def verify_msi_cabinet(extracted, inventory, file_ids):
+    """Bind WiX's extracted cabinet file IDs to the approved install paths."""
+    _require(type(file_ids) is dict and len(file_ids) == len(inventory) and
+             set(file_ids.values()) == set(inventory) and
+             len({name.casefold() for name in file_ids}) == len(file_ids) and
+             all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
+             "invalid MSI member mapping")
+    verify_installer_tree(extracted, {key: inventory[name] for key, name in file_ids.items()})
+
+
+def _run_wix(argv, *, work):
+    # The executable and its tool tree are explicitly pinned. Do not inherit
+    # a global WiX extension home, runner tokens or workflow command files.
+    system_root = os.environ.get("SystemRoot")
+    _require(system_root and Path(system_root).is_absolute(), "missing Windows system root")
+    env = {"SystemRoot": system_root, "WINDIR": system_root, "TEMP": str(work),
+           "TMP": str(work), "USERPROFILE": str(work), "LOCALAPPDATA": str(work),
+           "APPDATA": str(work), "WIX_EXTENSIONS": str(work / "extensions")}
+    subprocess.run(argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=300, check=True)
+
+
+def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output):
+    """Build from a separately approved WiX kit and read back without installation.
+
+    The kit must contain wix.exe, package.wxs and every private tool or recipe
+    dependency in its exact inventory. The caller supplies independent pins
+    and separately authenticates the native build and material approval.
+    """
+    _require(output.is_absolute() and not os.path.lexists(output), "need new absolute MSI output")
+    _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "invalid stable MSI version")
+    _require({"wix.exe", "package.wxs"} <= set(kit_inventory), "missing pinned WiX kit files")
+    verify_installer_tree(stage, inventory)
+    verify_installer_tree(kit, kit_inventory)
+    try:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            work = Path(temporary)
+            tools = work / "wix"
+            tools.mkdir()
+            for name, facts in kit_inventory.items():
+                relative = PurePosixPath(name)
+                _require(not relative.is_absolute() and not {"..", "."} & set(relative.parts)
+                         and "\\" not in name and ":" not in name, "invalid WiX kit path")
+                destination = tools / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                copy_pinned_tool(kit / relative, destination, facts["sha256"], executable=name == "wix.exe")
+            wix, msi, extracted = tools / "wix.exe", work / output.name, work / "readback"
+            _run_wix([wix, "build", tools / "package.wxs", "-arch", "x64",
+                      "-d", f"BinDir={stage}", "-d", f"Version={version}",
+                      "-d", f"DisplayVersion={version}", "-o", msi], work=work)
+            with _regular(msi) as stream:
+                _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
+            _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", work / "readback.wxs", msi],
+                     work=work)
+            verify_msi_cabinet(extracted / "File", inventory, file_ids)
+            os.link(msi, output)
+        return output
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused("MSI production or readback failed") from error

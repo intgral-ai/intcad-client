@@ -15,6 +15,41 @@ def metadata(raw, mode="0755"):
 
 
 class NativeInstallerReadbackTests(unittest.TestCase):
+    def test_msi_cabinet_member_ids_bind_to_the_approved_install_layout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "WixDesktopFile").write_bytes(b"desktop")
+            (root / "WixCliFile").write_bytes(b"cli")
+            for path in root.iterdir():
+                path.chmod(0o755)
+            inventory = {"intcad.exe": metadata(b"desktop"), "intcad-cli.exe": metadata(b"cli")}
+            mapping = {"WixDesktopFile": "intcad.exe", "WixCliFile": "intcad-cli.exe"}
+            native.verify_msi_cabinet(root, inventory, mapping)
+            (root / "WixCliFile").write_bytes(b"bad")
+            with self.assertRaisesRegex(native.Refused, "digest mismatch"):
+                native.verify_msi_cabinet(root, inventory, mapping)
+            with self.assertRaisesRegex(native.Refused, "member mapping"):
+                native.verify_msi_cabinet(root, inventory, {"WixDesktopFile": "intcad.exe"})
+
+    def test_msi_refuses_a_changed_wix_kit_before_any_tool_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage, kit = root / "stage", root / "kit"
+            stage.mkdir()
+            kit.mkdir()
+            (kit / "wix.exe").write_bytes(b"wrong package")
+            (kit / "package.wxs").write_bytes(b"recipe")
+            for path in kit.iterdir():
+                path.chmod(0o755)
+            with patch.object(native, "_run_wix") as run:
+                with self.assertRaisesRegex(native.Refused, "digest mismatch"):
+                    native.produce_msi(stage, {}, {}, kit, {
+                        "wix.exe": metadata(b"right package"),
+                        "package.wxs": metadata(b"recipe"),
+                    }, "0.1.4", root / "test.msi")
+                run.assert_not_called()
+                self.assertFalse((root / "test.msi").exists())
+
     def test_dmg_readback_is_readonly_and_detaches_on_rejected_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
