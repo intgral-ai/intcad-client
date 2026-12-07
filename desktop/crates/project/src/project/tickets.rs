@@ -1046,6 +1046,10 @@ fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Loc
 
 fn commit(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
     let _writer = begin_legacy_write(root)?;
+    commit_locked(root, ticket, from, line)
+}
+
+fn commit_locked(root: &Path, ticket: &Ticket, from: Option<State>, line: Line) -> Result<(), TicketError> {
     check_event_destination(root)?;
     write(root, &ticket.uid, ticket)?;
     let mut event = line.event(&ticket.updated, &ticket.id, &ticket.uid, ticket.revision);
@@ -1229,16 +1233,7 @@ fn file_name(name: &str) -> String {
     format!("{}{extension}", if stem.trim().is_empty() { "attachment" } else { stem.trim() })
 }
 
-/// Write `bytes` as a new file under the project's `attachments/`, named after `name`: `name`, or
-/// `stem-2.ext` and on while that is taken, so no file there is ever overwritten. Its path as a
-/// ticket keeps it.
-fn store_file(root: &Path, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
-    let _writer = begin_legacy_write(root)?;
-    store_in_locked(root, ATTACHMENTS, name, bytes)
-}
-
-/// Write `bytes` as a new file under `<project>/<folder>` (`folder`: names joined by `/`), as
-/// [`store_file`] does under `attachments/`; its path in the project.
+/// Write bytes to a new project file, adding a numeric suffix if the name is already taken.
 fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
     let name = file_name(name);
     let dir = folder.split('/').fold(root.to_path_buf(), |dir, part| dir.join(part));
@@ -1273,6 +1268,17 @@ pub const ROUNDS: &str = "rounds";
 /// is; any other is copied under the project's `attachments/` with a name of its own, never into
 /// `.intcad/`. The path a ticket keeps for it, to pass to [`create`] or [`edit`].
 pub fn take_in(root: &Path, source: &Path) -> Result<String, TicketError> {
+    take_in_with(root, source, |name, bytes| {
+        let _writer = begin_legacy_write(root)?;
+        store_in_locked(root, ATTACHMENTS, name, bytes)
+    })
+}
+
+fn take_in_with(
+    root: &Path,
+    source: &Path,
+    copy: impl FnOnce(&str, &[u8]) -> Result<String, TicketError>,
+) -> Result<String, TicketError> {
     let meta = fs::metadata(source).map_err(|error| io(source, &error))?;
     if !meta.is_file() {
         return Err(TicketError::Invalid(format!("{}: only a file can be attached", source.display())));
@@ -1290,7 +1296,7 @@ pub fn take_in(root: &Path, source: &Path) -> Result<String, TicketError> {
     }
     let bytes = fs::read(&real).map_err(|error| io(&real, &error))?;
     let name = real.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    store_file(root, &name, &bytes)
+    copy(&name, &bytes)
 }
 
 /// The tickets `id` waits for, checked: each exists, is not deleted, is not `id`, is named once,
@@ -1529,11 +1535,21 @@ fn new_ticket(root: &Path, draft: Draft, by: &Who, limit: &Limit, state: State, 
 fn step(
     root: &Path,
     id: &str,
+    line: Line,
+    seen: Option<u64>,
+    change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
+) -> Result<Ticket, TicketError> {
+    let _writer = begin_legacy_write(root)?;
+    step_locked(root, load(root, id)?, line, seen, change)
+}
+
+fn step_locked(
+    root: &Path,
+    mut ticket: Ticket,
     mut line: Line,
     seen: Option<u64>,
     change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
 ) -> Result<Ticket, TicketError> {
-    let mut ticket = load(root, id)?;
     if let Some(seen) = seen {
         unchanged(&ticket, seen)?;
     }
@@ -1545,7 +1561,7 @@ fn step(
     ticket.missing = missing(root, &ticket.attachments);
     ticket.revision = ticket.revision.saturating_add(1);
     ticket.updated = now();
-    commit(root, &ticket, Some(from), line)?;
+    commit_locked(root, &ticket, Some(from), line)?;
     Ok(ticket)
 }
 
@@ -2293,6 +2309,7 @@ pub fn attach_view(root: &Path, id: &str, png: &[u8]) -> Result<Ticket, TicketEr
     if png.len() as u64 > MAX_ATTACHMENT_BYTES || png.is_empty() {
         return Err(TicketError::Invalid("the picture is empty or too large".into()));
     }
+    let _writer = begin_legacy_write(root)?;
     let ticket = load(root, id)?;
     if ticket.deleted {
         return Err(TicketError::Refused(format!("{id} is deleted: restore it first")));
@@ -2300,12 +2317,48 @@ pub fn attach_view(root: &Path, id: &str, png: &[u8]) -> Result<Ticket, TicketEr
     if ticket.attachments.len() >= MAX_ATTACHMENTS {
         return Err(TicketError::Refused(format!("{id} carries {MAX_ATTACHMENTS} attachments already")));
     }
-    let path = store_file(root, &format!("{id}-view.png"), png)?;
-    step(root, id, Line::new(&Who::app(), "view_attached").note(Some(path.clone())), None, |ticket, _| {
+    check_event_destination(root)?;
+    let path = store_in_locked(root, ATTACHMENTS, &format!("{id}-view.png"), png)?;
+    #[cfg(test)]
+    compound_write_tests::probe(root);
+    step_locked(root, ticket, Line::new(&Who::app(), "view_attached").note(Some(path.clone())), None, |ticket, _| {
         if !ticket.attachments.contains(&path) {
             ticket.attachments.push(path);
         }
         ticket.wants_view = false;
+        Ok(())
+    })
+}
+
+/// Attach a picked file to an existing ticket as one legacy write, including any copy.
+pub fn attach_file(root: &Path, id: &str, source: &Path, by: &Who) -> Result<Ticket, TicketError> {
+    if by.kind != Actor::Person {
+        return Err(TicketError::Refused("only a person changes a ticket's attachments".into()));
+    }
+    let _writer = begin_legacy_write(root)?;
+    let ticket = load(root, id)?;
+    if ticket.deleted {
+        return Err(TicketError::Refused(format!("{id} is deleted: restore it first")));
+    }
+    let check_capacity = || {
+        if ticket.attachments.len() >= MAX_ATTACHMENTS {
+            return Err(TicketError::Refused(format!("{id} carries {MAX_ATTACHMENTS} attachments already")));
+        }
+        check_event_destination(root)
+    };
+    let path = take_in_with(root, source, |name, bytes| {
+        check_capacity()?;
+        let path = store_in_locked(root, ATTACHMENTS, name, bytes)?;
+        #[cfg(test)]
+        compound_write_tests::probe(root);
+        Ok(path)
+    })?;
+    if ticket.attachments.contains(&path) {
+        return Ok(ticket);
+    }
+    check_capacity()?;
+    step_locked(root, ticket, Line::new(by, "edited"), None, |ticket, _| {
+        ticket.attachments.push(path);
         Ok(())
     })
 }
@@ -2652,18 +2705,31 @@ mod compound_write_tests {
         let goal = create_goal(&root, NewGoal { title: "Release".into(), request: "Review the part".into(),
             ..Default::default() }, &human).unwrap();
         fs::write(root.join("model.sc"), b"fixture design").unwrap();
-        PROBE.with(|remaining| remaining.set(3));
+        let external = scratch_repo();
+        let picked = external.join("picked.txt");
+        fs::write(&picked, b"picked file").unwrap();
+        PROBE.with(|remaining| remaining.set(5));
         let picture = comment_view(&root, &ticket.id, &request.at, b"comment picture").unwrap();
         let closed = close_goal(&root, &goal.id, Close { design: Some("model.sc".into()), ..Default::default() }, &human).unwrap();
         let pictured = attach_round_picture(&root, &goal.id, b"round picture").unwrap();
+        let drafted = attach_view(&root, &ticket.id, b"draft picture").unwrap();
+        let attached = attach_file(&root, &ticket.id, &picked, &human).unwrap();
         PROBE.with(|remaining| assert_eq!(remaining.get(), 0));
+        assert_eq!(load(&root, &ticket.id).unwrap().attachments, attached.attachments);
+        let history = events(&root, Some(&ticket.id)).unwrap();
+        assert_eq!(history.last().unwrap().action, "edited");
+        assert_eq!(history.last().unwrap().revision, attached.revision);
+        assert!(history.iter().any(|event| event.action == "view_attached"));
         for (path, bytes) in [
             (&picture.attachments[0], b"comment picture".as_slice()),
             (closed.rounds[0].design.as_ref().unwrap(), b"fixture design".as_slice()),
             (pictured.rounds[0].picture.as_ref().unwrap(), b"round picture".as_slice()),
+            (&drafted.attachments[0], b"draft picture".as_slice()),
+            (&attached.attachments[1], b"picked file".as_slice()),
         ] {
             assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         }
         fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(external).unwrap();
     }
 }

@@ -1560,6 +1560,15 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
         move |app, path| {
             let (Some(path), Some(root)) = (path, root(app)) else { return };
+            let comment = match to {
+                Some(Target::Ticket(id)) => {
+                    let by = app.tickets.host.person();
+                    apply(app, |root| tickets::attach_file(root, &id, std::path::Path::new(&path), &by));
+                    return;
+                }
+                Some(Target::Comment(id)) => Some(id),
+                None => None,
+            };
             let taken = match tickets::take_in(&root, std::path::Path::new(&path)) {
                 Ok(taken) => taken,
                 Err(error) => {
@@ -1567,29 +1576,20 @@ fn attach(app: &mut SolveApp, to: Option<Target>) {
                     return;
                 }
             };
-            let id = match to {
+            match comment {
                 None => {
                     if !app.tickets.adding.contains(&taken) {
                         app.tickets.adding.push(taken);
                     }
                     read_pictures(&mut app.tickets, &root);
-                    return;
                 }
-                Some(Target::Comment(id)) => {
+                Some(id) => {
                     // Only while that ticket is still the open one: its box is where the file goes.
                     if app.tickets.selected.as_ref() == Some(&id) {
                         take_for_comment(app, &root, taken);
                     }
-                    return;
                 }
-                Some(Target::Ticket(id)) => id,
-            };
-            let Ok(ticket) = tickets::load(&root, &id) else { return };
-            let mut files = ticket.attachments.clone();
-            if !files.contains(&taken) {
-                files.push(taken);
             }
-            edit(app, &id, ticket.revision, tickets::Edit { attachments: Some(files), ..tickets::Edit::default() });
         },
     );
 }
