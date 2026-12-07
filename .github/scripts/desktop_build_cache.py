@@ -1296,6 +1296,39 @@ def _append_lines(path, lines):
         os.close(descriptor)
 
 
+def _materialization(platform, runner_temp, wrapper, directory, check=None):
+    root = Path(runner_temp)
+    _require(root.is_absolute() and root.resolve(strict=True) == root)
+    for path in (wrapper, directory):
+        _require(root in path.parents and path.resolve(strict=True) == path)
+    _require(wrapper.is_file() and directory.is_dir())
+    with wrapper.open("rb") as stream:
+        binary = _read_bounded(stream, MAX_BINARY_BYTES, check)
+    stat_dir = directory.stat()
+    facts = {"platform": platform, "wrapper": str(wrapper),
+             "sha256": sha256(binary).hexdigest(), "directory": str(directory),
+             "identity": [stat_dir.st_dev, stat_dir.st_ino]}
+    return json.dumps(facts, sort_keys=True, separators=(",", ":")), binary
+
+
+def approved_local_cache(environ, platform, receipt):
+    """Match trusted step output, not candidate-supplied environment alone."""
+    if not receipt or platform not in ASSETS:
+        return None
+    try:
+        cache, root = _valid_cache(environ, platform)
+        wrapper = Path(environ["RUSTC_WRAPPER"])
+        # Reject unrelated paths before opening the executable.
+        facts = json.loads(receipt)
+        _require(facts["wrapper"] == str(wrapper) and facts["directory"] == str(cache)
+                 and facts["platform"] == platform)
+        actual, binary = _materialization(platform, root, wrapper, cache)
+        _require(actual == receipt)
+        return _client_environment(platform, wrapper, cache), binary
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, CacheError):
+        return None
+
+
 def _write_client_environment(env_file, client_env):
     _require(set(client_env) == set(CLIENT_KEYS))
     # Wrapper last: a partial write must leave the build unwrapped rather than
@@ -1425,8 +1458,10 @@ def materialize_from_environment(environ=None, platform=None):
         if not cold:
             extract_snapshot_file(snapshot, cache, check)
         client_env = _client_environment(platform, wrapper, cache)
+        receipt, _ = _materialization(platform, runner_temp, wrapper, cache, check)
         _write_client_environment(env_file, client_env)
         _append_line(output_path, "enabled=true")
+        _append_line(output_path, f"materialization={receipt}")
         return True
     except Exception:
         for root in (cache_root, wrapper_root):

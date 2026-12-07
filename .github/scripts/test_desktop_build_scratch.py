@@ -36,7 +36,8 @@ class ScratchLifecycleTests(unittest.TestCase):
         return fingerprint
 
     def run_controller(self, *, fail=False):
-        def produce(sandbox, candidate, toolchain, scratch, out):
+        def produce(sandbox, candidate, toolchain, scratch, out, *, cache_receipt):
+            self.assertIsNone(cache_receipt)
             self.scratch = scratch
             self.fingerprint = self.create_fingerprint(scratch)
             (scratch / "producer-link").symlink_to(self.marker)
