@@ -369,6 +369,10 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                     ).strip()
                 except Exception:
                     stage = "sandbox-launch"
+                    source = next(path for path, target in sandbox_cache["writable"].items()
+                                  if target == CACHE_DIRECTORY_MOUNT)
+                    access = sandbox.bind_source_access(source)
+                    print(f"INTCAD_SCCACHE_CACHE_BIND_SOURCE {access}", flush=True)
                 else:
                     stage = {
                         f"sccache {desktop_cache.VERSION}".encode(): None,

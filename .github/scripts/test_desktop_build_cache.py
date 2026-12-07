@@ -2159,6 +2159,11 @@ class SandboxBuildCacheTests(unittest.TestCase):
             def __init__(self, release):
                 self.release = release
                 self.calls = []
+                self.access_checks = []
+
+            def bind_source_access(self, path):
+                self.access_checks.append(Path(path).name)
+                return "unreachable"
 
             def run(self, phase, argv, **kwargs):
                 self.calls.append((phase, argv, kwargs))
@@ -2250,3 +2255,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
                 self.assertIn(f"INTCAD_SCCACHE_SANDBOX_PROBE_FAILED {reason}", stdout.getvalue().splitlines())
                 self.assertIn(cache.FALLBACK_LINE, stdout.getvalue().splitlines())
                 self.assertNotIn("untrusted probe text", stdout.getvalue())
+                self.assertEqual(sandbox.access_checks, ["restored"] if failed else [])
+                self.assertEqual(
+                    "INTCAD_SCCACHE_CACHE_BIND_SOURCE unreachable" in stdout.getvalue().splitlines(), failed,
+                )

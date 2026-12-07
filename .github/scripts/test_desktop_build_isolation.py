@@ -15,6 +15,21 @@ import desktop_build_policy as policy
 import desktop_build_run as build
 
 
+class BindSourceAccessTests(unittest.TestCase):
+    def test_access_check_only_interprets_the_host_probe_exit_codes(self):
+        box = isolation.Sandbox("/usr/bin/bwrap", "/filter", launcher=("/usr/bin/sudo", "-n", "-u", "nobody", "--"))
+        for code, expected in ((0, "reachable"), (42, "unreachable"), (1, "unchecked")):
+            with self.subTest(code=code), patch.object(isolation.subprocess, "run", return_value=Mock(returncode=code)) as run:
+                self.assertEqual(box.bind_source_access(Path("/trusted/cache")), expected)
+                cmd = run.call_args.args[0]
+                self.assertEqual(tuple(cmd[:len(box.launcher)]), box.launcher)
+                self.assertEqual(cmd[-1], "/trusted/cache")
+                self.assertNotIn("/trusted/cache", cmd[-3])
+                self.assertEqual(run.call_args.kwargs["env"], {"PATH": isolation.PATH})
+                self.assertEqual(run.call_args.kwargs["stdout"], isolation.subprocess.DEVNULL)
+                self.assertEqual(run.call_args.kwargs["stderr"], isolation.subprocess.DEVNULL)
+
+
 class ProducerHandoffTests(unittest.TestCase):
     def test_copies_regular_bytes_without_sharing_the_producer_inode(self):
         with tempfile.TemporaryDirectory() as temp:
