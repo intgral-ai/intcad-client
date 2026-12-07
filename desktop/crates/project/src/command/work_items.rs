@@ -29,7 +29,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("id; title; description?; seen?: the tip the reviewer saw; why?; path? → commit, recorded"),
     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
         .doc_only()
-        .params("item; actor; inputs or paths; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
+        .params("item; actor; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
         .doc_only()
         .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
@@ -285,29 +285,33 @@ fn init_paths(p: &Value, command: &str) -> Result<Vec<String>> {
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.check")?;
+    const ID: &str = "work_item.check";
+    let root = root(s, host, p, ID)?;
     let item = str_(p, "item").ok_or_else(|| bad("work_item.check", "missing `item`"))?;
     let actor = str_(p, "actor").ok_or_else(|| bad("work_item.check", "missing `actor`"))?;
     let inputs = match (p.get("inputs"), p.get("paths")) {
-        (Some(inputs), _) => serde_json::from_value::<work_items::Inputs>(inputs.clone())
-            .map_err(|error| bad("work_item.check", error.to_string()))?,
+        (Some(inputs), None) if p.get("requirements").is_none() =>
+            serde_json::from_value::<work_items::Inputs>(inputs.clone())
+                .map_err(|error| bad(ID, error.to_string()))?,
+        (Some(_), _) => return Err(bad(ID, "supply either reported `inputs` or repository `paths` and `requirements`, not both")),
         (None, Some(paths)) => {
             let revision = str_(p, "revision").unwrap_or("HEAD");
-            let paths: Vec<String> = paths
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
+            let strings = |name: &str, value: &Value| -> Result<Vec<String>> {
+                value.as_array().ok_or_else(|| bad(ID, format!("`{name}` must be an array of text values")))?
+                    .iter().map(|value| value.as_str().map(str::to_string)
+                        .ok_or_else(|| bad(ID, format!("each entry in `{name}` must be text")))).collect()
+            };
+            let paths = strings("paths", paths)?;
             if paths.is_empty() {
                 return Err(bad("work_item.check", "`paths` names no file to pin"));
             }
-            let pins = work_items::check::pin_paths(&root, revision, &paths)
-                .map_err(|error| bad("work_item.check", error.to_string()))?;
+            let requirements = p.get("requirements").map(|value| strings("requirements", value))
+                .transpose()?.unwrap_or_default();
+            let (pins, requirements) = work_items::check::pin_inputs(&root, revision, &paths, &requirements)
+                .map_err(|error| bad(ID, error.to_string()))?;
             work_items::Inputs {
                 paths: pins,
-                requirements: Vec::new(),
+                requirements,
                 selection: p.get("selection").cloned().unwrap_or(Value::Null),
                 method: str_(p, "method").unwrap_or("measure").to_string(),
                 version: str_(p, "version").unwrap_or("1").to_string(),

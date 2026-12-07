@@ -162,49 +162,76 @@ pub fn record_report(
 /// Pin the named paths as they are at `revision` (normally the reviewed commit). A missing file
 /// is an error, not an empty pin: an absent input cannot silently pass.
 pub fn pin_paths(root: &Path, revision: &str, paths: &[String]) -> Result<Vec<Pin>, CheckError> {
-    let git = Git::open(root)?;
-    let mut pins = Vec::with_capacity(paths.len());
-    for path in paths {
-        super::action::safe_path(path).map_err(|error| CheckError::Format(error.to_string()))?;
-        let object = git.text(&["rev-parse", &format!("{revision}:{path}")]).map_err(|_| CheckError::Missing(format!("`{path}` does not exist at `{revision}`")))?;
-        let object = object.trim().to_string();
-        if object.is_empty() { return Err(CheckError::Missing(format!("`{path}` does not exist at `{revision}`"))); }
-        pins.push(Pin { path: path.clone(), blob: object });
+    Ok(pin_inputs(root, revision, paths, &[])?.0)
+}
+
+/// Pin regular dependency files and requirement definitions from one immutable commit.
+pub fn pin_inputs(
+    root: &Path,
+    revision: &str,
+    paths: &[String],
+    requirements: &[String],
+) -> Result<(Vec<Pin>, Vec<RequirementPin>), CheckError> {
+    if revision.is_empty() || revision.starts_with('-') {
+        return Err(CheckError::Format("expected a check revision, not a Git option".into()));
     }
-    pins.sort();
-    Ok(pins)
+    let git = Git::open(root)?;
+    let tip = git.resolve(&format!("{revision}^{{commit}}"))?;
+    let regular_blob = |path: &str| -> Result<String, CheckError> {
+        action::safe_path(path)?;
+        if path.contains(':') || path.split('/').any(|component| matches!(component, "" | "." | "..")) {
+            return Err(CheckError::Format(format!("`{path}` is not a canonical project path")));
+        }
+        let Some((mode, blob)) = git.tree_entry(&tip, path)? else {
+            return Err(CheckError::Missing(format!("`{path}` does not exist at `{tip}`")));
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(CheckError::Format(format!("`{path}` is not a regular file at `{tip}`")));
+        }
+        Ok(blob)
+    };
+    let mut pins = paths.iter().map(|path| Ok(Pin { path: path.clone(), blob: regular_blob(path)? }))
+        .collect::<Result<Vec<_>, CheckError>>()?;
+    pins.sort_unstable();
+    pins.dedup();
+    let mut requirement_pins = Vec::with_capacity(requirements.len());
+    for id in requirements {
+        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+        let path = format::Item::path(id);
+        let blob = regular_blob(&path)?;
+        let bytes = git.blob(&tip, &path)?.ok_or_else(|| CheckError::Missing(format!("missing requirement `{id}`")))?;
+        let definition = format::parse_item(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
+        if definition.kind != "requirement" || definition.id != *id {
+            return Err(CheckError::Format(format!("`{id}` is not the matching requirement at `{tip}`")));
+        }
+        requirement_pins.push(RequirementPin { id: id.clone(), blob });
+    }
+    requirement_pins.sort_unstable();
+    requirement_pins.dedup();
+    Ok((pins, requirement_pins))
 }
 
 /// Whether a recorded check still applies to the current inputs. Matching inputs establish
 /// applicability; they do not establish that the value came from a trusted executor.
 pub fn applies(recorded: &Inputs, current: &Inputs) -> bool {
-    let mut a = recorded.paths.clone();
-    let mut b = current.paths.clone();
-    a.sort();
-    b.sort();
-    let mut ra = recorded.requirements.clone();
-    let mut rb = current.requirements.clone();
-    ra.sort();
-    rb.sort();
-    a == b
-        && ra == rb
-        && recorded.selection == current.selection
-        && recorded.method == current.method
-        && recorded.version == current.version
-        && recorded.units == current.units
+    stale_reasons(recorded, current).is_empty()
+}
+
+fn same_pins<T: Ord>(left: &[T], right: &[T]) -> bool {
+    let mut left: Vec<_> = left.iter().collect();
+    let mut right: Vec<_> = right.iter().collect();
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
 }
 
 /// The parts of current inputs that a recorded check no longer covers.
 pub fn stale_reasons(recorded: &Inputs, current: &Inputs) -> Vec<String> {
     let mut reasons = Vec::new();
-    let mut recorded_paths: Vec<&Pin> = recorded.paths.iter().collect();
-    let mut current_paths: Vec<&Pin> = current.paths.iter().collect();
-    recorded_paths.sort();
-    current_paths.sort();
-    if recorded_paths != current_paths {
+    if !same_pins(&recorded.paths, &current.paths) {
         reasons.push("model or dependency blobs changed".into());
     }
-    if recorded.requirements != current.requirements {
+    if !same_pins(&recorded.requirements, &current.requirements) {
         reasons.push("requirement revisions changed".into());
     }
     if recorded.selection != current.selection {
@@ -248,6 +275,13 @@ pub enum MassOutcome {
 /// Compare a mass limit with the available status. Missing inputs take precedence over a
 /// declaration, and an assumed density never produces a pass or a miss.
 pub fn mass_outcome(limit: f64, mass: &Mass) -> MassOutcome {
+    let valid = |number: f64| number.is_finite() && number >= 0.0;
+    if !valid(limit) {
+        return MassOutcome::NotChecked("invalid mass limit".into());
+    }
+    if matches!(mass, Mass::Measured(mass) | Mass::Declared { mass, .. } if !valid(*mass)) {
+        return MassOutcome::NotChecked("invalid mass value".into());
+    }
     match mass {
         Mass::Unknown => MassOutcome::NotChecked("material or mass missing".into()),
         Mass::Assumed(value) => MassOutcome::NotChecked(format!(
@@ -346,6 +380,7 @@ mod tests {
         b.paths.reverse();
         b.requirements.reverse();
         assert!(applies(&a, &b));
+        assert!(stale_reasons(&a, &b).is_empty(), "applicability and the explanation must agree");
     }
 
     #[test]
@@ -431,5 +466,16 @@ mod tests {
                 mass: 7.5
             }
         );
+    }
+
+    #[test]
+    fn invalid_mass_or_limit_is_never_a_pass_or_miss() {
+        for mass in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(mass_outcome(50.0, &Mass::Measured(mass)), MassOutcome::NotChecked(_)));
+            assert!(matches!(mass_outcome(50.0, &Mass::Declared { mass, confirmed: true }), MassOutcome::NotChecked(_)));
+        }
+        for limit in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(mass_outcome(limit, &Mass::Measured(10.0)), MassOutcome::NotChecked(_)));
+        }
     }
 }

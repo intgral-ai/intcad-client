@@ -149,6 +149,47 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let item = command::execute(&mut session, &host, "work_item.create", &json!({"kind":"ticket","title":"Bracket"}))
+        .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_string();
+    let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let definition = intcad_project::work_items::Item::new(requirement.into(), "requirement", "Mass limit".into());
+    let requirements_path = intcad_project::work_items::Item::path(requirement);
+    let full = path.join(&requirements_path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, intcad_project::work_items::format::item_bytes(&definition).unwrap()).unwrap();
+    git.text(&["add", "--", &requirements_path]).unwrap();
+    git.text(&["commit", "-qm", "record requirement"]).unwrap();
+    let revision = git.resolve("HEAD").unwrap();
+    let requirement_blob = git.resolve(&format!("{revision}:{requirements_path}")).unwrap();
+    let model_blob = git.resolve(&format!("{revision}:Bracket.sc")).unwrap();
+    let mut changed = definition;
+    changed.title = "Revised mass limit".into();
+    std::fs::write(path.join(&requirements_path), intcad_project::work_items::format::item_bytes(&changed).unwrap()).unwrap();
+    std::fs::write(path.join("Bracket.sc"), b"new model bytes\n").unwrap();
+    git.text(&["add", "--", &requirements_path, "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "change latest requirement and design"]).unwrap();
+    let request = json!({"item":item,"actor":"operator","revision":revision,
+        "paths":["Bracket.sc"],"requirements":[requirement],"measured":12,"result":"pass"});
+    let mut invalid = request.clone();
+    invalid["paths"] = json!([".intcad"]);
+    assert!(command::execute(&mut session, &host, "work_item.check", &invalid).unwrap().is_err());
+    let mut missing = request.clone();
+    missing["requirements"] = json!(["requirement-not-found"]);
+    assert!(command::execute(&mut session, &host, "work_item.check", &missing).unwrap().is_err());
+    let report = command::execute(&mut session, &host, "work_item.check", &request).unwrap().unwrap();
+    assert_eq!(report["status"], "reported_unverified");
+    let stored = command::execute(&mut session, &host, "work_item.inspect", &json!({"id":item})).unwrap().unwrap();
+    assert_eq!(stored["events"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["events"][0]["check"]["inputs"]["paths"], json!([{"path":"Bracket.sc","blob":model_blob}]));
+    assert_eq!(stored["events"][0]["check"]["inputs"]["requirements"], json!([{"id":requirement,"blob":requirement_blob}]));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };
