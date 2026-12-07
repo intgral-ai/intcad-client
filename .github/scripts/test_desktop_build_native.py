@@ -80,6 +80,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "admit", "release_admission", "build", "linux_build_payload", "windows",
             "macos", "linux_tar_policy", "linux_tar_input",
             "linux_tar", "linux_arch", "linux_flatpak",
+            "cache_restore_linux_x64", "cache_restore_windows_x64",
+            "cache_restore_macos_arm64", "cache_save_linux_x64",
+            "cache_save_windows_x64", "cache_save_macos_arm64",
         })
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -111,7 +114,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs.count("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}"), 1)
         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
-        self.assertIn("needs: [admit, release_admission]\n", lanes["build"])
+        self.assertIn("needs: [admit, release_admission, cache_restore_linux_x64]\n",
+                      lanes["build"])
         self.assertIn("if: &build_gate >-", lanes["build"])
         for token in (
             "!cancelled()",
@@ -122,9 +126,17 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         ):
             with self.subTest(shared_gate=token):
                 self.assertIn(token, lanes["build"])
+        cache_restore = {
+            "build": "cache_restore_linux_x64",
+            "windows": "cache_restore_windows_x64",
+            "macos": "cache_restore_macos_arm64",
+        }
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn("needs: [admit, release_admission]\n", lanes[job])
+                self.assertIn(
+                    f"needs: [admit, release_admission, {cache_restore[job]}]\n",
+                    lanes[job],
+                )
                 if job == "build":
                     self.assertIn("if: &build_gate >-", lanes[job])
                 else:
@@ -209,35 +221,37 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             self.assertIn(f"/intcad-desktop-evidence/{member}\n", text)
         native = text.split("\n  windows:\n", 1)
         self.assertEqual(len(native), 2, "native release lane is missing")
-        self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", native[1])
-        self.assertIn("GIT_CONFIG_VALUE_0: 'false'", native[1])
-        self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", native[1])
-        self.assertIn("persist-credentials: false", native[1])
-        self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
+        windows = native[1].split("\n  macos:\n", 1)[0]
+        self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", windows)
+        self.assertIn("GIT_CONFIG_VALUE_0: 'false'", windows)
+        self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", windows)
+        self.assertIn("persist-credentials: false", windows)
+        self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", windows)
         self.assertNotRegex(
-            native[1],
-            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|desktop_build_cache\.py|"
-            r"INTCAD_DESKTOP_CACHE",
+            windows,
+            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|INTCAD_DESKTOP_CACHE|"
+            r"desktop_build_cache\.py (?:restore|save)",
         )
-        self.assertIn("permissions:\n      contents: read\n", native[1])
+        self.assertIn("permissions:\n      contents: read\n", windows)
 
     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
         text = WORKFLOW.read_text()
         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
-        self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
+        self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 3)
         self.assertEqual(build.count("id: evidence"), 1)
         self.assertIn("permissions:\n      contents: read\n", build)
         self.assertNotIn("secrets.", build)
         self.assertNotIn("id-token", build)
-        self.assertNotIn("continue-on-error: true", build)
-        self.assertNotIn("desktop_build_cache.py", build)
+        self.assertNotIn("desktop_build_cache.py restore", build)
+        self.assertNotIn("desktop_build_cache.py save", build)
 
         start = build.index("      - name: Upload only the private build evidence\n")
         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
+        package = build.index("      - name: Package the local sccache snapshot\n")
         self.assertLess(start, middle)
         self.assertLess(middle, end)
-        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:package]
         self.assertIn("        id: evidence\n", evidence)
         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
         self.assertIn(
@@ -288,7 +302,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}\n"
             "      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}\n"
             "      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}\n"
-            "      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}\n",
+            "      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}\n"
+            "      cache_materialized: ${{ steps.cache_materialize.outputs.enabled }}\n",
         )
         self.assertIn(
             "      - name: Build and verify the exact staged Desktop and CLI\n"
@@ -302,14 +317,18 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
             "receipt upload step must expose its own upload identity",
         )
-        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 10)
         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
         self.assertEqual(step_names, [
             "Check out the independently pinned candidate commit",
+            "Download the verified sccache snapshot",
+            "Materialize the local sccache cache",
             "Build and verify the exact staged Desktop and CLI",
             "Upload only the private build evidence",
             "Emit the authenticated producer upload receipt",
             "Upload only the private Jammy upload receipt",
+            "Package the local sccache snapshot",
+            "Upload the local sccache snapshot",
         ])
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):

@@ -296,9 +296,17 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
     def test_all_three_builders_require_the_admission_but_stay_siblings(self):
+        cache_restore = {
+            "build": "cache_restore_linux_x64",
+            "windows": "cache_restore_windows_x64",
+            "macos": "cache_restore_macos_arm64",
+        }
         for builder in BUILDERS:
             with self.subTest(builder=builder):
-                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission"])
+                self.assertEqual(
+                    needs(self.jobs[builder]),
+                    ["admit", "release_admission", cache_restore[builder]],
+                )
         for builder in BUILDERS:
             for sibling in BUILDERS:
                 if sibling != builder:
@@ -405,7 +413,12 @@ class ProtectedBuildGateTests(unittest.TestCase):
             "needs.linux_tar_policy.outputs.enabled == 'true'",
             gate_value(self.jobs, "linux_tar_input"),
         )
-        self.assertNotIn("vars.", self.text)
+        # The cache switches are the only vars.* consumers. The tarball path
+        # remains independent of repository variables and of the caller.
+        for job in ("linux_tar_policy", "linux_tar_input"):
+            with self.subTest(vars_job=job):
+                self.assertNotIn("vars.", gate_value(self.jobs, job))
+        self.assertNotIn("vars.package_linux_tarball", self.text)
         caller_text = CALLER.read_text(encoding="utf-8")
         self.assertNotIn("package_linux_tarball", caller_text)
 

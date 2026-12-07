@@ -145,8 +145,116 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  cache_restore_linux_x64:
+    name: Restore the private Linux sccache snapshot
+    # Fresh trusted job: no candidate checkout and no candidate script. The
+    # helper assumes the Client role once, downloads one bounded object, and
+    # leaves available=false on every failure.
+    needs: admit
+    if: >-
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      available: ${{ steps.restore.outputs.available }}
+      sha256: ${{ steps.restore.outputs.sha256 }}
+      bytes: ${{ steps.restore.outputs.bytes }}
+    steps:
+      - *control
+      - name: Restore the private sccache snapshot
+        id: restore
+        continue-on-error: true
+        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform linux-x64
+      - name: Upload the verified sccache snapshot
+        if: steps.restore.outputs.available == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-snapshot-linux-x64
+          path: ${{ steps.restore.outputs.snapshot }}
+          retention-days: 1
+          if-no-files-found: error
+
+  cache_restore_windows_x64:
+    name: Restore the private Windows sccache snapshot
+    needs: admit
+    if: >-
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      available: ${{ steps.restore.outputs.available }}
+      sha256: ${{ steps.restore.outputs.sha256 }}
+      bytes: ${{ steps.restore.outputs.bytes }}
+    steps:
+      - *control
+      - name: Restore the private sccache snapshot
+        id: restore
+        continue-on-error: true
+        run: python -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64
+      - name: Upload the verified sccache snapshot
+        if: steps.restore.outputs.available == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-snapshot-windows-x64
+          path: ${{ steps.restore.outputs.snapshot }}
+          retention-days: 1
+          if-no-files-found: error
+
+  cache_restore_macos_arm64:
+    name: Restore the private macOS sccache snapshot
+    needs: admit
+    if: >-
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      available: ${{ steps.restore.outputs.available }}
+      sha256: ${{ steps.restore.outputs.sha256 }}
+      bytes: ${{ steps.restore.outputs.bytes }}
+    steps:
+      - *control
+      - name: Restore the private sccache snapshot
+        id: restore
+        continue-on-error: true
+        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform macos-arm64
+      - name: Upload the verified sccache snapshot
+        if: steps.restore.outputs.available == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-snapshot-macos-arm64
+          path: ${{ steps.restore.outputs.snapshot }}
+          retention-days: 1
+          if-no-files-found: error
+
   build:
-    needs: [admit, release_admission]
+    needs: [admit, release_admission, cache_restore_linux_x64]
     # A direct dispatch keeps the ordinary three-lane compile without release
     # admission. A called release run may start only after the same-run,
     # explicitly approved admission; a missing, failed, skipped or stale
@@ -172,9 +280,9 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-    # No OIDC identity or snapshot step is exposed here: candidate build
-    # scripts run in this job, so a cache restore/save must move to a separate
-    # trusted job before it can be wired again.
+    # No OIDC identity, AWS variable, or cloud step is exposed here: candidate
+    # build scripts run in this job. The verified snapshot arrives only as a
+    # one-day run-scoped artifact; materialize and package are credential-free.
     # Pin the successful upload identities for a same-run downstream consumer.
     # A failed upload step fails this job, so an empty pin is never consumed.
     outputs:
@@ -194,6 +302,7 @@ jobs:
       intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}
       intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}
       intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
+      cache_materialized: ${{ steps.cache_materialize.outputs.enabled }}
     steps:
       - *control
       - name: Check out the independently pinned candidate commit
@@ -202,6 +311,28 @@ jobs:
           ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
+
+      # Credential-free local cache setup. The verified snapshot arrives as a
+      # one-day private run artifact and is materialized by a step with no
+      # OIDC, AWS variable, or cloud invocation.
+      - name: Download the verified sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        if: needs.cache_restore_linux_x64.outputs.available == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-snapshot-linux-x64
+          path: ${{ runner.temp }}/intcad-sccache-snapshot
+
+      - name: Materialize the local sccache cache
+        id: cache_materialize
+        continue-on-error: true
+        if: needs.cache_restore_linux_x64.outputs.available == 'true'
+        env:
+          INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
+          INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_linux_x64.outputs.sha256 }}
+          INTCAD_CACHE_SNAPSHOT_BYTES: ${{ needs.cache_restore_linux_x64.outputs.bytes }}
+        run: python3 -B control/.github/scripts/desktop_build_cache.py materialize --platform linux-x64
 
       - name: Build and verify the exact staged Desktop and CLI
         id: build
@@ -298,8 +429,27 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # Credential-free local packaging. Only a successful build that actually
+      # materialized a cache produces the snapshot handed to cache_save.
+      - name: Package the local sccache snapshot
+        id: cache_package
+        continue-on-error: true
+        if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        run: python3 -B control/.github/scripts/desktop_build_cache.py package --platform linux-x64
+
+      - name: Upload the local sccache snapshot
+        id: cache_upload
+        continue-on-error: true
+        if: steps.cache_package.outputs.packed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-save-linux-x64
+          path: ${{ steps.cache_package.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+
   windows:
-    needs: [admit, release_admission]
+    needs: [admit, release_admission, cache_restore_windows_x64]
     # Same shared gate as the Jammy builder; this lane still starts
     # independently of the other two siblings.
     if: *build_gate
@@ -307,6 +457,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      cache_materialized: ${{ steps.cache_materialize.outputs.enabled }}
     env:
       INTCAD_NATIVE_LABEL: windows-2025
       INTCAD_NATIVE_PYTHON: python
@@ -323,6 +475,23 @@ jobs:
           ref: ${{ needs.admit.outputs.source_commit }}
           path: candidate
           persist-credentials: false
+      - name: Download the verified sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        if: needs.cache_restore_windows_x64.outputs.available == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-snapshot-windows-x64
+          path: ${{ runner.temp }}/intcad-sccache-snapshot
+      - name: Materialize the local sccache cache
+        id: cache_materialize
+        continue-on-error: true
+        if: needs.cache_restore_windows_x64.outputs.available == 'true'
+        env:
+          INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
+          INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_windows_x64.outputs.sha256 }}
+          INTCAD_CACHE_SNAPSHOT_BYTES: ${{ needs.cache_restore_windows_x64.outputs.bytes }}
+        run: python -B control/.github/scripts/desktop_build_cache.py materialize --platform windows-x64
       - &native-build
         name: Compile, link, and smoke both native release binaries
         id: build
@@ -339,9 +508,24 @@ jobs:
           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
           retention-days: 7
           if-no-files-found: error
+      - name: Package the local sccache snapshot
+        id: cache_package
+        continue-on-error: true
+        if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        run: python -B control/.github/scripts/desktop_build_cache.py package --platform windows-x64
+      - name: Upload the local sccache snapshot
+        id: cache_upload
+        continue-on-error: true
+        if: steps.cache_package.outputs.packed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-save-windows-x64
+          path: ${{ steps.cache_package.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
 
   macos:
-    needs: [admit, release_admission]
+    needs: [admit, release_admission, cache_restore_macos_arm64]
     # Same shared gate as the Jammy builder; this lane still starts
     # independently of the other two siblings.
     if: *build_gate
@@ -349,14 +533,152 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      cache_materialized: ${{ steps.cache_materialize.outputs.enabled }}
     env:
       INTCAD_NATIVE_LABEL: macos-15
       INTCAD_NATIVE_PYTHON: python3
     steps:
       - *control
       - *native-source
+      - name: Download the verified sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        if: needs.cache_restore_macos_arm64.outputs.available == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-snapshot-macos-arm64
+          path: ${{ runner.temp }}/intcad-sccache-snapshot
+      - name: Materialize the local sccache cache
+        id: cache_materialize
+        continue-on-error: true
+        if: needs.cache_restore_macos_arm64.outputs.available == 'true'
+        env:
+          INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
+          INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_macos_arm64.outputs.sha256 }}
+          INTCAD_CACHE_SNAPSHOT_BYTES: ${{ needs.cache_restore_macos_arm64.outputs.bytes }}
+        run: python3 -B control/.github/scripts/desktop_build_cache.py materialize --platform macos-arm64
       - *native-build
       - *native-receipt
+      - name: Package the local sccache snapshot
+        id: cache_package
+        continue-on-error: true
+        if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        run: python3 -B control/.github/scripts/desktop_build_cache.py package --platform macos-arm64
+      - name: Upload the local sccache snapshot
+        id: cache_upload
+        continue-on-error: true
+        if: steps.cache_package.outputs.packed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-sccache-save-macos-arm64
+          path: ${{ steps.cache_package.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+
+  cache_save_linux_x64:
+    name: Save the private Linux sccache snapshot
+    # Fresh trusted job: it consumes only the build job's run-scoped artifact
+    # and never checks out or executes candidate bytes.
+    needs: [build]
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.cache_materialized == 'true' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *control
+      - name: Download the local sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-save-linux-x64
+          path: ${{ runner.temp }}/intcad-sccache-save-linux-x64
+      - name: Save the private sccache snapshot
+        id: save
+        continue-on-error: true
+        env:
+          INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-linux-x64/snapshot.tar.gz
+        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform linux-x64
+
+  cache_save_windows_x64:
+    name: Save the private Windows sccache snapshot
+    needs: [windows]
+    if: >-
+      !cancelled() &&
+      needs.windows.result == 'success' &&
+      needs.windows.outputs.cache_materialized == 'true' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *control
+      - name: Download the local sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-save-windows-x64
+          path: ${{ runner.temp }}/intcad-sccache-save-windows-x64
+      - name: Save the private sccache snapshot
+        id: save
+        continue-on-error: true
+        env:
+          INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-windows-x64/snapshot.tar.gz
+        run: python -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64
+
+  cache_save_macos_arm64:
+    name: Save the private macOS sccache snapshot
+    needs: [macos]
+    if: >-
+      !cancelled() &&
+      needs.macos.result == 'success' &&
+      needs.macos.outputs.cache_materialized == 'true' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *control
+      - name: Download the local sccache snapshot
+        id: cache_download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intcad-sccache-save-macos-arm64
+          path: ${{ runner.temp }}/intcad-sccache-save-macos-arm64
+      - name: Save the private sccache snapshot
+        id: save
+        continue-on-error: true
+        env:
+          INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-macos-arm64/snapshot.tar.gz
+        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64
 
   linux_build_payload:
     name: Verify the one Linux build payload

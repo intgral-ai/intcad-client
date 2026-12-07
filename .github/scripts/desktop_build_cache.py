@@ -1,29 +1,28 @@
-"""Offline snapshot primitives and the unwired restore/save helper.
+"""Bounded sccache snapshots for the protected Client build.
 
-The protected desktop workflow deliberately does not invoke this helper from
-``build``, ``windows``, or ``macos``: those jobs execute candidate build
-scripts, and a same-job OIDC/restore/save path is not approved. The offline
-provisioning, extraction, and snapshot code below stays reusable for an
-independently reviewed wiring in separate trusted jobs.
+The protected ``desktop-build.yml`` runs two kinds of jobs:
 
-When that wiring exists, ``restore`` provisions the pinned official sccache
-asset, assumes the Client cache role through GitHub OIDC, downloads one
-bounded snapshot object with the AWS CLI, and extracts it into a fresh local
-sccache directory. ``save`` re-assumes the role, writes one bounded tar.gz
-snapshot, and uploads it with a single PutObject. Credentials live only in
-this process and in the AWS CLI child environment; they are never written to
-a file, ``GITHUB_ENV``, ``GITHUB_OUTPUT``, or argv, and no process outlives
-either step.
+* Fresh trusted jobs (``cache_restore_*`` and ``cache_save_*``) check out only
+  the pinned ``control`` revision, hold the Client OIDC identity, and speak to
+  the same-repo S3 bucket through a small stdlib SigV4 client. Credentials live
+  only in this process; they are never passed to a child process, argv, a file,
+  ``GITHUB_ENV``, ``GITHUB_OUTPUT``, or a log line.
+* Candidate build jobs (``build``, ``windows``, ``macos``) hold no OIDC
+  identity, no AWS variable, and no cloud step. They receive a verified
+  snapshot as a one-day private run artifact, materialize it on local disk,
+  build, and package the local cache for the trusted save job.
 
-The build itself uses only local disk. On Linux the compiler and the sccache
-daemon both run inside the existing bwrap sandbox with the cache directory as
-a writable bind. The sccache socket is created inside the sandbox's own tmpfs;
-no host socket is mounted and no network access is needed. The role trusts the
-protected ``main`` branch, not a specific workflow file.
+The snapshot crosses jobs only as a run-scoped GitHub artifact in the private
+repository. Repository artifact access requires repository read access, which
+is the same boundary as the private source the cache derives from. A dependency
+that runs during the build can still poison the local cache and the saved
+snapshot; writes are limited to protected-main release builds and the owner can
+rotate the per-platform prefix. This module does not claim poisoning is solved.
 
-Snapshot extraction and creation are bounded by both their byte budgets and a
-wall-clock limit so a blocked or pathological archive cannot consume the whole
-job budget.
+Snapshot extraction and creation are bounded by byte budgets, member counts,
+and wall-clock limits. The build itself uses only local disk: on Linux the
+compiler and the sccache daemon run inside the existing bwrap sandbox with the
+cache directory as a writable bind; no host socket is mounted.
 """
 
 from __future__ import annotations
@@ -31,6 +30,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from hashlib import sha256
+import hmac
 import http.client
 import io
 import json
@@ -45,7 +45,7 @@ import tarfile
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from urllib.request import (
     HTTPRedirectHandler,
     HTTPSHandler,
@@ -62,7 +62,6 @@ MAX_BINARY_BYTES = 128 * 1024 * 1024
 MAX_PROBE_BYTES = 4096
 MAX_OIDC_BYTES = 32 * 1024
 MAX_STS_BYTES = 64 * 1024
-MAX_AWS_OUTPUT_BYTES = 64 * 1024
 MAX_SNAPSHOT_MEMBERS = 250_000
 MAX_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 3 * 1024 * 1024 * 1024
@@ -75,6 +74,8 @@ SNAPSHOT_WALL_SECONDS = 600
 
 BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
 REGION = "eu-west-2"
+SERVICE = "s3"
+S3_HOST = f"{BUCKET}.s3.{REGION}.amazonaws.com"
 ROLE = "arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache"
 ROLE_DURATION = 3600
 STS_ENDPOINT = "https://sts.eu-west-2.amazonaws.com/"
@@ -122,12 +123,13 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _PRINTABLE = re.compile(r"[\x21-\x7e]{1,4096}")
+_AMZ_DATE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _OIDC_HOST = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*actions\.githubusercontent\.com",
     re.ASCII,
 )
 _CONTENT_RANGE = re.compile(r"bytes 0-([0-9]{1,20})/([0-9]{1,20})")
-AWS_CLI = "aws"
+_EMPTY_SHA256 = sha256(b"").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,10 @@ SNAPSHOTS = {
 
 class CacheError(ValueError):
     """The pinned cache could not be provisioned, restored, or saved safely."""
+
+
+class SnapshotMissing(CacheError):
+    """The fixed snapshot key has no object yet; this is a normal cold start."""
 
 
 def _require(condition, message="sccache cache unavailable"):
@@ -493,14 +499,18 @@ def _snapshot_parts(name):
     return name.split("/")
 
 
-def _snapshot_deadline():
+def _wall_clock(seconds):
     started = time.monotonic()
 
     def check():
-        _require(time.monotonic() - started <= SNAPSHOT_WALL_SECONDS,
-                 "snapshot operation exceeded its wall-clock limit")
+        _require(time.monotonic() - started <= seconds,
+                 "operation exceeded its wall-clock limit")
 
     return check
+
+
+def _snapshot_deadline():
+    return _wall_clock(SNAPSHOT_WALL_SECONDS)
 
 
 def _validate_snapshot_member(member):
@@ -647,7 +657,7 @@ class _BoundedWriter:
 
 
 class _CheckedReader:
-    """Check the wall clock whenever tarfile pulls another source block."""
+    """Check the wall clock whenever a transfer pulls another source block."""
 
     def __init__(self, stream, check):
         self._stream = stream
@@ -721,6 +731,303 @@ def create_snapshot(cache, parent):
     except Exception:
         shutil.rmtree(root, ignore_errors=True)
         raise
+
+
+def validate_snapshot_file(path):
+    """Validate a snapshot's bounds and members without extracting it."""
+    path = Path(path)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise CacheError("snapshot file is not a bounded regular file") from None
+    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
+             "snapshot file is not a bounded regular file")
+    check = _snapshot_deadline()
+    try:
+        with tarfile.open(path, mode="r:gz") as archive:
+            members = _snapshot_members(archive, check)
+            _, files = _snapshot_paths(members, check)
+            _require(bool(files), "snapshot has no files")
+    except CacheError:
+        raise
+    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
+        raise CacheError("invalid snapshot archive") from None
+    return path
+
+
+def _file_fingerprint(path, check=None):
+    path = Path(path)
+    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS) if check is None else check
+    try:
+        info = path.lstat()
+    except OSError:
+        raise CacheError("snapshot file is not a bounded regular file") from None
+    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
+             "snapshot file is not a bounded regular file")
+    digest_value, total = sha256(), 0
+    with path.open("rb") as source:
+        while True:
+            check()
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            _require(total <= MAX_SNAPSHOT_BYTES, "snapshot size outside limit")
+            digest_value.update(chunk)
+    _require(total == info.st_size, "snapshot changed while reading")
+    return digest_value.hexdigest(), total
+
+
+def _credentials(credentials):
+    _require(type(credentials) is dict)
+    required = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    _require(required <= set(credentials) <= required | {"AWS_SESSION_TOKEN"})
+    _require(all(type(value) is str and _PRINTABLE.fullmatch(value) is not None
+                 for value in credentials.values()),
+             "invalid temporary credentials")
+    return credentials
+
+
+def _uri_encode(value, *, keep_slash):
+    _require(type(value) is str and "\r" not in value and "\n" not in value)
+    return quote(value, safe="/-_.~" if keep_slash else "-_.~")
+
+
+def _canonical_uri(key):
+    _require(type(key) is str and key and not key.startswith("/"))
+    return "/" + _uri_encode(key, keep_slash=True)
+
+
+def _canonical_query(pairs):
+    encoded = sorted(
+        (_uri_encode(name, keep_slash=False), _uri_encode(value, keep_slash=False))
+        for name, value in pairs
+    )
+    return "&".join(f"{name}={value}" for name, value in encoded)
+
+
+def _canonical_header_value(value):
+    _require(type(value) is str)
+    return " ".join(value.split())
+
+
+def _canonical_headers(headers):
+    normalized = {}
+    for name, value in headers:
+        _require(type(name) is str)
+        lower = name.lower()
+        _require(re.fullmatch(r"[a-z0-9-]{1,256}", lower) is not None,
+                 "invalid signed header name")
+        _require(lower not in normalized, "duplicate signed header")
+        value = _canonical_header_value(value)
+        _require(value and "\r" not in value and "\n" not in value,
+                 "invalid signed header value")
+        normalized[lower] = value
+    names = sorted(normalized)
+    text = "".join(f"{name}:{normalized[name]}\n" for name in names)
+    return text, ";".join(names)
+
+
+def _canonical_request(method, canonical_uri, query, headers, payload_hash):
+    _require(method in ("GET", "PUT"))
+    _require(type(canonical_uri) is str and canonical_uri.startswith("/"))
+    _require(payload_hash == "UNSIGNED-PAYLOAD"
+             or _SHA256.fullmatch(payload_hash or "") is not None)
+    header_text, signed = _canonical_headers(headers)
+    request = (
+        f"{method}\n{canonical_uri}\n{_canonical_query(query)}\n"
+        f"{header_text}\n{signed}\n{payload_hash}"
+    )
+    return request, signed
+
+
+def _signing_key(secret, date, region=REGION, service=SERVICE):
+    key = hmac.new(f"AWS4{secret}".encode("utf-8"), date.encode("ascii"), sha256).digest()
+    for value in (region, service, "aws4_request"):
+        key = hmac.new(key, value.encode("ascii"), sha256).digest()
+    return key
+
+
+def _sign_v4(method, canonical_uri, query, headers, payload_hash, credentials,
+             amz_date, *, region=REGION, service=SERVICE):
+    credentials = _credentials(credentials)
+    _require(_AMZ_DATE.fullmatch(amz_date or "") is not None, "invalid signing timestamp")
+    _require(re.fullmatch(r"[a-z0-9-]{1,64}", region) is not None)
+    _require(re.fullmatch(r"[a-z0-9-]{1,64}", service) is not None)
+    canonical, signed = _canonical_request(
+        method, canonical_uri, query, headers, payload_hash,
+    )
+    scope = f"{amz_date[:8]}/{region}/{service}/aws4_request"
+    hashed = sha256(canonical.encode("utf-8")).hexdigest()
+    string_to_sign = f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{hashed}"
+    key = _signing_key(credentials["AWS_SECRET_ACCESS_KEY"], amz_date[:8], region, service)
+    signature = hmac.new(key, string_to_sign.encode("utf-8"), sha256).hexdigest()
+    authorization = (
+        f"AWS4-HMAC-SHA256 Credential={credentials['AWS_ACCESS_KEY_ID']}/{scope}, "
+        f"SignedHeaders={signed}, Signature={signature}"
+    )
+    return {
+        "canonical_request": canonical,
+        "hashed_canonical_request": hashed,
+        "string_to_sign": string_to_sign,
+        "signed_headers": signed,
+        "signature": signature,
+        "authorization": authorization,
+    }
+
+
+def _amz_date():
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def _signed_request(method, key, credentials, payload_hash, extra_headers=None,
+                    amz_date=None):
+    credentials = _credentials(credentials)
+    amz_date = _amz_date() if amz_date is None else amz_date
+    uri = _canonical_uri(key)
+    headers = [
+        ("host", S3_HOST),
+        ("x-amz-content-sha256", payload_hash),
+        ("x-amz-date", amz_date),
+    ]
+    if "AWS_SESSION_TOKEN" in credentials:
+        headers.append(("x-amz-security-token", credentials["AWS_SESSION_TOKEN"]))
+    for name, value in (extra_headers or {}).items():
+        headers.append((name, value))
+    result = _sign_v4(
+        method, uri, [], headers, payload_hash, credentials, amz_date,
+    )
+    sent = {name: value for name, value in headers}
+    sent["Authorization"] = result["authorization"]
+    return uri, sent
+
+
+def _s3_connection():
+    context = ssl.create_default_context()
+    return http.client.HTTPSConnection(
+        S3_HOST, timeout=TIMEOUT_SECONDS, context=context,
+    )
+
+
+def _snapshot_length(response):
+    if response.status == 206:
+        match = _CONTENT_RANGE.fullmatch(response.getheader("Content-Range") or "")
+        _require(match is not None, "invalid snapshot content range")
+        end, total = int(match.group(1)), int(match.group(2))
+        _require(0 < total <= MAX_SNAPSHOT_BYTES,
+                 "snapshot object exceeds its byte budget")
+        _require(end + 1 == total, "snapshot object is incomplete")
+        return total
+    length = response.getheader("Content-Length")
+    _require(type(length) is str and length.isdigit()
+             and 0 < int(length) <= MAX_SNAPSHOT_BYTES,
+             "invalid snapshot content length")
+    return int(length)
+
+
+def download_snapshot(platform, destination, credentials):
+    """Download exactly one bounded snapshot object with a signed range GET."""
+    _require(platform in SNAPSHOTS)
+    _require(set(credentials) == set(_CREDENTIAL_KEYS))
+    destination = Path(destination)
+    _require(destination.is_absolute() and destination.parent.is_dir()
+             and not os.path.lexists(destination))
+    uri, headers = _signed_request(
+        "GET", SNAPSHOTS[platform], credentials, _EMPTY_SHA256,
+        extra_headers={"range": f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}"},
+    )
+    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS)
+    connection = _s3_connection()
+    response = None
+    completed = False
+    try:
+        connection.request("GET", uri, headers=headers)
+        response = connection.getresponse()
+        if response.status == 404:
+            raise SnapshotMissing("snapshot object is absent")
+        _require(response.status in (200, 206), "snapshot transfer failed")
+        expected = _snapshot_length(response)
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                descriptor = None
+                written = 0
+                while written < expected:
+                    check()
+                    chunk = response.read(min(1024 * 1024, expected - written))
+                    _require(type(chunk) is bytes and bool(chunk),
+                             "snapshot download is truncated")
+                    output.write(chunk)
+                    written += len(chunk)
+                _require(not response.read(1), "snapshot download has trailing bytes")
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        info = destination.lstat()
+        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                 and info.st_size == expected,
+                 "snapshot download is not a complete file")
+        completed = True
+        return destination
+    except (SnapshotMissing, CacheError):
+        raise
+    except (http.client.HTTPException, OSError, ValueError):
+        raise CacheError("snapshot transfer failed") from None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        try:
+            connection.close()
+        except Exception:
+            pass
+        if not completed and os.path.lexists(destination):
+            try:
+                if destination.is_file() and not destination.is_symlink():
+                    destination.unlink()
+            except OSError:
+                pass
+
+
+def upload_snapshot(snapshot, platform, credentials):
+    """Upload one bounded snapshot object with a single signed PutObject."""
+    _require(platform in SNAPSHOTS)
+    _require(set(credentials) == set(_CREDENTIAL_KEYS))
+    snapshot = Path(snapshot)
+    payload_hash, size = _file_fingerprint(snapshot)
+    uri, headers = _signed_request(
+        "PUT", SNAPSHOTS[platform], credentials, payload_hash,
+        extra_headers={"x-amz-server-side-encryption": "AES256"},
+    )
+    headers["content-length"] = str(size)
+    check = _wall_clock(TRANSFER_TIMEOUT_SECONDS)
+    connection = _s3_connection()
+    response = None
+    try:
+        with snapshot.open("rb") as body:
+            connection.request(
+                "PUT", uri, body=_CheckedReader(body, check), headers=headers,
+            )
+        response = connection.getresponse()
+        _require(response.status == 200, "snapshot upload failed")
+    except CacheError:
+        raise
+    except (http.client.HTTPException, OSError, ValueError):
+        raise CacheError("snapshot upload failed") from None
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        try:
+            connection.close()
+        except Exception:
+            pass
 
 
 def _oidc_request(environ):
@@ -881,92 +1188,6 @@ def _exchange_session(environ, platform):
     return _sts_credentials(_oidc_token(request, environ), environ, platform)
 
 
-def _aws_environment(credentials):
-    _require(set(credentials) == set(_CREDENTIAL_KEYS))
-    _require(all(_PRINTABLE.fullmatch(value) for value in credentials.values()))
-    return _safe_environment() | {
-        "AWS_ACCESS_KEY_ID": credentials["AWS_ACCESS_KEY_ID"],
-        "AWS_SECRET_ACCESS_KEY": credentials["AWS_SECRET_ACCESS_KEY"],
-        "AWS_SESSION_TOKEN": credentials["AWS_SESSION_TOKEN"],
-        "AWS_REGION": REGION,
-        "AWS_DEFAULT_REGION": REGION,
-        "AWS_CONFIG_FILE": os.devnull,
-        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
-        "AWS_EC2_METADATA_DISABLED": "true",
-    }
-
-
-def _aws(arguments, credentials, *, timeout):
-    try:
-        result = subprocess.run(
-            [AWS_CLI, *arguments], env=_aws_environment(credentials),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=timeout, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise CacheError("AWS CLI invocation failed") from None
-    _require(0 < len(result.stdout) <= MAX_AWS_OUTPUT_BYTES
-             and len(result.stderr) <= MAX_AWS_OUTPUT_BYTES,
-             "AWS CLI output outside limit")
-    _require(result.returncode == 0, "AWS CLI command failed")
-    return result.stdout
-
-
-def download_snapshot(platform, destination, credentials):
-    """Download exactly one bounded snapshot object through the AWS CLI."""
-    _require(platform in SNAPSHOTS)
-    destination = Path(destination)
-    _require(destination.is_absolute() and destination.parent.is_dir()
-             and not os.path.lexists(destination))
-    try:
-        output = _aws(
-            (
-                "s3api", "get-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
-                "--range", f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}", str(destination),
-            ),
-            credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
-        )
-        payload = _json_unique(output)
-        content_range = payload.get("ContentRange")
-        if content_range is not None:
-            match = _CONTENT_RANGE.fullmatch(content_range)
-            _require(match is not None, "invalid snapshot content range")
-            expected = int(match.group(1)) + 1
-            _require(int(match.group(2)) <= MAX_SNAPSHOT_BYTES,
-                     "snapshot object exceeds its byte budget")
-        else:
-            expected = payload.get("ContentLength")
-        _require(type(expected) is int and 0 < expected <= MAX_SNAPSHOT_BYTES,
-                 "invalid snapshot content length")
-        info = destination.lstat()
-        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-                 and info.st_size == expected, "snapshot download is not a complete file")
-        return destination
-    except Exception:
-        if os.path.lexists(destination):
-            destination.unlink()
-        raise
-
-
-def upload_snapshot(snapshot, platform, credentials):
-    """Upload one bounded snapshot object with a single PutObject."""
-    _require(platform in SNAPSHOTS)
-    snapshot = Path(snapshot)
-    info = snapshot.lstat()
-    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES, "invalid snapshot file")
-    output = _aws(
-        (
-            "s3api", "put-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
-            "--body", str(snapshot), "--server-side-encryption", "AES256",
-        ),
-        credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
-    )
-    payload = _json_unique(output)
-    etag = payload.get("ETag")
-    _require(type(etag) is str and bool(etag), "snapshot upload was not confirmed")
-
-
 def _switch_enabled(environ, platform):
     _require(platform in SWITCHES)
     return environ.get(SWITCHES[platform]) == "true"
@@ -976,6 +1197,18 @@ def _absolute_directory(value, label):
     _require(type(value) is str and os.path.isabs(value))
     path = Path(value)
     _require(path.is_dir() and not path.is_symlink(), f"invalid {label}")
+    return path
+
+
+def _absolute_file(value, label):
+    _require(type(value) is str and os.path.isabs(value))
+    path = Path(value)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise CacheError(f"invalid {label}") from None
+    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode),
+             f"invalid {label}")
     return path
 
 
@@ -992,32 +1225,46 @@ def _append_line(path, line):
         print(line, file=output)
 
 
+def _append_lines(path, lines):
+    for line in lines:
+        _require(type(line) is str and line and "\n" not in line and "\r" not in line)
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        offset = 0
+        while offset < len(payload):
+            written = os.write(descriptor, payload[offset:])
+            _require(written > 0)
+            offset += written
+    finally:
+        os.close(descriptor)
+
+
 def _write_client_environment(env_file, client_env):
     _require(set(client_env) == set(CLIENT_KEYS))
-    lines = []
     # Wrapper last: a partial write must leave the build unwrapped rather than
     # pointing it at a binary that the other client variables do not match.
     order = [key for key in CLIENT_KEYS if key != "RUSTC_WRAPPER"] + ["RUSTC_WRAPPER"]
+    lines = []
     for key in order:
         value = client_env[key]
         _require(type(value) is str and value and not any(c in value for c in "\r\n\0"))
         lines.append(f"{key}={value}")
-    with env_file.open("a", encoding="utf-8") as output:
-        for line in lines:
-            print(line, file=output)
+    _append_lines(env_file, lines)
 
 
-def _fallback(output_path, line=FALLBACK_LINE):
+def _fallback(output_path, line=FALLBACK_LINE, key="enabled"):
     print(line, flush=True)
     if output_path is not None:
         try:
-            _append_line(output_path, "enabled=false")
+            _append_line(output_path, f"{key}=false")
         except OSError:
             pass
     return False
 
 
 def _valid_cache(environ, platform):
+    _require(platform in ASSETS)
     cache = Path(environ.get("SCCACHE_DIR", ""))
     runner_temp = Path(environ.get("RUNNER_TEMP", ""))
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink()
@@ -1031,10 +1278,46 @@ def _valid_cache(environ, platform):
 
 
 def restore_from_environment(environ=None, platform=None):
-    """Provision the wrapper and restore one snapshot into an empty cache."""
+    """Download one verified snapshot for a fresh trusted cache job."""
     environ = os.environ if environ is None else environ
     output_path = None
-    cache = None
+    directory = None
+    try:
+        platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
+        _require(platform in ASSETS)
+        if not _switch_enabled(environ, platform):
+            return False
+        runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
+        output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
+        directory = Path(tempfile.mkdtemp(
+            prefix=f"intcad-sccache-restore-{platform}-", dir=runner_temp,
+        ))
+        directory.chmod(0o700)
+        destination = directory / "snapshot.tar.gz"
+        credentials = _exchange_session(environ, platform)
+        download_snapshot(platform, destination, credentials)
+        del credentials
+        digest_value, size = _file_fingerprint(destination)
+        _append_lines(output_path, [
+            "available=true",
+            f"snapshot={destination}",
+            f"sha256={digest_value}",
+            f"bytes={size}",
+        ])
+        return True
+    except Exception:
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        return _fallback(output_path, SNAPSHOT_FALLBACK_LINE, key="available")
+
+
+def materialize_from_environment(environ=None, platform=None):
+    """Verify a downloaded snapshot and install a fresh local compiler cache."""
+    environ = os.environ if environ is None else environ
+    output_path = None
+    env_file = None
+    env_size = None
+    cache_root = wrapper_root = None
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
@@ -1043,52 +1326,99 @@ def restore_from_environment(environ=None, platform=None):
         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
         env_file = _absolute_output(environ.get("GITHUB_ENV"), "GITHUB_ENV")
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
-        wrapper = provision(platform, runner_temp)
+        env_size = env_file.stat().st_size if env_file.exists() else 0
+        _require(not environ.get("SCCACHE_DIR") and not environ.get("RUSTC_WRAPPER"),
+                 "cache is not fresh")
+        snapshot = _absolute_file(
+            environ.get("INTCAD_CACHE_SNAPSHOT"), "INTCAD_CACHE_SNAPSHOT",
+        )
+        _require(snapshot.is_relative_to(runner_temp.resolve(strict=True)),
+                 "snapshot is outside the runner temp")
+        expected_digest = environ.get("INTCAD_CACHE_SNAPSHOT_SHA256")
+        _require(type(expected_digest) is str
+                 and _SHA256.fullmatch(expected_digest) is not None,
+                 "invalid snapshot digest")
+        expected_bytes = environ.get("INTCAD_CACHE_SNAPSHOT_BYTES")
+        _require(type(expected_bytes) is str
+                 and _DECIMAL.fullmatch(expected_bytes) is not None,
+                 "invalid snapshot size")
+        expected = int(expected_bytes)
+        _require(0 < expected <= MAX_SNAPSHOT_BYTES, "snapshot size outside limit")
+        info = snapshot.lstat()
+        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                 and info.st_size == expected,
+                 "snapshot is not the complete downloaded file")
+        digest_value, size = _file_fingerprint(snapshot)
+        _require(digest_value == expected_digest and size == expected,
+                 "snapshot does not match the restore facts")
         cache = _new_cache_directory(platform, runner_temp)
-        snapshot = cache.parent / "snapshot.tar.gz"
-        try:
-            credentials = _exchange_session(environ, platform)
-            download_snapshot(platform, snapshot, credentials)
-            extract_snapshot_file(snapshot, cache)
-        except Exception:
-            _empty_directory(cache)
-            print(SNAPSHOT_FALLBACK_LINE, flush=True)
-        finally:
-            if os.path.lexists(snapshot):
-                snapshot.unlink()
-        _write_client_environment(env_file, _client_environment(platform, wrapper, cache))
+        cache_root = cache.parent
+        wrapper = provision(platform, runner_temp)
+        wrapper_root = wrapper.parent
+        _require(wrapper.is_relative_to(runner_temp.resolve(strict=True)),
+                 "wrapper is outside the runner temp")
+        extract_snapshot_file(snapshot, cache)
+        client_env = _client_environment(platform, wrapper, cache)
+        _write_client_environment(env_file, client_env)
         _append_line(output_path, "enabled=true")
         return True
     except Exception:
-        if cache is not None:
+        for root in (cache_root, wrapper_root):
+            if root is not None:
+                shutil.rmtree(root, ignore_errors=True)
+        if env_file is not None and env_size is not None:
             try:
-                _empty_directory(cache)
-            except Exception:
+                with env_file.open("r+b") as stream:
+                    stream.truncate(env_size)
+            except OSError:
                 pass
-        return _fallback(output_path)
+        return _fallback(output_path, FALLBACK_LINE, key="enabled")
 
 
-def save_from_environment(environ=None, platform=None):
-    """Snapshot the local cache and upload it after a successful build."""
+def package_from_environment(environ=None, platform=None):
+    """Write one bounded tarball of the local cache for the trusted save job."""
     environ = os.environ if environ is None else environ
+    output_path = None
     snapshot = None
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
         if not _switch_enabled(environ, platform):
             return False
+        output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         cache, runner_temp = _valid_cache(environ, platform)
-        wrapper = Path(environ.get("RUSTC_WRAPPER", ""))
-        _require(wrapper.is_absolute() and wrapper.is_file() and not wrapper.is_symlink())
-        credentials = _exchange_session(environ, platform)
         snapshot = create_snapshot(cache, runner_temp)
-        upload_snapshot(snapshot, platform, credentials)
+        size = snapshot.lstat().st_size
+        _append_lines(output_path, [
+            "packed=true",
+            f"path={snapshot}",
+            f"bytes={size}",
+        ])
+        return True
+    except Exception:
+        if snapshot is not None:
+            shutil.rmtree(snapshot.parent, ignore_errors=True)
+        return _fallback(output_path, SAVE_FALLBACK_LINE, key="packed")
+
+
+def save_from_environment(environ=None, platform=None):
+    """Validate the build job's snapshot and upload it once after success."""
+    environ = os.environ if environ is None else environ
+    try:
+        platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
+        _require(platform in ASSETS)
+        if not _switch_enabled(environ, platform):
+            return False
+        artifact = _absolute_file(
+            environ.get("INTCAD_CACHE_ARTIFACT"), "INTCAD_CACHE_ARTIFACT",
+        )
+        validate_snapshot_file(artifact)
+        credentials = _exchange_session(environ, platform)
+        upload_snapshot(artifact, platform, credentials)
+        del credentials
         return True
     except Exception:
         return _fallback(None, SAVE_FALLBACK_LINE)
-    finally:
-        if snapshot is not None:
-            shutil.rmtree(snapshot.parent, ignore_errors=True)
 
 
 def main(argv=None):
@@ -1096,14 +1426,17 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Private local sccache snapshot lifecycle")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for command in ("restore", "save"):
+    for command in ("restore", "materialize", "package", "save"):
         subparser = subparsers.add_parser(command)
         subparser.add_argument("--platform", choices=tuple(ASSETS), required=True)
     args = parser.parse_args(argv)
-    if args.command == "restore":
-        restore_from_environment(platform=args.platform)
-    else:
-        save_from_environment(platform=args.platform)
+    handlers = {
+        "restore": restore_from_environment,
+        "materialize": materialize_from_environment,
+        "package": package_from_environment,
+        "save": save_from_environment,
+    }
+    handlers[args.command](platform=args.platform)
     return 0
 
 

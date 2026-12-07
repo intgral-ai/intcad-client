@@ -260,9 +260,17 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
             r"statuses|deployments|issues|discussions|attestations):\s*write\b", job,
         ))
+        cache_restore = {
+            "build": "cache_restore_linux_x64",
+            "windows": "cache_restore_windows_x64",
+            "macos": "cache_restore_macos_arm64",
+        }
         for ordinary in ("build", "windows", "macos"):
             with self.subTest(ordinary=ordinary):
-                self.assertIn("needs: [admit, release_admission]\n", lanes[ordinary])
+                self.assertIn(
+                    f"needs: [admit, release_admission, {cache_restore[ordinary]}]\n",
+                    lanes[ordinary],
+                )
                 if ordinary == "build":
                     self.assertIn("if: &build_gate >-", lanes[ordinary])
                     self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])
