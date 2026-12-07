@@ -1076,6 +1076,35 @@ class ColdStartTests(unittest.TestCase):
 
 
 class RestoreTests(unittest.TestCase):
+    def test_restore_identifies_the_rejected_oidc_input_without_logging_it(self):
+        url = "https://pipelines.actions.githubusercontent.com/oidc?api-version=2.0"
+        for endpoint, bearer, reason in (
+            (None, "fixture", "endpoint-missing"),
+            (url, None, "bearer-missing"),
+            (url, "x" * 4097, "bearer-length"),
+            (url, "credential with whitespace", "bearer-format"),
+            ("https://fixture.invalid/oidc", "fixture", "endpoint-origin"),
+            (url + "&audience=unexpected", "fixture", "endpoint-query"),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output = root / "output"
+                env = snapshot_environ(root, output=output) | {
+                    "ACTIONS_ID_TOKEN_REQUEST_URL": endpoint,
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": bearer,
+                }
+                with patch.object(cache, "_https_opener",
+                                  side_effect=AssertionError("must not connect")) as opener, \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    self.assertFalse(cache.restore_from_environment(env, "linux-x64"))
+                    opener.assert_not_called()
+                self.assertEqual(read_output(output), {"available": "false"})
+                self.assertEqual(stdout.getvalue().splitlines(), [
+                    "INTCAD_SCCACHE_RESTORE_STAGE oidc-request",
+                    f"INTCAD_SCCACHE_OIDC_REQUEST_REFUSED {reason}",
+                    cache.SNAPSHOT_FALLBACK_LINE,
+                ])
+
     def test_restore_reports_fixed_oidc_and_sts_failure_stages_without_exception_data(self):
         for boundary, stage in (("_oidc_request", "oidc-request"),
                                 ("_oidc_token", "oidc-token"),
