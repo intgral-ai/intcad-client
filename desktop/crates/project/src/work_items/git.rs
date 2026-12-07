@@ -430,7 +430,7 @@ impl Git {
         })
     }
 
-    fn regular_tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+    pub(super) fn regular_tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
         let output = self.output(&args)?;
         if !output.status.success() {

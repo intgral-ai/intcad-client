@@ -358,7 +358,70 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
         Ok(output.stdout)
     };
     let expected = diff(change, mainline)?;
-    Ok(!expected.is_empty() && diff(target, undo)? == expected)
+    let actual = diff(target, undo)?;
+    if expected.is_empty() || actual.is_empty() {
+        return Ok(false);
+    }
+    if actual == expected {
+        return Ok(true);
+    }
+    // A clean text revert can preserve later edits to the same file. Replay just the inverse
+    // three-way text merge and compare its output; do not invoke repository merge drivers.
+    let paths = |from: &str, to: &str| git.text(&[
+        "diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to,
+    ]);
+    let expected_paths = paths(change, mainline)?;
+    if expected_paths != paths(target, undo)? {
+        return Ok(false);
+    }
+    for path in expected_paths.split_terminator('\0') {
+        let (old, new, current, result) = (
+            git.regular_tree_entry(change, path)?,
+            git.regular_tree_entry(mainline, path)?,
+            git.regular_tree_entry(target, path)?,
+            git.regular_tree_entry(undo, path)?,
+        );
+        if old == current && new == result {
+            continue;
+        }
+        let (Some((old_mode, _)), Some((new_mode, _)), Some((current_mode, _)), Some((result_mode, _))) =
+            (old, new, current, result) else { return Ok(false) };
+        if old_mode != new_mode || old_mode != current_mode || old_mode != result_mode {
+            return Ok(false);
+        }
+        let (Some(base), Some(incoming), Some(current), Some(result)) = (
+            git.blob(change, path)?, git.blob(mainline, path)?, git.blob(target, path)?, git.blob(undo, path)?,
+        ) else { return Ok(false) };
+        if !matches_text_revert(git, [&current, &base, &incoming], &result)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bool, DeliveryError> {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            for name in ["current", "base", "incoming"] {
+                let _ = std::fs::remove_file(self.0.join(name));
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let dir = git.private("undo-verification")?.join(format::new_id());
+    std::fs::create_dir(&dir).map_err(|error| DeliveryError::Io(error.to_string()))?;
+    let scratch = Scratch(dir);
+    let files = ["current", "base", "incoming"].map(|name| scratch.0.join(name));
+    for (file, bytes) in files.iter().zip(blobs) {
+        std::fs::write(file, bytes).map_err(|error| DeliveryError::Io(error.to_string()))?;
+    }
+    let names = files.each_ref().map(|file| file.to_str());
+    let [Some(current), Some(base), Some(incoming)] = names else {
+        return Err(DeliveryError::Invalid("the undo verification path is not UTF-8".into()));
+    };
+    let output = git.output(&["merge-file", "--stdout", "--", current, base, incoming])?;
+    Ok(output.status.success() && output.stdout == result)
 }
 
 fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {

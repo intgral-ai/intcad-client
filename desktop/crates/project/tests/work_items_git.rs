@@ -734,12 +734,17 @@ fn delivery_history_does_not_treat_an_unsupported_claim_as_a_receipt() {
 #[test]
 fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let (repo, git) = project("deliver");
+    let base_notes = "hole: 10\nwall: 4\nheight: 20\nwidth: 30\nfinish: raw\n";
+    repo.write("notes.txt", base_notes.as_bytes());
+    repo.commit_all("project notes");
     let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
     repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
     repo.write("record.json", b"{\"hole\": 12}\n");
+    let delivered_notes = base_notes.replace("hole: 10", "hole: 12");
+    repo.write("notes.txt", delivered_notes.as_bytes());
     let other = Item::new(format::new_id(), "ticket", "Another item".into());
     repo.write(&Item::path(&other.id), &format::item_bytes(&other).unwrap());
-    repo.run(&["add", "record.json"]);
+    repo.run(&["add", "record.json", "notes.txt"]);
     repo.run(&["add", &Item::path(&other.id)]);
     repo.run(&["commit", "-q", "-m", "alice"]);
     let alice = git.resolve("HEAD").unwrap();
@@ -817,7 +822,10 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let recorded = deliver::history(&repo.path, item, "refs/heads/main", &claimed_tip).unwrap();
     assert!(!recorded.receipts[0].undone, "a message alone cannot undo CAD content");
 
+    repo.write("notes.txt", delivered_notes.replace("finish: raw", "finish: painted").as_bytes());
+    repo.commit_all("specify finish");
     repo.run(&["revert", "--no-edit", "-m", "1", &delivery.commit]);
+    assert_eq!(repo.read("notes.txt"), base_notes.replace("finish: raw", "finish: painted").into_bytes());
     let reverted = git.resolve("HEAD").unwrap();
     assert_eq!(
         git.blob(&reverted, &delivery.receipt).unwrap(),
@@ -835,6 +843,8 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
         "restore only the work record and receipt",
     ).unwrap();
+    let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
+    assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
         .finish_review(Some(item), "review an already reachable source\n").unwrap();
     assert_eq!(candidate.parents, [restored.commit.clone()]);
