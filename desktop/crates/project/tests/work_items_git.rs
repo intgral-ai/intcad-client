@@ -515,7 +515,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
         "schemaVersion": 3, "uid": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "id": "T-1",
         "title": "Revise the bracket", "text": "Move the mounting hole.",
         "requirements": ["R-1: hole clearance 2 mm"], "parent": null, "goal": "G-1",
-        "waits": [], "attachments": ["drawing.pdf"], "state": "confirmed", "revision": 4
+        "waits": [], "attachments": ["drawing.pdf", "attachments/evidence.txt"], "state": "confirmed", "revision": 4
     });
     repo.write(
         ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json",
@@ -524,26 +524,38 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     let goal = json!({
         "schemaVersion": 3, "uid": "bb9994ea-90ae-44e2-ba69-2189ecab382d", "id": "G-1",
         "title": "Bracket round", "request": "Make it fit.", "checks": ["mass < 50 g"],
-        "rounds": [{"number": 1, "opened": "2026-01-01"}], "state": "open", "revision": 2
+        "rounds": [{"number": 1, "opened": "2026-01-01", "design": ".intcad/rounds/close.sc", "picture": ".intcad/rounds/missing.png"}],
+        "state": "open", "revision": 2
     });
     repo.write(
         ".intcad/tickets/bb9994ea-90ae-44e2-ba69-2189ecab382d.json",
         serde_json::to_string(&goal).unwrap().as_bytes(),
     );
     let event = json!({"at": "2026-01-02", "actor": "person", "ticket": "T-1",
-        "uid": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "action": "comment", "note": "Clearance checked", "revision": 2});
+        "uid": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "action": "comment", "note": "Clearance checked", "revision": 2,
+        "attachments": ["attachments/comment.txt"]});
     repo.write(
         ".intcad/tickets/events.jsonl",
         format!("{}\n", event).as_bytes(),
     );
-    repo.run(&["add", ".intcad/tickets"]);
-    repo.run(&["commit", "-q", "-m", "legacy store"]);
+    repo.write("attachments/evidence.txt", b"evidence\n");
+    repo.write("attachments/comment.txt", b"comment evidence\n");
+    repo.write(".intcad/rounds/close.sc", b"round design\n");
+    repo.commit_all("legacy store");
     let report = migrate::import(&repo.path).unwrap();
     assert_eq!(report.items, 3, "goal, ticket and one requirement");
     assert_eq!(report.events, 1);
     assert_eq!(report.requirements, 1);
     assert!(report.unresolved.is_empty());
-    assert_eq!(report.missing_attachments, vec!["drawing.pdf"]);
+    assert_eq!(report.missing_attachments, vec![".intcad/rounds/missing.png", "drawing.pdf"]);
+    let receipt: migrate::Receipt = serde_json::from_slice(&repo.read(&report.receipt)).unwrap();
+    for path in ["attachments/evidence.txt", "attachments/comment.txt", ".intcad/rounds/close.sc"] {
+        let evidence = receipt.source_files.iter().find(|file| file.path == path).unwrap();
+        assert_eq!(evidence.blob, repo.run(&["rev-parse", &format!("HEAD:{path}")]));
+    }
+    repo.write("attachments/comment.txt", b"edited evidence\n");
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    repo.write("attachments/comment.txt", b"comment evidence\n");
     for (name, _) in &report.refs {
         let tip = git.ref_target(name).unwrap().unwrap();
         let id = name.trim_start_matches("refs/heads/task/");

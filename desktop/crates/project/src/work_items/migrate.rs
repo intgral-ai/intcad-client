@@ -174,7 +174,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
 
     let mut records: Vec<LegacyRecord> = Vec::new();
     let mut unresolved = Vec::new();
-    let mut missing_attachments = Vec::new();
+    let mut evidence_paths = BTreeSet::new();
     for (path, bytes) in &files {
         let value: Value = serde_json::from_slice(bytes.as_slice())
             .map_err(|error| ImportError::Invalid(format!("`{path}`: {error}")))?;
@@ -213,15 +213,12 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
             .or_else(|| object.get("request").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        for attachment in object
-            .get("attachments")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if !root.join(attachment).is_file() {
-                missing_attachments.push(attachment.to_string());
+        collect_attachments(&value, &mut evidence_paths);
+        for round in value.get("rounds").and_then(Value::as_array).into_iter().flatten() {
+            for key in ["picture", "design"] {
+                if let Some(path) = round.get(key).and_then(Value::as_str) {
+                    evidence_paths.insert(path.to_string());
+                }
             }
         }
         records.push(LegacyRecord {
@@ -232,6 +229,18 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
             value,
             path: path.clone(),
         });
+    }
+    for event in &legacy_events {
+        collect_attachments(event, &mut evidence_paths);
+    }
+    let mut missing_attachments = Vec::new();
+    for path in evidence_paths {
+        let Some(file) = read_baseline_evidence(&git, root, &base, &path)? else {
+            missing_attachments.push(path);
+            continue;
+        };
+        input_hashes.push_str(&file.sha256);
+        source_files.push(file);
     }
     let ids: BTreeMap<String, String> = records
         .iter()
@@ -261,7 +270,9 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
         let unreadable = || ImportError::Changed(format!("cannot verify import receipt `{path}`; repair before rerunning import"));
         let bytes = git.blob(&base, path)?.ok_or_else(unreadable)?;
         let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
-        if receipt.inputs_sha256 == inputs && receipt.source_files == source_files {
+        if receipt.inputs_sha256 == inputs && receipt.source_files == source_files
+            && receipt.missing_attachments == missing_attachments
+        {
             let expected: BTreeSet<_> = records.iter().flat_map(|record| {
                 std::iter::once(record.id.clone()).chain(record.requirements().map(|(id, _)| id))
             }).collect();
@@ -550,6 +561,29 @@ fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
 fn receipt_paths(git: &Git, base: &str) -> Result<Vec<String>, ImportError> {
     let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", base, "--", RECEIPT_DIR])?;
     Ok(paths.split_terminator('\0').filter(|path| path.ends_with(".json")).map(str::to_string).collect())
+}
+
+fn collect_attachments(record: &Value, paths: &mut BTreeSet<String>) {
+    paths.extend(record.get("attachments").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).map(str::to_string));
+}
+
+fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Result<Option<SourceFile>, ImportError> {
+    if safe_path(path).is_err() || path.contains(':')
+        || path.split('/').any(|name| matches!(name, "" | "." | "..") || name.eq_ignore_ascii_case(".git"))
+        || (path.to_ascii_lowercase().starts_with(".intcad/") && !path.starts_with(".intcad/rounds/"))
+    {
+        return Ok(None);
+    }
+    let Some(file) = crate::project::tickets::served_file(root, path) else { return Ok(None) };
+    let not_saved = || ImportError::Changed(format!("legacy evidence `{path}` differs from the saved baseline; inspect it before importing"));
+    let Some((_, blob)) = git.regular_tree_entry(base, path)? else { return Err(not_saved()) };
+    let saved = git.blob(base, path)?.ok_or_else(not_saved)?;
+    let current = std::fs::read(file).map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
+    if saved != current {
+        return Err(not_saved());
+    }
+    Ok(Some(SourceFile { path: path.into(), sha256: sha256(&saved), blob }))
 }
 
 struct Plan {
