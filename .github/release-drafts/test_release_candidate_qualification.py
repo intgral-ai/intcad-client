@@ -263,7 +263,8 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
         for ordinary in ("build", "windows", "macos"):
             with self.subTest(ordinary=ordinary):
                 suffix = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}[ordinary]
-                self.assertIn(f"needs: [admit, release_admission, cache_restore_{suffix}]\n", lanes[ordinary])
+                package_gate = ", linux_tar_policy" if ordinary != "build" else ""
+                self.assertIn(f"needs: [admit, release_admission, cache_restore_{suffix}{package_gate}]\n", lanes[ordinary])
                 if ordinary == "build":
                     self.assertIn("if: &build_gate >-", lanes[ordinary])
                     self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])

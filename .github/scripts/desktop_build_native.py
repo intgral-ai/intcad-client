@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import platform
 import shutil
@@ -11,6 +12,7 @@ import sys
 import time
 import uuid
 from pathlib import Path, PurePosixPath
+from zipfile import ZipFile
 
 import desktop_build_cache as desktop_cache
 import desktop_build_policy as policy
@@ -192,6 +194,56 @@ def release_binaries(target_dir, target, suffix):
     return tuple(target_dir / target / "release" / (name + suffix) for name in policy.BINARIES)
 
 
+MAX_NATIVE_BINARY_BYTES = 1024 * 1024 * 1024
+
+
+def packaging_binary_facts(path):
+    info = path.lstat()
+    policy.require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_NATIVE_BINARY_BYTES,
+                   "invalid native package input")
+    return {"sha256": "sha256:" + policy.sha256(path), "bytes": info.st_size}
+
+
+def stage_packaging_binaries(binaries, output):
+    """Copy the already-built binaries; never run Cargo or a packager."""
+    output.mkdir(mode=0o700)
+    pins = {}
+    for source in binaries:
+        expected = packaging_binary_facts(source)
+        destination = output / source.name
+        with source.open("rb") as incoming, destination.open("xb") as outgoing:
+            shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+        policy.require(packaging_binary_facts(destination) == expected,
+                       "native package payload changed while staging")
+        destination.chmod(0o755)
+        pins[source.name] = expected
+    return pins
+
+
+def verify_packaging_zip(stream, target, pins):
+    """Verify the exact native payload member set and digests, without executing anything."""
+    suffixes = {row[3]: row[4] for row in NATIVE.values()}
+    policy.require(target in suffixes, "invalid native packaging target")
+    names = {name + suffixes[target] for name in policy.BINARIES}
+    policy.require(set(pins) == names, "invalid native payload pins")
+    with ZipFile(stream) as archive:
+        members = archive.infolist()
+        policy.require(len(members) == len(names) and {entry.filename for entry in members} == names,
+                       "native package payload member set mismatch")
+        for entry in members:
+            expected = pins[entry.filename]
+            policy.require(not entry.is_dir() and entry.orig_filename == entry.filename and
+                           stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG) and
+                           0 < entry.file_size == expected["bytes"] <= MAX_NATIVE_BINARY_BYTES,
+                           "native package payload type or size mismatch")
+            with archive.open(entry) as content:
+                digest = hashlib.sha256()
+                for block in iter(lambda: content.read(1024 * 1024), b""):
+                    digest.update(block)
+            policy.require("sha256:" + digest.hexdigest() == expected["sha256"],
+                           "native package payload digest mismatch")
+
+
 def stop_compiler_cache(env):
     """Stop the local sccache daemon so the save step sees a complete cache."""
     wrapper = env.get("RUSTC_WRAPPER")
@@ -265,6 +317,7 @@ def main(cache_receipt=None):
     timed("toolchain", install_rust)
     target_dir = scratch / "target"
     binaries = release_binaries(target_dir, target, suffix)
+    packaging = os.environ.get("INTCAD_NATIVE_PACKAGE_PAYLOAD") == "true"
 
     def smoke():
         for name, binary in zip(policy.BINARIES, binaries):
@@ -281,6 +334,7 @@ def main(cache_receipt=None):
     try:
         timed("cargo-release-build",
               lambda: run(*release_command(env["CARGO"], target, target_dir), cwd=desktop, env=env))
+        pins = {path.name: packaging_binary_facts(path) for path in binaries} if packaging else {}
         timed("binary-smoke", smoke)
     finally:
         print(f"::{marker}::", flush=True)
@@ -292,6 +346,12 @@ def main(cache_receipt=None):
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
         json.dump(receipt(facts, runner, target, durations), output, indent=2, sort_keys=True)
         output.write("\n")
+    if packaging:
+        staged = stage_packaging_binaries(binaries, scratch / "package-payload")
+        policy.require(staged == pins, "native package payload changed after smoke")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print("package_binary_pins=" + json.dumps(staged, sort_keys=True, separators=(",", ":")),
+                  file=output)
 
 
 if __name__ == "__main__":

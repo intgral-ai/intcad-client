@@ -134,7 +134,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("intcad-desktop-build-jammy", lanes["release_admission"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}]\n", lanes[job])
+                package_gate = ", linux_tar_policy" if job != "build" else ""
+                self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}{package_gate}]\n", lanes[job])
                 if job == "build":
                     self.assertIn("if: &build_gate >-", lanes[job])
                 else:

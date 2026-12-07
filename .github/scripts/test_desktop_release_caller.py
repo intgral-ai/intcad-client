@@ -329,6 +329,19 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
+    def test_native_packaging_payload_is_default_off_and_uses_build_step_pins(self):
+        windows = self.jobs["windows"]
+        self.assertIn("INTCAD_NATIVE_PACKAGE_PAYLOAD: ${{ needs.linux_tar_policy.result == 'success' && "
+                      "needs.linux_tar_policy.outputs.enabled == 'true' }}", windows)
+        self.assertIn("if: needs.linux_tar_policy.result == 'success' && "
+                      "needs.linux_tar_policy.outputs.enabled == 'true' && "
+                      "steps.build.outputs.package_binary_pins != ''", windows)
+        self.assertIn("- *native-payload-upload", self.jobs["macos"])
+        for name in ("windows", "macos"):
+            self.assertIn("package_payload_id: ${{ steps.native_payload.outputs.artifact-id }}", self.jobs[name])
+            self.assertIn("package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}", self.jobs[name])
+            self.assertNotIn("linux_build_payload", needs(self.jobs[name]))
+
     def test_cache_gates_require_matching_release_and_successful_handoff(self):
         for builder, (suffix, switch) in LANES.items():
             restore = "cache_restore_" + suffix
@@ -383,7 +396,10 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def test_all_three_builders_require_the_admission_but_stay_siblings(self):
         for builder in BUILDERS:
             with self.subTest(builder=builder):
-                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission", "cache_restore_" + LANES[builder][0]])
+                expected = ["admit", "release_admission", "cache_restore_" + LANES[builder][0]]
+                if builder != "build":
+                    expected.append("linux_tar_policy")
+                self.assertEqual(needs(self.jobs[builder]), expected)
         for builder in BUILDERS:
             for sibling in BUILDERS:
                 if sibling != builder:
