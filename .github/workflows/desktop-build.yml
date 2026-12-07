@@ -188,6 +188,7 @@ jobs:
       - name: Upload the verified sccache snapshot
         if: steps.restore.outputs.available == 'true'
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-sccache-snapshot-linux-x64
@@ -225,6 +226,7 @@ jobs:
       - name: Upload the verified sccache snapshot
         if: steps.restore.outputs.available == 'true'
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-sccache-snapshot-windows-x64
@@ -262,6 +264,7 @@ jobs:
       - name: Upload the verified sccache snapshot
         if: steps.restore.outputs.available == 'true'
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-sccache-snapshot-macos-arm64
@@ -334,6 +337,7 @@ jobs:
       - name: Download the verified sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 4
         if: needs.cache_restore_linux_x64.outputs.available == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -343,6 +347,7 @@ jobs:
       - name: Materialize the local sccache cache
         id: cache_materialize
         continue-on-error: true
+        timeout-minutes: 8
         if: needs.cache_restore_linux_x64.outputs.available == 'true'
         env:
           INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
@@ -451,6 +456,7 @@ jobs:
       - name: Package the local sccache snapshot
         id: cache_package
         continue-on-error: true
+        timeout-minutes: 8
         if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
@@ -459,6 +465,7 @@ jobs:
       - name: Upload the local sccache snapshot
         id: cache_upload
         continue-on-error: true
+        timeout-minutes: 4
         if: steps.cache_package.outputs.packed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -497,6 +504,7 @@ jobs:
       - name: Download the verified sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 4
         if: needs.cache_restore_windows_x64.outputs.available == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -505,6 +513,7 @@ jobs:
       - name: Materialize the local sccache cache
         id: cache_materialize
         continue-on-error: true
+        timeout-minutes: 8
         if: needs.cache_restore_windows_x64.outputs.available == 'true'
         env:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
@@ -531,6 +540,7 @@ jobs:
       - name: Package the local sccache snapshot
         id: cache_package
         continue-on-error: true
+        timeout-minutes: 8
         if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
@@ -538,6 +548,7 @@ jobs:
       - name: Upload the local sccache snapshot
         id: cache_upload
         continue-on-error: true
+        timeout-minutes: 4
         if: steps.cache_package.outputs.packed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -566,6 +577,7 @@ jobs:
       - name: Download the verified sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 4
         if: needs.cache_restore_macos_arm64.outputs.available == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -574,6 +586,7 @@ jobs:
       - name: Materialize the local sccache cache
         id: cache_materialize
         continue-on-error: true
+        timeout-minutes: 8
         if: needs.cache_restore_macos_arm64.outputs.available == 'true'
         env:
           INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
@@ -586,6 +599,7 @@ jobs:
       - name: Package the local sccache snapshot
         id: cache_package
         continue-on-error: true
+        timeout-minutes: 8
         if: steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
@@ -593,6 +607,7 @@ jobs:
       - name: Upload the local sccache snapshot
         id: cache_upload
         continue-on-error: true
+        timeout-minutes: 4
         if: steps.cache_package.outputs.packed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -626,6 +641,7 @@ jobs:
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: intcad-sccache-save-linux-x64
@@ -661,6 +677,7 @@ jobs:
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: intcad-sccache-save-windows-x64
@@ -696,6 +713,7 @@ jobs:
       - name: Download the local sccache snapshot
         id: cache_download
         continue-on-error: true
+        timeout-minutes: 8
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: intcad-sccache-save-macos-arm64

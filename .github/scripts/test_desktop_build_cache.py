@@ -72,6 +72,35 @@ CACHE_JOBS = {
         "python": "python3",
     },
 }
+# Step-level cache timeouts and the documented worst-case composition. Step
+# limits keep a hung artifact action inside the job budget even though every
+# cache step is continue-on-error (a job timeout is not). The build lanes use
+# the observed 65-minute Linux compile.
+CACHE_STEP_LIMITS = {
+    "download_snapshot": 4,
+    "materialize": 8,
+    "package": 8,
+    "upload_save": 4,
+    "upload_restore": 8,
+    "download_save": 8,
+}
+CACHE_STEP_NAMES = {
+    "download_snapshot": "Download the verified sccache snapshot",
+    "materialize": "Materialize the local sccache cache",
+    "package": "Package the local sccache snapshot",
+    "upload_save": "Upload the local sccache snapshot",
+    "upload_restore": "Upload the verified sccache snapshot",
+    "download_save": "Download the local sccache snapshot",
+}
+CACHE_STEP_JOBS = {
+    "download_snapshot": "build",
+    "materialize": "build",
+    "package": "build",
+    "upload_save": "build",
+    "upload_restore": "restore",
+    "download_save": "save",
+}
+BUILD_COMPILE_MINUTES = 65
 DOC_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE"
 DOC_SECRET_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 DOC_SESSION_TOKEN = "documented-session-token"
@@ -1874,6 +1903,70 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
         self.assertLess(cache.HELPER_WALL_SECONDS, 60 * 60)
         self.assertGreater(cache.HELPER_WALL_SECONDS, 0)
 
+    def test_every_cache_step_has_an_integer_timeout_below_its_job(self):
+        for platform, values in CACHE_JOBS.items():
+            for role, step_name in CACHE_STEP_NAMES.items():
+                job = self.jobs[values[CACHE_STEP_JOBS[role]]]
+                step = workflow_step(job, step_name)
+                limit = CACHE_STEP_LIMITS[role]
+                with self.subTest(platform=platform, step=step_name):
+                    self.assertEqual(step.count("timeout-minutes:"), 1)
+                    self.assertRegex(
+                        step, rf"\n        timeout-minutes: {limit}\n",
+                    )
+                    self.assertEqual(workflow_step_timeout(step), limit)
+                    self.assertLess(limit, workflow_job_timeout(job))
+
+    def test_documented_cache_step_costs_fit_each_job_budget(self):
+        self.assertEqual(cache.HELPER_WALL_SECONDS % 60, 0)
+        helper_minutes = cache.HELPER_WALL_SECONDS // 60
+        self.assertEqual(helper_minutes, 50)
+        for lane in ("build", "windows", "macos"):
+            job = self.jobs[lane]
+            build_cache = sum(
+                workflow_step_timeout(workflow_step(job, name))
+                for role, name in CACHE_STEP_NAMES.items()
+                if CACHE_STEP_JOBS[role] == "build"
+            )
+            with self.subTest(lane=lane):
+                self.assertEqual(build_cache, 24)
+                self.assertLessEqual(
+                    BUILD_COMPILE_MINUTES + build_cache,
+                    workflow_job_timeout(job),
+                )
+        for platform, values in CACHE_JOBS.items():
+            with self.subTest(platform=platform, job=values["restore"]):
+                job = self.jobs[values["restore"]]
+                upload = workflow_step_timeout(
+                    workflow_step(job, CACHE_STEP_NAMES["upload_restore"]),
+                )
+                self.assertLessEqual(
+                    helper_minutes + upload, workflow_job_timeout(job),
+                )
+            with self.subTest(platform=platform, job=values["save"]):
+                job = self.jobs[values["save"]]
+                download = workflow_step_timeout(
+                    workflow_step(job, CACHE_STEP_NAMES["download_save"]),
+                )
+                self.assertLessEqual(
+                    download + helper_minutes, workflow_job_timeout(job),
+                )
+
+    def test_helper_snapshot_phase_cap_fits_materialize_and_package(self):
+        self.assertEqual(cache.SNAPSHOT_WALL_SECONDS, 300)
+        self.assertLess(cache.SNAPSHOT_WALL_SECONDS, cache.HELPER_WALL_SECONDS)
+        for lane in ("build", "windows", "macos"):
+            job = self.jobs[lane]
+            for name in (
+                "Materialize the local sccache cache",
+                "Package the local sccache snapshot",
+            ):
+                with self.subTest(lane=lane, step=name):
+                    self.assertLess(
+                        cache.SNAPSHOT_WALL_SECONDS,
+                        workflow_step_timeout(workflow_step(job, name)) * 60,
+                    )
+
     def test_cache_checkout_is_fail_soft_but_build_checkout_is_not(self):
         first = self.jobs["cache_restore_linux_x64"]
         self.assertIn("steps:\n      - &control_failsoft\n", first)
@@ -2694,6 +2787,20 @@ def workflow_job(text, name):
     match = re.search(r"\n  [a-z][a-z0-9_]*:\n", text[start + 1:])
     end = start + 1 + match.start() if match else len(text)
     return text[start:end]
+
+
+def workflow_job_timeout(job):
+    match = re.search(r"^    timeout-minutes: ([0-9]+)$", job, flags=re.M)
+    if match is None:
+        raise AssertionError("job has no integer timeout-minutes")
+    return int(match.group(1))
+
+
+def workflow_step_timeout(step):
+    match = re.search(r"^        timeout-minutes: ([0-9]+)$", step, flags=re.M)
+    if match is None:
+        raise AssertionError("step has no integer timeout-minutes")
+    return int(match.group(1))
 
 
 def workflow_step(job, name):

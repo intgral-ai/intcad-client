@@ -70,7 +70,11 @@ CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_CACHE_BYTES = CACHE_SIZE_BYTES + 256 * 1024 * 1024
 TIMEOUT_SECONDS = 30
 TRANSFER_TIMEOUT_SECONDS = 600
-SNAPSHOT_WALL_SECONDS = 600
+# The snapshot extraction/creation/validation cap stays below the 8-minute
+# materialize and package step timeouts, so a bounded snapshot phase reaches
+# this helper's fixed fallback instead of a canceling step timeout. Byte and
+# member budgets are unchanged.
+SNAPSHOT_WALL_SECONDS = 300
 # One total wall-clock budget per helper invocation. It stays below the
 # 60-minute cache-job timeout so this helper always reaches its fixed
 # fallback line and exits 0 before GitHub can fail the job. The per-phase caps
