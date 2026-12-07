@@ -160,5 +160,5 @@ against the named baselines; product builds, tests, and launches do not apply.
 [workflow-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/repository-workflow/
 [signin]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/desktop-sign-in.md
 [signin-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/desktop-sign-in/
-[renewal]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/proposals/desktop-identity-renewal.md
-[renewal-wiki]: https://intcad-doc-wiki-staging.up.railway.app/proposals/desktop-identity-renewal/
+[renewal]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/future/identity-renewal.md
+[renewal-wiki]: https://intcad-doc-wiki-staging.up.railway.app/future/identity-renewal/
