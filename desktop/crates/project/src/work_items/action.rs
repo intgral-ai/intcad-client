@@ -560,18 +560,9 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         format::safe_id(&journal.action)?;
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
-        let published = match &journal.commit {
-            Some(commit) if git.object_kind(commit)?.as_deref() == Some("commit") => {
-                let tree = git.commit_tree(commit)?;
-                let branch_tip = git.ref_target(&format!("refs/heads/{}", journal.branch))?;
-                journal.tree.as_deref() == Some(tree.as_str())
-                    && (branch_tip.as_deref() == Some(commit.as_str())
-                        || git.resolve("HEAD").ok().as_deref() == Some(commit.as_str()))
-            }
-            _ => false,
-        };
-        if published {
-            let _ = std::fs::remove_file(&path);
+        if published_checkout_matches(git, &journal)? {
+            std::fs::remove_file(&path).map_err(|error| ActionError::Io(error.to_string()))?;
+            sync_archive_parents(&path, git.git_dir())?;
             let _ = std::fs::remove_dir_all(&backups);
             let _ = std::fs::remove_dir_all(&staging);
             outcomes.push(Recovery::Cleaned(journal.action));
@@ -592,6 +583,36 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         });
     }
     Ok(outcomes)
+}
+
+fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, ActionError> {
+    let Some(commit) = &journal.commit else { return Ok(false) };
+    let branch = format!("refs/heads/{}", journal.branch);
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+        || git.ref_target(&branch)?.as_ref() != Some(commit)
+        || git.object_kind(commit)?.as_deref() != Some("commit")
+        || git.parents(commit)? != [journal.base.clone()]
+    {
+        return Ok(false);
+    }
+    let tree = git.commit_tree(commit)?;
+    if journal.tree.as_deref() != Some(tree.as_str())
+        || git.text(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
+        || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path))
+    {
+        return Ok(false);
+    }
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        let expected = (!entry.new_sha256.is_empty()).then_some(entry.new_sha256.as_str());
+        if git.blob(commit, &entry.path)?.as_deref().map(sha256).as_deref() != expected
+            || regular_file_digest(git.root(), &entry.path)?.as_deref() != expected
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
@@ -762,6 +783,51 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_only_cleans_a_published_action_when_its_checkout_matches() {
+        for state in ["consistent", "edited-file", "edited-index", "detached"] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            let mut writer = Writer::begin(&git).unwrap();
+            let result = writer.commit("save", &[("new.txt".into(), Some(b"saved\n".to_vec()))]).unwrap();
+            drop(writer);
+            let action = "interrupted-after-publication";
+            let staging = git.private(&format!("staging/{action}")).unwrap();
+            write_synced(&staging.join("new.txt"), b"saved\n").unwrap();
+            let path = git.private("journal").unwrap().join(format!("{action}.json"));
+            write_json(&path, &Journal {
+                action: action.into(), branch: "main".into(), base,
+                commit: Some(result.commit.clone()), tree: Some(result.tree),
+                paths: vec![JournalPath { path: "new.txt".into(), new_sha256: sha256(b"saved\n"),
+                    old_sha256: None, old_exists: false }],
+                started_unix_nanos: 0,
+            }).unwrap();
+            match state {
+                "edited-file" => std::fs::write(root.join("new.txt"), b"external\n").unwrap(),
+                "edited-index" => {
+                    std::fs::write(root.join("other.txt"), b"staged\n").unwrap();
+                    git.text(&["add", "--", "other.txt"]).unwrap();
+                }
+                "detached" => { git.text(&["checkout", "--detach", &result.commit]).unwrap(); }
+                _ => {}
+            };
+            let index = git.text(&["write-tree"]).unwrap();
+            let file = std::fs::read(root.join("new.txt")).unwrap();
+            let outcome = recover(&git).unwrap();
+            if state == "consistent" {
+                assert!(matches!(outcome.as_slice(), [Recovery::Cleaned(_)]), "{outcome:?}");
+            } else {
+                let [Recovery::Manual { directory, .. }] = outcome.as_slice() else { panic!("{state}: {outcome:?}") };
+                assert_eq!(std::fs::read(directory.join("new/new.txt")).unwrap(), b"saved\n");
+            }
+            assert_eq!(git.resolve("HEAD").unwrap(), result.commit);
+            assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+            assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), file);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
 
     #[test]
     fn staged_tree_verification_refuses_an_unselected_index_entry() {
