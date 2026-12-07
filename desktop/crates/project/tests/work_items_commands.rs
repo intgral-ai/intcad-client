@@ -247,7 +247,52 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
     assert!(tickets::comment(&path, &legacy.id, &host.person(), "No task checkout exception", &[], false)
         .unwrap_err().to_string().contains("read-only"));
+    git.text(&["checkout", "-q", &original_branch]).unwrap();
+    git.text(&["revert", "--no-edit", result["receiptCommit"].as_str().unwrap()]).unwrap();
+    assert!(!path.join(".intcad/work-items/legacy-read-only").exists());
+    assert!(tickets::comment(&path, &legacy.id, &host.person(), "Reverting the receipt must not reopen legacy writes", &[], false)
+        .unwrap_err().to_string().contains("read-only"));
     assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
+    use intcad_project::{project::tickets, work_items::{Git, migrate}};
+    let (path, _) = project();
+    let git = Git::open(&path).unwrap();
+    let person = tickets::Person { account: "synthetic".into(), name: "Pat".into() };
+    let by = tickets::Who::of(tickets::Actor::Person, Some(&person));
+    let legacy = tickets::create(&path, tickets::Draft { title: "Old import".into(), ..Default::default() },
+        &by, &tickets::Limit::default()).unwrap();
+    git.text(&["add", "--", ".intcad/tickets"]).unwrap();
+    git.text(&["commit", "-qm", "legacy records"]).unwrap();
+    let (branch, base) = git.branch_tip().unwrap();
+    let imported = migrate::import(&path).unwrap();
+    let receipt_commit = imported.receipt_commit.unwrap();
+    let marker = ".intcad/work-items/legacy-read-only";
+    let (task_ref, tip) = &imported.refs[0];
+    let old_task_tree = git.tree_from(Some(tip), &[(marker.into(), None)]).unwrap();
+    let old_task = git.commit_object(&old_task_tree, &[base.clone()], "old importer task\n").unwrap();
+    let mut receipt: migrate::Receipt = serde_json::from_slice(&git.blob(&receipt_commit, &imported.receipt).unwrap().unwrap()).unwrap();
+    receipt.commits.insert(legacy.uid.clone(), old_task.clone());
+    let old_receipt_tree = git.tree_from(Some(&receipt_commit), &[
+        (marker.into(), None), (imported.receipt.clone(), Some(serde_json::to_vec(&receipt).unwrap())),
+    ]).unwrap();
+    let old_receipt = git.commit_object(&old_receipt_tree, &[base], "old importer receipt\n").unwrap();
+    git.text(&["checkout", "-q", "--detach", &old_task]).unwrap();
+    git.text(&["update-ref", task_ref, &old_task, tip]).unwrap();
+    git.text(&["update-ref", &format!("refs/heads/{branch}"), &old_receipt, &receipt_commit]).unwrap();
+    git.text(&["checkout", "-q", &branch]).unwrap();
+    assert!(migrate::import(&path).unwrap().rerun);
+    git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
+    assert!(!path.join(marker).exists());
+    assert!(!path.join(&imported.receipt).exists());
+    assert_eq!(tickets::load(&path, &legacy.id).unwrap().title, "Old import");
+    let error = tickets::comment(&path, &legacy.id, &by, "old task must be read-only", &[], false).unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+    assert_eq!(git.resolve("HEAD").unwrap(), old_task);
+    assert!(git.status().unwrap().is_empty());
     std::fs::remove_dir_all(path).unwrap();
 }
 

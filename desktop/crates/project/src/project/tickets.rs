@@ -1033,13 +1033,8 @@ fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Loc
         }
     }
     let lock = Lock::acquire(&git).map_err(|error| refused(&error))?;
-    if git.has_head().map_err(|error| refused(&error))? {
-        let head = git.resolve("HEAD").map_err(|error| refused(&error))?;
-        for path in [migrate::LEGACY_READ_ONLY, migrate::RECEIPT_DIR] {
-            if git.tree_entry(&head, path).map_err(|error| refused(&error))?.is_some() {
-                return Err(TicketError::Refused("legacy Tickets are read-only after Work Items migration; use the versioned task instead".into()));
-            }
-        }
+    if migrate::legacy_cutover(&git).map_err(|error| refused(&error))? {
+        return Err(TicketError::Refused("legacy Tickets are read-only after Work Items migration; use the versioned task instead".into()));
     }
     Ok(Some(lock))
 }

@@ -27,6 +27,28 @@ pub const RECEIPT_DIR: &str = ".intcad/work-items/import";
 /// Versioned cutover marker carried on the base and imported task branches.
 pub(crate) const LEGACY_READ_ONLY: &str = ".intcad/work-items/legacy-read-only";
 
+/// Has this local repository already published an import? The old writer must
+/// stay disabled on pre-marker task branches and after reverting a receipt.
+pub(crate) fn legacy_cutover(git: &Git) -> Result<bool, GitError> {
+    let has_head = git.has_head()?;
+    if has_head {
+        let head = git.resolve("HEAD")?;
+        if git.tree_entry(&head, LEGACY_READ_ONLY)?.is_some() || git.tree_entry(&head, RECEIPT_DIR)?.is_some() {
+            return Ok(true);
+        }
+    }
+    // Only additions/modifications count, not deletions. History stays untouched;
+    // a separate repository with only the original baseline remains writable.
+    let receipt = format!(":(glob){RECEIPT_DIR}/*.json");
+    let mut args = vec!["log", "--branches", "--full-history", "--no-show-signature", "--no-ext-diff",
+        "--no-textconv", "--no-renames", "--format=%H", "--diff-filter=AM", "-1"];
+    if has_head {
+        args.push("HEAD");
+    }
+    args.extend(["--", &receipt]);
+    Ok(!git.text(&args)?.is_empty())
+}
+
 /// Why an import could not finish.
 #[derive(Debug)]
 pub enum ImportError {
