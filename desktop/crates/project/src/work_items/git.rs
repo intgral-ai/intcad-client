@@ -209,11 +209,10 @@ impl Git {
     /// The status entries of the work tree and index.
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "-M",
-            "--untracked-files=all",
+            OsStr::new("-c"), self.no_hooks_option().as_os_str(),
+            OsStr::new("--no-optional-locks"), OsStr::new("status"),
+            OsStr::new("--porcelain=v1"), OsStr::new("-z"), OsStr::new("-M"),
+            OsStr::new("--untracked-files=all"),
         ])?;
         if !output.status.success() {
             return Err(git_failed("status", &output));
@@ -601,6 +600,13 @@ impl Git {
         let mut option = OsString::from("core.hooksPath=");
         option.push(self.git_dir.join("HEAD"));
         option
+    }
+
+    pub(super) fn text_without_hooks(&self, args: &[&str]) -> Result<String, GitError> {
+        let option = self.no_hooks_option();
+        let mut command = vec![OsStr::new("-c"), option.as_os_str()];
+        command.extend(args.iter().map(OsStr::new));
+        self.text(&command)
     }
 
     /// The object id a ref currently points to, or `None` when absent.

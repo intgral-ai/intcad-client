@@ -456,6 +456,25 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
                 Err(error) => return Err(ActionError::Io(format!("could not check `{marker}`: {error}"))),
             }
         }
+        match std::fs::read_to_string(registration.join("rebase-merge/update-refs")) {
+            Ok(pending) => {
+                let mut rows = pending.lines();
+                let object_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+                while let Some(branch) = rows.next() {
+                    if branch == reference {
+                        return Ok(true);
+                    }
+                    if !branch.starts_with("refs/heads/")
+                        || !rows.next().is_some_and(object_id)
+                        || !rows.next().is_some_and(object_id)
+                    {
+                        return Err(ActionError::Verification("could not verify the in-progress rebase ref queue".into()));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ActionError::Io(format!("could not check the in-progress rebase ref queue: {error}"))),
+        }
     }
     Ok(false)
 }
@@ -572,17 +591,13 @@ fn publish_checkout(
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
     // Two-tree checkout refuses overwriting worktree changes instead of forcing a reset.
-    use std::ffi::OsStr;
-    git.text(&[
-        OsStr::new("-c"), git.no_hooks_option().as_os_str(), OsStr::new("read-tree"),
-        OsStr::new("-m"), OsStr::new("-u"), update.old.as_ref(), update.new.as_ref(),
-    ])?;
+    git.text_without_hooks(&["read-tree", "-m", "-u", &update.old, &update.new])?;
     #[cfg(test)]
     tests::interrupt_at("publication-checkout");
     after_checkout()?;
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
         || !checkout_status_is_safe(git)?
-        || git.text(&["write-tree"])? != tree
+        || git.text_without_hooks(&["write-tree"])? != tree
         || git.status()?.iter().any(|entry| {
             !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
         })
@@ -614,7 +629,7 @@ pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str)
     }
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != reference
         || git.resolve("HEAD")? != commit
-        || git.text(&["write-tree"])? != git.commit_tree(commit)?
+        || git.text_without_hooks(&["write-tree"])? != git.commit_tree(commit)?
     {
         return Err(ActionError::Verification("the target branch or index changed before publication".into()));
     }
@@ -831,7 +846,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
     let tree = git.commit_tree(commit)?;
     if journal.tree.as_deref() != Some(tree.as_str())
         || !checkout_status_is_safe(git)?
-        || git.text(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
         || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path))
     {
         return Ok(false);
@@ -898,7 +913,7 @@ fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bo
     let branch = format!("refs/heads/{}", journal.branch);
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.resolve("HEAD").ok().as_deref() != Some(journal.base.as_str())
-        || git.text(&["write-tree"]).ok().as_deref() != Some(git.commit_tree(&journal.base)?.as_str())
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(git.commit_tree(&journal.base)?.as_str())
     {
         return Ok(false);
     }
@@ -1216,6 +1231,35 @@ mod tests {
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_out_publication_verification_does_not_run_a_late_index_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "candidate\n").unwrap();
+        let lock = Lock::acquire(&git).unwrap();
+        publish_checkout(&git, &RefUpdate { name: "refs/heads/main".into(), old: base, new: commit.clone() },
+            &[], || {
+                // Force a status refresh without changing the installed content.
+                std::fs::File::open(root.join("model.txt")).unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+                let hooks = git.private("late-hooks").unwrap();
+                let hook = hooks.join("post-index-change");
+                std::fs::write(&hook, b"#!/bin/sh\nprintf ran > ran-late-index-hook\n").unwrap();
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+                git.text(&["config", "core.hooksPath", hooks.to_str().unwrap()])?;
+                Ok(())
+            },
+        ).unwrap();
+        assert!(!root.join("ran-late-index-hook").exists());
+        assert_eq!(git.resolve("HEAD").unwrap(), commit);
+        drop(lock);
         std::fs::remove_dir_all(root).unwrap();
     }
 

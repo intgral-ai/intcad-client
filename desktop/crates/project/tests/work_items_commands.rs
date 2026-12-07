@@ -240,6 +240,19 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
     assert!(error.to_string().contains("in-progress"), "{error}");
     assert_eq!(git.resolve(&target_ref).unwrap(), target);
     assert!(Command::new("git").current_dir(&other_checkout).args(["rebase", "--abort"]).output().unwrap().status.success());
+    if git.version() >= intcad_project::work_items::git::Version(2, 38, 0) {
+        let in_linked_checkout = |args: &[&str]| Command::new("git").current_dir(&other_checkout).args(args)
+            .env("GIT_EDITOR", "false").output().unwrap();
+        assert!(in_linked_checkout(&["checkout", "-q", "contributor"]).status.success());
+        let rebase = in_linked_checkout(&["rebase", "--update-refs", "--onto", &conflicting_base, &main]);
+        assert!(!rebase.status.success());
+        let pending_refs = std::fs::read_to_string(admin.join("rebase-merge/update-refs")).unwrap();
+        assert!(pending_refs.lines().any(|entry| entry == target_ref));
+        let error = publish(&mut session, request.clone()).unwrap_err();
+        assert!(error.to_string().contains("in-progress"), "{error}");
+        assert_eq!(git.resolve(&target_ref).unwrap(), target);
+        assert!(in_linked_checkout(&["rebase", "--abort"]).status.success());
+    }
     git.worktree_remove(&other_checkout).unwrap();
 
     let published = publish(&mut session, request).unwrap();
