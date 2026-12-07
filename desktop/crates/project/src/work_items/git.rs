@@ -379,7 +379,7 @@ impl Git {
 
     /// A private path under `.git/intcad-work-items`, created when missing.
     pub fn private(&self, name: &str) -> Result<PathBuf, GitError> {
-        let path = self.git_dir.join("intcad-work-items").join(name);
+        let path = self.private_path(name);
         std::fs::create_dir_all(&path).map_err(|error| {
             GitError::Repository(format!(
                 "could not make Work Items state at `{}`: {error}",
@@ -387,6 +387,11 @@ impl Git {
             ))
         })?;
         Ok(path)
+    }
+
+    /// Locate a private path without creating it.
+    pub(crate) fn private_path(&self, name: &str) -> PathBuf {
+        self.git_dir.join("intcad-work-items").join(name)
     }
 
     /// Write bytes as a loose blob and return its id.

@@ -1016,6 +1016,22 @@ fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Loc
         Err(error) => return Err(refused(&error)),
     }
     let git = Git::open(root).map_err(|error| refused(&error))?.exact_local_objects();
+    if vfs::current_scope().is_some() {
+        check_store_path(root, git.git_dir(), false)?;
+        // Before creating anything, check each existing ancestor and the first
+        // missing child. The scope API requires that a new path's parent exists.
+        let state = git.private_path("");
+        let dir = git.private_path("lock");
+        check_store_path(root, &state, false)?;
+        if state.is_dir() {
+            check_store_path(root, &dir, false)?;
+            if dir.is_dir() {
+                for name in ["writer.guard", "writer.lock"] {
+                    check_store_path(root, &dir.join(name), true)?;
+                }
+            }
+        }
+    }
     let lock = Lock::acquire(&git).map_err(|error| refused(&error))?;
     if git.has_head().map_err(|error| refused(&error))? {
         let head = git.resolve("HEAD").map_err(|error| refused(&error))?;

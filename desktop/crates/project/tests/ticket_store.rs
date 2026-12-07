@@ -6,6 +6,63 @@ use solidcraft_engine::{Session, schema::ParamCheck};
 use tickets::{Draft, Host, Person, State};
 
 #[test]
+fn guarded_legacy_creation_does_not_write_a_lock_outside_the_project() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let root = active.project.root();
+    let external = scratch.0.join("separate-git-dir");
+    let initialized = std::process::Command::new("git").current_dir(root)
+        .args(["init", "-q", "--separate-git-dir"]).arg(&external).output().unwrap();
+    assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
+    let mut session = Session::default();
+    session.path = Some(active.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        ..Default::default()
+    };
+    let scope = PathScope::new([root.to_path_buf()]);
+    let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft",
+        &json!({"title":"Must not write"})).unwrap().unwrap_err();
+    assert!(error.to_string().contains("file scope"), "{error}");
+    assert!(!external.join("intcad-work-items").exists());
+    assert!(tickets::list(root).unwrap().is_empty());
+    assert!(tickets::events(root, None).unwrap().is_empty());
+}
+
+#[test]
+fn guarded_legacy_creation_can_initialize_its_own_git_lock() {
+    use intcad_project::command::TicketTarget;
+    use solidcraft_io::vfs::PathScope;
+
+    let scratch = Workspace::new();
+    let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+    let root = active.project.root();
+    assert!(std::process::Command::new("git").current_dir(root)
+        .args(["init", "-q"]).status().unwrap().success());
+    let mut session = Session::default();
+    session.path = Some(active.design.to_string_lossy().into_owned());
+    let stamp = session.document_stamp();
+    let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+    let host = Host {
+        enabled: true,
+        account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+        ..Default::default()
+    };
+    let scope = PathScope::new([root.to_path_buf()]);
+    let made = target.create_ticket(&mut session, &host, &scope, "ticket.draft",
+        &json!({"title":"Within scope"})).unwrap().unwrap();
+    assert_eq!(made["ticket"]["state"], "draft");
+    assert!(root.join(".git/intcad-work-items/lock/writer.guard").is_file());
+    assert_eq!(tickets::events(root, None).unwrap().len(), 1);
+}
+
+#[test]
 fn guarded_quota_refuses_a_truncated_project_count_before_writing() {
     use intcad_project::command::TicketTarget;
     use solidcraft_io::vfs::PathScope;
