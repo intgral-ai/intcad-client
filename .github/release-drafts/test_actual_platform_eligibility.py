@@ -49,7 +49,7 @@ def digest(raw):
     return "sha256:" + sha256(raw).hexdigest()
 
 
-def metadata(revision=SOURCE):
+def metadata(revision=SOURCE, root=CHECKOUT):
     source = f"{ENGINE_URL}?rev={revision}#{revision}"
     engine = {
         "name": "solidcraft-engine", "version": "0.1.3", "source": source,
@@ -57,10 +57,10 @@ def metadata(revision=SOURCE):
     }
     desktop = {
         "name": "solidcraft", "version": "0.1.4", "source": None,
-        "id": f"path+file://{CHECKOUT}/desktop#solidcraft@0.1.4",
+        "id": f"path+file://{root}/desktop#solidcraft@0.1.4",
     }
     return {
-        "version": 1, "workspace_root": str(CHECKOUT / "desktop"),
+        "version": 1, "workspace_root": str(root / "desktop"),
         "workspace_members": [desktop["id"]], "packages": [desktop, engine],
         "resolve": {"root": desktop["id"], "nodes": [
             {"id": desktop["id"], "dependencies": [engine["id"]]},
@@ -93,6 +93,21 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
             root=CHECKOUT, revision=CLIENT_SHA, tree=CLIENT_TREE, desktop_lock=self.lock,
             cargo_metadata=metadata(),
         )
+        second_root = Path("/staging/second-reviewed-client")
+        second_lock = b"# a second synthetic desktop Cargo.lock\nversion = 4\n"
+        second_sha, second_tree = "7" * 40, "6" * 40
+        self.second_pins = candidate.ClientSourcePins(
+            ref="refs/heads/int1501/desktop-test-0.1.5", revision=second_sha, tree=second_tree,
+            lock_sha256=digest(second_lock),
+        )
+        self.second_checkout = candidate.ClientCheckoutFacts(
+            root=second_root, revision=second_sha, tree=second_tree, desktop_lock=second_lock,
+            cargo_metadata=metadata(root=second_root),
+        )
+        self.second_binding = self.binding | {
+            "sourceRef": self.second_pins.ref, "sourceRevision": second_sha,
+            "sourceTree": second_tree, "lockSha256": self.second_pins.lock_sha256,
+        }
         self.record_pins = PlatformEligibilityPins(
             control_sha=CONTROL, run_id=RUN, policy_sha256=POLICY, source_revision=SOURCE,
             source_tree=TREE, source_lock_sha256=PLATFORM_LOCK, record_sha256=digest(self.record),
@@ -137,6 +152,23 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
 
     def test_actual_platform_record_binds_the_pinned_client_candidate(self):
         self.assertEqual(self.qualify(), self.binding)
+
+    def test_actual_record_is_reusable_for_two_distinct_client_admissions(self):
+        # Offline fixture proof of applicability, not live reuse acceptance.
+        first = candidate.ClientAdmission(
+            binding=self.binding, source_pins=self.source_pins, checkout=self.checkout,
+        )
+        second = candidate.ClientAdmission(
+            binding=self.second_binding, source_pins=self.second_pins, checkout=self.second_checkout,
+        )
+        admission = candidate.admit_release(
+            admissions=(first, second), run=self.run, attempt_jobs=self.jobs,
+            artifact=self.artifact, raw_archive=self.archive, platform_pins=self.platform_pins,
+            now=NOW,
+        )
+        self.assertEqual(admission.qualification_sha256, digest(self.record))
+        self.assertEqual(admission.engine_revision, SOURCE)
+        self.assertEqual(admission.bindings, (self.binding, self.second_binding))
 
     def test_wrong_engine_or_lock_is_refused(self):
         for field, value in (

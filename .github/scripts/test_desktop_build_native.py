@@ -74,18 +74,24 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
 
     def test_three_siblings_follow_the_one_protected_admission(self):
         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
-        parts = re.split(r"^  ([a-z-]+):\n", jobs, flags=re.M)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
         lanes = dict(zip(parts[1::2], parts[2::2]))
-        self.assertEqual(set(lanes), {"admit", "build", "windows", "macos"})
+        self.assertEqual(set(lanes), {"admit", "release_admission", "build", "windows", "macos"})
         self.assertIn("int1501-protected-desktop-build", top)
+        self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
         self.assertIn(
             "on:\n"
             "  workflow_dispatch:\n"
             "  workflow_call:\n"
+            "    secrets:\n"
+            "      PLATFORM_EVIDENCE_TOKEN:\n"
+            "        description: Read-only Platform evidence credential\n"
+            "        required: false\n"
             "    outputs:\n",
             top,
         )
+        self.assertNotIn("inputs:", top)
         self.assertIn("contents: read", top)
         for guard in ("github.event_name == 'workflow_call'",
                       "github.repository_id == '1472230509'", "github.ref_protected",
@@ -96,18 +102,54 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs.count("GH_TOKEN:"), 1)
         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
+        self.assertIn("needs: admit\n", lanes["release_admission"])
+        self.assertIn(
+            "github.workflow_ref == "
+            "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+            lanes["release_admission"],
+        )
+        self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
+        self.assertIn("permissions:\n      contents: read\n", lanes["release_admission"])
+        self.assertEqual(lanes["release_admission"].count("secrets."), 1)
+        self.assertNotIn("id-token", lanes["release_admission"])
+        for output in ("binding_sha256", "qualification_sha256", "engine_revision",
+                       "source_revision", "source_tree", "lock_sha256", "workflow_sha"):
+            with self.subTest(output=output):
+                self.assertIn(
+                    f"{output}: ${{{{ steps.admission.outputs.{output} }}}}",
+                    lanes["release_admission"],
+                )
+        self.assertIn("release_admission.py", lanes["release_admission"])
+        self.assertIn("platform_eligibility_approvals.json", lanes["release_admission"])
+        self.assertIn("name: intcad-release-admission", lanes["release_admission"])
+        for member in ("binding.json", "admission.json"):
+            self.assertIn(f"/intcad-release-admission/{member}", lanes["release_admission"])
+        self.assertIn("if-no-files-found: error", lanes["release_admission"])
+        self.assertNotIn("intcad-desktop-build-jammy", lanes["release_admission"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn("needs: admit\n", lanes[job])
-                self.assertIn("github.run_attempt == '1'", lanes[job])
+                self.assertIn("needs: [admit, release_admission]\n", lanes[job])
+                if job == "build":
+                    self.assertIn("if: &build_gate >-", lanes[job])
+                else:
+                    self.assertIn("if: *build_gate\n", lanes[job])
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
+                self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])
+        for forbidden in ("linux_tar_policy", "linux_tar_input", "linux_build_payload",
+                          "linux_tar", "package_linux_tarball", "make_linux_tarball"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, WORKFLOW.read_text())
 
     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
         block = top.split("\n  workflow_call:\n", 1)[1]
         self.assertEqual(
             block,
+            "    secrets:\n"
+            "      PLATFORM_EVIDENCE_TOKEN:\n"
+            "        description: Read-only Platform evidence credential\n"
+            "        required: false\n"
             "    outputs:\n"
             "      artifact_id:\n"
             "        description: Jammy build evidence artifact ID\n"

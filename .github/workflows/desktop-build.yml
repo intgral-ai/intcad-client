@@ -3,6 +3,10 @@ name: Protected Client desktop build
 on:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      PLATFORM_EVIDENCE_TOKEN:
+        description: Read-only Platform evidence credential
+        required: false
     outputs:
       artifact_id:
         description: Jammy build evidence artifact ID
@@ -24,8 +28,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Hold the existing group across admission and all three builds. Ineligible
-  # dispatches and calls must not replace an eligible pending run in that group.
+  # Hold one shared group across admission and all three builds. queue: max
+  # keeps up to 100 pending eligible runs so a manual release dispatch queues
+  # behind an already-pending ordinary build instead of replacing it.
+  # cancel-in-progress: false still allows only one run at a time.
   group: >-
     ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
         github.repository == 'intgral-ai/intcad-client' &&
@@ -33,6 +39,7 @@ concurrency:
         github.ref == 'refs/heads/main' && github.ref_protected &&
         github.actor_id == '61653609' && github.run_attempt == '1' &&
         'int1501-protected-desktop-build' || format('int1501-ineligible-{0}-{1}', github.run_id, github.run_attempt) }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -66,10 +73,92 @@ jobs:
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
         run: python3 -B control/.github/scripts/desktop_build_policy.py
 
-  build:
+  release_admission:
+    name: Admit approved Platform evidence for a release
     needs: admit
-    # A failed-job rerun must not reuse a successful admission from attempt 1.
-    if: github.run_attempt == '1'
+    # The intended release root is desktop-release.yml@main. A direct
+    # desktop-build.yml@main dispatch keeps its ordinary build lanes without
+    # this release-only node. A called run inherits the caller event name, so
+    # both admitted event names are accepted only with the exact caller root.
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # Intra-workflow outputs only. They are not exported through
+    # on.workflow_call.outputs; a same-run consumer uses needs.release_admission.
+    outputs:
+      approved: ${{ steps.admission.outputs.approved }}
+      binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
+      qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
+      engine_revision: ${{ steps.admission.outputs.engine_revision }}
+      source_revision: ${{ steps.admission.outputs.source_revision }}
+      source_tree: ${{ steps.admission.outputs.source_tree }}
+      lock_sha256: ${{ steps.admission.outputs.lock_sha256 }}
+      workflow_sha: ${{ steps.admission.outputs.workflow_sha }}
+      run_id: ${{ steps.admission.outputs.run_id }}
+      run_attempt: ${{ steps.admission.outputs.run_attempt }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+
+      # The control file is empty by default. Only an independently reviewed
+      # owner pin selects an exact source and Platform record; this step never
+      # treats the uploaded record or a provider response as approval.
+      - name: Admit owner-approved Platform evidence for this candidate
+        id: admission
+        env:
+          PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}
+          RELEASE_APPROVALS: control/.github/release-drafts/platform_eligibility_approvals.json
+          RELEASE_CANDIDATE: candidate
+          RELEASE_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+        run: python3 -B control/.github/release-drafts/release_admission.py
+
+      - name: Upload only the private release admission
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-release-admission
+          path: |
+            ${{ runner.temp }}/intcad-release-admission/binding.json
+            ${{ runner.temp }}/intcad-release-admission/admission.json
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    needs: [admit, release_admission]
+    # A direct dispatch keeps the ordinary three-lane compile without release
+    # admission. A called release run may start only after the same-run,
+    # explicitly approved admission; a missing, failed, skipped or stale
+    # admission never starts a builder. The status function keeps the direct
+    # path running past the skipped release-only job without overriding an
+    # actual cancellation, and each builder remains an independent sibling.
+    if: &build_gate >-
+      !cancelled() &&
+      needs.admit.result == 'success' &&
+      github.run_attempt == '1' &&
+      (
+        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+         needs.release_admission.result == 'skipped') ||
+        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+         needs.release_admission.result == 'success' &&
+         needs.release_admission.outputs.approved == 'true' &&
+         needs.release_admission.outputs.run_id == github.run_id &&
+         needs.release_admission.outputs.run_attempt == github.run_attempt &&
+         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
+      )
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     # Pin the successful upload identities for a same-run downstream consumer.
@@ -184,8 +273,10 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: admit
-    if: github.run_attempt == '1'
+    needs: [admit, release_admission]
+    # Same shared gate as the Jammy builder; this lane still starts
+    # independently of the other two siblings.
+    if: *build_gate
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -221,8 +312,10 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: admit
-    if: github.run_attempt == '1'
+    needs: [admit, release_admission]
+    # Same shared gate as the Jammy builder; this lane still starts
+    # independently of the other two siblings.
+    if: *build_gate
     runs-on: macos-15
     timeout-minutes: 90
     env:
