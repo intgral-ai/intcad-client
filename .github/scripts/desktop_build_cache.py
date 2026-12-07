@@ -185,7 +185,7 @@ class CacheError(ValueError):
     """The pinned cache could not be provisioned, restored, or saved safely."""
 
 
-class SnapshotMissing(CacheError):
+class SnapshotNotReadable(CacheError):
     """The fixed snapshot key has no object yet; this is a normal cold start."""
 
 
@@ -990,8 +990,9 @@ def download_snapshot(platform, destination, credentials, check=None):
     try:
         connection.request("GET", uri, headers=headers)
         response = connection.getresponse()
-        if response.status == 404:
-            raise SnapshotMissing("snapshot object is absent")
+        if response.status in (403, 404):
+            # Without bucket listing permission a missing key may be indistinguishable from denial.
+            raise SnapshotNotReadable("snapshot absent or inaccessible")
         _require(response.status in (200, 206), "snapshot transfer failed")
         expected = _snapshot_length(response)
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1016,7 +1017,7 @@ def download_snapshot(platform, destination, credentials, check=None):
                  "snapshot download is not a complete file")
         completed = True
         return destination
-    except (SnapshotMissing, CacheError):
+    except CacheError:
         raise
     except (http.client.HTTPException, OSError, ValueError):
         raise CacheError("snapshot transfer failed") from None
@@ -1038,7 +1039,7 @@ def download_snapshot(platform, destination, credentials, check=None):
                 pass
 
 
-def upload_snapshot(snapshot, platform, credentials, check=None):
+def upload_snapshot(snapshot, platform, credentials, check=None, *, create_only=False):
     """Upload one bounded snapshot object with a single signed PutObject."""
     _require(platform in SNAPSHOTS)
     _require(set(credentials) == set(_CREDENTIAL_KEYS))
@@ -1047,7 +1048,8 @@ def upload_snapshot(snapshot, platform, credentials, check=None):
     payload_hash, size = _file_fingerprint(snapshot, check)
     uri, headers = _signed_request(
         "PUT", SNAPSHOTS[platform], credentials, payload_hash,
-        extra_headers={"x-amz-server-side-encryption": "AES256"},
+        extra_headers={"x-amz-server-side-encryption": "AES256",
+                       **({"if-none-match": "*"} if create_only else {})},
     )
     headers["content-length"] = str(size)
     connection = _s3_connection()
@@ -1349,7 +1351,12 @@ def restore_from_environment(environ=None, platform=None):
         directory.chmod(0o700)
         destination = directory / "snapshot.tar.gz"
         credentials = _exchange_session(environ, platform, check)
-        download_snapshot(platform, destination, credentials, check)
+        try:
+            download_snapshot(platform, destination, credentials, check)
+        except SnapshotNotReadable:
+            shutil.rmtree(directory)
+            _append_line(output_path, "available=cold")
+            return False
         del credentials
         digest_value, size = _file_fingerprint(destination, check)
         _append_lines(output_path, [
@@ -1384,35 +1391,38 @@ def materialize_from_environment(environ=None, platform=None):
         env_size = env_file.stat().st_size if env_file.exists() else 0
         _require(not environ.get("SCCACHE_DIR") and not environ.get("RUSTC_WRAPPER"),
                  "cache is not fresh")
-        snapshot = _absolute_file(
-            environ.get("INTCAD_CACHE_SNAPSHOT"), "INTCAD_CACHE_SNAPSHOT",
-        )
-        _require(snapshot.is_relative_to(runner_temp.resolve(strict=True)),
-                 "snapshot is outside the runner temp")
-        expected_digest = environ.get("INTCAD_CACHE_SNAPSHOT_SHA256")
-        _require(type(expected_digest) is str
-                 and _SHA256.fullmatch(expected_digest) is not None,
-                 "invalid snapshot digest")
-        expected_bytes = environ.get("INTCAD_CACHE_SNAPSHOT_BYTES")
-        _require(type(expected_bytes) is str
-                 and _DECIMAL.fullmatch(expected_bytes) is not None,
-                 "invalid snapshot size")
-        expected = int(expected_bytes)
-        _require(0 < expected <= MAX_SNAPSHOT_BYTES, "snapshot size outside limit")
-        info = snapshot.lstat()
-        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-                 and info.st_size == expected,
-                 "snapshot is not the complete downloaded file")
-        digest_value, size = _file_fingerprint(snapshot, check)
-        _require(digest_value == expected_digest and size == expected,
-                 "snapshot does not match the restore facts")
+        cold = environ.get("INTCAD_CACHE_RESTORE_STATE") == "cold"
+        if not cold:
+            snapshot = _absolute_file(
+                environ.get("INTCAD_CACHE_SNAPSHOT"), "INTCAD_CACHE_SNAPSHOT",
+            )
+            _require(snapshot.is_relative_to(runner_temp.resolve(strict=True)),
+                     "snapshot is outside the runner temp")
+            expected_digest = environ.get("INTCAD_CACHE_SNAPSHOT_SHA256")
+            _require(type(expected_digest) is str
+                     and _SHA256.fullmatch(expected_digest) is not None,
+                     "invalid snapshot digest")
+            expected_bytes = environ.get("INTCAD_CACHE_SNAPSHOT_BYTES")
+            _require(type(expected_bytes) is str
+                     and _DECIMAL.fullmatch(expected_bytes) is not None,
+                     "invalid snapshot size")
+            expected = int(expected_bytes)
+            _require(0 < expected <= MAX_SNAPSHOT_BYTES, "snapshot size outside limit")
+            info = snapshot.lstat()
+            _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                     and info.st_size == expected,
+                     "snapshot is not the complete downloaded file")
+            digest_value, size = _file_fingerprint(snapshot, check)
+            _require(digest_value == expected_digest and size == expected,
+                     "snapshot does not match the restore facts")
         cache = _new_cache_directory(platform, runner_temp)
         cache_root = cache.parent
         wrapper = provision(platform, runner_temp, check)
         wrapper_root = wrapper.parent
         _require(wrapper.is_relative_to(runner_temp.resolve(strict=True)),
                  "wrapper is outside the runner temp")
-        extract_snapshot_file(snapshot, cache, check)
+        if not cold:
+            extract_snapshot_file(snapshot, cache, check)
         client_env = _client_environment(platform, wrapper, cache)
         _write_client_environment(env_file, client_env)
         _append_line(output_path, "enabled=true")
@@ -1470,7 +1480,10 @@ def save_from_environment(environ=None, platform=None):
         )
         validate_snapshot_file(artifact, check)
         credentials = _exchange_session(environ, platform, check)
-        upload_snapshot(artifact, platform, credentials, check)
+        # Only a verified restore hit permits replacement. On a cold start
+        # (including ambiguous 403), a concurrent/existing object must win.
+        upload_snapshot(artifact, platform, credentials, check,
+                        create_only=environ.get("INTCAD_CACHE_RESTORE_STATE") != "true")
         del credentials
         return True
     except Exception:

@@ -1044,6 +1044,63 @@ class SnapshotTests(unittest.TestCase):
                 cache.validate_snapshot_file(root / "missing.tar.gz")
 
 
+class ColdStartTests(unittest.TestCase):
+    def test_first_successful_build_seeds_next_build_after_absent_object(self):
+        for platform in CACHE_JOBS:
+            for status in (403, 404):
+                with self.subTest(platform=platform, status=status), \
+                        tempfile.TemporaryDirectory() as temp, \
+                        patch.object(cache, "_exchange_session", return_value=CREDENTIALS):
+                    root = Path(temp)
+                    out, envfile = root / "output", root / "env"
+                    env = snapshot_environ(root, out, envfile, platform)
+                    with patch.object(cache, "_s3_connection", return_value=FakeConnection(
+                            FakeResponse(status, b"", {}))):
+                        cache.restore_from_environment(env)
+                    facts = read_output(out)
+                    self.assertEqual(facts, {"available": "cold"})
+                    with patch.object(cache, "provision", return_value=fake_wrapper(root)):
+                        self.assertTrue(cache.materialize_from_environment(
+                            env | {"INTCAD_CACHE_RESTORE_STATE": facts["available"]}))
+                    local = read_environment(envfile)
+                    directory = Path(local["SCCACHE_DIR"])
+                    self.assertEqual(list(directory.iterdir()), [])
+                    (directory / "compiler-entry").write_bytes(b"first-build-output")
+                    self.assertTrue(cache.package_from_environment(env | local))
+                    save_env = env | {"INTCAD_CACHE_ARTIFACT": read_output(out)["path"],
+                                      "INTCAD_CACHE_RESTORE_STATE": facts["available"]}
+                    put = FakeConnection(FakeResponse(200, b"", {}))
+                    with patch.object(cache, "_s3_connection", return_value=put):
+                        self.assertTrue(cache.save_from_environment(save_env))
+                    request, = put.requests
+                    self.assertEqual(request["headers"]["if-none-match"], "*")
+                    self.assertIn("if-none-match", request["headers"]["Authorization"])
+                    # Another build (or an inaccessible existing key) wins.
+                    # Never retry a rejected conditional PUT unconditionally.
+                    collision = FakeConnection(FakeResponse(412, b"", {}))
+                    with patch.object(cache, "_s3_connection", return_value=collision), \
+                            redirect_stdout(io.StringIO()):
+                        self.assertFalse(cache.save_from_environment(save_env))
+                    self.assertEqual(len(collision.requests), 1)
+                    self.assertEqual(collision.requests[0]["headers"]["if-none-match"], "*")
+                    next_job = root / "second"
+                    next_job.mkdir()
+                    env = snapshot_environ(next_job, next_job/"out", next_job/"env", platform)
+                    conn = FakeConnection(get_response(request["body"]))
+                    with patch.object(cache, "_s3_connection", return_value=conn):
+                        self.assertTrue(cache.restore_from_environment(env))
+                    self.assertEqual(conn.requests[0]["path"], request["path"])
+                    hit = read_output(next_job/"out")
+                    self.assertEqual(hit["available"], "true")
+                    with patch.object(cache, "provision", return_value=fake_wrapper(next_job)):
+                        self.assertTrue(cache.materialize_from_environment(env | {
+                            "INTCAD_CACHE_SNAPSHOT": hit["snapshot"],
+                            "INTCAD_CACHE_SNAPSHOT_BYTES": hit["bytes"],
+                            "INTCAD_CACHE_SNAPSHOT_SHA256": hit["sha256"]}))
+                    restored = Path(read_environment(next_job/"env")["SCCACHE_DIR"])
+                    self.assertEqual((restored/"compiler-entry").read_bytes(), b"first-build-output")
+
+
 class RestoreTests(unittest.TestCase):
     def restore(self, root, response, **extra):
         output = root / "output"
@@ -1098,15 +1155,14 @@ class RestoreTests(unittest.TestCase):
                 CREDENTIALS["AWS_SESSION_TOKEN"], CREDENTIALS["AWS_ACCESS_KEY_ID"],
             )
 
-    def test_missing_object_is_a_normal_fallback(self):
+    def test_missing_object_has_no_download_artifact(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             result, output, connection, stdout, _ = self.restore(
                 root, FakeResponse(404, b"", {"Content-Length": "0"}),
             )
             self.assertFalse(result)
-            self.assertEqual(stdout.strip(), cache.SNAPSHOT_FALLBACK_LINE)
-            self.assertEqual(output, {"available": "false"})
+            self.assertEqual(output, {"available": "cold"})
             self.assertEqual(len(connection.requests), 1)
             self.assertFalse(any(root.glob("intcad-sccache-restore-*")))
 
@@ -1906,7 +1962,8 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
             save = self.jobs[values["save"]]
             with self.subTest(platform=platform):
                 self.assertIn("needs: admit\n", restore)
-                self.assertIn(f"needs: [{values['build']}]\n", save)
+                self.assertIn(f"needs: [{values['build']}, {values['restore']}]\n", save)
+                self.assertIn(f"INTCAD_CACHE_RESTORE_STATE: ${{{{ needs.{values['restore']}.outputs.available }}}}", save)
                 for job in (restore, save):
                     self.assertIn(f"runs-on: {values['runner']}", job)
                     self.assertIn(
@@ -2172,7 +2229,8 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
                 )
                 materialize = workflow_step(job, "Materialize the local sccache cache")
                 self.assertIn(
-                    f"        if: needs.{values['restore']}.outputs.available == 'true'\n",
+                    f"        if: needs.{values['restore']}.outputs.available == 'true' || "
+                    f"needs.{values['restore']}.outputs.available == 'cold'\n",
                     materialize,
                 )
                 self.assertIn("        continue-on-error: true\n", materialize)
@@ -2505,7 +2563,7 @@ class WorkflowHelperEnvironmentTests(unittest.TestCase):
                 downloaded.parent.mkdir()
                 downloaded.write_bytes(raw)
                 needs = {values["restore"]: {"outputs": {
-                    "sha256": digest(raw), "bytes": str(len(raw)),
+                    "available": "true", "sha256": digest(raw), "bytes": str(len(raw)),
                 }}}
                 declared, environment = self.environment(
                     platform, values["build"],
@@ -2572,6 +2630,7 @@ class WorkflowHelperEnvironmentTests(unittest.TestCase):
                 declared, environment = self.environment(
                     platform, values["save"],
                     "Save the private sccache snapshot", root, output, env_file,
+                    needs={values["restore"]: {"outputs": {"available": "true"}}},
                 )
                 self.assert_switch_declared(declared, platform)
                 with patch.object(cache, "_exchange_session",
@@ -2623,7 +2682,7 @@ class WorkflowHelperEnvironmentTests(unittest.TestCase):
                             downloaded.parent.mkdir()
                             downloaded.write_bytes(raw)
                             needs = {values["restore"]: {"outputs": {
-                                "sha256": digest(raw), "bytes": str(len(raw)),
+                                "available": "true", "sha256": digest(raw), "bytes": str(len(raw)),
                             }}}
                         elif command == "package":
                             cache_dir = make_cache(root)
@@ -2642,7 +2701,7 @@ class WorkflowHelperEnvironmentTests(unittest.TestCase):
                             )
                             artifact.parent.mkdir()
                             artifact.write_bytes(raw)
-                            needs = {}
+                            needs = {values["restore"]: {"outputs": {"available": "true"}}}
                         else:
                             needs = {}
                         declared, environment = self.environment(

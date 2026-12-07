@@ -349,8 +349,9 @@ jobs:
         id: cache_materialize
         continue-on-error: true
         timeout-minutes: 8
-        if: needs.cache_restore_linux_x64.outputs.available == 'true'
+        if: needs.cache_restore_linux_x64.outputs.available == 'true' || needs.cache_restore_linux_x64.outputs.available == 'cold'
         env:
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_linux_x64.outputs.available }}
           INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
           INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
           INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_linux_x64.outputs.sha256 }}
@@ -515,8 +516,9 @@ jobs:
         id: cache_materialize
         continue-on-error: true
         timeout-minutes: 8
-        if: needs.cache_restore_windows_x64.outputs.available == 'true'
+        if: needs.cache_restore_windows_x64.outputs.available == 'true' || needs.cache_restore_windows_x64.outputs.available == 'cold'
         env:
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_windows_x64.outputs.available }}
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
           INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
           INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_windows_x64.outputs.sha256 }}
@@ -588,8 +590,9 @@ jobs:
         id: cache_materialize
         continue-on-error: true
         timeout-minutes: 8
-        if: needs.cache_restore_macos_arm64.outputs.available == 'true'
+        if: needs.cache_restore_macos_arm64.outputs.available == 'true' || needs.cache_restore_macos_arm64.outputs.available == 'cold'
         env:
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_macos_arm64.outputs.available }}
           INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
           INTCAD_CACHE_SNAPSHOT: ${{ runner.temp }}/intcad-sccache-snapshot/snapshot.tar.gz
           INTCAD_CACHE_SNAPSHOT_SHA256: ${{ needs.cache_restore_macos_arm64.outputs.sha256 }}
@@ -621,7 +624,7 @@ jobs:
     name: Save the private Linux sccache snapshot
     # Fresh trusted job: it consumes only the build job's run-scoped artifact
     # and never checks out or executes candidate bytes.
-    needs: [build]
+    needs: [build, cache_restore_linux_x64]
     if: >-
       !cancelled() &&
       needs.build.result == 'success' &&
@@ -652,12 +655,13 @@ jobs:
         continue-on-error: true
         env:
           INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_linux_x64.outputs.available }}
           INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-linux-x64/snapshot.tar.gz
         run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform linux-x64
 
   cache_save_windows_x64:
     name: Save the private Windows sccache snapshot
-    needs: [windows]
+    needs: [windows, cache_restore_windows_x64]
     if: >-
       !cancelled() &&
       needs.windows.result == 'success' &&
@@ -688,12 +692,13 @@ jobs:
         continue-on-error: true
         env:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_windows_x64.outputs.available }}
           INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-windows-x64/snapshot.tar.gz
         run: python -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64
 
   cache_save_macos_arm64:
     name: Save the private macOS sccache snapshot
-    needs: [macos]
+    needs: [macos, cache_restore_macos_arm64]
     if: >-
       !cancelled() &&
       needs.macos.result == 'success' &&
@@ -724,6 +729,7 @@ jobs:
         continue-on-error: true
         env:
           INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
+          INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_macos_arm64.outputs.available }}
           INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-macos-arm64/snapshot.tar.gz
         run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64
 
