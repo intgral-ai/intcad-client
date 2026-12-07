@@ -593,6 +593,15 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), None);
     repo.run(&["update-ref", &comment.ref_name, &comment.commit]);
+
+    let requirement = item.links.iter().find(|link| link.rel == "requires").unwrap();
+    let mut incomplete: serde_json::Value = serde_json::from_slice(&repo.read(&report.receipt)).unwrap();
+    incomplete["items"].as_array_mut().unwrap().retain(|id| id.as_str() != Some(&requirement.id));
+    incomplete["commits"].as_object_mut().unwrap().remove(&requirement.id);
+    repo.write(&report.receipt, &serde_json::to_vec(&incomplete).unwrap());
+    repo.commit_all("incomplete receipt");
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+
     // A changed legacy input is refused instead of silently rewritten.
     let mut changed = legacy.clone();
     changed["text"] = json!("Different");
@@ -602,6 +611,24 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     );
     let error = migrate::import(&repo.path).unwrap_err();
     assert!(error.to_string().contains("different inputs"), "{error}");
+    std::fs::remove_dir_all(repo.path.join(".intcad/tickets")).unwrap();
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+}
+
+#[test]
+fn legacy_import_does_not_adopt_a_matching_task_without_a_receipt() {
+    let (repo, git) = project("import-orphan-task");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Bracket"}).to_string().as_bytes());
+    repo.commit_all("legacy store");
+    let report = migrate::import(&repo.path).unwrap();
+    repo.run(&["revert", "--no-edit", report.receipt_commit.as_deref().unwrap()]);
+    let base = git.resolve("HEAD").unwrap();
+    let (reference, tip) = &report.refs[0];
+
+    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Collision(_))));
+    assert_eq!(git.resolve("HEAD").unwrap(), base);
+    assert_eq!(git.ref_target(reference).unwrap().as_ref(), Some(tip));
 }
 
 #[test]

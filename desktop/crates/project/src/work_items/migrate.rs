@@ -130,6 +130,9 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     git.identity()?;
     let legacy = root.join(LEGACY_DIR);
     if !legacy.is_dir() {
+        if git.has_head()? && !receipt_paths(&git, &git.resolve("HEAD")?)?.is_empty() {
+            return Err(ImportError::Changed("the import receipt exists but the legacy source directory is missing".into()));
+        }
         return Ok(ImportReport::default());
     }
     let base = git.resolve("HEAD")?;
@@ -250,21 +253,22 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
     let inputs = sha256(input_hashes.as_bytes());
     // Any receipt already on the base branch either proves a rerun with the same inputs or
     // reports a changed source; it is never overwritten.
-    let receipts = git.text(&["ls-tree", "-r", "-z", "--name-only", &base, "--", RECEIPT_DIR])?;
-    let mut paths = receipts.split_terminator('\0').filter(|path| path.ends_with(".json"));
-    if let Some(path) = paths.next() {
-        if paths.next().is_some() {
+    let paths = receipt_paths(&git, &base)?;
+    if let Some(path) = paths.first() {
+        if paths.len() != 1 {
             return Err(ImportError::Changed("multiple import receipts; repair before rerunning import".into()));
         }
         let unreadable = || ImportError::Changed(format!("cannot verify import receipt `{path}`; repair before rerunning import"));
         let bytes = git.blob(&base, path)?.ok_or_else(unreadable)?;
         let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
         if receipt.inputs_sha256 == inputs && receipt.source_files == source_files {
-            let item_ids: BTreeSet<_> = receipt.items.iter().collect();
-            if receipt.v != 2 || path != receipt_path || receipt.import != import
-                || receipt.ids != ids || receipt.items.len() != item_ids.len()
-                || !ids.values().all(|id| item_ids.contains(id))
-                || !receipt.commits.keys().eq(item_ids.iter().copied())
+            let expected: BTreeSet<_> = records.iter().flat_map(|record| {
+                std::iter::once(record.id.clone()).chain(record.requirements().map(|(id, _)| id))
+            }).collect();
+            if receipt.v != 2 || *path != receipt_path || receipt.import != import
+                || receipt.ids != ids || receipt.items.len() != expected.len()
+                || receipt.items.iter().collect::<BTreeSet<_>>() != expected.iter().collect()
+                || !receipt.commits.keys().eq(expected.iter())
             {
                 return Err(unreadable());
             }
@@ -284,7 +288,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
             }
             return Ok(ImportReport {
                 import: receipt.import.clone(),
-                receipt: path.to_string(),
+                receipt: path.clone(),
                 receipt_commit: None,
                 items: receipt.items.len(),
                 events: receipt.events,
@@ -356,16 +360,7 @@ pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
                 None => unresolved.push(format!("{} wait {wait}", record.id)),
             }
         }
-        for (index, line) in record
-            .value
-            .get("requirements")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .enumerate()
-        {
-            let requirement_id = stable_id(&format!("requirement:{}:{index}", record.id));
+        for (index, (requirement_id, line)) in record.requirements().enumerate() {
             let mut requirement =
                 Item::new(requirement_id.clone(), "requirement", first_line(line));
             requirement.description = line.to_string();
@@ -552,6 +547,11 @@ fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
+fn receipt_paths(git: &Git, base: &str) -> Result<Vec<String>, ImportError> {
+    let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", base, "--", RECEIPT_DIR])?;
+    Ok(paths.split_terminator('\0').filter(|path| path.ends_with(".json")).map(str::to_string).collect())
+}
+
 struct Plan {
     id: String,
     changes: Vec<(String, Option<Vec<u8>>)>,
@@ -565,6 +565,14 @@ struct LegacyRecord {
     description: String,
     value: Value,
     path: String,
+}
+
+impl LegacyRecord {
+    fn requirements(&self) -> impl Iterator<Item = (String, &str)> {
+        self.value.get("requirements").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(Value::as_str).enumerate()
+            .map(|(index, line)| (stable_id(&format!("requirement:{}:{index}", self.id)), line))
+    }
 }
 
 fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
