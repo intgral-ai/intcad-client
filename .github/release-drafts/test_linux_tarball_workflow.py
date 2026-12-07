@@ -1037,6 +1037,20 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("cargo", job)
         self.assertNotIn("id-token:", job)
 
+    def test_appimage_needs_no_other_format_and_reads_back_by_id(self):
+        job = JOBS["linux_appimage"]
+        self.assertEqual(needs("linux_appimage"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_APPIMAGE_ENVIRONMENT_PIN", job)
+        self.assertIn("APPIMAGE_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}", job)
+        self.assertIn("readback --format appimage", job)
+        stage = step_block("linux_appimage", "Produce and verify the private AppImage")
+        self.assertNotIn("github.token", stage)
+        self.assertNotIn("cargo", job)
+
     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]

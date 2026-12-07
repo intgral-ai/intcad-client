@@ -1,4 +1,4 @@
-"""Protected DEB acquisition, token-free production, and uploaded-byte readback."""
+"""Protected Linux format acquisition, token-free production, and uploaded-byte readback."""
 
 import argparse
 import os
@@ -6,6 +6,7 @@ import re
 import sys
 
 import linux_deb_producer as deb
+import linux_appimage_producer as appimage
 import linux_tarball_workflow as intake
 
 
@@ -21,13 +22,14 @@ def stage(environ, format_name="deb"):
         environ, context=context, binding_sha256=digest, pin=pin)
     intake._require(manifest["policySha256"] == selection["policySha256"],
                     "DEB acquisition policy mismatch")
-    package = deb.produce(
+    produce = appimage.produce if format_name == "appimage" else deb.produce
+    options = {} if format_name == "appimage" else {"format_name": format_name}
+    package = produce(
         assets={name: staging / name for name in deb.FORMAT_TOOLS[format_name]},
         output=intake._work(environ, create=False) / f"{format_name}-result",
-        format_name=format_name,
         inputs={"payload_zip": payload, "verified_facts": facts, "expected_binding": binding,
                 "approval_path": approval, "approval_sha256": pin["approval"]["sha256"],
-                "auxiliary_snapshot": auxiliary},
+                "auxiliary_snapshot": auxiliary}, **options,
     )
     record = intake._file_record(package)
     intake._write_output(environ, {"package": str(package), "name": package.name,
@@ -38,8 +40,9 @@ def readback(environ, format_name="deb"):
     intake._load_policy(environ, require_enabled=True)
     context = intake._current_context(environ)
     prefix = format_name.upper()
+    suffix = "AppImage" if format_name == "appimage" else format_name
     name = intake._environment_text(environ, f"{prefix}_PACKAGE_NAME",
-        re.compile(rf"intcad-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.{re.escape(format_name)}"))
+        re.compile(rf"intcad-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.{re.escape(suffix)}"))
     digest = intake._environment_text(environ, f"{prefix}_PACKAGE_SHA256", intake.SHA)
     size = intake._environment_number(environ, f"{prefix}_PACKAGE_BYTES")
     artifact = intake._environment_number(environ, f"{prefix}_ARTIFACT_ID")
@@ -60,7 +63,7 @@ def readback(environ, format_name="deb"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("acquire", "stage", "readback"))
-    parser.add_argument("--format", choices=("deb", "rpm"), default="deb")
+    parser.add_argument("--format", choices=("deb", "rpm", "appimage"), default="deb")
     args = parser.parse_args()
     try:
         if args.mode == "acquire":
@@ -70,7 +73,7 @@ def main():
         else:
             readback(os.environ, args.format)
     except (intake.Refused, intake.Held, deb.Refused) as error:
-        print(f"DEB refused: {error}", file=sys.stderr)
+        print(f"{args.format} refused: {error}", file=sys.stderr)
         return 1
     return 0
 

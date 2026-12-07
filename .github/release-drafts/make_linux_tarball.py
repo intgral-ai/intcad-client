@@ -525,7 +525,7 @@ def verified_binary_handoff(payload_zip, verified_facts, expected_binding, *, wo
 FORMAT_TOOLS = {
     "deb": {"nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh"},
     "rpm": {"nfpm", "rpm", "rpm2cpio", "nfpm.yaml", "postinst.sh"},
-    "appimage": {"appimagetool", "runtime", "unsquashfs"},
+    "appimage": {"appimagetool", "runtime", "unsquashfs", "AppRun"},
 }
 
 

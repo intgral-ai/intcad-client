@@ -449,7 +449,7 @@ class VerifiedPayloadStageTests(unittest.TestCase):
             for format_name, tools in (
                 ("deb", ("nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh")),
                 ("rpm", ("nfpm", "rpm", "rpm2cpio", "nfpm.yaml", "postinst.sh")),
-                ("appimage", ("appimagetool", "runtime", "unsquashfs")),
+                ("appimage", ("appimagetool", "runtime", "unsquashfs", "AppRun")),
             ):
                 with self.subTest(format=format_name):
                     self.approved.update(kind=f"intcad-client-linux-{format_name}-approval",

@@ -987,10 +987,12 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
         binding_path = _write_input(staging, "binding.json", admission_members["binding.json"])
 
         approval_zip = staging / "approval.zip"
-        _require(format_name in (TARBALL_FORMAT, "deb", "rpm"), "unsupported acquisition format")
+        _require(format_name in (TARBALL_FORMAT, *producer.FORMAT_TOOLS), "unsupported acquisition format")
         limits = {"nfpm": 128 * 1024 * 1024, "dpkg-deb": 16 * 1024 * 1024,
                   "rpm": 16 * 1024 * 1024, "rpm2cpio": 16 * 1024 * 1024,
-                  "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024}
+                  "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024,
+                  "appimagetool": 128 * 1024 * 1024, "runtime": 16 * 1024 * 1024,
+                  "unsquashfs": 16 * 1024 * 1024, "AppRun": 64 * 1024}
         tool_limits = {name: limits[name] for name in producer.FORMAT_TOOLS.get(format_name, ())}
         _download_artifact(
             reader, approval_pin["artifactId"],
