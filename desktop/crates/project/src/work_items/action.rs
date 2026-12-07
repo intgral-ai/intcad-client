@@ -205,6 +205,7 @@ impl<'a> Writer<'a> {
         }
         let action = format::new_id();
         let staging = self.git.private(&format!("staging/{action}"))?;
+        let install_files = self.git.private(&format!("install/{action}"))?;
         let backups = self.git.private(&format!("backups/{action}"))?;
         let journal_dir = self.git.private("journal")?;
         let journal_path = journal_dir.join(format!("{action}.json"));
@@ -226,14 +227,17 @@ impl<'a> Writer<'a> {
                 old_sha256: old.as_ref().map(|bytes| sha256(bytes)),
                 old_exists: old.is_some(),
             });
-            let stage = bytes.as_ref().map(|bytes| {
-                let stage = staging.join(path);
-                let _ = write_synced(&stage, bytes);
-                stage
-            });
+            // The installation consumes its copy. Recovery still needs the full write set.
+            let stage = if let Some(bytes) = bytes {
+                write_synced(&staging.join(path), bytes)?;
+                let stage = install_files.join(path);
+                write_synced(&stage, bytes)?;
+                Some(stage)
+            } else {
+                None
+            };
             staged.push(Staged {
                 path: path.clone(),
-                bytes: bytes.clone(),
                 stage,
                 destination,
             });
@@ -304,6 +308,7 @@ impl<'a> Writer<'a> {
             })
         })();
 
+        let _ = std::fs::remove_dir_all(&install_files);
         match outcome {
             Ok(result) => {
                 let _ = std::fs::remove_file(&journal_path);
@@ -312,7 +317,7 @@ impl<'a> Writer<'a> {
                 Ok(result)
             }
             Err(error) => {
-                self.restore_after_failure(&action, &staged, &journal_path, &staging, &backups);
+                self.restore_after_failure(&staged, &backups);
                 Err(error)
             }
         }
@@ -345,14 +350,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn restore_after_failure(
-        &self,
-        action: &str,
-        staged: &[Staged],
-        journal_path: &Path,
-        staging: &Path,
-        backups: &Path,
-    ) {
+    fn restore_after_failure(&self, staged: &[Staged], backups: &Path) {
         // Put every destination back to its old bytes; a created file is removed. The index is
         // reset to the captured base (the work tree was required clean, so nothing else is lost).
         for entry in staged {
@@ -364,22 +362,13 @@ impl<'a> Writer<'a> {
             }
         }
         let _ = self.git.output(&["read-tree", &self.base]);
-        // Keep the pending bytes under a private, untracked name for an explicit retry.
-        let pending = self
-            .git
-            .private("pending")
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(action);
-        let _ = copy_tree(staging, &pending);
-        let _ = std::fs::remove_dir_all(staging);
-        let _ = journal_path;
+        // Leave the journal, backups and durable pending bytes for recovery.
     }
 }
 
 /// One staged change.
 struct Staged {
     path: String,
-    bytes: Option<Vec<u8>>,
     stage: Option<PathBuf>,
     destination: PathBuf,
 }
@@ -391,8 +380,8 @@ fn install(staged: &[Staged]) -> Result<(), ActionError> {
                 ActionError::Io(format!("could not make `{}`: {error}", parent.display()))
             })?;
         }
-        match (&entry.bytes, &entry.stage) {
-            (Some(_), Some(stage)) => {
+        match &entry.stage {
+            Some(stage) => {
                 std::fs::rename(stage, &entry.destination).map_err(|error| {
                     ActionError::Io(format!(
                         "could not install `{}` atomically: {error}",

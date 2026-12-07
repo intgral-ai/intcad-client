@@ -333,7 +333,11 @@ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
         .count();
     assert_eq!(journals, 1, "the pending journal is kept for inspection");
     let recovered = action::recover(&git).unwrap();
-    assert_eq!(recovered.len(), 1);
+    let [action::Recovery::Manual { directory, .. }] = recovered.as_slice() else {
+        panic!("a moved ref must preserve the action for manual recovery: {recovered:?}");
+    };
+    assert_eq!(std::fs::read(directory.join("old/README.md")).unwrap(), b"# Changed\n");
+    assert_eq!(std::fs::read(directory.join("new/README.md")).unwrap(), b"# Mine\n");
     let after = std::fs::read_dir(git.git_dir().join("intcad-work-items/journal"))
         .unwrap()
         .count();
