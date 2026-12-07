@@ -169,10 +169,17 @@ pub struct InitPlan {
     /// Changes already in the work tree that must be inspected or committed first.
     pub pending: Vec<String>,
     pub exclusions: Vec<String>,
-    /// The exact first-baseline files, with their byte digests.
-    pub baseline_files: BTreeMap<String, String>,
+    /// The exact first-baseline files, with their byte digests and Git modes.
+    pub baseline_files: BTreeMap<String, BaselineFile>,
+    pub target_ref: Option<String>,
     additional_paths: Vec<String>,
     observed_head: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BaselineFile {
+    pub sha256: String,
+    pub mode: String,
 }
 
 impl InitPlan {
@@ -265,21 +272,26 @@ impl WorkItems {
             }
             true
         };
-        let (observed_head, tracked_files, pending) = if create_repository {
-            (None, 0, Vec::new())
+        let (observed_head, target_ref, tracked_files, pending) = if create_repository {
+            (None, Some("refs/heads/main".into()), 0, Vec::new())
         } else {
             let git = Git::open(&root)?;
             let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
+            let target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
+                Ok(target) => Some(target),
+                Err(_) if head.is_some() => None,
+                Err(error) => return Err(error.into()),
+            };
             let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
             let pending = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path))
                 .map(|entry| format!("{} {}", entry.code, entry.path)).collect();
-            (head, tracked, pending)
+            (head, target_ref, tracked, pending)
         };
         let create_baseline = observed_head.is_none();
         let additional_paths: Vec<String> = additional_paths.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
         let baseline_files = if create_baseline {
             baseline_paths(&root, &project, &additional_paths)?.into_iter()
-                .map(|path| init_file(&root, &path).map(|bytes| (path, init_digest(&bytes))))
+                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
                 .collect::<Result<_, _>>()?
         } else {
             if !additional_paths.is_empty() {
@@ -300,6 +312,7 @@ impl WorkItems {
             pending,
             exclusions,
             baseline_files,
+            target_ref,
             additional_paths,
             observed_head,
         })
@@ -349,16 +362,19 @@ impl WorkItems {
                 return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
             }
             let mut selected = Vec::with_capacity(plan.baseline_files.len());
-            for (path, digest) in &plan.baseline_files {
-                let bytes = init_file(&plan.root, path)?;
-                if init_digest(&bytes) != *digest {
+            for (path, reviewed) in &plan.baseline_files {
+                let (file, bytes) = init_file(&plan.root, path)?;
+                if file != *reviewed {
                     return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
                 }
-                selected.push((path.clone(), Some(bytes)));
+                selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
             }
-            let tree = git.tree_from(None, &selected)?;
+            let tree = git.baseline_tree(&selected)?;
             let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
             let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
+            if plan.target_ref.as_deref() != Some(branch.as_str()) {
+                return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
+            }
             git.update_ref(&super::git::RefUpdate {
                 name: branch,
                 new: commit.clone(),
@@ -728,7 +744,7 @@ fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[Strin
     Ok(paths)
 }
 
-fn init_file(root: &Path, path: &str) -> Result<Vec<u8>, StoreError> {
+fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreError> {
     action::safe_path(path)?;
     let normalized = path.to_ascii_lowercase();
     if path.contains(':')
@@ -746,11 +762,32 @@ fn init_file(root: &Path, path: &str) -> Result<Vec<u8>, StoreError> {
         file.push(name);
         let meta = std::fs::symlink_metadata(&file)
             .map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
-        if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+        let directory = parts.peek().is_some();
+        if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
             return Err(StoreError::NotAProject(format!("`{path}` must name a regular file inside the project, not a link")));
         }
+        if directory {
+            for marker in [".git", ".intcad/project.toml"] {
+                match std::fs::symlink_metadata(file.join(marker)) {
+                    Ok(_) => return Err(StoreError::NotAProject(format!("`{path}` crosses a nested repository or project"))),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(StoreError::Io(format!("could not check the project boundary for `{path}`: {error}"))),
+                }
+            }
+        } else {
+            #[cfg(unix)]
+            let executable = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o100 != 0
+            };
+            #[cfg(not(unix))]
+            let executable = false;
+            let mode = if executable { "100755" } else { "100644" }.into();
+            let bytes = std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
+            return Ok((BaselineFile { sha256: init_digest(&bytes), mode }, bytes));
+        }
     }
-    std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))
+    Err(StoreError::NotAProject(format!("`{path}` does not name a regular file")))
 }
 
 fn init_digest(bytes: &[u8]) -> String {

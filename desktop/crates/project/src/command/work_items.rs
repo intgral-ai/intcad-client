@@ -250,7 +250,8 @@ fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     reply(json!({
         "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
         "createBaseline": plan.create_baseline, "trackedFiles": plan.tracked_files,
-        "pending": plan.pending, "exclusions": plan.exclusions, "baselineFiles": plan.baseline_files, "confirmation": confirmation
+        "pending": plan.pending, "exclusions": plan.exclusions, "baselineFiles": plan.baseline_files,
+        "targetRef": plan.target_ref, "confirmation": confirmation
     }), "work_item.init_preview")
 }
 

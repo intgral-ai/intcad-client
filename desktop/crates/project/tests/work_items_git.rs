@@ -756,6 +756,47 @@ fn initialization_does_not_commit_an_unselected_neighbour_file() {
 }
 
 #[test]
+fn initialization_refuses_to_collect_files_from_nested_roots() {
+    let repo = unborn_project("init-nested-selection");
+    let subrepo = repo.path.join("nested-repo");
+    std::fs::create_dir(&subrepo).unwrap();
+    repo.run(&["init", "-q", "nested-repo"]);
+    repo.write("nested-repo/model.sc", b"other repository\n");
+    assert!(WorkItems::plan_init_with_paths(&repo.path, &["nested-repo/model.sc".into()]).is_err());
+
+    let nested = project::create(&repo.path, "Other", "Other").unwrap();
+    assert!(nested.design.is_file());
+    assert!(WorkItems::plan_init_with_paths(&repo.path, &["Other/Other.sc".into()]).is_err());
+}
+
+#[test]
+fn initialization_preview_binds_the_unborn_target_branch() {
+    let repo = unborn_project("init-unborn-target");
+    let preview = WorkItems::plan_init(&repo.path).unwrap();
+    repo.run(&["symbolic-ref", "HEAD", "refs/heads/another"]);
+
+    assert!(WorkItems::apply_init(&preview).is_err());
+    assert!(repo.run(&["ls-files"]).is_empty());
+    assert!(!Git::open(&repo.path).unwrap().has_head().unwrap());
+}
+
+#[test]
+#[cfg(unix)]
+fn initialization_binds_and_preserves_the_reviewed_executable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = unborn_project("init-mode");
+    repo.write("tool", b"selected file\n");
+    let extra = ["tool".into()];
+    let preview = WorkItems::plan_init_with_paths(&repo.path, &extra).unwrap();
+    std::fs::set_permissions(repo.path.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(WorkItems::apply_init(&preview).is_err());
+    WorkItems::apply_init(&WorkItems::plan_init_with_paths(&repo.path, &extra).unwrap()).unwrap();
+    assert!(repo.run(&["ls-tree", "HEAD", "--", "tool"]).starts_with("100755 blob "));
+}
+
+#[test]
 fn initialization_requires_a_fresh_preview_when_a_selected_file_changes() {
     let repo = unborn_project("init-stale");
     let plan = WorkItems::plan_init(&repo.path).unwrap();

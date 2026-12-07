@@ -401,6 +401,16 @@ impl Git {
         self.with_temporary_index(|scoped| scoped.apply_changes(base, changes))
     }
 
+    /// Create a tree from the exact regular files selected for a baseline.
+    pub(super) fn baseline_tree(&self, entries: &[(String, String, String)]) -> Result<String, GitError> {
+        self.with_temporary_index(|scoped| {
+            for (path, mode, object) in entries {
+                scoped.text(&["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
+            }
+            scoped.text(&["write-tree"])
+        })
+    }
+
     /// Copy selected regular file entries from an immutable tree, preserving their modes.
     /// An absent path means deletion only after the source tree was resolved successfully.
     pub(super) fn restore_tree(&self, base: &str, revision: &str, paths: &[String]) -> Result<String, GitError> {
@@ -522,7 +532,9 @@ impl Git {
 
     /// Update one ref only if it still has the expected object; 40 zeroes require absence.
     pub fn update_ref(&self, update: &RefUpdate) -> Result<(), GitError> {
-        self.update_refs(std::slice::from_ref(update))
+        // A single expected-old update does not need the newer explicit transaction commands.
+        self.text(&["update-ref", "--no-deref", &update.name, &update.new, &update.old])?;
+        Ok(())
     }
 
     /// Update a set of refs in one transaction. `create` is used for an expected-absent ref.
