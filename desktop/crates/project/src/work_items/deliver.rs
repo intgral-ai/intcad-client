@@ -328,12 +328,10 @@ pub fn restore(
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
-    let mut changes = Vec::with_capacity(paths.len());
     for path in paths {
         safe_path(path).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-        changes.push((path.clone(), git.blob(revision, path)?));
     }
-    let tree = git.tree_from(Some(&tip), &changes)?;
+    let tree = git.restore_tree(&tip, revision, paths)?;
     if tree == git.commit_tree(&tip)? {
         return Ok(super::action::ActionResult {
             commit: tip,

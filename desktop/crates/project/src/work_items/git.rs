@@ -341,7 +341,7 @@ impl Git {
 
     /// The tree id of a commit.
     pub fn commit_tree(&self, commit: &str) -> Result<String, GitError> {
-        self.text(&["rev-parse", &format!("{commit}^{{tree}}")])
+        self.text(&["rev-parse", "--verify", "--end-of-options", &format!("{commit}^{{tree}}")])
     }
 
     /// Total parent ids of a commit.
@@ -394,11 +394,56 @@ impl Git {
         base: Option<&str>,
         changes: &[(String, Option<Vec<u8>>)],
     ) -> Result<String, GitError> {
+        self.with_temporary_index(|scoped| scoped.apply_changes(base, changes))
+    }
+
+    /// Copy selected regular file entries from an immutable tree, preserving their modes.
+    /// An absent path means deletion only after the source tree was resolved successfully.
+    pub(super) fn restore_tree(&self, base: &str, revision: &str, paths: &[String]) -> Result<String, GitError> {
+        let source_tree = self.commit_tree(revision)?;
+        let base_tree = self.commit_tree(base)?;
+        self.with_temporary_index(|scoped| {
+            scoped.text(&["read-tree", &base_tree])?;
+            for path in paths {
+                let target_entry = self.regular_tree_entry(&base_tree, path)?;
+                if let Some((mode, object)) = self.regular_tree_entry(&source_tree, path)? {
+                    scoped.text(&["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
+                } else if target_entry.is_some() {
+                    scoped.text(&["update-index", "--force-remove", "--", path])?;
+                }
+            }
+            scoped.text(&["write-tree"])
+        })
+    }
+
+    fn regular_tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+        let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("ls-tree", &output));
+        }
+        if output.stdout.is_empty() {
+            return Ok(None);
+        }
+        let entry = String::from_utf8_lossy(&output.stdout);
+        let (metadata, found) = entry.split_once('\t').unwrap_or_default();
+        let mut fields = metadata.split_whitespace();
+        match (fields.next(), fields.next(), fields.next(), fields.next()) {
+            (Some(mode @ ("100644" | "100755")), Some("blob"), Some(object), None)
+                if found.strip_suffix('\0') == Some(path) =>
+            {
+                Ok(Some((mode.into(), object.into())))
+            }
+            _ => Err(GitError::Repository(format!("`{path}` is not a regular file in the selected tree"))),
+        }
+    }
+
+    fn with_temporary_index<T>(&self, use_index: impl FnOnce(&Self) -> Result<T, GitError>) -> Result<T, GitError> {
         let index = self
             .private("tmp")?
             .join(format!("{}.index", crate::work_items::format::new_id()));
         let scoped = self.with_index(&index);
-        let result = scoped.apply_changes(base, changes);
+        let result = use_index(&scoped);
         let _ = std::fs::remove_file(&index);
         result
     }

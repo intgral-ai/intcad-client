@@ -103,10 +103,9 @@ impl From<ActionError> for CheckError {
     }
 }
 
-/// Record one check as its own event on the item's task branch. The caller supplies the
-/// measurements taken by the app or a trusted executor; an assistant's reported value is not a
-/// measurement and should not be passed here as one.
-pub fn record(
+/// Record a caller's report separately from measured or verified evidence.
+/// Neither matching pins nor the reported actor establish who ran a check.
+pub fn record_report(
     root: &Path,
     item: &str,
     actor: &str,
@@ -135,7 +134,7 @@ pub fn record(
             recorded: false,
         });
     }
-    let mut event = Event::new("check", actor.into(), None);
+    let mut event = Event::new("check_report", actor.into(), None);
     let mut extra = Map::new();
     extra.insert(
         "check".into(),
@@ -149,7 +148,7 @@ pub fn record(
         &ref_name,
         None,
         &[(path, Some(bytes))],
-        &format!("Work Items: record a check on {item}\n"),
+        &format!("Work Items: record a check report on {item}\n"),
         false,
     )?;
     Ok(super::store::Commit {

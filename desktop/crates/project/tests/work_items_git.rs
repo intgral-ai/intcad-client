@@ -669,14 +669,14 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     };
     let action = format::new_id();
     let commit =
-        work_items::check::record(&repo.path, &id, "the app", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
     assert!(commit.recorded);
     let again =
-        work_items::check::record(&repo.path, &id, "the app", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
     assert!(!again.recorded);
     let events = store.events(&id).unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "check");
+    assert_eq!(events[0].kind, "check_report");
     assert_eq!(events[0].extra["check"]["result"], json!("pass"));
     // A comment does not change the check's inputs.
     store.comment(&id, "alice", "Reviewed", None).unwrap();
@@ -822,6 +822,51 @@ fn an_action_stages_a_deletion_and_keeps_exact_paths() {
     assert_eq!(changed.lines().collect::<Vec<_>>(), vec!["scratch/kept.txt", "scratch/note.txt"]);
     assert_eq!(git.blob(&result.commit, "scratch/note.txt").unwrap(), None);
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+}
+
+#[test]
+fn selected_path_restore_rejects_an_unknown_revision_without_changing_the_target() {
+    let (repo, git) = project("restore-unknown");
+    let tip = git.resolve("HEAD").unwrap();
+    let before = repo.read("README.md");
+
+    let result = deliver::restore(
+        &repo.path,
+        "main",
+        "no-such-revision",
+        &["README.md".into()],
+        "restore a file",
+    );
+
+    assert!(result.is_err(), "an unresolved revision is not an absent file");
+    assert_eq!(git.resolve("HEAD").unwrap(), tip);
+    assert_eq!(repo.read("README.md"), before);
+    assert_eq!(repo.run(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn selected_path_restore_preserves_the_source_file_mode() {
+    let (repo, git) = project("restore-mode");
+    repo.write("tool", b"content\n");
+    let ordinary = repo.commit_all("add tool");
+    repo.run(&["update-index", "--chmod=+x", "--", "tool"]);
+    repo.run(&["commit", "-qm", "mark tool executable"]);
+    let executable = git.resolve("HEAD").unwrap();
+    repo.run(&["reset", "--hard", &ordinary]);
+
+    let restored = deliver::restore(
+        &repo.path,
+        "main",
+        &executable,
+        &["tool".into()],
+        "restore tool",
+    )
+    .unwrap();
+
+    assert!(restored.recorded);
+    let entry = repo.run(&["ls-tree", &restored.commit, "--", "tool"]);
+    assert!(entry.starts_with("100755 blob "), "{entry}");
+    assert_eq!(repo.read("tool"), b"content\n");
 }
 
 #[test]

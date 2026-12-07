@@ -27,9 +27,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
         .doc_only()
         .params("id; title; description?; seen?: the tip the reviewer saw; why?; path? → commit, recorded"),
-    CommandSpec::new("work_item.check", "Record a Check", |s, host, p| check(s, host, p))
+    CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
         .doc_only()
-        .params("item; actor; inputs {paths, requirements, selection, method, version, units}; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded"),
+        .params("item; actor; inputs or paths; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
         .doc_only()
         .params("path? → createRepository, createBaseline, trackedFiles, pending, exclusions; writes nothing"),
@@ -306,10 +306,11 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             .map_err(|error| bad("work_item.check", error.to_string()))?,
     };
     let action = str_(p, "action");
-    let commit = work_items::check::record(&root, item, actor, &check, action)
+    let commit = work_items::check::record_report(&root, item, actor, &check, action)
         .map_err(|error| bad("work_item.check", error.to_string()))?;
     reply(
-        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "result": check.result}),
+        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
+            "status": "reported_unverified", "reportedResult": check.result}),
         "work_item.check",
     )
 }

@@ -125,6 +125,30 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
 }
 
 #[test]
+fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create", &json!({"kind":"ticket", "title":"Check the bracket"}),
+    ).unwrap().unwrap();
+    let id = &created["item"]["id"];
+    let reported = command::execute(
+        &mut session, &host, "work_item.check",
+        &json!({"item":id, "actor":"operator", "paths":["Bracket.sc"], "result":"pass", "measured":12.0}),
+    ).unwrap().unwrap();
+    assert_eq!(reported["status"], "reported_unverified");
+    assert_eq!(reported["reportedResult"], "pass");
+    assert!(reported.get("result").is_none());
+
+    let inspected = command::execute(
+        &mut session, &host, "work_item.inspect", &json!({"id":id}),
+    ).unwrap().unwrap();
+    assert_eq!(inspected["events"][0]["type"], "check_report");
+    assert_eq!(inspected["events"][0]["check"]["result"], "pass");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn work_items_stay_behind_the_part_tickets_switch() {
     let (_path, mut session) = project();
     let host = Host::default();
