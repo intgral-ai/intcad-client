@@ -523,7 +523,38 @@ pub(super) fn publish_import(
     git: &Git, base: &RefUpdate, tasks: &[RefUpdate],
 ) -> Result<(), ActionError> {
     require_no_publication_hooks(git)?;
+    require_no_import_operation(git)?;
     publish_checkout(git, base, &[], Some(tasks), || Ok(()))
+}
+
+fn import_operation_active(git: &Git) -> Result<bool, ActionError> {
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+        "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
+        let path = git.root().join(git.text(&["rev-parse", "--git-path", marker])?);
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ActionError::Io(error.to_string())),
+        }
+    }
+    Ok(false)
+}
+
+fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
+    if import_operation_active(git)? {
+        return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
+    }
+    Ok(())
+}
+
+fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<String>, ActionError> {
+    let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to])?;
+    if !diff.status.success() {
+        return Err(ActionError::Verification("could not determine the checkout write set".into()));
+    }
+    let names = std::str::from_utf8(&diff.stdout)
+        .map_err(|_| ActionError::Verification("the checkout write set includes a non-UTF-8 path".into()))?;
+    Ok(names.split_terminator('\0').map(str::to_owned).collect())
 }
 
 fn publish_checkout(
@@ -540,15 +571,11 @@ fn publish_checkout(
         return Err(ActionError::Verification("publication does not start at the pinned target".into()));
     }
     let tree = git.commit_tree(&update.new)?;
-    let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", &update.old, &update.new])?;
-    if !diff.status.success() {
-        return Err(ActionError::Verification("could not determine the checkout write set".into()));
-    }
     let action = format::new_id();
     let mut payloads = Vec::new();
     let mut paths = Vec::new();
-    let names = std::str::from_utf8(&diff.stdout).map_err(|_| ActionError::Verification("the checkout write set includes a non-UTF-8 path".into()))?;
-    for path in names.split_terminator('\0') {
+    let names = checkout_write_set(git, &update.old, &update.new)?;
+    for path in names.iter().map(String::as_str) {
         safe_path(path)?;
         if git.runtime_only(path) {
             return Err(ActionError::Path(path.into()));
@@ -563,6 +590,12 @@ fn publish_checkout(
         };
         let (old_symlink, old) = checkout_blob(update.old.as_str())?;
         let (new_symlink, new) = checkout_blob(update.new.as_str())?;
+        if import.is_some() && !new_symlink && let Some(bytes) = &new {
+            let filtered = git.output(&["cat-file", "--filters", &format!("{}:{path}", update.new)])?;
+            if !filtered.status.success() || filtered.stdout != *bytes {
+                return Err(ActionError::Verification(format!("checkout conversion would change `{path}`; adjust Git attributes before importing")));
+            }
+        }
         let old_sha256 = old.as_deref().map(sha256);
         if checkout_file_digest(git.root(), path, old_symlink)? != old_sha256 {
             return Err(ActionError::Verification(format!("`{path}` does not match the pinned checkout bytes")));
@@ -601,6 +634,9 @@ fn publish_checkout(
     tests::interrupt_at("publication-journal");
     ensure_target_checkout(git, &update.name)?;
     require_publication_base(git, &update.name, &update.old)?;
+    if import.is_some() {
+        require_no_import_operation(git)?;
+    }
     if !original_is_intact(git, &journal, &backups)? {
         return Err(ActionError::Verification("the checked-out target changed; the publication was not installed".into()));
     }
@@ -621,6 +657,7 @@ fn publish_checkout(
     }
     ensure_target_checkout(git, &update.name)?;
     if let Some(tasks) = import {
+        require_no_import_operation(git)?;
         let mut updates = tasks.to_vec();
         updates.push(update.clone());
         git.update_refs(&updates)?;
@@ -799,7 +836,7 @@ pub enum Recovery {
     Manual { action: String, directory: PathBuf },
 }
 
-/// Finish or archive every unfinished action journal without rewriting the worktree.
+/// Finish or archive every unfinished journal. An intact unpublished import can safely roll back.
 pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let mut lock = Lock::acquire_for_recovery(git)?;
     let outcomes = recover_journals(git)?;
@@ -825,6 +862,8 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             .map_err(|error| ActionError::Io(format!("could not read recovery journal `{}`: {error}", path.display())))?;
         let journal: Journal = serde_json::from_slice(&bytes)
             .map_err(|error| ActionError::Verification(format!("could not parse recovery journal `{}`: {error}", path.display())))?;
+        let exact = git.clone().exact_local_objects();
+        let git = if journal.import_refs.is_some() { &exact } else { git };
         format::safe_id(&journal.action)?;
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
@@ -857,6 +896,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
     let branch = format!("refs/heads/{}", journal.branch);
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.ref_target(&branch)?.as_ref() != Some(&journal.base)
+        || import_operation_active(git)?
         || !checkout_status_is_safe(git)?
         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
@@ -865,6 +905,8 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
             !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
         })
         || !checkout_matches_payload(git, journal, commit)?
+        || !checkout_write_set(git, commit, &journal.base)?.iter().map(String::as_str)
+            .eq(journal.paths.iter().map(|entry| entry.path.as_str()))
     {
         return Ok(false);
     }
@@ -1175,9 +1217,11 @@ mod tests {
     #[test]
     fn interrupted_import_can_retry_without_duplicate_receipts_or_tasks() {
         use super::super::migrate;
-        for stop in ["publication-journal", "publication-checkout", "publication-ref", "edited-checkout"] {
+        for stop in ["publication-journal", "publication-checkout", "publication-ref", "edited-checkout",
+            "replaced-base", "pending-merge", "competing-task"] {
             let root = crate::work_items::test_support::scratch_repo();
             let git = Git::open(&root).unwrap();
+            std::fs::write(root.join("untouched.txt"), b"original\n").unwrap();
             let uid = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
             let legacy = format!(".intcad/tickets/{uid}.json");
             let source = serde_json::to_vec(&serde_json::json!({
@@ -1186,10 +1230,13 @@ mod tests {
             })).unwrap();
             std::fs::create_dir_all(root.join(migrate::LEGACY_DIR)).unwrap();
             std::fs::write(root.join(&legacy), &source).unwrap();
-            git.text(&["add", "--", &legacy]).unwrap();
+            git.text(&["add", "--", &legacy, "untouched.txt"]).unwrap();
             git.text(&["commit", "-qm", "legacy store"]).unwrap();
             let base = git.resolve("HEAD").unwrap();
-            let checkpoint = if stop == "edited-checkout" { "publication-checkout" } else { stop };
+            let checkpoint = match stop {
+                "edited-checkout" | "replaced-base" | "pending-merge" | "competing-task" => "publication-checkout",
+                _ => stop,
+            };
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "work_items::action::tests::interrupt_import_child"])
                 .env("INTCAD_TEST_ACTION_ROOT", &root)
@@ -1204,17 +1251,34 @@ mod tests {
             assert_eq!(task_refs().lines().count(), if stop == "publication-ref" { 2 } else { 0 });
             assert_eq!(head != base, stop == "publication-ref", "{stop}");
             assert_eq!(tip.is_some(), stop == "publication-ref", "{stop}");
-            if stop == "edited-checkout" {
-                std::fs::write(&marker, b"external edit").unwrap();
+            if matches!(stop, "edited-checkout" | "pending-merge" | "competing-task") {
+                if stop == "edited-checkout" {
+                    std::fs::write(&marker, b"external edit").unwrap();
+                } else if stop == "pending-merge" {
+                    std::fs::write(git.git_dir().join("MERGE_HEAD"), format!("{base}\n")).unwrap();
+                } else {
+                    git.text(&["update-ref", &task, &base]).unwrap();
+                }
+                let before = std::fs::read(&marker).unwrap();
                 assert!(matches!(&recover(&git).unwrap()[..], [Recovery::Manual { .. }]));
-                assert_eq!(std::fs::read(&marker).unwrap(), b"external edit");
+                assert_eq!(std::fs::read(&marker).unwrap(), before);
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
-                assert!(git.ref_target(&task).unwrap().is_none());
+                assert_eq!(git.ref_target(&task).unwrap().as_deref(),
+                    (stop == "competing-task").then_some(base.as_str()));
                 std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             assert!(migrate::import(&root).is_err(), "explicit recovery is required");
+            if stop == "replaced-base" {
+                let tree = git.tree_from(Some(&base), &[("untouched.txt".into(), Some(b"replacement\n".to_vec()))]).unwrap();
+                let replacement = git.commit_object(&tree, &git.parents(&base).unwrap(), "replacement fixture\n").unwrap();
+                git.text(&["replace", &base, &replacement]).unwrap();
+            }
             let outcomes = recover(&git).unwrap();
+            assert_eq!(std::fs::read(root.join("untouched.txt")).unwrap(), b"original\n");
+            if stop == "replaced-base" {
+                git.text(&["replace", "-d", &base]).unwrap();
+            }
             if stop == "publication-ref" {
                 assert!(matches!(&outcomes[..], [Recovery::Cleaned(_)]));
                 assert_eq!(git.resolve("HEAD").unwrap(), head);
@@ -1239,6 +1303,38 @@ mod tests {
             assert!(migrate::import(&root).unwrap().rerun);
             assert_eq!(git.resolve("HEAD").unwrap(), published);
             assert_eq!(task_refs(), published_tasks);
+            assert!(recover(&git).unwrap().is_empty());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn migration_refuses_merge_state_and_checkout_conversion_without_installing() {
+        use super::super::migrate;
+        for case in ["merge", "crlf"] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            let legacy = ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json";
+            std::fs::create_dir_all(root.join(migrate::LEGACY_DIR)).unwrap();
+            std::fs::write(root.join(legacy), br#"{"schemaVersion":3,"uid":"aa9994ea-90ae-44e2-ba69-2189ecab382d","id":"T-1","title":"Import me"}"#).unwrap();
+            if case == "crlf" {
+                std::fs::write(root.join(".gitattributes"), b".intcad/work-items/import/*.json text eol=crlf\n").unwrap();
+            }
+            git.text(&["add", "--all"]).unwrap();
+            git.text(&["commit", "-qm", "legacy store"]).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            if case == "merge" {
+                let other = git.commit_object(&git.commit_tree(&base).unwrap(), &[base.clone()], "merge input\n").unwrap();
+                git.text(&["merge", "--no-commit", "--no-ff", "-s", "ours", &other]).unwrap();
+                assert!(git.status().unwrap().is_empty());
+            }
+            let error = migrate::import(&root).unwrap_err();
+            let expected = if case == "merge" { "Git operation" } else { "checkout conversion" };
+            assert!(error.to_string().contains(expected), "{case}: {error}");
+            assert_eq!(git.resolve("HEAD").unwrap(), base);
+            assert!(git.status().unwrap().is_empty(), "{case}: import must not install anything");
+            assert!(!root.join(migrate::LEGACY_READ_ONLY).exists());
+            assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
             assert!(recover(&git).unwrap().is_empty());
             std::fs::remove_dir_all(root).unwrap();
         }
