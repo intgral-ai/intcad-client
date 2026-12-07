@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 import ssl
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -863,6 +865,31 @@ class SessionProtocolTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0,
+                         "requires a Linux namespace with permission to drop UID")
+    def test_release_uid_can_replace_entries_in_a_restored_shard(self):
+        from desktop_build_isolation import SANDBOX_UID
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            root.chmod(0o711)
+            snapshot = cache.create_snapshot(make_cache(root), root)
+            destination = cache._new_cache_directory("linux-x64", root)
+            previous = os.umask(0o022)
+            try:
+                cache.extract_snapshot_file(snapshot, destination)
+            finally:
+                os.umask(previous)
+            shard = destination / "0/0"
+            result = subprocess.run(
+                [sys.executable, "-I", "-c",
+                 "from pathlib import Path; p = Path('fresh'); "
+                 "p.write_bytes(b'new object'); p.replace('abc')"],
+                cwd=shard, user=int(SANDBOX_UID), group=int(SANDBOX_UID),
+                extra_groups=[], capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((shard / "abc").read_bytes(), b"new object")
+
     def test_snapshot_round_trip(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -612,6 +612,11 @@ def _extract_snapshot_archive(archive, cache, check):
         path = cache.joinpath(*_snapshot_parts(name))
         path.mkdir(mode=directory_mode, parents=True, exist_ok=True)
         _require(path.is_dir() and not path.is_symlink())
+        # mkdir applies the restore process's umask. The Linux compiler UID
+        # needs to create and rename files inside existing shards, not just
+        # write existing files. Keep private native-cache shards private.
+        if os.name == "posix":
+            path.chmod(directory_mode)
     for name, member in sorted(files.items()):
         check()
         path = cache.joinpath(*_snapshot_parts(name))
