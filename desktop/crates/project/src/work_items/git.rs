@@ -691,6 +691,7 @@ fn run_git_with<S: AsRef<OsStr>>(
         .args(["-c", "core.quotepath=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")

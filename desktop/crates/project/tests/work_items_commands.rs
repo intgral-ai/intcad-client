@@ -173,6 +173,23 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     write(b"current\n");
     let target = git.resolve("HEAD").unwrap();
     let begin = json!({"source":"incoming", "target":"main", "item":item});
+    let (foreign_path, _) = project();
+    let foreign = intcad_project::work_items::Git::open(&foreign_path).unwrap();
+    let foreign_before = foreign.text(&["worktree", "list", "--porcelain"]).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "resume_checkpoint_in_child", "--nocapture"])
+        .env("INTCAD_TEST_RESUME_ROOT", &path).env_remove("INTCAD_TEST_RESUME_ID")
+        .env("GIT_COMMON_DIR", foreign.git_dir())
+        .output().unwrap();
+    let output = String::from_utf8(child.stdout).unwrap();
+    assert!(child.status.success(), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
+    let isolated: serde_json::Value = serde_json::from_str(output.lines()
+        .find_map(|line| line.strip_prefix("RESUMED: ")).unwrap()).unwrap();
+    assert_eq!(isolated["conflicts"].as_array().unwrap().len(), 2);
+    let cancel = json!({"integrationId":isolated["integrationId"]});
+    command::execute(&mut session, &host, "work_item.integrate_cancel", &cancel).unwrap().unwrap();
+    assert_eq!(foreign.text(&["worktree", "list", "--porcelain"]).unwrap(), foreign_before);
+    std::fs::remove_dir_all(foreign_path).unwrap();
     let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
     assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
     let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
@@ -218,13 +235,14 @@ fn integration_command_resumes_only_the_named_checkpoint() {
 #[ignore = "run in a fresh process by integration_command_resumes_only_the_named_checkpoint"]
 fn resume_checkpoint_in_child() {
     let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
-    let id = std::env::var("INTCAD_TEST_RESUME_ID").unwrap();
     let mut session = Session::default();
     session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
     let host = Host { enabled: true, ..Default::default() };
-    let reply = command::execute(&mut session, &host, "work_item.integrate",
-        &json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
-    ).unwrap().unwrap();
+    let request = match std::env::var("INTCAD_TEST_RESUME_ID") {
+        Ok(id) => json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
+        Err(_) => json!({"source":"incoming", "target":"main"}),
+    };
+    let reply = command::execute(&mut session, &host, "work_item.integrate", &request).unwrap().unwrap();
     println!("RESUMED: {reply}");
 }
 
