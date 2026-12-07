@@ -164,6 +164,8 @@ pub struct InitPlan {
     pub create_repository: bool,
     pub create_baseline: bool,
     pub tracked_files: usize,
+    /// Changes already in the work tree that must be inspected or committed first.
+    pub pending: Vec<String>,
     pub exclusions: Vec<String>,
 }
 
@@ -249,6 +251,11 @@ impl WorkItems {
         } else {
             count_tracked(root)?
         };
+        let pending = if create_repository {
+            Vec::new()
+        } else {
+            Git::open(root)?.status()?.into_iter().filter(|entry| !entry.path.starts_with(".intcad/cache/")).map(|entry| format!("{} {}", entry.code, entry.path)).collect()
+        };
         let exclusions = vec![
             ".intcad/cache/ (local cache, never committed)".to_string(),
             "draft staging and recovery journals under .git/intcad-work-items/".to_string(),
@@ -258,6 +265,7 @@ impl WorkItems {
             create_repository,
             create_baseline: create_repository || tracked_files == 0,
             tracked_files,
+            pending,
             exclusions,
         })
     }

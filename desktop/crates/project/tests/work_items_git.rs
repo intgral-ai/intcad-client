@@ -598,6 +598,7 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     let plan = WorkItems::plan_init(&root).unwrap();
     assert!(plan.create_repository);
     assert!(plan.create_baseline);
+    assert!(plan.pending.is_empty());
     assert!(!root.join(".git").exists(), "the plan writes nothing");
     // The repository is made and the person's Git identity is configured before the baseline.
     let git_init = std::process::Command::new("git")
@@ -850,4 +851,14 @@ fn unsafe_repository_configuration_refuses_mutation() {
     assert!(matches!(error, action::ActionError::UnsafeConfiguration(_)), "{error}");
     assert!(action::safe_path(".git/config").is_err());
     assert!(action::safe_path("../outside").is_err());
+    std::fs::remove_file(repo.path.join(".git/config")).ok();
+}
+
+#[test]
+fn runtime_paths_are_never_committed_by_an_action() {
+    let (repo, git) = project("runtime");
+    let mut writer = action::Writer::begin(&git).unwrap();
+    let error = writer.commit("cache", &[(".intcad/cache/temp.bin".into(), Some(b"cache".to_vec()))]).unwrap_err();
+    assert!(error.to_string().contains("runtime state"), "{error}");
+    assert!(!repo.path.join(".intcad/cache/temp.bin").exists(), "nothing is installed before the refusal");
 }

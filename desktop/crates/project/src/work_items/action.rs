@@ -197,6 +197,11 @@ impl<'a> Writer<'a> {
         }
         for (path, _) in changes {
             safe_path(path)?;
+            if self.git.runtime_only(path) {
+                return Err(ActionError::Path(format!(
+                    "`{path}` is runtime state, not project work; it is never committed"
+                )));
+            }
         }
         let action = format::new_id();
         let staging = self.git.private(&format!("staging/{action}"))?;
