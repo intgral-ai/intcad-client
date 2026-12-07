@@ -229,9 +229,17 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", windows)
         self.assertNotRegex(
             windows,
-            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|INTCAD_DESKTOP_CACHE|"
+            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|"
             r"desktop_build_cache\.py (?:restore|save)",
         )
+        # The lane may pass its own default-off switch to the credential-free
+        # local cache steps, but no other platform's switch or a credential.
+        self.assertIn(
+            "INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}",
+            windows,
+        )
+        for other in ("INTCAD_DESKTOP_CACHE_LINUX", "INTCAD_DESKTOP_CACHE_MACOS"):
+            self.assertNotIn(other, windows)
         self.assertIn("permissions:\n      contents: read\n", windows)
 
     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):

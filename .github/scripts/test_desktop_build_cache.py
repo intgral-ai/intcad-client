@@ -1934,6 +1934,30 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
         )
         self.assertIn("needs: [build, release_admission]\n", self.jobs["linux_build_payload"])
 
+    def test_native_python_is_supplied_by_the_job_environment(self):
+        expected = {
+            "windows": ("windows-2025", "python"),
+            "macos": ("macos-15", "python3"),
+        }
+        for job_name, (label, python) in expected.items():
+            job = self.jobs[job_name]
+            environment = workflow_environment(job, "    ")
+            with self.subTest(job=job_name):
+                self.assertEqual(environment.get("INTCAD_NATIVE_LABEL"), label)
+                self.assertEqual(environment.get("INTCAD_NATIVE_PYTHON"), python)
+        windows = workflow_step(
+            self.jobs["windows"],
+            "Compile, link, and smoke both native release binaries",
+        )
+        self.assertIn(
+            '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py',
+            windows,
+        )
+        # macOS reuses the same anchored native step and therefore the same
+        # job-provided interpreter contract.
+        self.assertIn("      - &native-build\n", self.jobs["windows"])
+        self.assertIn("      - *native-build\n", self.jobs["macos"])
+
     def test_helper_has_no_aws_cli_or_daemon_surface(self):
         helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
         for forbidden in (
@@ -1964,6 +1988,303 @@ class WorkflowCacheBoundaryTests(unittest.TestCase):
         self.assertEqual(helper.count("SNAPSHOT_ROOT = "), 1)
         self.assertIn("SNAPSHOTS = {", helper)
         self.assertIn("snapshot.tar.gz", helper)
+
+
+class WorkflowHelperEnvironmentTests(unittest.TestCase):
+    """Run each real helper invocation with only its declared step env.
+
+    GitHub does not export job-level ``vars`` automatically, and the runner
+    only adds its own ambient values. Each test reconstructs the step's
+    literal ``env:`` mapping from ``desktop-build.yml``, resolves the
+    expressions GitHub would resolve, and invokes the helper. A missing
+    required value is therefore a test failure rather than an inert step.
+    """
+
+    def setUp(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.jobs = {
+            name: workflow_job(text, name)
+            for name in re.findall(r"^  ([a-z][a-z0-9_]*):$", text, flags=re.M)
+        }
+
+    def ambient(self, root, output, env_file, *, oidc):
+        values = {
+            # Values GitHub Actions itself provides to every step.
+            "RUNNER_TEMP": str(root),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_ENV": str(env_file),
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_ACTOR_ID": "61653609",
+        }
+        if oidc:
+            # Supplied only to the trusted restore/save jobs that declare
+            # id-token: write. Build lanes must never need these.
+            values.update({
+                "ACTIONS_ID_TOKEN_REQUEST_URL": (
+                    "https://token.actions.githubusercontent.com/actions/"
+                    "oidc?api-version=2.0"
+                ),
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-request-token",
+            })
+        return values
+
+    def files(self, root, label):
+        output = root / f"{label}-output"
+        output.write_text("", encoding="utf-8")
+        env_file = root / f"{label}-env"
+        env_file.write_text("", encoding="utf-8")
+        return output, env_file
+
+    def environment(self, platform, job, step_name, root, output, env_file, *,
+                    variables=None, needs=None, extra=None):
+        if variables is None:
+            variables = {cache.SWITCHES[platform]: "true"}
+        job_block = workflow_environment(self.jobs[job], "    ")
+        declared = workflow_environment(
+            workflow_step(self.jobs[job], step_name), "        ",
+        )
+        job_environment = workflow_resolve_environment(
+            job_block, variables=variables, needs=needs or {}, runner_temp=root,
+        )
+        resolved = workflow_resolve_environment(
+            declared, variables=variables, needs=needs or {}, runner_temp=root,
+        )
+        oidc = "id-token: write" in self.jobs[job]
+        environment = self.ambient(root, output, env_file, oidc=oidc)
+        environment.update(job_environment)
+        environment.update(extra or {})
+        environment.update(resolved)
+        return declared, environment
+
+    def assert_switch_declared(self, declared, platform):
+        switch = cache.SWITCHES[platform]
+        self.assertIn(
+            switch, declared,
+            f"the workflow step does not pass {switch} to the helper",
+        )
+        self.assertEqual(
+            declared[switch], "${{ vars." + switch + " }}",
+            f"the workflow step does not source {switch} from vars",
+        )
+
+    def test_restore_step_environment_reaches_oidc_and_transfer(self):
+        for platform, values in CACHE_JOBS.items():
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output, env_file = self.files(root, "restore")
+                declared, environment = self.environment(
+                    platform, values["restore"],
+                    "Restore the private sccache snapshot", root, output, env_file,
+                )
+                self.assert_switch_declared(declared, platform)
+                seed = make_cache(root)
+                raw = cache.create_snapshot(seed, root).read_bytes()
+
+                def transfer(_platform, destination, _credentials):
+                    destination.write_bytes(raw)
+
+                with patch.object(cache, "_exchange_session",
+                                  return_value=CREDENTIALS) as exchange, \
+                        patch.object(cache, "download_snapshot",
+                                     side_effect=transfer) as download, \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("direct network")), \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    self.assertTrue(
+                        cache.restore_from_environment(environment, platform)
+                    )
+                exchange.assert_called_once()
+                download.assert_called_once()
+                self.assertNotIn("FALLBACK", stdout.getvalue())
+                facts = read_output(output)
+                self.assertEqual(facts["available"], "true")
+                self.assertEqual(facts["sha256"], digest(raw))
+                self.assertEqual(facts["bytes"], str(len(raw)))
+                self.assertTrue(Path(facts["snapshot"]).is_file())
+
+    def test_materialize_step_environment_writes_the_cache_environment(self):
+        for platform, values in CACHE_JOBS.items():
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output, env_file = self.files(root, "materialize")
+                seed = make_cache(root)
+                raw = cache.create_snapshot(seed, root).read_bytes()
+                downloaded = root / "intcad-sccache-snapshot" / "snapshot.tar.gz"
+                downloaded.parent.mkdir()
+                downloaded.write_bytes(raw)
+                needs = {values["restore"]: {"outputs": {
+                    "sha256": digest(raw), "bytes": str(len(raw)),
+                }}}
+                declared, environment = self.environment(
+                    platform, values["build"],
+                    "Materialize the local sccache cache", root, output, env_file,
+                    needs=needs,
+                )
+                self.assert_switch_declared(declared, platform)
+                wrapper = fake_wrapper(root)
+                with patch.object(cache, "provision", return_value=wrapper), \
+                        patch.object(cache, "_exchange_session",
+                                     side_effect=AssertionError("OIDC")), \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("network")), \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    self.assertTrue(
+                        cache.materialize_from_environment(environment, platform)
+                    )
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(set(read_environment(env_file)), CLIENT_KEYS)
+                self.assertEqual(read_output(output), {"enabled": "true"})
+                cache_dir = Path(read_environment(env_file)["SCCACHE_DIR"])
+                self.assertEqual((cache_dir / "0/0/abc").read_bytes(), b"compiled object")
+
+    def test_package_step_environment_packs_the_local_cache(self):
+        for platform, values in CACHE_JOBS.items():
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output, env_file = self.files(root, "package")
+                cache_dir = make_cache(root)
+                extra = {
+                    "SCCACHE_DIR": str(cache_dir),
+                    "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
+                    "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                }
+                declared, environment = self.environment(
+                    platform, values["build"],
+                    "Package the local sccache snapshot", root, output, env_file,
+                    extra=extra,
+                )
+                self.assert_switch_declared(declared, platform)
+                with patch.object(cache, "_exchange_session",
+                                  side_effect=AssertionError("OIDC")), \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("network")), \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    self.assertTrue(
+                        cache.package_from_environment(environment, platform)
+                    )
+                self.assertEqual(stdout.getvalue(), "")
+                packed = read_output(output)
+                self.assertEqual(packed["packed"], "true")
+                self.assertTrue(Path(packed["path"]).is_file())
+
+    def test_save_step_environment_reaches_oidc_and_upload(self):
+        for platform, values in CACHE_JOBS.items():
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                output, env_file = self.files(root, "save")
+                seed = make_cache(root)
+                raw = cache.create_snapshot(seed, root).read_bytes()
+                artifact = root / f"intcad-sccache-save-{platform}" / "snapshot.tar.gz"
+                artifact.parent.mkdir()
+                artifact.write_bytes(raw)
+                declared, environment = self.environment(
+                    platform, values["save"],
+                    "Save the private sccache snapshot", root, output, env_file,
+                )
+                self.assert_switch_declared(declared, platform)
+                with patch.object(cache, "_exchange_session",
+                                  return_value=CREDENTIALS) as exchange, \
+                        patch.object(cache, "upload_snapshot") as upload, \
+                        patch.object(cache, "_s3_connection",
+                                     side_effect=AssertionError("direct network")), \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    self.assertTrue(cache.save_from_environment(environment, platform))
+                exchange.assert_called_once()
+                upload.assert_called_once()
+                self.assertEqual(stdout.getvalue(), "")
+
+    def test_switch_absent_or_not_literal_true_performs_nothing(self):
+        invocations = {
+            "restore": (
+                "restore", "Restore the private sccache snapshot", {},
+            ),
+            "materialize": (
+                "build", "Materialize the local sccache cache", {},
+            ),
+            "package": (
+                "build", "Package the local sccache snapshot", {},
+            ),
+            "save": (
+                "save", "Save the private sccache snapshot", {},
+            ),
+        }
+        for platform, values in CACHE_JOBS.items():
+            for command, (job_key, step_name, extra) in invocations.items():
+                for label, variables, drop in (
+                    ("missing-key", {values["switch"]: "true"}, True),
+                    ("undefined-variable", {}, False),
+                    ("uppercase", {values["switch"]: "TRUE"}, False),
+                    ("false", {values["switch"]: "false"}, False),
+                    ("one", {values["switch"]: "1"}, False),
+                ):
+                    with self.subTest(platform=platform, command=command, value=label), \
+                            tempfile.TemporaryDirectory() as temporary:
+                        root = Path(temporary)
+                        output, env_file = self.files(root, command)
+                        setup_extra = dict(extra)
+                        if command == "materialize":
+                            seed = make_cache(root)
+                            raw = cache.create_snapshot(seed, root).read_bytes()
+                            downloaded = (
+                                root / "intcad-sccache-snapshot" / "snapshot.tar.gz"
+                            )
+                            downloaded.parent.mkdir()
+                            downloaded.write_bytes(raw)
+                            needs = {values["restore"]: {"outputs": {
+                                "sha256": digest(raw), "bytes": str(len(raw)),
+                            }}}
+                        elif command == "package":
+                            cache_dir = make_cache(root)
+                            setup_extra.update({
+                                "SCCACHE_DIR": str(cache_dir),
+                                "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
+                                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+                            })
+                            needs = {}
+                        elif command == "save":
+                            seed = make_cache(root)
+                            raw = cache.create_snapshot(seed, root).read_bytes()
+                            artifact = (
+                                root / f"intcad-sccache-save-{platform}"
+                                / "snapshot.tar.gz"
+                            )
+                            artifact.parent.mkdir()
+                            artifact.write_bytes(raw)
+                            needs = {}
+                        else:
+                            needs = {}
+                        declared, environment = self.environment(
+                            platform, values[job_key], step_name, root, output,
+                            env_file, variables=variables, needs=needs,
+                            extra=setup_extra,
+                        )
+                        if drop:
+                            declared.pop(values["switch"], None)
+                            environment.pop(values["switch"], None)
+                        with patch.object(cache, "_exchange_session",
+                                          side_effect=AssertionError("OIDC")), \
+                                patch.object(cache, "_s3_connection",
+                                             side_effect=AssertionError("network")), \
+                                patch.object(cache, "download_snapshot",
+                                             side_effect=AssertionError("network")), \
+                                patch.object(cache, "upload_snapshot",
+                                             side_effect=AssertionError("network")), \
+                                patch.object(cache, "provision",
+                                             side_effect=AssertionError("provision")), \
+                                patch.object(cache, "extract_snapshot_file",
+                                             side_effect=AssertionError("extract")), \
+                                patch.object(cache, "create_snapshot",
+                                             side_effect=AssertionError("package")), \
+                                redirect_stdout(io.StringIO()) as stdout:
+                            result = getattr(
+                                cache, f"{command}_from_environment",
+                            )(environment, platform)
+                        self.assertFalse(result)
+                        self.assertEqual(stdout.getvalue(), "")
+                        self.assertEqual(output.read_text(encoding="utf-8"), "")
+                        self.assertEqual(env_file.read_text(encoding="utf-8"), "")
 
 
 class ControllerAllowlistTests(unittest.TestCase):
@@ -2143,6 +2464,65 @@ class SandboxBuildCacheTests(unittest.TestCase):
             {phase for phase, _, _ in sandbox.calls},
             {"dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build"},
         )
+
+
+def workflow_scalar(value):
+    if value.startswith("'"):
+        if len(value) < 2 or not value.endswith("'"):
+            raise AssertionError(f"unterminated YAML scalar: {value!r}")
+        return value[1:-1].replace("''", "'")
+    if value.startswith('"'):
+        if len(value) < 2 or not value.endswith('"'):
+            raise AssertionError(f"unterminated YAML scalar: {value!r}")
+        return json.loads(value)
+    return value
+
+
+def workflow_environment(block, indent):
+    """Parse one literal ``env:`` mapping at the given indentation."""
+    lines = block.splitlines()
+    marker = f"{indent}env:"
+    for index, line in enumerate(lines):
+        if line == marker:
+            break
+    else:
+        return {}
+    prefix = indent + "  "
+    values = {}
+    for line in lines[index + 1:]:
+        if not line.startswith(prefix):
+            break
+        content = line.strip()
+        if not content or content.startswith("#"):
+            continue
+        key, separator, value = content.partition(":")
+        if not separator or not key.strip():
+            raise AssertionError(f"invalid env entry: {line!r}")
+        values[key.strip()] = workflow_scalar(value.strip())
+    return values
+
+
+def workflow_resolve_environment(values, *, variables, needs, runner_temp):
+    """Resolve the GitHub expressions used by the cache helper step env."""
+    expressions = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+    outputs = re.compile(
+        r"needs\.([A-Za-z0-9_]+)\.outputs\.([A-Za-z0-9_-]+)",
+    )
+
+    def replace(match):
+        expression = match.group(1).strip()
+        if expression.startswith("vars."):
+            return variables.get(expression.split(".", 1)[1], "")
+        if expression == "runner.temp":
+            return str(runner_temp)
+        output = outputs.fullmatch(expression)
+        if output is not None:
+            return needs[output.group(1)]["outputs"][output.group(2)]
+        raise AssertionError(f"unsupported workflow expression: {expression}")
+
+    return {
+        key: expressions.sub(replace, value) for key, value in values.items()
+    }
 
 
 def workflow_job(text, name):
