@@ -73,8 +73,18 @@ pub struct Lock {
     path: PathBuf,
     held: Held,
     token: String,
-    guard: File,
+    _guard: KernelGuard,
     retire_marker: bool,
+}
+
+#[derive(Debug)]
+struct KernelGuard(File);
+
+impl Drop for KernelGuard {
+    fn drop(&mut self) {
+        // Unlock refusal paths too, even if a concurrent subprocess is still before exec.
+        let _ = self.0.unlock();
+    }
 }
 
 impl Lock {
@@ -101,26 +111,27 @@ impl Lock {
         if std::fs::symlink_metadata(&guard_path).is_ok_and(|meta| !meta.is_file()) {
             return Err(LockError::Io { path: guard_path, message: "expected a regular writer guard".into() });
         }
-        let mut guard = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        let guard = OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(&guard_path).map_err(guard_io)?;
         match guard.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(busy(&path)),
             Err(TryLockError::Error(error)) => return Err(guard_io(error)),
         }
+        let mut guard = KernelGuard(guard);
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
-            let metadata = guard.metadata().map_err(guard_io)?;
+            let metadata = guard.0.metadata().map_err(guard_io)?;
             Some([metadata.dev(), metadata.ino()])
         };
         #[cfg(not(unix))]
         let identity = None;
         let mut token = String::new();
-        guard.read_to_string(&mut token).map_err(guard_io)?;
+        guard.0.read_to_string(&mut token).map_err(guard_io)?;
         if token.is_empty() {
             token = super::format::new_id();
-            guard.write_all(token.as_bytes()).and_then(|()| guard.sync_all()).map_err(guard_io)?;
+            guard.0.write_all(token.as_bytes()).and_then(|()| guard.0.sync_all()).map_err(guard_io)?;
         }
         if recover {
             match std::fs::symlink_metadata(&path) {
@@ -132,7 +143,7 @@ impl Lock {
                         .ok_or_else(|| busy(&path))?;
                     // Keep the old marker in place so legacy writers cannot enter during recovery.
                     return Ok(Self {
-                        path, token, guard, retire_marker: false,
+                        path, token, _guard: guard, retire_marker: false,
                         held: Held { pid: record.pid, started_unix_nanos: record.started_unix_nanos },
                     });
                 }
@@ -170,7 +181,7 @@ impl Lock {
         });
         let _ = std::fs::remove_file(&temporary);
         match result {
-            Ok(()) => Ok(Self { path, held, token, guard, retire_marker: true }),
+            Ok(()) => Ok(Self { path, held, token, _guard: guard, retire_marker: true }),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(busy(&path)),
             Err(error) => Err(LockError::Io {
                 path,
@@ -215,7 +226,6 @@ impl Drop for Lock {
         {
             let _ = std::fs::remove_file(&self.path);
         }
-        let _ = self.guard.unlock();
     }
 }
 
