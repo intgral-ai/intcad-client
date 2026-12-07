@@ -70,6 +70,25 @@ pub struct Check {
     pub result: CheckResult,
 }
 
+const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+const VOLUME_ENGINE: &str = "bf8988db47105666e33d29a5fad32d4d95d857db";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VolumeLimit {
+    path: String,
+    max_mm3: f64,
+}
+
+/// A fresh local Engine result. The associated Git event alone is not proof of provenance
+/// when read later or imported: verify evidence by running the measurement again.
+#[derive(Debug)]
+pub struct VolumeRun {
+    pub check: Check,
+    pub evidence_commit: String,
+    pub event_path: String,
+}
+
 /// Why a check could not be recorded.
 #[derive(Debug)]
 pub enum CheckError {
@@ -225,6 +244,107 @@ fn pin_inputs_after_resolve(
     Ok((pins, requirement_pins))
 }
 
+/// Measure a single self-contained box from a pinned commit. The task and typed limit must
+/// both be present there. Neither caller measurements nor the current workspace are inputs.
+pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &str) -> Result<VolumeRun, CheckError> {
+    let invalid = |message: &str| CheckError::Format(message.to_string());
+    if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid("`candidate` must be an exact commit object ID"));
+    }
+    for id in [item, requirement] {
+        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+    }
+    let git = Git::open(root)?.without_replacements();
+    if git.object_kind(candidate)?.as_deref() != Some("commit") {
+        return Err(invalid("the candidate is not a commit in this project"));
+    }
+    let read_object = |blob: &str| -> Result<Vec<u8>, CheckError> {
+        let output = git.output(&["cat-file", "blob", blob])?;
+        if !output.status.success() {
+            return Err(CheckError::Missing(format!("candidate blob `{blob}` is unavailable")));
+        }
+        Ok(output.stdout)
+    };
+    let read_definition = |id: &str| -> Result<format::Item, CheckError> {
+        let file = format::Item::path(id);
+        let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
+            return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(invalid("the candidate definition must be a regular file"));
+        }
+        let definition = format::parse_item(&read_object(&blob)?)
+            .map_err(|error| CheckError::Format(error.to_string()))?;
+        if definition.id != id {
+            return Err(invalid("the candidate definition has a different item ID"));
+        }
+        Ok(definition)
+    };
+    let task = read_definition(item)?;
+    if !task.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
+        return Err(invalid("the named requirement is not linked to this work item"));
+    }
+    let rule = read_definition(requirement)?;
+    if rule.kind != "requirement" {
+        return Err(invalid("the named limit is not a requirement"));
+    }
+    let limit: VolumeLimit = serde_json::from_value(rule.extra.get("volume_limit").cloned().unwrap_or(Value::Null))
+        .map_err(|error| CheckError::Format(format!("invalid pinned `volume_limit`: {error}")))?;
+    if !limit.max_mm3.is_finite() || limit.max_mm3 < 0.0 {
+        return Err(invalid("the pinned volume limit must be nonnegative and finite"));
+    }
+    let (paths, requirements) = pin_inputs(root, candidate, &[limit.path], &[requirement.into()])?;
+    let inputs = Inputs {
+        paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
+        version: VOLUME_ENGINE.into(), units: "mm3".into(),
+    };
+    let measurement = single_box_volume(&read_object(&inputs.paths[0].blob)?);
+    let (measured, result, uncovered) = match measurement {
+        Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
+        Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
+    };
+    let check = Check { inputs, measured, uncovered, result };
+    let id = format::new_id();
+    let event_path = format::Item::event_path(item, &id);
+    let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
+    event.extra.insert("candidate".into(), Value::String(candidate.into()));
+    event.extra.insert("max_mm3".into(), Value::from(limit.max_mm3));
+    event.extra.insert("check".into(), serde_json::to_value(&check).map_err(|error| CheckError::Format(error.to_string()))?);
+    let bytes = format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+    let recorded = action::commit_on_ref(
+        &git, &format!("refs/intcad/checks/{id}"), Some(candidate), &[(event_path.clone(), Some(bytes))],
+        "Work Items: record local Engine volume evidence\n", true,
+    )?;
+    Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+}
+
+fn single_box_volume(bytes: &[u8]) -> Result<f64, String> {
+    use solidcraft_engine::doc::FeatureKind;
+    let doc = solidcraft_io::read_design(bytes).map_err(|_| "the pinned blob is not a readable native design".to_string())?;
+    if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
+        || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
+        || !matches!(doc.features.as_slice(), [feature] if !feature.suppressed && matches!(feature.kind, FeatureKind::Box { .. }))
+    {
+        return Err("the local volume method only covers a self-contained single box".into());
+    }
+    let mut session = solidcraft_engine::Session::opened(doc, None);
+    if !session.model.param_errors.is_empty()
+        || session.model.results.iter().any(|feature| feature.error.is_some() || feature.warning.is_some() || feature.stale || feature.skipped)
+    {
+        return Err("the pinned design did not evaluate cleanly".into());
+    }
+    let result = session.execute("inspect.measure", &serde_json::json!({}))
+        .map_err(|_| "the Engine could not measure the pinned design".to_string())?;
+    let Some([body]) = result["bodies"].as_array().map(Vec::as_slice) else {
+        return Err("the Engine did not produce exactly one measurable body".into());
+    };
+    if body["closed"].as_bool() != Some(true) {
+        return Err("the Engine body is not closed".into());
+    }
+    body["volume_mm3"].as_f64().filter(|volume| volume.is_finite() && *volume > 0.0)
+        .ok_or_else(|| "the Engine did not return a positive finite volume".into())
+}
+
 /// Whether a recorded check still applies to the current inputs. Matching inputs establish
 /// applicability; they do not establish that the value came from a trusted executor.
 pub fn applies(recorded: &Inputs, current: &Inputs) -> bool {
@@ -339,6 +459,13 @@ pub struct Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_volume_method_names_the_engine_revision_in_the_build() {
+        let dependency = include_str!("../../../../Cargo.toml").lines()
+            .find(|line| line.starts_with("solidcraft-engine = {")).unwrap();
+        assert!(dependency.contains(&format!("rev = \"{VOLUME_ENGINE}\"")));
+    }
 
     fn pin(path: &str, blob: &str) -> Pin {
         Pin {

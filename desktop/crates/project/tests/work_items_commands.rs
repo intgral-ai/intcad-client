@@ -149,6 +149,97 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
+    use intcad_project::work_items::{Check, CheckResult, Git, Item, check, format};
+    let (path, mut caller) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let git = Git::open(&path).unwrap();
+    let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let mut rule = Item::new(requirement.into(), "requirement", "Volume limit".into());
+    rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
+    let rule_path = Item::path(requirement);
+    let full = path.join(&rule_path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(&full, format::item_bytes(&rule).unwrap()).unwrap();
+    let mut design = Session::default();
+    design.execute("solid.box", &json!({"length":2,"width":3,"height":4})).unwrap();
+    std::fs::write(path.join("Bracket.sc"), solidcraft_io::write_design(&design.doc)).unwrap();
+    git.text(&["add", "--", "Bracket.sc", &rule_path]).unwrap();
+    git.text(&["commit", "-qm", "volume fixture"]).unwrap();
+    let call = |session: &mut Session, command, params| command::execute(session, &host, command, &params).unwrap();
+    let created = call(&mut caller, "work_item.create", json!({
+        "kind":"ticket","title":"Check bracket", "links":[{"rel":"requires","id":requirement}]
+    })).unwrap();
+    let item = created["item"]["id"].as_str().unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let tip = git.resolve(&task).unwrap();
+    git.text(&["checkout", "-qb", "volume-contributor", &tip]).unwrap();
+    std::fs::write(path.join("context.txt"), b"measure this contribution\n").unwrap();
+    git.text(&["add", "--", "context.txt"]).unwrap();
+    git.text(&["commit", "-qm", "contribution"]).unwrap();
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let frozen = call(&mut caller, "work_item.integrate", json!({
+        "item":item,"source":"volume-contributor","target":task
+    })).unwrap();
+    let candidate = frozen["commit"].as_str().unwrap();
+
+    // A different live model must not influence the fixed candidate's measurement.
+    let mut live = Session::default();
+    live.execute("solid.box", &json!({"length":1,"width":1,"height":1})).unwrap();
+    std::fs::write(path.join("Bracket.sc"), solidcraft_io::write_design(&live.doc)).unwrap();
+    let evaluate = |session: &mut Session, candidate: &str| call(session, "work_item.measure_volume",
+        json!({"item":item,"candidate":candidate,"requirement":requirement})).unwrap();
+    let claimed = call(&mut caller, "work_item.measure_volume", json!({
+        "item":item,"candidate":candidate,"requirement":requirement,"measured":1,"result":"pass"
+    })).unwrap_err();
+    assert!(claimed.to_string().contains("measured"), "{claimed}");
+    let fresh = evaluate(&mut caller, candidate);
+    let first: Check = serde_json::from_value(fresh["check"].clone()).unwrap();
+    assert!((first.measured.unwrap() - 24.0).abs() < 1e-8);
+    assert_eq!(first.result, CheckResult::Miss);
+    assert_eq!(fresh["provenance"], "locally_recomputed");
+    let evidence = fresh["evidenceCommit"].as_str().unwrap();
+    let event_path = fresh["eventPath"].as_str().unwrap();
+    let event = format::parse_event(&git.blob(evidence, event_path).unwrap().unwrap()).unwrap();
+    assert_eq!(event.kind, "check_measurement");
+    assert_eq!(event.extra["candidate"], candidate);
+    assert_eq!(git.parents(evidence).unwrap(), [candidate]);
+    assert_eq!(git.resolve(&task).unwrap(), tip);
+
+    let comment_path = Item::event_path(item, "comment-fixture");
+    let comment_bytes = format::event_bytes(&format::Event::new("comment", "Pat".into(), Some("Inspect the box".into()))).unwrap();
+    let comment_tree = git.tree_from(Some(candidate), &[(comment_path, Some(comment_bytes))]).unwrap();
+    let comment = git.commit_object(&comment_tree, &[candidate.into()], "comment only\n").unwrap();
+    let same: Check = serde_json::from_value(evaluate(&mut caller, &comment)["check"].clone()).unwrap();
+    assert!(check::applies(&first.inputs, &same.inputs));
+    let changed_tree = git.tree_from(Some(candidate), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&live.doc)))]).unwrap();
+    let changed = git.commit_object(&changed_tree, &[candidate.into()], "changed model\n").unwrap();
+    let changed: Check = serde_json::from_value(evaluate(&mut caller, &changed)["check"].clone()).unwrap();
+    assert!(!check::applies(&first.inputs, &changed.inputs));
+    assert_eq!(changed.result, CheckResult::Pass);
+    rule.extra.get_mut("volume_limit").unwrap()["max_mm3"] = json!(25.0);
+    let changed_tree = git.tree_from(Some(candidate), &[(rule_path, Some(format::item_bytes(&rule).unwrap()))]).unwrap();
+    let changed = git.commit_object(&changed_tree, &[candidate.into()], "changed requirement\n").unwrap();
+    let changed: Check = serde_json::from_value(evaluate(&mut caller, &changed)["check"].clone()).unwrap();
+    assert!(!check::applies(&first.inputs, &changed.inputs));
+    assert_eq!(changed.result, CheckResult::Pass);
+
+    let unsupported = Session::default();
+    let tree = git.tree_from(Some(candidate), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&unsupported.doc)))]).unwrap();
+    let unsupported = git.commit_object(&tree, &[candidate.into()], "no supported solid\n").unwrap();
+    let skipped: Check = serde_json::from_value(evaluate(&mut caller, &unsupported)["check"].clone()).unwrap();
+    assert_eq!(skipped.result, CheckResult::NotChecked);
+    assert_eq!(skipped.measured, None);
+    assert!(!skipped.uncovered.is_empty());
+    let missing_tree = git.tree_from(Some(candidate), &[("Bracket.sc".into(), None)]).unwrap();
+    let missing = git.commit_object(&missing_tree, &[candidate.into()], "missing design\n").unwrap();
+    assert!(call(&mut caller, "work_item.measure_volume",
+        json!({"item":item,"candidate":missing,"requirement":requirement})).is_err());
+    assert_eq!(git.resolve(&task).unwrap(), tip);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };

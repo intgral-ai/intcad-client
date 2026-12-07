@@ -30,6 +30,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
         .doc_only()
         .params("item; actor; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
+    CommandSpec::new("work_item.measure_volume", "Recompute a Candidate Volume Limit", |s, host, p| measure_volume(s, host, p))
+        .doc_only()
+        .params("item; candidate: exact commit id; requirement; path? → check, evidenceCommit, eventPath, provenance. Locally recomputes one self-contained box."),
     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
         .doc_only()
         .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
@@ -282,6 +285,22 @@ fn init_paths(p: &Value, command: &str) -> Result<Vec<String>> {
     paths.as_array().ok_or_else(|| bad(command, "additionalPaths must be an array"))?.iter()
         .map(|path| path.as_str().map(str::to_string).ok_or_else(|| bad(command, "each additional path must be text")))
         .collect()
+}
+
+fn measure_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.measure_volume";
+    let root = root(s, host, p, ID)?;
+    let values = p.as_object().ok_or_else(|| bad(ID, "expected an object"))?;
+    if let Some(key) = values.keys().find(|key| !matches!(key.as_str(), "item" | "candidate" | "requirement" | "path")) {
+        return Err(bad(ID, format!("`{key}` is not a measurement input; the Engine computes the result")));
+    }
+    let text = |name| str_(p, name).ok_or_else(|| bad(ID, format!("`{name}` is required and must be text")));
+    let run = work_items::check::measure_volume(&root, text("candidate")?, text("item")?, text("requirement")?)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({
+        "check": run.check, "evidenceCommit": run.evidence_commit,
+        "eventPath": run.event_path, "provenance": "locally_recomputed",
+    }), ID)
 }
 
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {

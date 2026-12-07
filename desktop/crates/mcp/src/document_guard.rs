@@ -115,6 +115,7 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                     | "work_item.commit"
                     | "work_item.edit"
                     | "work_item.check"
+                    | "work_item.measure_volume"
                     | "work_item.init"
                     | "work_item.migrate"
                     | "work_item.integrate"

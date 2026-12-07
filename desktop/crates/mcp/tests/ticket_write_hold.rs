@@ -23,6 +23,7 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
         "work_item.commit",
         "work_item.edit",
         "work_item.check",
+        "work_item.measure_volume",
         "work_item.init",
         "work_item.migrate",
         "work_item.integrate",
