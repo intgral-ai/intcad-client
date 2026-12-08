@@ -1054,7 +1054,9 @@ class ColdStartTests(unittest.TestCase):
                     directory = Path(local["SCCACHE_DIR"])
                     self.assertEqual(list(directory.iterdir()), [])
                     (directory / "compiler-entry").write_bytes(b"first-build-output")
-                    self.assertTrue(cache.package_from_environment(env | local))
+                    self.assertTrue(cache.package_from_environment(env | local | {
+                        "INTCAD_CACHE_RECEIPT": read_output(out)["materialization"],
+                    }))
                     save_env = env | {"INTCAD_CACHE_ARTIFACT": read_output(out)["path"],
                                       "INTCAD_CACHE_RESTORE_STATE": facts["available"]}
                     put = FakeConnection(FakeResponse(200, b"", {}))
@@ -1316,6 +1318,88 @@ class RestoreTests(unittest.TestCase):
 
 
 class MaterializeTests(unittest.TestCase):
+    def test_linux_sandbox_cache_is_separate_from_runner_temp_and_requires_its_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner = root / "private-runner"
+            runner.mkdir(mode=0o700)
+            host_tmp = root / "sandbox-host"
+            host_tmp.mkdir()
+            env_file, output = runner / "env", runner / "out"
+            wrapper = fake_wrapper(runner)
+            env = snapshot_environ(runner, output=output, env_file=env_file,
+                                   INTCAD_CACHE_RESTORE_STATE="cold")
+            with patch.object(cache, "LINUX_SANDBOX_TEMP", host_tmp, create=True), \
+                    patch.object(cache, "provision", return_value=wrapper), \
+                    patch.object(cache, "_linux_snapshot_worker", create=True,
+                                 side_effect=lambda operation, directory, stdin=None, stdout=None:
+                                 cache._write_snapshot_stream(directory, stdout)) as worker, \
+                    patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                self.assertEqual(cache.main(["materialize", "--platform", "linux-x64", "--sandbox-cache"]), 0)
+                client = read_environment(env_file)
+                receipt = read_output(output)["materialization"]
+                local = Path(client["SCCACHE_DIR"])
+                self.assertEqual(local.parent.parent, host_tmp)
+                self.assertEqual(local.name, "cache")
+                self.assertEqual(stat.S_IMODE(local.parent.stat().st_mode), 0o711)
+                self.assertTrue(Path(client["RUSTC_WRAPPER"]).is_relative_to(runner))
+                (local / "entry").write_bytes(b"compiler snapshot byte")
+                self.assertIsNotNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                for invalid in ("", "{}", receipt.replace(str(local), str(host_tmp / "foreign"))):
+                    with self.subTest(receipt=invalid):
+                        self.assertFalse(cache.package_from_environment(
+                            env | client | {"INTCAD_CACHE_RECEIPT": invalid}, "linux-x64",
+                        ))
+                self.assertTrue(cache.package_from_environment(
+                    env | client | {"INTCAD_CACHE_RECEIPT": receipt}, "linux-x64",
+                ))
+                worker.assert_called_once()
+                self.assertEqual(worker.call_args.args, ("pack", local))
+                self.assertIsNotNone(worker.call_args.kwargs["stdout"])
+                self.assertTrue(Path(read_output(output)["path"]).is_relative_to(runner))
+                local.rename(local.with_name("previous"))
+                local.symlink_to(local.with_name("previous"), target_is_directory=True)
+                self.assertIsNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                local.unlink()
+                local.mkdir(mode=0o777)
+                (local / "entry").write_bytes(b"new inode")
+                self.assertIsNone(cache.approved_local_cache(env | client, "linux-x64", receipt))
+                self.assertFalse(cache.package_from_environment(
+                    env | client | {"INTCAD_CACHE_RECEIPT": receipt}, "linux-x64",
+                ))
+
+    def test_warm_linux_snapshot_passes_verified_bytes_to_low_privilege_worker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner, host = root / "runner", root / "host"
+            runner.mkdir()
+            host.mkdir()
+            snapshot = cache.create_snapshot(make_cache(runner), runner)
+            raw = snapshot.read_bytes()
+            output, env_file = runner / "out", runner / "env"
+            env = snapshot_environ(runner, output=output, env_file=env_file,
+                                   INTCAD_CACHE_RESTORE_STATE="true",
+                                   INTCAD_CACHE_SNAPSHOT=str(snapshot),
+                                   INTCAD_CACHE_SNAPSHOT_SHA256=digest(raw),
+                                   INTCAD_CACHE_SNAPSHOT_BYTES=str(len(raw)))
+
+            def extract(operation, directory, *, stdin):
+                self.assertEqual(operation, "extract")
+                self.assertEqual(directory.parent.parent, host)
+                self.assertEqual(stdin.read(), raw)
+                cache.extract_snapshot(raw, directory)
+
+            with patch.object(cache, "LINUX_SANDBOX_TEMP", host), \
+                    patch.object(cache, "provision", return_value=fake_wrapper(runner)), \
+                    patch.object(cache, "_linux_snapshot_worker", side_effect=extract, create=True) as worker:
+                self.assertTrue(cache.materialize_from_environment(env, "linux-x64", sandbox_cache=True))
+                worker.assert_called_once()
+                worker.reset_mock()
+                self.assertFalse(cache.materialize_from_environment(
+                    env | {"INTCAD_CACHE_SNAPSHOT_SHA256": "0" * 64}, "linux-x64", sandbox_cache=True,
+                ))
+                worker.assert_not_called()
+
     def materialize(self, root, snapshot, wrapper=None, **overrides):
         env_file = root / "env"
         env_file.write_text("", encoding="utf-8")
@@ -1589,10 +1673,34 @@ class PackageTests(unittest.TestCase):
             "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
             "INTCAD_DESKTOP_CACHE_LINUX": "true",
         }
+        if cache_dir.is_relative_to(root):
+            wrapper = fake_wrapper(root)
+            receipt, _ = cache._materialization("linux-x64", root, wrapper, cache_dir)
+            environ.update(RUSTC_WRAPPER=str(wrapper), INTCAD_CACHE_RECEIPT=receipt)
         environ.update(overrides)
         with redirect_stdout(io.StringIO()) as stdout:
             result = cache.package_from_environment(environ, "linux-x64")
         return result, read_output(output), stdout.getvalue()
+
+    def test_linux_package_requires_receipt_even_for_a_cache_inside_runner_temp(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, output, _ = self.package(root, make_cache(root), INTCAD_CACHE_RECEIPT="")
+            self.assertFalse(result)
+            self.assertEqual(output, {"packed": "false"})
+
+    def test_archive_watchdog_runs_inside_the_unprivileged_launcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "cache"
+            directory.mkdir()
+            with patch.object(cache.subprocess, "run") as launch:
+                cache._linux_snapshot_worker("pack", directory, stdout=io.BytesIO())
+            command = launch.call_args.args[0]
+            self.assertEqual(tuple(command[:5]), cache.LINUX_SNAPSHOT_LAUNCHER)
+            self.assertEqual(command[5:9], [
+                "/usr/bin/timeout", "--foreground", "--kill-after=5s", f"{cache.SNAPSHOT_WALL_SECONDS}s",
+            ])
+            self.assertNotIn("timeout", launch.call_args.kwargs)
 
     def test_package_writes_one_valid_bounded_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary:

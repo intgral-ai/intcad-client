@@ -41,6 +41,7 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -183,6 +184,9 @@ SNAPSHOT_ROOT = "client-private/d2/sccache/release-v1/"
 SNAPSHOTS = {
     platform: f"{SNAPSHOT_ROOT}{platform}/snapshot.tar.gz" for platform in ASSETS
 }
+LINUX_SANDBOX_TEMP = Path("/tmp")
+LINUX_SANDBOX_CACHE_PARENT = re.compile(r"intcad-sccache-cache-linux-x64-[a-z0-9_]{8}")
+LINUX_SNAPSHOT_LAUNCHER = ("/usr/bin/sudo", "-n", "-u", "nobody", "--")
 
 
 class CacheError(ValueError):
@@ -611,9 +615,9 @@ def _snapshot_paths(members, check):
     return directories, files
 
 
-def _extract_snapshot_archive(archive, cache, check):
+def _extract_snapshot_archive(archive, cache, check, *, private_entries=False):
     directories, files = _snapshot_paths(_snapshot_members(archive, check), check)
-    directory_mode = 0o777 if cache.stat().st_mode & 0o002 else 0o700
+    directory_mode = 0o777 if not private_entries and cache.stat().st_mode & 0o002 else 0o700
     file_mode = 0o666 if directory_mode == 0o777 else 0o600
     for name in sorted(directories, key=lambda value: value.count("/")):
         check()
@@ -752,36 +756,39 @@ def _cache_entries(cache, check):
     return entries
 
 
+def _write_snapshot_stream(cache, stream):
+    check = _snapshot_deadline()
+    entries = _cache_entries(cache, check)
+    _require(any(kind == "file" for _, kind, _ in entries), "cache is empty")
+    writer = _BoundedWriter(stream, MAX_SNAPSHOT_BYTES)
+    with tarfile.open(fileobj=writer, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
+        for relative, kind, size in entries:
+            check()
+            info = tarfile.TarInfo(relative + ("/" if kind == "dir" else ""))
+            info.mode = 0o755 if kind == "dir" else 0o600
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = 0
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
+            else:
+                info.size = size
+                with (cache / relative).open("rb") as source:
+                    archive.addfile(info, _CheckedReader(source, check))
+
+
 def create_snapshot(cache, parent):
     """Write one bounded tar.gz snapshot of the local cache directory."""
     cache, parent = Path(cache), Path(parent)
     _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
     _require(parent.is_absolute() and parent.is_dir() and not parent.is_symlink())
-    check = _snapshot_deadline()
-    entries = _cache_entries(cache, check)
-    _require(any(kind == "file" for _, kind, _ in entries), "cache is empty")
     root = Path(tempfile.mkdtemp(prefix="intcad-sccache-snapshot-", dir=parent))
     destination = root / "snapshot.tar.gz"
     try:
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
-            writer = _BoundedWriter(stream, MAX_SNAPSHOT_BYTES)
-            with tarfile.open(fileobj=writer, mode="w:gz",
-                              format=tarfile.USTAR_FORMAT) as archive:
-                for relative, kind, size in entries:
-                    check()
-                    info = tarfile.TarInfo(relative + ("/" if kind == "dir" else ""))
-                    info.mode = 0o755 if kind == "dir" else 0o600
-                    info.uid = info.gid = 0
-                    info.uname = info.gname = ""
-                    info.mtime = 0
-                    if kind == "dir":
-                        info.type = tarfile.DIRTYPE
-                        archive.addfile(info)
-                    else:
-                        info.size = size
-                        with (cache / relative).open("rb") as source:
-                            archive.addfile(info, _CheckedReader(source, check))
+            _write_snapshot_stream(cache, stream)
         info = destination.lstat()
         _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
                  "snapshot file is not a bounded regular file")
@@ -1334,12 +1341,30 @@ def _append_lines(path, lines):
         os.close(descriptor)
 
 
+def _require_cache_directory(platform, root, directory):
+    _require(directory.is_absolute() and directory.resolve(strict=True) == directory
+             and directory.is_dir())
+    if root in directory.parents:
+        return
+    # The Linux sandbox launcher must traverse the host bind source. Only
+    # allow our exact allocation shape in the hosted VM's fixed temp root.
+    _require(platform == "linux-x64" and directory.name == "cache"
+             and directory.parent.parent == LINUX_SANDBOX_TEMP
+             and LINUX_SANDBOX_CACHE_PARENT.fullmatch(directory.parent.name))
+    parent = directory.parent.stat()
+    leaf = directory.stat()
+    _require(parent.st_uid == leaf.st_uid == os.getuid()
+             and stat.S_IMODE(parent.st_mode) == 0o711
+             and stat.S_IMODE(leaf.st_mode) == 0o777,
+             "invalid Linux sandbox cache directory ownership or mode")
+
+
 def _materialization(platform, runner_temp, wrapper, directory, check=None):
     root = Path(runner_temp)
     _require(root.is_absolute() and root.resolve(strict=True) == root)
-    for path in (wrapper, directory):
-        _require(root in path.parents and path.resolve(strict=True) == path)
-    _require(wrapper.is_file() and directory.is_dir())
+    _require(root in wrapper.parents and wrapper.resolve(strict=True) == wrapper
+             and wrapper.is_file())
+    _require_cache_directory(platform, root, directory)
     with wrapper.open("rb") as stream:
         binary = _read_bounded(stream, MAX_BINARY_BYTES, check)
     stat_dir = directory.stat()
@@ -1394,14 +1419,75 @@ def _valid_cache(environ, platform):
     _require(platform in ASSETS)
     cache = Path(environ.get("SCCACHE_DIR", ""))
     runner_temp = Path(environ.get("RUNNER_TEMP", ""))
-    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink()
-             and cache.resolve(strict=True) == cache)
     _require(runner_temp.is_absolute() and runner_temp.is_dir()
              and not runner_temp.is_symlink()
-             and cache.is_relative_to(runner_temp.resolve(strict=True)))
+             and runner_temp.resolve(strict=True) == runner_temp)
+    _require_cache_directory(platform, runner_temp, cache)
     _require(environ.get("SCCACHE_CACHE_SIZE") == CACHE_SIZE
              and environ.get("SCCACHE_IGNORE_SERVER_IO_ERROR") == "1")
     return cache, runner_temp
+
+
+def _run_linux_snapshot_operation(operation, directory):
+    """Worker entry point. Only inherited regular-file streams carry bytes."""
+    import pwd
+
+    _require(os.geteuid() == pwd.getpwnam("nobody").pw_uid and os.geteuid() != 0)
+    directory = Path(directory)
+    _require(directory.is_absolute() and directory.resolve(strict=True) == directory
+             and directory.is_dir() and directory.name == "cache"
+             and directory.parent.parent == LINUX_SANDBOX_TEMP
+             and LINUX_SANDBOX_CACHE_PARENT.fullmatch(directory.parent.name))
+    if operation == "extract":
+        info = os.fstat(sys.stdin.fileno())
+        _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT_BYTES)
+        _require(not any(directory.iterdir()))
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r:gz") as archive:
+            _extract_snapshot_archive(archive, directory, _snapshot_deadline(), private_entries=True)
+    else:
+        _require(operation == "pack" and stat.S_ISREG(os.fstat(sys.stdout.fileno()).st_mode))
+        _write_snapshot_stream(directory, sys.stdout.buffer)
+
+
+def _linux_snapshot_worker(operation, directory, *, stdin=None, stdout=None):
+    # The checked-out control file lives under a private runner ancestor.
+    # Expose only this stdlib helper in an owner-controlled sibling, not the
+    # checkout, credentials, or the private snapshot/output path.
+    with tempfile.TemporaryDirectory(prefix=".archive-helper-", dir=directory.parent) as temporary:
+        work = Path(temporary)
+        helper = work / "cache.py"
+        shutil.copyfile(Path(__file__), helper)
+        helper.chmod(0o444)
+        work.chmod(0o711)
+        # Time the worker under its own identity. Killing only sudo would
+        # not prove that the worker stopped using the private descriptors.
+        # The worker never spawns children; foreground timeout can reap it
+        # even if it needs to escalate to KILL. The job bounds launcher setup.
+        subprocess.run(
+            [*LINUX_SNAPSHOT_LAUNCHER, "/usr/bin/timeout", "--foreground", "--kill-after=5s",
+             f"{SNAPSHOT_WALL_SECONDS}s", "/usr/bin/python3", "-I", "-B", os.fspath(helper),
+             "_linux-snapshot-worker", operation, os.fspath(directory)],
+            cwd="/", env={"PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
+            stdout=subprocess.DEVNULL if stdout is None else stdout,
+            stderr=subprocess.DEVNULL, check=True,
+        )
+
+
+def _pack_linux_sandbox_cache(cache, runner_temp):
+    check = _snapshot_deadline()
+    root = Path(tempfile.mkdtemp(prefix="intcad-sccache-snapshot-", dir=runner_temp))
+    snapshot = root / "snapshot.tar.gz"
+    try:
+        descriptor = os.open(snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as output:
+            _linux_snapshot_worker("pack", cache, stdout=output)
+        check()
+        validate_snapshot_file(snapshot, check)
+        return snapshot
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
 
 
 def restore_from_environment(environ=None, platform=None):
@@ -1460,7 +1546,7 @@ def restore_from_environment(environ=None, platform=None):
         return _fallback(output_path, SNAPSHOT_FALLBACK_LINE, key="available")
 
 
-def materialize_from_environment(environ=None, platform=None):
+def materialize_from_environment(environ=None, platform=None, *, sandbox_cache=False):
     """Verify a downloaded snapshot and install a fresh local compiler cache."""
     environ = os.environ if environ is None else environ
     output_path = None
@@ -1470,6 +1556,7 @@ def materialize_from_environment(environ=None, platform=None):
     try:
         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
         _require(platform in ASSETS)
+        _require(not sandbox_cache or platform == "linux-x64")
         if not _switch_enabled(environ, platform):
             return False
         check = _wall_clock(MATERIALIZE_WALL_SECONDS)
@@ -1503,14 +1590,20 @@ def materialize_from_environment(environ=None, platform=None):
             digest_value, size = _file_fingerprint(snapshot, check)
             _require(digest_value == expected_digest and size == expected,
                      "snapshot does not match the restore facts")
-        cache = _new_cache_directory(platform, runner_temp)
+        cache = _new_cache_directory(platform, LINUX_SANDBOX_TEMP if sandbox_cache else runner_temp)
         cache_root = cache.parent
         wrapper = provision(platform, runner_temp, check)
         wrapper_root = wrapper.parent
         _require(wrapper.is_relative_to(runner_temp.resolve(strict=True)),
                  "wrapper is outside the runner temp")
         if not cold:
-            extract_snapshot_file(snapshot, cache, check)
+            if sandbox_cache:
+                check()
+                with snapshot.open("rb") as stream:
+                    _linux_snapshot_worker("extract", cache, stdin=stream)
+                check()
+            else:
+                extract_snapshot_file(snapshot, cache, check)
         client_env = _client_environment(platform, wrapper, cache)
         receipt, _ = _materialization(platform, runner_temp, wrapper, cache, check)
         _write_client_environment(env_file, client_env)
@@ -1542,7 +1635,13 @@ def package_from_environment(environ=None, platform=None):
             return False
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         cache, runner_temp = _valid_cache(environ, platform)
-        snapshot = create_snapshot(cache, runner_temp)
+        if platform == "linux-x64":
+            _require(approved_local_cache(environ, platform, environ.get("INTCAD_CACHE_RECEIPT")) is not None,
+                     "Linux sandbox cache does not match the materialization receipt")
+        if runner_temp not in cache.parents:
+            snapshot = _pack_linux_sandbox_cache(cache, runner_temp)
+        else:
+            snapshot = create_snapshot(cache, runner_temp)
         size = snapshot.lstat().st_size
         _append_lines(output_path, [
             "packed=true",
@@ -1583,11 +1682,23 @@ def save_from_environment(environ=None, platform=None):
 def main(argv=None):
     import argparse
 
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_linux-snapshot-worker"]:
+        if len(argv) != 3:
+            return 1
+        try:
+            _run_linux_snapshot_operation(argv[1], argv[2])
+        except Exception:
+            return 1
+        return 0
+
     parser = argparse.ArgumentParser(description="Private local sccache snapshot lifecycle")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in ("restore", "materialize", "package", "save"):
         subparser = subparsers.add_parser(command)
         subparser.add_argument("--platform", choices=tuple(ASSETS), required=True)
+        if command == "materialize":
+            subparser.add_argument("--sandbox-cache", action="store_true")
     args = parser.parse_args(argv)
     handlers = {
         "restore": restore_from_environment,
@@ -1595,7 +1706,8 @@ def main(argv=None):
         "package": package_from_environment,
         "save": save_from_environment,
     }
-    handlers[args.command](platform=args.platform)
+    options = {"sandbox_cache": args.sandbox_cache} if args.command == "materialize" else {}
+    handlers[args.command](platform=args.platform, **options)
     return 0
 
 
