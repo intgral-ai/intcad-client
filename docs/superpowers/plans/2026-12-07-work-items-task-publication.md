@@ -14,6 +14,7 @@
 
 - No auto-publication after Prepare, delivery receipt, remote fetch/push, or Assistant/MCP write.
 - The native desktop refuses a currently checked-out task (including linked worktrees); no live session/index reconciliation is admitted in this slice.
+- The approved recovery policy requires exclusive editing access during writes. The checked-out-task guard is a preflight under the project lock, not a reservation against concurrent external Git checkout. The ref transaction compares OIDs, not `HEAD` registrations. Tickets warns against checking out a task in another Git client during publication.
 - Only the signed-in native Tickets route may request publication. The view sends its comparison context and displayed commit, not a ref, path, or review override.
 
 ## Review Focus
@@ -36,4 +37,5 @@
 - [x] Add `Panel::publish_comparison(host, context, comparison, candidate)`. Compare all trusted in-memory pins to the durable review in the existing publisher while holding the lock.
 - [x] Wire the Tickets-only action and local success state, regenerate the bundle, and exercise explicit publication and stale error display in the browser fixture.
 - [x] Run full project/MCP suites, native desktop check, deterministic bundle, attribution and diff checks.
+- [x] Refresh the selected item only when closing a successfully published comparison, and document the approved exclusive-access boundary beside the action.
 - [ ] Close independent review, push and update #98.

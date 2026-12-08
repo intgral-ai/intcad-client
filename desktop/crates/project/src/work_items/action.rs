@@ -514,6 +514,9 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
 
 /// The desktop panel has no live-session reconciliation authority. Even its
 /// own checkout must not have the task checked out when it takes this route.
+/// As with other Work Items writes, callers must keep exclusive editing
+/// access. An external `git checkout` does not take our project lock or
+/// change the branch OID, so it cannot be serialized by the ref transaction.
 pub(super) fn publish_unchecked_out_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
     require_no_unfinished_action(git)?;
     require_no_publication_hooks(git)?;

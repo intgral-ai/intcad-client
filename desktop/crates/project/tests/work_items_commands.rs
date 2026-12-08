@@ -1169,6 +1169,12 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     assert_eq!(git.status().unwrap(), old_status);
     assert_eq!(git.commit_tree(candidate).unwrap(), reviewed_tree, "no delivery receipt or extra files");
     assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["published"], true);
+    panel.cancel_comparison(&context, comparison).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(view["detail"]["id"], item);
+    let task_location = view["detail"]["locations"].as_array().unwrap().iter()
+        .find(|location| location["reference"] == task).unwrap();
+    assert_eq!(task_location["tip"], candidate, "closing a successful comparison refreshes the selected task");
     std::fs::remove_dir_all(root).unwrap();
 }
 

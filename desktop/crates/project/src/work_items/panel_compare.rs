@@ -264,6 +264,10 @@ impl Comparison {
         Ok(())
     }
 
+    pub(super) fn was_published(&self) -> bool {
+        self.published
+    }
+
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("close or cancel the third-result editor before closing the comparison".into()));

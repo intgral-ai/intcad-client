@@ -199,14 +199,19 @@ impl Panel {
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
         let root = self.root.clone().ok_or("the project closed")?;
-        if self.active_comparison(context, id)?.has_third_editor() {
+        let comparison = self.active_comparison(context, id)?;
+        if comparison.has_third_editor() {
             return Err("close or cancel the third-result editor before closing the comparison".into());
         }
-        let result = self.active_comparison(context, id)?.cancel(&root).map_err(|error| error.to_string());
+        let refresh = comparison.was_published();
+        let result = comparison.cancel(&root).map_err(|error| error.to_string());
         // A stale or edited scratch is preserved for recovery rather than
         // being removed blindly. Closing the view still never moves a ref.
         if let Some(view) = self.snapshot.as_mut() {
             view.comparison = None;
+        }
+        if refresh && result.is_ok() {
+            self.refresh(context);
         }
         result
     }
