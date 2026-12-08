@@ -95,17 +95,17 @@ pub struct Panel {
 impl Panel {
     /// Create a private writable copy of one pinned stage for the native editor.
     pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
-        comparison_authorized(host)?;
+        let actor = comparison_account(host)?;
         let pin = self.comparison_preview_job(context, id, path, stage)?;
         let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.begin_third_edit(&root, pin)
+        self.active_comparison(context, id)?.begin_third_edit(&root, pin, actor)
     }
 
     /// Reopen the saved copy after the native editor process has stopped.
     pub fn accept_third_edit(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
+        let actor = comparison_account(host)?;
         let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.accept_third_edit(&root)
+        self.active_comparison(context, id)?.accept_third_edit(&root, actor)
     }
 
     /// Dispose of an owned scratch after the native editor process has stopped.
@@ -397,11 +397,12 @@ impl Drop for Panel {
 }
 
 fn comparison_authorized(host: &Host) -> Result<(), String> {
-    if host.enabled && host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty()) {
-        Ok(())
-    } else {
-        Err("sign in to prepare a local comparison".into())
-    }
+    comparison_account(host).map(|_| ())
+}
+
+fn comparison_account(host: &Host) -> Result<&str, String> {
+    host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty())
+        .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
 }
 
 fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &str, text: &str) -> CommentResult {

@@ -3,7 +3,7 @@
 use std::{fs, io::{Read, Write}, path::PathBuf};
 
 use super::{Git, format, integrate::{owned_worktree, require_safe_scratch_config, run_text},
-    panel_preview::{ComparisonPreviewJob, MAX_BLOB_BYTES, reopen_model}};
+    panel_preview::{ComparisonPreviewJob, MAX_BLOB_BYTES, reopen_editor_model}};
 
 const FILE: &str = "Result.sc";
 const OWNER: &str = "intcad-third-editor-owner";
@@ -14,14 +14,16 @@ pub(super) struct ThirdEdit {
     owner: String,
     seed_blob: String,
     head: String,
+    index: String,
+    pub(super) actor: String,
     pub(super) path: String,
     pub(super) mode: String,
 }
 
 impl ThirdEdit {
-    pub(super) fn start(pin: ComparisonPreviewJob) -> Result<Self, String> {
+    pub(super) fn start(pin: ComparisonPreviewJob, actor: &str) -> Result<Self, String> {
         let bytes = pin.checked_blob()?;
-        reopen_model(&bytes)?;
+        reopen_editor_model(&bytes)?;
         let git = pin.git.exact_local_objects();
         let owner = format::new_id();
         let worktree = git.private("worktrees").map_err(|error| error.to_string())?.join(&owner);
@@ -41,7 +43,8 @@ impl ThirdEdit {
             if !status.is_empty() {
                 return Err("the third-result scratch seed is not a clean checkout".into());
             }
-            Ok(Self { worktree: worktree.clone(), admin, owner, seed_blob: pin.object, head,
+            let index = Self::index(&worktree)?;
+            Ok(Self { worktree: worktree.clone(), admin, owner, seed_blob: pin.object, head, index, actor: actor.into(),
                 path: pin.path, mode: pin.mode })
         })();
         result.map_err(|error: String| format!("{error}; check the retained scratch at `{}`", worktree.display()))
@@ -51,6 +54,10 @@ impl ThirdEdit {
         self.worktree.join(FILE)
     }
 
+    fn index(worktree: &std::path::Path) -> Result<String, String> {
+        run_text(worktree, &["ls-files", "--stage", "-v", "-z"]).map_err(|error| error.to_string())
+    }
+
     fn verify(&self, git: &Git) -> Result<(), String> {
         let admin = owned_worktree(git, &self.worktree).map_err(|error| error.to_string())?;
         let matches = |name, expected: &str| fs::symlink_metadata(admin.join(name)).is_ok_and(|info| info.is_file())
@@ -58,12 +65,17 @@ impl ThirdEdit {
         if admin != self.admin || !matches(OWNER, &self.owner) || !matches("HEAD", &self.head) {
             return Err(format!("the third-result worktree identity changed; retained `{}`", self.worktree.display()));
         }
+        require_safe_scratch_config(&self.worktree).map_err(|error| error.to_string())?;
+        if Self::index(&self.worktree)? != self.index {
+            return Err(format!("the third-result index changed; retained `{}`", self.worktree.display()));
+        }
         for entry in fs::read_dir(&self.worktree).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
             let name = entry.file_name();
             // The normal editor atomically saves the previous version here.
-            let backup = name == "Result.sc.bak" && entry.file_type().is_ok_and(|kind| kind.is_file());
-            if name != ".git" && name != FILE && !backup {
+            if !matches!(name.to_str(), Some(".git" | FILE | "Result.sc.bak"))
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
                 return Err(format!("the third-result worktree has another file; retained `{}`", self.worktree.display()));
             }
         }
@@ -86,7 +98,7 @@ impl ThirdEdit {
         if git.hash_blob(&bytes).map_err(|error| error.to_string())? == self.seed_blob {
             return Err("save a changed design in the third-result editor before importing it".into());
         }
-        reopen_model(&bytes)?;
+        reopen_editor_model(&bytes)?;
         self.verify(git)?;
         Ok(bytes)
     }

@@ -220,6 +220,18 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     assert!(panel.cancel_third_edit(&context, cmp).is_err());
     assert!(added_file.exists());
     std::fs::remove_file(added_file).unwrap();
+    std::fs::remove_file(&edit).unwrap();
+    std::fs::create_dir(&edit).unwrap();
+    std::fs::write(edit.join("keep.txt"), b"user data").unwrap();
+    assert!(panel.cancel_third_edit(&context, cmp).is_err());
+    assert_eq!(std::fs::read(edit.join("keep.txt")).unwrap(), b"user data");
+    std::fs::remove_file(edit.join("keep.txt")).unwrap();
+    std::fs::remove_dir(&edit).unwrap();
+    std::fs::write(&edit, b"discarded draft").unwrap();
+    scratch.text(&["update-index", "--assume-unchanged", "Result.sc"]).unwrap();
+    assert!(panel.cancel_third_edit(&context, cmp).is_err());
+    assert!(edit.exists());
+    scratch.text(&["update-index", "--no-assume-unchanged", "Result.sc"]).unwrap();
     panel.cancel_third_edit(&context, cmp).unwrap();
     assert!(!edit.exists());
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
@@ -232,6 +244,16 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     editor.execute("file.save", &json!({"cache":false})).unwrap();
     drop(editor);
     let saved = std::fs::read(&edit).unwrap();
+    let mut malformed = saved.clone();
+    malformed.extend_from_slice(b"outside the native ZIP trailer");
+    assert!(solidcraft_io::read_design(&malformed).is_err());
+    std::fs::write(&edit, &malformed).unwrap();
+    assert!(panel.accept_third_edit(&host, &context, cmp).is_err(), "do not import a container rejected by native reopen");
+    std::fs::write(&edit, &saved).unwrap();
+    let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "another-account".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    assert!(panel.accept_third_edit(&other, &context, cmp).is_err());
     assert!(panel.accept_third_edit(&host, "obsolete", cmp).is_err());
     git.text(&["update-ref", &source, &base, &incoming]).unwrap();
     assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
@@ -241,12 +263,25 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     panel.prepare_comparison(&host, &context, cmp).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
-    assert_eq!(git.parents(candidate).unwrap(), [current, incoming]);
+    assert_eq!(git.parents(candidate).unwrap(), [current, incoming.clone()]);
     assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), saved);
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), initial_worktrees);
     assert_eq!(git.resolve("HEAD").unwrap(), checkout);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
+
+    panel.cancel_comparison(&context, cmp).unwrap();
+    let bad_tree = git.tree_from(Some(&incoming), &[("Bracket.sc".into(), Some(malformed))]).unwrap();
+    let bad_seed = git.commit_object(&bad_tree, &[incoming.clone()], "malformed input container\n").unwrap();
+    git.text(&["update-ref", &source, &bad_seed, &incoming]).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_comparison(&host, &context, &source, &bad_seed).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    let compare_worktrees = git.text(&["worktree", "list", "--porcelain"]).unwrap();
+    assert!(panel.begin_third_edit(&host, &context, cmp, "Bracket.sc", 3).is_err());
+    assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), compare_worktrees);
+    panel.cancel_comparison(&context, cmp).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 

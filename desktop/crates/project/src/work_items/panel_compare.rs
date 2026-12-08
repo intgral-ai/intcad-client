@@ -119,23 +119,26 @@ impl Comparison {
         self.third_edit.is_some()
     }
 
-    pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob) -> Result<PathBuf, String> {
+    pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob, actor: &str) -> Result<PathBuf, String> {
         if self.choices_locked || self.has_third_editor() {
             return Err("close the third-result editor or reopen the comparison before starting another edit".into());
         }
         let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
         let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
-        let edit = ThirdEdit::start(pin)?;
+        let edit = ThirdEdit::start(pin, actor)?;
         let file = edit.file();
         self.third_edit = Some(edit);
         Ok(file)
     }
 
-    pub(super) fn accept_third_edit(&mut self, root: &Path) -> Result<(), String> {
+    pub(super) fn accept_third_edit(&mut self, root: &Path, actor: &str) -> Result<(), String> {
+        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
+        if edit.actor != actor {
+            return Err("sign in with the account that started this third-result edit before importing it".into());
+        }
         let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
         let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
         let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
-        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
         let path = self.conflicts.iter_mut().find(|entry| entry.path == edit.path)
             .ok_or("the third result no longer matches a conflict in this comparison")?;
         let bytes = edit.saved_bytes(&git)?;

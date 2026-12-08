@@ -21,6 +21,7 @@
 - Pending merge index stays unchanged while the editor saves.
 - Unchanged, corrupt, linked or stale inputs cannot resolve a conflict.
 - Cancellation leaves shared refs and the live CAD file byte-for-byte untouched.
+- Import requires the initiating account. Native-incompatible containers, replaced file types and a changed scratch index must not be accepted or blindly cleaned up.
 
 ### Task 1: Native scratch and validated import
 
@@ -30,6 +31,7 @@
 - [x] Run `cargo test --locked -p intcad-project --test work_items_commands panel_third_result`; expect missing native methods.
 - [x] Implement `Panel::{begin_third_edit,accept_third_edit,cancel_third_edit}` bound to activation/comparison and native actor. Store the validated exact bytes until Prepare. Add owned detached scratch validation and snapshot original comparison isolation.
 - [x] Run project/MCP suites and native UI compile.
+- [x] Add review regressions for malformed native containers (seed and save), account changes, a directory at the model path, and index flags changed externally.
 - [ ] Close independent review and record the revision.
 
 ### Task 2: Native editor process and Tickets admission

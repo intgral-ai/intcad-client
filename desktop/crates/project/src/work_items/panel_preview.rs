@@ -11,6 +11,7 @@ const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
 pub(super) const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_EDITOR_EXPANDED_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Geometry computed by Engine without opening or retargeting the live session.
 pub struct ComparisonGeometry {
@@ -93,18 +94,38 @@ fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str)
 }
 
 pub(super) fn reopen_model(bytes: &[u8]) -> Result<Session, String> {
+    reopen(bytes, false)
+}
+
+/// Check the desktop reader's actual package contract before evaluating a
+/// third-result seed or save. The metadata gate rules out hydration first.
+pub(super) fn reopen_editor_model(bytes: &[u8]) -> Result<Session, String> {
+    reopen(bytes, true)
+}
+
+fn admit_model(doc: &Document) -> Result<(), String> {
+    if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
+        || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
+        || !doc.canvases.is_empty() || !doc.point_clouds.is_empty() || !doc.render.resources.is_empty()
+        || doc.features.len() > 32
+        || doc.features.iter().any(|feature| !matches!(feature.kind,
+            FeatureKind::Box { .. } | FeatureKind::Cylinder { .. } | FeatureKind::Sphere { .. }
+            | FeatureKind::Torus { .. } | FeatureKind::Cone { .. }))
+    {
+        return Err("only self-contained primitive designs are supported".into());
+    }
+    Ok(())
+}
+
+fn reopen(bytes: &[u8], native_package: bool) -> Result<Session, String> {
     let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
     solidcraft_io::vfs::scoped(Some(scope), || {
-        let doc = read_metadata(bytes)?;
-        if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
-            || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
-            || !doc.canvases.is_empty() || !doc.point_clouds.is_empty()
-            || doc.features.len() > 32
-            || doc.features.iter().any(|feature| !matches!(feature.kind,
-                FeatureKind::Box { .. } | FeatureKind::Cylinder { .. } | FeatureKind::Sphere { .. }
-                | FeatureKind::Torus { .. } | FeatureKind::Cone { .. }))
-        {
-            return Err("only self-contained primitive designs are supported".into());
+        let mut doc = read_metadata(bytes, native_package)?;
+        admit_model(&doc)?;
+        if native_package && solidcraft_io::is_design_container(bytes) {
+            doc = solidcraft_io::read_design(bytes)
+                .map_err(|error| format!("native reopen refused the pinned CAD container: {error}"))?;
+            admit_model(&doc)?;
         }
         let session = Session::opened(doc, None);
         if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
@@ -122,7 +143,7 @@ pub(super) fn reopen_model(bytes: &[u8]) -> Result<Session, String> {
 
 /// A preview never hydrates embedded resources or reads caches. Decode only
 /// the document and its tiny container descriptor, with actual read limits.
-fn read_metadata(bytes: &[u8]) -> Result<Document, String> {
+fn read_metadata(bytes: &[u8], native_package: bool) -> Result<Document, String> {
     fn decode(bytes: &[u8]) -> Result<Document, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "the pinned CAD metadata is not UTF-8")?;
         Document::from_json(text).map_err(|_| "the pinned blob is not a readable native design".into())
@@ -132,6 +153,16 @@ fn read_metadata(bytes: &[u8]) -> Result<Document, String> {
         return decode(bytes);
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "the pinned CAD container is unreadable")?;
+    if native_package {
+        let mut total = 0_u64;
+        for i in 0..zip.len() {
+            let file = zip.by_index_raw(i).map_err(|_| "the pinned CAD container is unreadable")?;
+            total = total.saturating_add(file.size());
+            if total > MAX_EDITOR_EXPANDED_BYTES {
+                return Err("the pinned CAD container exceeds the third editor's expanded size limit".into());
+            }
+        }
+    }
     let mut part = |name, max| -> Result<Vec<u8>, String> {
         let file = zip.by_name(name).map_err(|_| "the pinned CAD container is missing metadata")?;
         let size = file.size();
