@@ -70,10 +70,23 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           <div className="grid gap-2 sm:grid-cols-3">
             {sides.map(side => {
               const stage = path.stages.find(entry => entry.stage === side.stage);
+              const image = view.preview;
+              const showImage = image && image.path === path.path && image.stage === side.stage
+                && image.revision === side.revision && image.object === stage?.object;
+              const label = `${side.name}: ${path.path}`;
               return <div key={side.stage} className="min-w-0 space-y-1 rounded border border-border bg-card p-2">
                 <h3 className="text-xs font-semibold">{side.name}</h3>
                 {stage ? <p className="break-all font-mono text-xs text-muted-foreground">{stage.object} · {stage.mode}</p>
                   : <p className="text-xs">{words.workItemsFileAbsent}</p>}
+                {stage && (stage.mode === '100644' || stage.mode === '100755') && /\.(sc|solidcraft|solvecraft|json)$/i.test(path.path)
+                  && !path.path.startsWith('.intcad/') && (
+                  <Button size="sm" variant="ghost" aria-label={`${words.workItemsPreviewGeometry}: ${label}`}
+                    onClick={() => post({ type: 'ticket_work_items_compare_preview', context, comparison, path: path.path, stage: side.stage })}>
+                    {words.workItemsPreviewGeometry}
+                  </Button>
+                )}
+                {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
+                  src={`data:image/png;base64,${image.png}`} alt={label} />}
               </div>;
             })}
           </div>

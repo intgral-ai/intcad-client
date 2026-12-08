@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::{Choice, Integration, IntegrationError, WorkItems, format};
+use super::panel_preview::{self, ComparisonGeometry, Picture};
 
 #[derive(Serialize)]
 pub(super) struct Branch {
@@ -34,6 +35,7 @@ pub(super) struct Comparison {
     conflicts: Vec<PathChoice>,
     choices_locked: bool,
     candidate: Option<Frozen>,
+    pub(super) preview: Option<Picture>,
     #[serde(skip)]
     checkpoint: Option<String>,
 }
@@ -88,8 +90,22 @@ impl Comparison {
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
-            target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, checkpoint: Some(checkpoint),
+            target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None,
+            preview: None, checkpoint: Some(checkpoint),
         })
+    }
+
+    pub(super) fn geometry(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonGeometry, String> {
+        let revision = match stage {
+            1 => &self.base,
+            2 => &self.target_tip,
+            3 => &self.source_tip,
+            _ => return Err("choose an ancestor, current, or incoming stage".into()),
+        };
+        let pin = self.conflicts.iter().find(|entry| entry.path == path)
+            .and_then(|entry| entry.stages.iter().find(|pin| pin.stage == stage))
+            .ok_or("this comparison has no file at the selected stage")?;
+        panel_preview::geometry(store.git(), revision, path, &pin.mode, &pin.object)
     }
 
     pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {

@@ -1315,6 +1315,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_compare_preview" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+                .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
+            let panel = &mut app.tickets.work_items;
+            let result = panel.preview_comparison(context, id, field("path"), stage);
+            if panel.comparison_matches(context, Some(id)) {
+                panel.comparison_error(context, result.as_ref().err().cloned());
+            }
+            result
+        }
         "ticket_work_items_compare" | "ticket_work_items_compare_choose"
         | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_cancel" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -1842,6 +1855,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsPrepare", "ui.work_items_prepare"),
         ("workItemsCandidate", "ui.work_items_candidate"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+        ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

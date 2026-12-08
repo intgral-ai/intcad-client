@@ -168,6 +168,66 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn panel_geometry_preview_is_bound_to_comparison_commits() {
+    use intcad_project::work_items::{Git, panel::Panel};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "fixture".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    let created = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let work = format!("refs/heads/work/{item}/fixture");
+    let box_bytes = |size| {
+        let mut design = solidcraft_engine::Session::new(Default::default());
+        design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
+        solidcraft_io::write_design(&design.doc)
+    };
+    let make = |parent: &str, size| {
+        let tree = git.tree_from(Some(parent), &[("Bracket.sc".into(), Some(box_bytes(size)))]).unwrap();
+        git.commit_object(&tree, &[parent.into()], "box fixture\n").unwrap()
+    };
+    let initial = git.resolve(&task).unwrap();
+    let base = make(&initial, 2);
+    let target = make(&base, 3);
+    let source = make(&base, 5);
+    git.text(&["update-ref", &task, &target]).unwrap();
+    git.text(&["update-ref", &work, &source]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, item));
+    panel.start_comparison(&host, &context, &work, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let comparison = view["comparison"]["id"].as_str().unwrap();
+    let moved = make(&source, 30);
+    git.text(&["update-ref", &work, &moved, &source]).unwrap();
+    let live = box_bytes(60);
+    std::fs::write(root.join("Bracket.sc"), &live).unwrap();
+    let preview = |stage| panel.comparison_geometry(&context, comparison, "Bracket.sc", stage).unwrap();
+    let ancestor = preview(1);
+    let current = preview(2);
+    let incoming = preview(3);
+    for (geometry, commit) in [(&ancestor, &base), (&current, &target), (&incoming, &source)] {
+        assert_eq!(&geometry.revision, commit);
+        assert_eq!(geometry.object, git.resolve(&format!("{commit}:Bracket.sc")).unwrap());
+        assert!(!geometry.scene.meshes.is_empty());
+    }
+    assert!((incoming.camera.distance / ancestor.camera.distance - 2.5).abs() < 1e-6);
+    assert!((current.camera.distance / ancestor.camera.distance - 1.5).abs() < 1e-6);
+    assert!(panel.comparison_geometry("obsolete", comparison, "Bracket.sc", 3).is_err());
+    assert!(panel.comparison_geometry(&context, "obsolete", "Bracket.sc", 3).is_err());
+    assert!(panel.comparison_geometry(&context, comparison, "Other.sc", 3).is_err());
+    assert!(panel.comparison_geometry(&context, comparison, "Bracket.sc", 0).is_err());
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
+    assert_eq!(git.resolve(&work).unwrap(), moved);
+    panel.cancel_comparison(&context, comparison).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     use intcad_project::{project::tickets, work_items::{Git, panel::Panel}};
     let (root, mut session) = project();

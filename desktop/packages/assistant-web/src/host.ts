@@ -495,7 +495,7 @@ export type TicketStringKey =
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
-  | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts';
+  | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -532,6 +532,7 @@ export interface WorkItemsComparison {
   base: string;
   conflicts: { path: string; stages: { stage: number; mode: string; object: string }[]; choice: 'current' | 'incoming' | null }[];
   choicesLocked: boolean;
+  preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   candidate: { commit: string; tree: string } | null;
 }
 
@@ -541,6 +542,7 @@ type WorkItemsPanelAction =
   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
+  | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
 
 export interface TicketsState {

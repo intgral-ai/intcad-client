@@ -8,6 +8,7 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 use super::panel_compare::{Branch, Comparison, contributions};
+pub use super::panel_preview::ComparisonGeometry;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +93,23 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Read the exact comparison stage and compute a detached preview scene.
+    pub fn comparison_geometry(&self, context: &str, id: &str, path: &str, stage: u8) -> Result<ComparisonGeometry, String> {
+        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
+        let comparison = self.snapshot.as_ref().filter(|view| view.context == context)
+            .and_then(|view| view.comparison.as_ref()).filter(|comparison| comparison.id == id)
+            .ok_or("the comparison is no longer open in this checkout")?;
+        comparison.geometry(store, path, stage)
+    }
+
+    /// Replace only this comparison's raster preview. No live document is opened.
+    pub fn preview_comparison(&mut self, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+        self.active_comparison(context, id)?.preview = None;
+        let picture = self.comparison_geometry(context, id, path, stage)?.picture(path, stage)?;
+        self.active_comparison(context, id)?.preview = Some(picture);
+        Ok(())
+    }
+
     pub fn start_comparison(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), String> {
         comparison_authorized(host)?;
         let store = self.store.as_ref().ok_or("the local project is unavailable")?;
