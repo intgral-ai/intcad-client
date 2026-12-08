@@ -329,6 +329,44 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
+    def test_only_release_readiness_waits_for_all_eight_packages(self):
+        formats = {"windows_msi", "macos_dmg", "linux_deb", "linux_rpm",
+                   "linux_appimage", "linux_tar", "linux_arch", "linux_flatpak"}
+        gate = self.jobs["release_readiness"]
+        self.assertEqual(set(needs(gate)), formats | {"linux_tar_policy", "release_admission"})
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
+        self.assertIn("INTCAD_RELEASE_ACCEPTANCE_PIN", gate)
+        self.assertIn("active_release_aggregate.py", gate)
+        self.assertNotIn("upload-artifact", gate)
+        for name in formats:
+            self.assertFalse(set(needs(self.jobs[name])) & formats)
+
+    def test_native_installer_jobs_only_wait_for_their_own_build(self):
+        for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
+            job = self.jobs[name]
+            self.assertEqual(needs(job), ["linux_tar_policy", "release_admission", build])
+            self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
+            self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
+            self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+            self.assertIn(f"native_package_workflow.py {kind} readback", job)
+            stage = job.split("Package approved bytes and verify the private installer")[1].split(
+                "Upload only the private installer")[0]
+            self.assertNotIn("github.token", stage)
+            self.assertNotIn("cargo", job)
+
+    def test_native_packaging_payload_is_default_off_and_uses_build_step_pins(self):
+        windows = self.jobs["windows"]
+        self.assertIn("INTCAD_NATIVE_PACKAGE_PAYLOAD: ${{ needs.linux_tar_policy.result == 'success' && "
+                      "needs.linux_tar_policy.outputs.enabled == 'true' }}", windows)
+        self.assertIn("if: needs.linux_tar_policy.result == 'success' && "
+                      "needs.linux_tar_policy.outputs.enabled == 'true' && "
+                      "steps.build.outputs.package_binary_pins != ''", windows)
+        self.assertIn("- *native-payload-upload", self.jobs["macos"])
+        for name in ("windows", "macos"):
+            self.assertIn("package_payload_id: ${{ steps.native_payload.outputs.artifact-id }}", self.jobs[name])
+            self.assertIn("package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}", self.jobs[name])
+            self.assertNotIn("linux_build_payload", needs(self.jobs[name]))
+
     def test_cache_gates_require_matching_release_and_successful_handoff(self):
         for builder, (suffix, switch) in LANES.items():
             restore = "cache_restore_" + suffix
@@ -383,7 +421,10 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def test_all_three_builders_require_the_admission_but_stay_siblings(self):
         for builder in BUILDERS:
             with self.subTest(builder=builder):
-                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission", "cache_restore_" + LANES[builder][0]])
+                expected = ["admit", "release_admission", "cache_restore_" + LANES[builder][0]]
+                if builder != "build":
+                    expected.append("linux_tar_policy")
+                self.assertEqual(needs(self.jobs[builder]), expected)
         for builder in BUILDERS:
             for sibling in BUILDERS:
                 if sibling != builder:

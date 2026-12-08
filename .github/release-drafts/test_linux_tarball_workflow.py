@@ -1010,6 +1010,47 @@ class PhaseOutputTests(ConsumerFixture):
 
 
 class RegisteredWorkflowContractTests(unittest.TestCase):
+    def test_deb_reads_its_own_approved_inputs_after_the_shared_linux_build(self):
+        job = JOBS["linux_deb"]
+        self.assertEqual(needs("linux_deb"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_DEB_ENVIRONMENT_PIN", job)
+        stage = step_block("linux_deb", "Produce and verify the private DEB")
+        self.assertNotIn("github.token", stage)
+        self.assertNotIn("cargo", job)
+        self.assertNotIn("id-token:", job)
+
+    def test_rpm_has_independent_same_run_inputs_and_uploaded_readback(self):
+        job = JOBS["linux_rpm"]
+        self.assertEqual(needs("linux_rpm"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_RPM_ENVIRONMENT_PIN", job)
+        self.assertIn("RPM_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}", job)
+        self.assertIn("readback --format rpm", job)
+        self.assertNotIn("github.token", step_block("linux_rpm", "Produce and verify the private RPM"))
+        self.assertNotIn("cargo", job)
+        self.assertNotIn("id-token:", job)
+
+    def test_appimage_needs_no_other_format_and_reads_back_by_id(self):
+        job = JOBS["linux_appimage"]
+        self.assertEqual(needs("linux_appimage"),
+                         ["linux_tar_policy", "linux_build_payload", "release_admission"])
+        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
+        self.assertIn("needs.linux_build_payload.outputs.artifact_id", job)
+        self.assertIn("needs.linux_build_payload.outputs.archive_sha256", job)
+        self.assertIn("INTCAD_LINUX_APPIMAGE_ENVIRONMENT_PIN", job)
+        self.assertIn("APPIMAGE_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}", job)
+        self.assertIn("readback --format appimage", job)
+        stage = step_block("linux_appimage", "Produce and verify the private AppImage")
+        self.assertNotIn("github.token", stage)
+        self.assertNotIn("cargo", job)
+
     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]
@@ -1017,7 +1058,14 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("secrets.", policy)
         self.assertNotIn("github.token", policy)
         self.assertNotIn("actions: read", policy)
-        self.assertEqual(needs("linux_tar_policy"), ["linux_build_payload", "release_admission"])
+        # Native formats must be able to use this gate without waiting for Linux.
+        self.assertEqual(needs("linux_tar_policy"), ["admit", "release_admission"])
+        for fact, expected in (
+            ("run_id", "github.run_id"), ("run_attempt", "github.run_attempt"),
+            ("workflow_sha", "github.workflow_sha"),
+            ("source_revision", "needs.admit.outputs.source_commit"),
+        ):
+            self.assertIn(f"needs.release_admission.outputs.{fact} == {expected}", policy)
         self.assertIn("linux_tarball_workflow.py policy", policy)
 
     def test_tar_job_references_the_named_environment_only_after_enable(self):
@@ -1042,7 +1090,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
         self.assertNotIn("uses: ./.github/workflows/", text)
-        self.assertNotIn("linux_deb", text)
+        self.assertEqual(text.count("\n  linux_deb:\n"), 1)
         self.assertNotIn("pull_request:", text)
         self.assertNotIn("schedule:", text)
         draft = DRAFT.read_text(encoding="utf-8")

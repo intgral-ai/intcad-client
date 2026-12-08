@@ -97,6 +97,9 @@ class FanoutFixture(base.ConsumerFixture):
         environment = {
             "INTCAD_LINUX_TAR_CONSUMER": name,
             "INTCAD_LINUX_TAR_INTAKE": intake["receipt"],
+            "INTCAD_LINUX_TAR_INTAKE_SHA256": intake["receipt_sha256"],
+            "RELEASE_BINDING_SHA256": self.admission["bindingSha256"],
+            "INTCAD_LINUX_TAR_BINDING_SHA256": self.admission["bindingSha256"],
             "INTCAD_LINUX_TAR_OUTPUT": str(
                 output or self.directory / f"track-{name}.txt"
             ),
@@ -315,6 +318,7 @@ class ConsumerTrackTests(FanoutFixture):
                 )
                 acceptance = json.loads(acceptance_path.read_text(encoding="utf-8"))
                 self.assertEqual(acceptance["kind"], consumer.ACCEPTANCE_KIND)
+                self.assertEqual(set(acceptance), consumer.ACCEPTANCE_FIELDS)
                 self.assertEqual(acceptance["consumer"], name)
                 self.assertEqual(acceptance["status"], "BLOCKED")
                 self.assertIs(acceptance["qualified"], False)
@@ -361,11 +365,123 @@ class ConsumerTrackTests(FanoutFixture):
     def test_track_requires_the_private_intake_receipt(self):
         missing = self.directory / "missing-intake.json"
         status, values, _ = self.track(self.track_environment(
-            "tar", {"receipt": str(missing)},
+            "tar",
+            {
+                "receipt": str(missing),
+                "receipt_sha256": base.sha(b"missing intake receipt"),
+            },
         ))
         self.assertEqual(status, 1)
         self.assertEqual(values, {})
         self.assertFalse(missing.exists())
+
+    def test_track_refuses_a_receipt_bound_to_another_release(self):
+        _, readback = self.authenticated_upload()
+        status, intake = self.intake(self.intake_environment("tar", readback))
+        self.assertEqual(status, 0)
+        acceptance_path = Path(intake["receipt"]).with_name(
+            consumer.ACCEPTANCE_NAME,
+        )
+        other = base.sha(b"another release binding")
+        cases = (
+            (
+                "both bindings",
+                {
+                    "RELEASE_BINDING_SHA256": other,
+                    "INTCAD_LINUX_TAR_BINDING_SHA256": other,
+                },
+                "intake receipt binds another release",
+            ),
+            (
+                "release only",
+                {"RELEASE_BINDING_SHA256": other},
+                "tar and release bindings differ",
+            ),
+            (
+                "tar input only",
+                {"INTCAD_LINUX_TAR_BINDING_SHA256": other},
+                "tar and release bindings differ",
+            ),
+        )
+        for label, change, reason in cases:
+            with self.subTest(case=label):
+                acceptance_path.unlink(missing_ok=True)
+                status, values, message = self.track(
+                    self.track_environment("tar", intake, **change),
+                )
+                self.assertEqual(status, 1)
+                self.assertEqual(values, {})
+                self.assertIn(reason, message)
+                self.assertFalse(acceptance_path.exists())
+
+    def test_track_refuses_a_substituted_intake_digest(self):
+        _, readback = self.authenticated_upload()
+        status, intake = self.intake(self.intake_environment("arch", readback))
+        self.assertEqual(status, 0)
+        acceptance_path = Path(intake["receipt"]).with_name(
+            consumer.ACCEPTANCE_NAME,
+        )
+        environment = self.track_environment("arch", intake)
+        environment["INTCAD_LINUX_TAR_INTAKE_SHA256"] = base.sha(
+            b"substituted intake receipt",
+        )
+        status, values, message = self.track(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertIn("receipt digest does not match", message)
+        self.assertFalse(acceptance_path.exists())
+
+    def test_track_requires_the_emitted_intake_digest(self):
+        _, readback = self.authenticated_upload()
+        status, intake = self.intake(self.intake_environment("flatpak", readback))
+        self.assertEqual(status, 0)
+        acceptance_path = Path(intake["receipt"]).with_name(
+            consumer.ACCEPTANCE_NAME,
+        )
+        environment = self.track_environment("flatpak", intake)
+        environment.pop("INTCAD_LINUX_TAR_INTAKE_SHA256")
+        status, values, message = self.track(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertIn("missing INTCAD_LINUX_TAR_INTAKE_SHA256", message)
+        self.assertFalse(acceptance_path.exists())
+
+    def test_self_consistent_forged_receipt_cannot_bind_another_release(self):
+        _, readback = self.authenticated_upload()
+        status, intake = self.intake(self.intake_environment("arch", readback))
+        self.assertEqual(status, 0)
+        receipt_path = Path(intake["receipt"])
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt["bindingSha256"] = base.sha(b"forged release binding")
+        forged = (
+            json.dumps(receipt, separators=(",", ":"), sort_keys=True) + "\n"
+        ).encode()
+        receipt_path.write_bytes(forged)
+        acceptance_path = receipt_path.with_name(consumer.ACCEPTANCE_NAME)
+        environment = self.track_environment("arch", intake)
+        environment["INTCAD_LINUX_TAR_INTAKE_SHA256"] = base.sha(forged)
+        status, values, message = self.track(environment)
+        self.assertEqual(status, 1)
+        self.assertEqual(values, {})
+        self.assertIn("intake receipt binds another release", message)
+        self.assertFalse(acceptance_path.exists())
+
+    def test_track_refuses_a_missing_environment_binding(self):
+        _, readback = self.authenticated_upload()
+        status, intake = self.intake(self.intake_environment("tar", readback))
+        self.assertEqual(status, 0)
+        acceptance_path = Path(intake["receipt"]).with_name(
+            consumer.ACCEPTANCE_NAME,
+        )
+        for name in ("RELEASE_BINDING_SHA256", "INTCAD_LINUX_TAR_BINDING_SHA256"):
+            with self.subTest(binding=name):
+                environment = self.track_environment("tar", intake)
+                environment.pop(name)
+                status, values, message = self.track(environment)
+                self.assertEqual(status, 1)
+                self.assertEqual(values, {})
+                self.assertIn(f"missing {name}", message)
+                self.assertFalse(acceptance_path.exists())
 
     def test_track_refuses_a_receipt_for_another_consumer(self):
         _, readback = self.authenticated_upload()
@@ -451,9 +567,12 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     self.assertNotIn(command, JOBS[job])
 
     def test_each_consumer_gate_uses_the_same_run_tar_readback_identity(self):
+        gate = base.JOBS["linux_tar"]
+        self.assertIn("    if: &fanout_gate >-", gate)
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
-                gate = base.JOBS[job]
+                if job != "linux_tar":
+                    self.assertIn("    if: *fanout_gate", base.JOBS[job])
                 for token in (
                     "needs.linux_tar_input.result == 'success'",
                     "needs.linux_tar_input.outputs.verified == 'true'",
@@ -481,6 +600,15 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     "github.workflow_ref == 'intgral-ai/intcad-client/.github/"
                     "workflows/desktop-release.yml@refs/heads/main'", gate,
                 )
+
+    def test_three_consumer_gates_share_one_anchor(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(text.count("&fanout_gate"), 1)
+        self.assertEqual(text.count("if: *fanout_gate"), 2)
+        for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+            with self.subTest(job=job):
+                body = JOBS[job]
+                self.assertEqual(body.count("if: "), 1)
 
     def test_consumer_intake_binds_remote_output_identities_and_local_inputs(self):
         common = JOBS["linux_tar"].split("    env: &fanout_inputs\n", 1)[1].split(
@@ -526,7 +654,7 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
             with self.subTest(job=job):
                 body = JOBS[job]
                 self.assertEqual(body.count("INTCAD_LINUX_TAR_GH_TOKEN"), 1)
-                self.assertEqual(body.count("github.token"), 1)
+                self.assertEqual(body.count("github.token"), 1 if job == "linux_tar" else 3)
                 progress = base.step_block(
                     job, "Provision the pinned official GitHub CLI",
                 )
@@ -535,26 +663,50 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     job, "Acquire and verify the exact tar input by ID",
                 )
                 self.assertIn("github.token", intake)
-                track = base.step_block(
-                    job, "Hold the lifecycle until its recipe and authorization exist",
-                )
+                track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
+                                        else "Produce and verify from the same Linux tar")
                 for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
                                   "INTCAD_LINUX_TAR_GH_PATH", "secrets."):
                     self.assertNotIn(forbidden, track)
-                self.assertIn("linux_tarball_workflow.py track", track)
-                self.assertNotIn("    outputs:", body)
-                for forbidden in ("qualified:", "eligible:", "package_sha256:",
-                                  "evidence_sha256:", "actions/upload-artifact"):
+                self.assertIn("linux_tarball_workflow.py smoke" if job == "linux_tar"
+                              else "linux_tar_formats.py " + job[6:] + " build", track)
+                if job == "linux_tar":
+                    self.assertIn("smoke_verified: ${{ steps.smoke.outputs.smoke_verified }}", body)
+                    self.assertIn("intcad-tar-smoke-jammy-v1", body)
+                    self.assertIn("87a28503491ae4623154b9ae15a6c229e47d99373ad91efbe8250730c91210a5", track)
+                else:
+                    self.assertIn("verified: ${{ steps.readback.outputs.verified }}", body)
+                    self.assertIn("FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}", body)
+                    self.assertIn("needs: [linux_tar_input, release_admission]", body)
+                    self.assertNotIn("cargo", body)
+                for forbidden in ("qualified:", "eligible:", "evidence_sha256:"):
                     self.assertNotIn(forbidden, body)
-                self.assertNotIn("environment:", body)
-                self.assertNotIn("linux_tarball_policy.json", body)
+                self.assertEqual("environment:" in body, job != "linux_tar")
+                self.assertEqual("linux_tarball_policy.json" in body, job != "linux_tar")
+
+    def test_track_receives_and_checks_the_intake_receipt_digest(self):
+        for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+            with self.subTest(job=job):
+                track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
+                                        else "Produce and verify from the same Linux tar")
+                self.assertIn(
+                    "INTCAD_LINUX_TAR_INTAKE: ${{ steps.intake.outputs.receipt }}",
+                    track,
+                )
+                self.assertIn(
+                    "INTCAD_LINUX_TAR_INTAKE_SHA256: "
+                    "${{ steps.intake.outputs.receipt_sha256 }}",
+                    track,
+                )
+                self.assertIn("linux_tarball_workflow.py smoke" if job == "linux_tar"
+                              else "linux_tar_formats.py " + job[6:] + " build", track)
 
     def test_ordinary_dispatch_remains_independent_and_dormant_aggregate_is_untouched(self):
         top = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[0]
         self.assertIn("  workflow_dispatch:\n", top)
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
-                gate = JOBS[job]
+                gate = base.JOBS["linux_tar"]
                 self.assertIn("github.event_name == 'workflow_dispatch'", gate)
                 self.assertIn("github.event_name == 'workflow_call'", gate)
                 self.assertIn("github.ref_protected", gate)

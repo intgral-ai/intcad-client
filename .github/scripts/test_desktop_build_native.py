@@ -81,7 +81,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                          {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
                           for phase in ("restore", "save")} |
                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
-                          "linux_tar", "linux_arch", "linux_flatpak"})
+                          "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
+                          "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -134,7 +135,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("intcad-desktop-build-jammy", lanes["release_admission"])
         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
             with self.subTest(job=job):
-                self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}]\n", lanes[job])
+                package_gate = ", linux_tar_policy" if job != "build" else ""
+                self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}{package_gate}]\n", lanes[job])
                 if job == "build":
                     self.assertIn("if: &build_gate >-", lanes[job])
                 else:

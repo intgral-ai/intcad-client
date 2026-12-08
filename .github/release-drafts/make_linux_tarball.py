@@ -132,9 +132,16 @@ def _unique(pairs):
 
 @contextmanager
 def _regular(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    before = os.lstat(path)
+    _require(stat.S_ISREG(before.st_mode)
+             and not (getattr(before, "st_file_attributes", 0) &
+                      getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)), "non-regular input")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     with os.fdopen(fd, "rb") as stream:
-        _require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "non-regular input")
+        opened = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened),
+                 "non-regular input or file changed while opening")
         yield stream
 
 
@@ -497,6 +504,78 @@ def produce(stage, expected_binding, approval_path, approval_sha256, output):
         raise Refused("cannot read or write verified inputs") from None
 
 
+def _verified_inputs(verified_facts, expected_binding):
+    expected = _json(expected_binding, 16 * 1024)
+    _validate_binding(expected)
+    facts = _json(verified_facts, FACTS_LIMIT)
+    _validate_facts(facts)
+    _facts_match_binding(facts, expected)
+    return facts, expected
+
+
+@contextmanager
+def verified_binary_handoff(payload_zip, verified_facts, expected_binding, *, workspace):
+    """Expose only the two verified ELF files in a fresh, private staging tree.
+
+    This binds binary bytes to the protected release, not to a format approval.
+    Consumers still need their own approved layout, auxiliary files and tools.
+    """
+    facts, _ = _verified_inputs(verified_facts, expected_binding)
+    with tempfile.TemporaryDirectory(dir=workspace) as work:
+        stage = Path(work)
+        binaries = stage / "bin"
+        binaries.mkdir()
+        _stage_payload(payload_zip, stage, facts)
+        yield binaries
+
+
+FORMAT_TOOLS = {
+    "deb": {"nfpm", "dpkg-deb", "nfpm.yaml", "postinst.sh"},
+    "rpm": {"nfpm", "rpm", "rpm2cpio", "nfpm.yaml", "postinst.sh"},
+    "appimage": {"appimagetool", "runtime", "unsquashfs", "AppRun"},
+}
+
+
+def validate_format_approval(format_name, approval, binding, facts):
+    """Validate format authority without trusting it as a source of input facts."""
+    _require(format_name in FORMAT_TOOLS, "unknown Linux package format")
+    _require(_fields(approval, APPROVAL_FIELDS)
+             and type(approval["schemaVersion"]) is int and approval["schemaVersion"] == 1
+             and approval["kind"] == f"intcad-client-linux-{format_name}-approval"
+             and approval["scope"] == f"private-linux-{format_name}"
+             and approval["format"] == format_name and approval["target"] == payload.TARGET,
+             "invalid Linux format approval")
+    _require(approval["binding"] == binding, "binding mismatch")
+    _require(_fields(approval["evidence"], EVIDENCE)
+             and all(_matches(SHA, value) for value in approval["evidence"].values()),
+             "incomplete approval evidence")
+    _require(_fields(approval["tools"], FORMAT_TOOLS[format_name])
+             and all(_matches(SHA, value) for value in approval["tools"].values()),
+             "missing or invalid tool approval")
+    directories = _validate_files(approval["files"])
+    _approval_matches_facts(approval, facts)
+    return directories
+
+
+@contextmanager
+def verified_format_stage(format_name, *, payload_zip, verified_facts, expected_binding,
+                          approval_path, approval_sha256, auxiliary_snapshot, workspace):
+    """Stage the approved logical Linux layout without invoking the packager."""
+    _require(_matches(SHA, approval_sha256), "missing or invalid pinned approval digest")
+    facts, expected = _verified_inputs(verified_facts, expected_binding)
+    approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
+    directories = validate_format_approval(format_name, approval, expected, facts)
+    with tempfile.TemporaryDirectory(dir=workspace) as work:
+        stage = Path(work)
+        for name in sorted(directories):
+            path = stage / name
+            path.mkdir()
+            path.chmod(0o755)
+        _stage_payload(payload_zip, stage, facts)
+        _stage_auxiliary(auxiliary_snapshot, stage, approval["files"])
+        yield stage, approval
+
+
 def produce_from_verified_payload(*, payload_zip, verified_facts, expected_binding,
                                   approval_path, approval_sha256, auxiliary_snapshot,
                                   output):
@@ -515,14 +594,10 @@ def produce_from_verified_payload(*, payload_zip, verified_facts, expected_bindi
         _require(not os.path.lexists(output), "output directory must not exist")
         _require(_matches(SHA, approval_sha256),
                  "missing or invalid pinned approval digest")
-        expected = _json(expected_binding, 16 * 1024)
-        _validate_binding(expected)
+        facts, expected = _verified_inputs(verified_facts, expected_binding)
         approval = _json(approval_path, 16 * 1024 * 1024, approval_sha256)
         directories = _validate_approval(approval)
         _require(approval["binding"] == expected, "binding mismatch")
-        facts = _json(verified_facts, FACTS_LIMIT)
-        _validate_facts(facts)
-        _facts_match_binding(facts, expected)
         _approval_matches_facts(approval, facts)
 
         with tempfile.TemporaryDirectory(dir=output.parent) as work:
