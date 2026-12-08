@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
 import stat
 import subprocess
@@ -2260,6 +2261,38 @@ class ControllerAllowlistTests(unittest.TestCase):
 
 
 class SandboxBuildCacheTests(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(name) for name in ("sh", "bash", "timeout", "head", "base64")),
+                         "requires shell and coreutils")
+    def test_valid_output_from_failed_or_timed_out_stats_is_discarded(self):
+        script = build.SCCACHE_BUILD_WITH_STATS.replace(" 5s ", " 0.1s ")
+        for tool in ("timeout", "head", "base64"):
+            script = script.replace(f"/usr/bin/{tool}", shutil.which(tool))
+        data = '{"stats":{"compile_requests":1}}'
+        with tempfile.TemporaryDirectory() as scratch:
+            for outcome, suffix, expected in (
+                ("success", "exit 0", data.encode() + b"\n"),
+                ("failure", "exit 23", b""),
+                ("timeout", f"exec {shutil.which('sh')} -c 'while :; do :; done'", b""),
+            ):
+                with self.subTest(outcome=outcome):
+                    helper = Path(scratch) / "stats-fixture"
+                    helper.write_text(f'#!{shutil.which("sh")}\nprintf "%s\\n" \'{data}\'\n{suffix}\n')
+                    helper.chmod(0o700)
+                    proc = subprocess.run([shutil.which("bash"), "-c", script, "fixture", shutil.which("sh"), "-c", "exit 0"],
+                                          env={"RUSTC_WRAPPER": str(helper), "TMPDIR": scratch}, cwd=scratch,
+                                          capture_output=True, timeout=5, check=True)
+                    self.assertEqual(proc.stdout, expected)
+            proc = subprocess.run([shutil.which("bash"), "-c", script, "fixture", shutil.which("sh"), "-c", "exit 37"],
+                                  env={"RUSTC_WRAPPER": str(helper), "TMPDIR": scratch}, cwd=scratch,
+                                  capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout), (37, b""))
+
+    def test_stats_log_failure_cannot_escape_the_reporter(self):
+        with tempfile.TemporaryFile(mode="w+") as log, redirect_stdout(log), \
+                patch.object(build.os, "write", side_effect=BrokenPipeError), \
+                patch("builtins.print", side_effect=BrokenPipeError):
+            build.report_sccache_stats(b"")
+
     def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0", stats_output=b"{}"):
         from contextlib import nullcontext
 
@@ -2358,16 +2391,18 @@ class SandboxBuildCacheTests(unittest.TestCase):
             (b'{"stats":{"compile_requests":true}}', {"status": "unavailable"}),
             (b"x" * 65537, {"status": "unavailable"}),
         ):
-            with self.subTest(expected=expected), redirect_stdout(io.StringIO()) as stdout:
+            with self.subTest(expected=expected), tempfile.TemporaryFile(mode="w+") as stdout, redirect_stdout(stdout):
                 sandbox = self.run_build(stats_output=raw)
                 _, argv, _ = next(call for call in sandbox.calls if call[0] == "desktop build")
                 self.assertEqual(tuple(argv[-len(build.policy.DESKTOP_RELEASE_ARGV):]), build.policy.DESKTOP_RELEASE_ARGV)
                 self.assertIn('"$@"', argv[2])
                 self.assertIn("--show-stats", argv[2])
                 prefix = "INTCAD_SCCACHE_BUILD_STATS "
-                result, = [json.loads(line[len(prefix):]) for line in stdout.getvalue().splitlines() if line.startswith(prefix)]
+                stdout.seek(0)
+                output = stdout.read()
+                result, = [json.loads(line[len(prefix):]) for line in output.splitlines() if line.startswith(prefix)]
                 self.assertEqual(expected, result)
-                self.assertNotIn("do not forward", stdout.getvalue())
+                self.assertNotIn("do not forward", output)
 
     def test_failed_probe_runs_the_build_without_any_cache_environment(self):
         for failed, output, reason in (

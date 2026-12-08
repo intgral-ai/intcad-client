@@ -53,8 +53,12 @@ SCCACHE_BUILD_STATS_PREFIX = "INTCAD_SCCACHE_BUILD_STATS "
 # before the namespace tears down. Neither Cargo nor stats stdout is logged.
 SCCACHE_BUILD_WITH_STATS = (
     '"$@" >/dev/null || exit $?; '
-    '/usr/bin/timeout --kill-after=1s 5s "$RUSTC_WRAPPER" --show-stats --stats-format=json '
-    f'| /usr/bin/head -c {MAX_SCCACHE_STATS_BYTES + 1} || :'
+    'set -o pipefail; '
+    # Encode before Bash captures the pipe so command substitution cannot
+    # strip NULs or trailing bytes and turn invalid JSON into valid data.
+    'encoded=$(/usr/bin/timeout --kill-after=1s 5s "$RUSTC_WRAPPER" --show-stats --stats-format=json '
+    f'| /usr/bin/head -c {MAX_SCCACHE_STATS_BYTES + 1} | /usr/bin/base64 -w0) || exit 0; '
+    'printf "%s" "$encoded" | /usr/bin/base64 --decode || :'
 )
 SCCACHE_PROBE = (
     'fail() { printf "%s\\n" "$1"; exit 0; }; '
@@ -140,7 +144,11 @@ def report_sccache_stats(raw):
                  "errors": total("cache_errors")}
     except (ValueError, TypeError, KeyError, RecursionError):
         pass
-    print(SCCACHE_BUILD_STATS_PREFIX + json.dumps(facts, sort_keys=True), flush=True)
+    try:
+        line = SCCACHE_BUILD_STATS_PREFIX + json.dumps(facts, sort_keys=True) + "\n"
+        os.write(sys.stdout.fileno(), line.encode("utf-8"))
+    except (OSError, ValueError):
+        pass
 
 
 def prepare_sandbox_cache(scratch, environ=None, receipt=None):
@@ -428,7 +436,7 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 # cache directory is the writable local-disk bind; no socket,
                 # bucket, region, prefix, or AWS/session variable is mounted.
                 stats = sandbox.run(
-                    "desktop build", ["/bin/sh", "-c", SCCACHE_BUILD_WITH_STATS, "cached-build", *argv],
+                    "desktop build", ["/bin/bash", "-c", SCCACHE_BUILD_WITH_STATS, "cached-build", *argv],
                     limit=MAX_SCCACHE_STATS_BYTES + 1, timeout=3908, **cached,
                 )
                 report_sccache_stats(stats)
