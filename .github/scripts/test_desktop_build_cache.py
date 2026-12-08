@@ -345,7 +345,8 @@ class ProvisioningTests(unittest.TestCase):
             "windows-x64": (
                 "https://github.com/mozilla/sccache/releases/download/v0.18.0/"
                 "sccache-v0.18.0-x86_64-pc-windows-msvc.zip",
-                "dc8513133bccbd4b799c9326e541f22673c5bb0e3c85700212a6a567895d3f55",
+                # GitHub Release asset digest for the ZIP, not its .sha256 sidecar.
+                "8965c74d5e8a225244f741e18ad2f3f504f48228dc1bac948fc22761a348363d",
                 "sccache-v0.18.0-x86_64-pc-windows-msvc/sccache.exe",
             ),
             "macos-arm64": (

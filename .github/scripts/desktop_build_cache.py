@@ -169,7 +169,7 @@ ASSETS = {
     ),
     "windows-x64": Asset(
         _BASE + "sccache-v0.18.0-x86_64-pc-windows-msvc.zip",
-        "dc8513133bccbd4b799c9326e541f22673c5bb0e3c85700212a6a567895d3f55",
+        "8965c74d5e8a225244f741e18ad2f3f504f48228dc1bac948fc22761a348363d",
         "sccache-v0.18.0-x86_64-pc-windows-msvc/sccache.exe",
         "zip",
     ),
