@@ -16,3 +16,4 @@ solidcraft-engine.workspace = true
 solidcraft-io.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+zip.workspace = true

@@ -25,11 +25,20 @@ use crate::SolveApp;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 use crate::i18n::{format as trf, tr};
 
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkItemsPicture {
+    context: String,
+    comparison: String,
+    result: std::sync::mpsc::Receiver<Result<intcad_project::work_items::panel::ComparisonPicture, String>>,
+}
+
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
 pub struct State {
     #[cfg(not(target_arch = "wasm32"))]
     work_items: intcad_project::work_items::panel::Panel,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_picture: Option<WorkItemsPicture>,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -193,6 +202,45 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
 fn observe_work_items(app: &mut SolveApp) {
     let root = root(app);
     app.tickets.work_items.observe(root.as_deref());
+    // The job owns only immutable Git pins. The current native context is
+    // checked after observing the live checkout and before displaying anything.
+    if let Some(picture) = &app.tickets.work_items_picture {
+        use std::sync::mpsc::TryRecvError;
+        let result = match picture.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the geometry preview worker stopped".into()),
+        };
+        let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
+        app.tickets.work_items_picture = None;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_work_items_picture(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+    if app.tickets.work_items_picture.is_some() {
+        return Err("a geometry preview is already running".into());
+    }
+    let job = app.tickets.work_items.begin_preview(context, id, path, stage)?;
+    let (send, result) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    match std::thread::Builder::new().name("work-item-preview".into()).spawn(move || {
+        struct Repaint(egui::Context);
+        impl Drop for Repaint {
+            fn drop(&mut self) { self.0.request_repaint(); }
+        }
+        // Declare the repaint guard before the sender, so even a panic wakes
+        // the host after disconnecting the receiver.
+        let _repaint = Repaint(ctx);
+        let send = send;
+        let _ = send.send(job.render());
+    }) {
+        Ok(_) => {
+            app.tickets.work_items_picture = Some(WorkItemsPicture { context: context.into(), comparison: id.into(), result });
+            Ok(())
+        }
+        Err(error) => app.tickets.work_items.complete_preview(context, id, Err(error.to_string())),
+    }
 }
 
 /// Read the tickets again when the store was written or the project changed.
@@ -1321,10 +1369,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let id = field("comparison");
             let stage = action.get("stage").and_then(serde_json::Value::as_u64)
                 .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
-            let panel = &mut app.tickets.work_items;
-            let result = panel.preview_comparison(context, id, field("path"), stage);
-            if panel.comparison_matches(context, Some(id)) {
-                panel.comparison_error(context, result.as_ref().err().cloned());
+            let result = start_work_items_picture(app, ctx, context, id, field("path"), stage);
+            if let Err(error) = &result
+                && app.tickets.work_items.comparison_matches(context, Some(id))
+            {
+                app.tickets.work_items.comparison_error(context, Some(error.clone()));
             }
             result
         }
@@ -1856,6 +1905,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCandidate", "ui.work_items_candidate"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+        ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
+        ("workItemsPreviewPending", "ui.work_items_preview_pending"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

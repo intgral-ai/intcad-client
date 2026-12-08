@@ -8,7 +8,7 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 use super::panel_compare::{Branch, Comparison, contributions};
-pub use super::panel_preview::ComparisonGeometry;
+pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,18 +95,41 @@ pub struct Panel {
 impl Panel {
     /// Read the exact comparison stage and compute a detached preview scene.
     pub fn comparison_geometry(&self, context: &str, id: &str, path: &str, stage: u8) -> Result<ComparisonGeometry, String> {
+        self.comparison_preview_job(context, id, path, stage)?.geometry()
+    }
+
+    fn comparison_preview_job(&self, context: &str, id: &str, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
         let store = self.store.as_ref().ok_or("the local project is unavailable")?;
         let comparison = self.snapshot.as_ref().filter(|view| view.context == context)
             .and_then(|view| view.comparison.as_ref()).filter(|comparison| comparison.id == id)
             .ok_or("the comparison is no longer open in this checkout")?;
-        comparison.geometry(store, path, stage)
+        comparison.preview_job(store, path, stage)
     }
 
-    /// Replace only this comparison's raster preview. No live document is opened.
-    pub fn preview_comparison(&mut self, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
-        self.active_comparison(context, id)?.preview = None;
-        let picture = self.comparison_geometry(context, id, path, stage)?.picture(path, stage)?;
-        self.active_comparison(context, id)?.preview = Some(picture);
+    /// Bind one request to this comparison. Rendering runs outside the panel.
+    pub fn begin_preview(&mut self, context: &str, id: &str, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
+        if self.active_comparison(context, id)?.preview_pending {
+            return Err("a geometry preview is already running".into());
+        }
+        let job = self.comparison_preview_job(context, id, path, stage)?;
+        let comparison = self.active_comparison(context, id)?;
+        comparison.preview = None;
+        comparison.preview_error = None;
+        comparison.preview_pending = true;
+        Ok(job)
+    }
+
+    /// Ignore completions after cancel or a checkout switch.
+    pub fn complete_preview(&mut self, context: &str, id: &str, result: Result<ComparisonPicture, String>) -> Result<(), String> {
+        let comparison = self.active_comparison(context, id)?;
+        if !comparison.preview_pending {
+            return Err("there is no outstanding preview in this comparison".into());
+        }
+        comparison.preview_pending = false;
+        match result {
+            Ok(picture) => comparison.preview = Some(picture),
+            Err(error) => comparison.preview_error = Some(error),
+        }
         Ok(())
     }
 

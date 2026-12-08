@@ -47,6 +47,8 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
       </header>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}
+        {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         <div className="grid gap-2 sm:grid-cols-3">
           {sides.map(side => <div key={side.stage} className="min-w-0 space-y-1 rounded-lg border border-border bg-card p-3">
             <h2 className="text-sm font-semibold">{side.name}</h2>
@@ -78,13 +80,13 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
                 <h3 className="text-xs font-semibold">{side.name}</h3>
                 {stage ? <p className="break-all font-mono text-xs text-muted-foreground">{stage.object} · {stage.mode}</p>
                   : <p className="text-xs">{words.workItemsFileAbsent}</p>}
-                {stage && (stage.mode === '100644' || stage.mode === '100755') && /\.(sc|solidcraft|solvecraft|json)$/i.test(path.path)
-                  && !path.path.startsWith('.intcad/') && (
-                  <Button size="sm" variant="ghost" aria-label={`${words.workItemsPreviewGeometry}: ${label}`}
+                {stage?.canPreview && (
+                  <Button size="sm" variant="ghost" disabled={view.previewPending} aria-label={`${words.workItemsPreviewGeometry}: ${label}`}
                     onClick={() => post({ type: 'ticket_work_items_compare_preview', context, comparison, path: path.path, stage: side.stage })}>
                     {words.workItemsPreviewGeometry}
                   </Button>
                 )}
+                {stage?.canPreview === false && <p className="text-xs text-muted-foreground">{words.workItemsPreviewUnavailable}</p>}
                 {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
                   src={`data:image/png;base64,${image.png}`} alt={label} />}
               </div>;

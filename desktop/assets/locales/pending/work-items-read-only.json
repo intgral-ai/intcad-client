@@ -27,7 +27,9 @@
     "ui.work_items_prepare": "Prepare result",
     "ui.work_items_candidate": "Private result prepared. The task branch has not changed.",
     "ui.work_items_no_conflicts": "No conflicting files",
-    "ui.work_items_preview_geometry": "Preview geometry"
+    "ui.work_items_preview_geometry": "Preview geometry",
+    "ui.work_items_preview_unavailable": "This stage cannot be matched to a file at the same path in its pinned commit.",
+    "ui.work_items_preview_pending": "Preparing geometry preview…"
   },
   "zh": {
     "ui.work_items_title": "工作项",
@@ -57,6 +59,8 @@
     "ui.work_items_prepare": "生成对比结果",
     "ui.work_items_candidate": "已生成本地候选。工单分支未改变。",
     "ui.work_items_no_conflicts": "没有冲突文件",
-    "ui.work_items_preview_geometry": "预览几何"
+    "ui.work_items_preview_geometry": "预览几何",
+    "ui.work_items_preview_unavailable": "无法在此版本的固定提交中找到同一路径的匹配文件。",
+    "ui.work_items_preview_pending": "正在生成几何预览…"
   }
 }

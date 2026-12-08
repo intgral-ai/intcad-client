@@ -1,13 +1,16 @@
 //! Build a disposable picture from an immutable local comparison blob.
 
+use std::io::{Cursor, Read};
+
 use serde::Serialize;
-use solidcraft_engine::{Session, capture, doc::{FeatureKind, canvas}, render::{Camera, Scene, StandardView}, view};
+use solidcraft_engine::{Session, capture, doc::{Document, FeatureKind, canvas}, render::{Camera, Scene, StandardView}, view};
 
 use super::Git;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
 const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Geometry computed by Engine without opening or retargeting the live session.
 pub struct ComparisonGeometry {
@@ -18,7 +21,7 @@ pub struct ComparisonGeometry {
 }
 
 #[derive(Serialize)]
-pub(super) struct Picture {
+pub struct ComparisonPicture {
     path: String,
     stage: u8,
     revision: String,
@@ -26,17 +29,40 @@ pub(super) struct Picture {
     png: String,
 }
 
-impl ComparisonGeometry {
-    pub(super) fn picture(self, path: &str, stage: u8) -> Result<Picture, String> {
-        let png = capture::png(&self.scene, &self.camera, WIDTH, HEIGHT)?.bytes;
-        Ok(Picture { path: path.into(), stage, revision: self.revision, object: self.object, png: canvas::base64_encode(&png) })
+/// Immutable inputs for a preview worker, with no reference to the live panel.
+pub struct ComparisonPreviewJob {
+    pub(super) git: Git,
+    pub(super) revision: String,
+    pub(super) path: String,
+    pub(super) stage: u8,
+    pub(super) mode: String,
+    pub(super) object: String,
+}
+
+impl ComparisonPreviewJob {
+    pub(super) fn geometry(&self) -> Result<ComparisonGeometry, String> {
+        geometry(&self.git, &self.revision, &self.path, &self.mode, &self.object)
+    }
+
+    /// Compute geometry and capture a raster on the desktop's installed renderer.
+    pub fn render(self) -> Result<ComparisonPicture, String> {
+        self.geometry()?.picture(&self.path, self.stage)
     }
 }
 
-pub(super) fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<ComparisonGeometry, String> {
-    if !matches!(mode, "100644" | "100755") || !solidcraft_io::is_design_path(path)
-        || path.starts_with(".intcad/")
-    {
+impl ComparisonGeometry {
+    fn picture(self, path: &str, stage: u8) -> Result<ComparisonPicture, String> {
+        let png = capture::png(&self.scene, &self.camera, WIDTH, HEIGHT)?.bytes;
+        Ok(ComparisonPicture { path: path.into(), stage, revision: self.revision, object: self.object, png: canvas::base64_encode(&png) })
+    }
+}
+
+pub(super) fn is_preview_file(path: &str, mode: &str) -> bool {
+    matches!(mode, "100644" | "100755") && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
+}
+
+fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<ComparisonGeometry, String> {
+    if !is_preview_file(path, mode) {
         return Err("geometry preview needs a regular native CAD design".into());
     }
     let git = git.clone().exact_local_objects();
@@ -55,7 +81,7 @@ pub(super) fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object
         .ok_or("the pinned CAD blob is unavailable")?;
     let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
     solidcraft_io::vfs::scoped(Some(scope), || {
-        let doc = solidcraft_io::read_design(&bytes).map_err(|_| "the pinned blob is not a readable native design")?;
+        let doc = read_metadata(&bytes)?;
         if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
             || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
             || !doc.canvases.is_empty() || !doc.point_clouds.is_empty()
@@ -82,4 +108,37 @@ pub(super) fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object
         let scene = view::scene(&session, &camera).map_err(|error| error.to_string())?;
         Ok(ComparisonGeometry { revision: revision.into(), object: object.into(), camera, scene })
     })
+}
+
+/// A preview never hydrates embedded resources or reads caches. Decode only
+/// the document and its tiny container descriptor, with actual read limits.
+fn read_metadata(bytes: &[u8]) -> Result<Document, String> {
+    fn decode(bytes: &[u8]) -> Result<Document, String> {
+        let text = std::str::from_utf8(bytes).map_err(|_| "the pinned CAD metadata is not UTF-8")?;
+        Document::from_json(text).map_err(|_| "the pinned blob is not a readable native design".into())
+    }
+
+    if !solidcraft_io::is_design_container(bytes) {
+        return decode(bytes);
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "the pinned CAD container is unreadable")?;
+    let mut part = |name, max| -> Result<Vec<u8>, String> {
+        let file = zip.by_name(name).map_err(|_| "the pinned CAD container is missing metadata")?;
+        let size = file.size();
+        if size > max {
+            return Err("the pinned CAD container exceeds the expanded metadata limit".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(max + 1).read_to_end(&mut bytes).map_err(|_| "could not decode pinned CAD metadata")?;
+        if bytes.len() as u64 > max || bytes.len() as u64 != size {
+            return Err("the pinned CAD container exceeds the expanded metadata limit or declares a wrong size".into());
+        }
+        Ok(bytes)
+    };
+    let descriptor: serde_json::Value = serde_json::from_slice(&part("container.json", 4096)?)
+        .map_err(|_| "the pinned CAD container descriptor is unreadable")?;
+    if descriptor["format"].as_str() != Some("solidcraft-container/1") || descriptor.get("content").is_some() {
+        return Err("geometry preview does not support this CAD container type or version".into());
+    }
+    decode(&part("document.json", MAX_METADATA_BYTES)?)
 }

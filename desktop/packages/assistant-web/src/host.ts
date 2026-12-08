@@ -495,7 +495,8 @@ export type TicketStringKey =
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
-  | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry';
+  | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
+  | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -530,9 +531,11 @@ export interface WorkItemsComparison {
   targetTip: string;
   targetAuthor: string | null;
   base: string;
-  conflicts: { path: string; stages: { stage: number; mode: string; object: string }[]; choice: 'current' | 'incoming' | null }[];
+  conflicts: { path: string; stages: { stage: number; mode: string; object: string; canPreview: boolean | null }[]; choice: 'current' | 'incoming' | null }[];
   choicesLocked: boolean;
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
+  previewPending?: boolean;
+  previewError?: string | null;
   candidate: { commit: string; tree: string } | null;
 }
 

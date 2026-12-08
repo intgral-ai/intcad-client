@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::{Choice, Integration, IntegrationError, WorkItems, format};
-use super::panel_preview::{self, ComparisonGeometry, Picture};
+use super::panel_preview::{ComparisonPicture, ComparisonPreviewJob, is_preview_file};
 
 #[derive(Serialize)]
 pub(super) struct Branch {
@@ -35,7 +35,9 @@ pub(super) struct Comparison {
     conflicts: Vec<PathChoice>,
     choices_locked: bool,
     candidate: Option<Frozen>,
-    pub(super) preview: Option<Picture>,
+    pub(super) preview: Option<ComparisonPicture>,
+    pub(super) preview_pending: bool,
+    pub(super) preview_error: Option<String>,
     #[serde(skip)]
     checkpoint: Option<String>,
 }
@@ -48,10 +50,12 @@ struct PathChoice {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StagePreview {
     stage: u8,
     mode: String,
     object: String,
+    can_preview: Option<bool>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -78,24 +82,34 @@ impl Comparison {
         integration.bind_review_item(Some(item))?;
         let author = |tip| store.git().text(&["show", "-s", "--no-show-signature", "--format=%an", tip])
             .ok().filter(|name| !name.is_empty());
-        let conflicts = integration.conflicts()?.into_iter().map(|conflict| PathChoice {
-            path: conflict.path,
-            stages: conflict.stages.into_iter().map(|stage| StagePreview {
-                stage: stage.stage, mode: stage.mode, object: stage.object,
-            }).collect(),
-            choice: None,
-        }).collect();
         let base = integration.base_commit().to_owned();
+        let git = store.git().clone().exact_local_objects();
+        let conflicts = integration.conflicts()?.into_iter().map(|conflict| {
+            let stages = conflict.stages.into_iter().map(|stage| {
+                let revision = match stage.stage {
+                    1 => &base,
+                    2 => target.1,
+                    3 => &source.tip,
+                    _ => "",
+                };
+                let can_preview = is_preview_file(&conflict.path, &stage.mode).then(|| matches!(
+                    git.tree_entry(revision, &conflict.path),
+                    Ok(Some((mode, object))) if mode == stage.mode && object == stage.object
+                ));
+                StagePreview { stage: stage.stage, mode: stage.mode, object: stage.object, can_preview }
+            }).collect();
+            PathChoice { path: conflict.path, stages, choice: None }
+        }).collect();
         let checkpoint = integration.checkpoint()?;
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None,
-            preview: None, checkpoint: Some(checkpoint),
+            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint),
         })
     }
 
-    pub(super) fn geometry(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonGeometry, String> {
+    pub(super) fn preview_job(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
         let revision = match stage {
             1 => &self.base,
             2 => &self.target_tip,
@@ -105,7 +119,11 @@ impl Comparison {
         let pin = self.conflicts.iter().find(|entry| entry.path == path)
             .and_then(|entry| entry.stages.iter().find(|pin| pin.stage == stage))
             .ok_or("this comparison has no file at the selected stage")?;
-        panel_preview::geometry(store.git(), revision, path, &pin.mode, &pin.object)
+        if pin.can_preview != Some(true) {
+            return Err("the stage cannot be matched to a native file at this path in its pinned commit".into());
+        }
+        Ok(ComparisonPreviewJob { git: store.git().clone(), revision: revision.clone(),
+            path: path.into(), stage, mode: pin.mode.clone(), object: pin.object.clone() })
     }
 
     pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {

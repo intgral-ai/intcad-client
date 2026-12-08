@@ -186,7 +186,28 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
         solidcraft_io::write_design(&design.doc)
     };
     let make = |parent: &str, size| {
-        let tree = git.tree_from(Some(parent), &[("Bracket.sc".into(), Some(box_bytes(size)))]).unwrap();
+        let mut design = solidcraft_engine::Session::new(Default::default());
+        design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
+        let doc = std::sync::Arc::make_mut(&mut design.doc);
+        if size == 5 {
+            doc.name = "A".repeat(2 * 1024 * 1024 + 1);
+        }
+        let packed = solidcraft_io::write_design_container(doc).unwrap();
+        assert!(packed.len() < 2 * 1024 * 1024);
+        doc.name = "Linked fixture".into();
+        if size == 5 {
+            doc.links.insert(0, solidcraft_engine::doc::DesignLink {
+                path: "Bracket.sc".into(), feature: doc.features[0].id, inherited: Vec::new(), file_sha256: None,
+            });
+        }
+        let tree = git.tree_from(Some(parent), &[
+            ("Bracket.sc".into(), Some(box_bytes(size))),
+            ("Packed.sc".into(), Some(packed)),
+            ("Deleted.sc".into(), (size != 5).then(|| box_bytes(size))),
+            ("Before.sc".into(), (size == 2).then(|| box_bytes(9))),
+            ("Renamed.sc".into(), (size == 3).then(|| box_bytes(9))),
+            ("Linked.sc".into(), Some(solidcraft_io::write_design(doc))),
+        ]).unwrap();
         git.commit_object(&tree, &[parent.into()], "box fixture\n").unwrap()
     };
     let initial = git.resolve(&task).unwrap();
@@ -202,6 +223,11 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     panel.start_comparison(&host, &context, &work, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = view["comparison"]["id"].as_str().unwrap();
+    let renamed = view["comparison"]["conflicts"].as_array().unwrap().iter()
+        .find(|entry| entry["path"] == "Renamed.sc").unwrap();
+    let ancestor_stage = renamed["stages"].as_array().unwrap().iter()
+        .find(|entry| entry["stage"] == 1).unwrap();
+    assert_eq!(ancestor_stage["canPreview"], false);
     let moved = make(&source, 30);
     git.text(&["update-ref", &work, &moved, &source]).unwrap();
     let live = box_bytes(60);
@@ -221,9 +247,25 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     assert!(panel.comparison_geometry(&context, "obsolete", "Bracket.sc", 3).is_err());
     assert!(panel.comparison_geometry(&context, comparison, "Other.sc", 3).is_err());
     assert!(panel.comparison_geometry(&context, comparison, "Bracket.sc", 0).is_err());
+    assert!(panel.comparison_geometry(&context, comparison, "Deleted.sc", 3).is_err());
+    assert!(panel.comparison_geometry(&context, comparison, "Packed.sc", 2).is_ok());
+    assert!(matches!(panel.comparison_geometry(&context, comparison, "Packed.sc", 3),
+        Err(error) if error.contains("expanded metadata limit")));
+    assert!(matches!(panel.comparison_geometry(&context, comparison, "Linked.sc", 3),
+        Err(error) if error.contains("self-contained")));
+    let job = panel.begin_preview(&context, comparison, "Bracket.sc", 2).unwrap();
+    assert!(panel.begin_preview(&context, comparison, "Bracket.sc", 3).is_err());
+    let result = job.render();
+    assert!(result.is_err(), "a process with no desktop renderer must not return a substitute image");
+    assert!(panel.complete_preview(&context, comparison, result).is_ok());
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(view["comparison"]["previewPending"], false);
+    assert!(view["comparison"]["previewError"].as_str().unwrap().contains("no renderer"));
+    let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
     assert_eq!(git.resolve(&work).unwrap(), moved);
     panel.cancel_comparison(&context, comparison).unwrap();
+    assert!(panel.complete_preview(&context, comparison, job.render()).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 

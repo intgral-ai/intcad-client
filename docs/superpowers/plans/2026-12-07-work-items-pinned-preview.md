@@ -4,7 +4,7 @@
 
 **Goal:** Show native CAD geometry under the exact ancestor, current, or incoming comparison stage in Tickets.
 
-**Architecture:** Resolve only a recorded path and stage under the active comparison/checkout token. Build a detached, pathless Engine session from a verified regular blob and render one on-demand isometric PNG using the desktop renderer.
+**Architecture:** Resolve only a recorded path and stage under the active comparison/checkout token. A single background worker builds a detached, pathless Engine session from bounded document metadata and renders one on-demand isometric PNG. Accept the completion only for the still-open comparison.
 
 **Tech Stack:** Rust, Git CLI, pinned Engine, existing React Tickets page.
 
@@ -14,6 +14,7 @@
 
 - No worktree reads for geometric inputs, no active session mutation, no new Assistant/MCP actions or source bytes in the webview.
 - Only self-contained supported feature kinds in this slice. Missing, unsupported or unreadable inputs and missing renderer give explicit errors; no substituted viewport picture.
+- For CAD containers read only the supported version descriptor and at most 2 MiB of expanded document metadata. Do not hydrate embedded payloads or read caches. A renamed stage is unpreviewable when its object cannot be matched at the conflict path.
 - Native real-window evidence is separate from a headless Engine and a browser fixture.
 
 ## Review Focus
@@ -30,4 +31,5 @@
 - [x] Run `cargo test --locked -p intcad-project --test work_items_commands panel_geometry_preview` in `desktop`; expect missing preview method before implementation.
 - [x] Implement `Panel::comparison_geometry` for headless scene verification, and `Panel::preview_comparison` for a single PNG snapshot. Add the distinct Tickets IPC path and original-stage button; rebuild the bundle.
 - [x] Run full project tests, MCP holds, UI check, browser fixture, pinned bundle and diff check.
+- [x] Add review regressions for the expanded metadata budget, linked files, rename/delete and absent-stage handling, single in-flight work, missing renderer, and dropping a result after cancellation.
 - [ ] Close independent review, push the revision and record evidence in #98. Native renderer and real-window acceptance remain separate.
