@@ -492,7 +492,10 @@ export type TicketStringKey =
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
-  | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft';
+  | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
+  | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
+  | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
+  | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -504,9 +507,12 @@ export interface WorkItemsSnapshot {
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
+    contributions?: { reference: string; tip: string }[];
     error: string | null;
   } | null;
   error: string | null;
+  comparison?: WorkItemsComparison | null;
+  comparison_error?: string | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
@@ -515,10 +521,26 @@ export interface WorkItemsSnapshot {
   )) | null;
 }
 
+export interface WorkItemsComparison {
+  id: string;
+  sourceRef: string;
+  sourceTip: string;
+  sourceAuthor: string | null;
+  targetRef: string;
+  targetTip: string;
+  targetAuthor: string | null;
+  base: string;
+  conflicts: { path: string; stages: { stage: number; mode: string; object: string; text: string | null }[]; choice: 'current' | 'incoming' | null }[];
+  candidate: { commit: string; tree: string } | null;
+}
+
 type WorkItemsPanelAction =
   | { type: 'ticket_work_items_open'; context: string; id: string }
   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
-  | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string };
+  | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
+  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+  | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
+  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
 
 export interface TicketsState {
   view: 'tickets';

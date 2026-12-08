@@ -14,6 +14,7 @@ pub mod integrate;
 pub mod lock;
 pub mod migrate;
 pub mod panel;
+mod panel_compare;
 pub mod store;
 pub mod transport;
 

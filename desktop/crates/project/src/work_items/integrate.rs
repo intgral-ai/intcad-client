@@ -240,8 +240,20 @@ impl Integration {
     /// Start a clean integration worktree from the target and merge the contribution without
     /// committing. Conflicts are reported, never resolved silently.
     pub fn start(root: &Path, source: &str, target: &str) -> Result<Self, IntegrationError> {
-        let git = Git::open(root)?;
+        Self::start_checked(root, source, target, None)
+    }
+
+    pub(super) fn start_pinned(root: &Path, source: (&str, &str), target: (&str, &str)) -> Result<Self, IntegrationError> {
+        Self::start_checked(root, source.0, target.0, Some((source.1, target.1)))
+    }
+
+    fn start_checked(root: &Path, source: &str, target: &str, expected: Option<(&str, &str)>) -> Result<Self, IntegrationError> {
+        let git = Git::open(root)?.exact_local_objects();
+        if git.is_partial_clone()? {
+            return Err(IntegrationError::Invalid("comparison needs a complete local repository".into()));
+        }
         let lock = Lock::acquire(&git)?;
+        super::action::require_no_unfinished_action(&git)?;
         let unsafe_configuration = git.unsafe_configuration()?;
         if !unsafe_configuration.is_empty() {
             return Err(IntegrationError::Invalid(format!(
@@ -251,6 +263,9 @@ impl Integration {
         }
         let (source, source_tip) = resolve_ref(&git, source)?;
         let (target, target_tip) = resolve_ref(&git, target)?;
+        if expected.is_some_and(|pair| pair != (source_tip.as_str(), target_tip.as_str())) {
+            return Err(IntegrationError::Invalid("a branch changed; refresh before opening a new comparison".into()));
+        }
         if source == target {
             return Err(IntegrationError::Invalid("source and target are the same ref".into()));
         }
@@ -342,7 +357,10 @@ impl Integration {
     /// Reopen the owned detached worktree without running another merge.
     pub fn resume(root: &Path, id: &str) -> Result<Self, IntegrationError> {
         format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
-        let git = Git::open(root)?;
+        let git = Git::open(root)?.exact_local_objects();
+        if git.is_partial_clone()? {
+            return Err(IntegrationError::Invalid("comparison needs a complete local repository".into()));
+        }
         let lock = Lock::acquire(&git)?;
         if !git.unsafe_configuration()?.is_empty() {
             return Err(IntegrationError::Invalid("repository configuration changed; integration is disabled until it is trusted".into()));
@@ -837,6 +855,8 @@ fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, Integ
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .output()
         .map_err(|error| IntegrationError::Io(format!("could not run `git`: {error}")))
 }

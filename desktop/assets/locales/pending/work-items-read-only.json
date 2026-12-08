@@ -15,7 +15,18 @@
     "ui.work_items_comment_recovery": "The comment is saved. Recover the checkout before making another change.",
     "ui.work_items_comment_uncertain": "Could not verify whether the comment was saved. Keep the draft and check the local branch before retrying.",
     "ui.work_items_orphan_draft": "Unsubmitted comment — item not found",
-    "ui.work_items_copy_draft": "Copy draft"
+    "ui.work_items_copy_draft": "Copy draft",
+    "ui.work_items_compare": "Compare contribution",
+    "ui.work_items_ancestor": "Common ancestor",
+    "ui.work_items_current": "Current task",
+    "ui.work_items_incoming": "Incoming contribution",
+    "ui.work_items_keep_current": "Keep current file",
+    "ui.work_items_take_incoming": "Take incoming file",
+    "ui.work_items_unresolved": "Unresolved files",
+    "ui.work_items_file_absent": "No file in this version",
+    "ui.work_items_prepare": "Prepare result",
+    "ui.work_items_candidate": "Private result prepared. The task branch has not changed.",
+    "ui.work_items_no_conflicts": "No conflicting files"
   },
   "zh": {
     "ui.work_items_title": "工作项",
@@ -33,6 +44,17 @@
     "ui.work_items_comment_recovery": "评论已保存。请先恢复工作区，再进行下一次修改。",
     "ui.work_items_comment_uncertain": "无法确认评论是否已保存。请保留草稿，先检查本地分支再重试。",
     "ui.work_items_orphan_draft": "评论未提交：找不到工单",
-    "ui.work_items_copy_draft": "复制草稿"
+    "ui.work_items_copy_draft": "复制草稿",
+    "ui.work_items_compare": "对比贡献",
+    "ui.work_items_ancestor": "共同祖先",
+    "ui.work_items_current": "当前工单",
+    "ui.work_items_incoming": "传入贡献",
+    "ui.work_items_keep_current": "保留当前文件",
+    "ui.work_items_take_incoming": "采用传入文件",
+    "ui.work_items_unresolved": "未解决的文件",
+    "ui.work_items_file_absent": "此版本没有该文件",
+    "ui.work_items_prepare": "生成对比结果",
+    "ui.work_items_candidate": "已生成本地候选。工单分支未改变。",
+    "ui.work_items_no_conflicts": "没有冲突文件"
   }
 }

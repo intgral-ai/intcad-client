@@ -133,6 +133,10 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 /// the picture viewer, and comes back where it was when the ticket closes or goes back to the rail.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.tickets.work_items.has_open_comparison() {
+        return true;
+    }
     app.tickets.expanded && (app.tickets.selected.is_some() || app.tickets.goal.is_some())
 }
 
@@ -1025,6 +1029,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+            "expanded": app.tickets.work_items.has_open_comparison(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
     }
@@ -1306,6 +1311,28 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_compare" | "ticket_work_items_compare_choose"
+        | "ticket_work_items_compare_prepare" | "ticket_work_items_compare_cancel" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let result = if kind == "ticket_work_items_compare_cancel" {
+                app.tickets.work_items.cancel_comparison(context, id)
+            } else if app.account.is_installed() {
+                pass_host(app);
+                let panel = &mut app.tickets.work_items;
+                let host = &app.tickets.host;
+                match kind {
+                    "ticket_work_items_compare" => panel.start_comparison(host, context, field("source"), field("tip")),
+                    "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice")),
+                    _ => panel.prepare_comparison(host, context, id),
+                }
+            } else {
+                Err("sign in to prepare a local comparison".into())
+            };
+            app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+            result
+        }
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
             // ref, or file path is accepted from the embedded page.
@@ -1796,6 +1823,17 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCommentUncertain", "ui.work_items_comment_uncertain"),
         ("workItemsOrphanDraft", "ui.work_items_orphan_draft"),
         ("workItemsCopyDraft", "ui.work_items_copy_draft"),
+        ("workItemsCompare", "ui.work_items_compare"),
+        ("workItemsAncestor", "ui.work_items_ancestor"),
+        ("workItemsCurrent", "ui.work_items_current"),
+        ("workItemsIncoming", "ui.work_items_incoming"),
+        ("workItemsKeepCurrent", "ui.work_items_keep_current"),
+        ("workItemsTakeIncoming", "ui.work_items_take_incoming"),
+        ("workItemsUnresolved", "ui.work_items_unresolved"),
+        ("workItemsFileAbsent", "ui.work_items_file_absent"),
+        ("workItemsPrepare", "ui.work_items_prepare"),
+        ("workItemsCandidate", "ui.work_items_candidate"),
+        ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

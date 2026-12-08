@@ -6,6 +6,7 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
+import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 
 export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean }) {
   const { context, detail, items } = view;
@@ -19,6 +20,8 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
+  const compareButtons = useRef(new Map<string, HTMLButtonElement>());
+  const returnToComparison = useRef<string | null>(null);
   const detailId = detail?.id ?? null;
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
@@ -57,6 +60,15 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     else if (previous.current) rows.current.get(previous.current)?.focus();
     previous.current = detailId;
   }, [detailId]);
+  useEffect(() => {
+    if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
+    else if (returnToComparison.current) {
+      compareButtons.current.get(returnToComparison.current)?.focus();
+      returnToComparison.current = null;
+    }
+  }, [view.comparison?.id]);
+  if (view.comparison) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+    canChoose={canComment} error={view.comparison_error} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
   return (
@@ -73,6 +85,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {view.comparison_error && <Notice variant="destructive"><Notice.Message>{view.comparison_error}</Notice.Message></Notice>}
         {reply?.status === 'recorded' && (
           <div role="status" className="mb-3 text-sm">
             <p>{words.workItemsCommentRecorded}</p>
@@ -118,6 +131,17 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+            {canComment && detail.contributions?.map(branch => (
+              <div key={branch.reference} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+                <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>
+                <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                  ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
+                  disabled={waiting || reply?.status === 'uncertain'}
+                  onClick={() => post({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                  {words.workItemsCompare}
+                </button>
+              </div>
+            ))}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
                 {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}

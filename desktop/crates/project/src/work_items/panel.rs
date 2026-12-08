@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
+use super::panel_compare::{Branch, Comparison, contributions};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,8 @@ pub struct Snapshot {
     detail: Option<Detail>,
     error: Option<String>,
     comment: Option<CommentReply>,
+    comparison: Option<Comparison>,
+    comparison_error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -71,6 +74,7 @@ struct Detail {
     definition: Option<Item>,
     events: Vec<Event>,
     locations: Vec<Location>,
+    contributions: Vec<Branch>,
     error: Option<String>,
 }
 
@@ -88,10 +92,62 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn start_comparison(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+        if view.comparison.is_some() {
+            return Err("close the open comparison first".into());
+        }
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
+        let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
+            .ok_or("choose a listed local contribution")?;
+        let task = format!("refs/heads/task/{}", detail.id);
+        let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
+        let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip)).map_err(|error| error.to_string())?;
+        view.comparison_error = None;
+        view.comparison = Some(comparison);
+        Ok(())
+    }
+
+    pub fn choose_comparison(&mut self, host: &Host, context: &str, id: &str, path: &str, choice: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        self.active_comparison(context, id)?.choose(path, choice).map_err(|error| error.to_string())
+    }
+
+    pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.prepare(&root).map_err(|error| error.to_string())
+    }
+
+    pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
+        let root = self.root.clone().ok_or("the project closed")?;
+        let result = self.active_comparison(context, id)?.cancel(&root).map_err(|error| error.to_string());
+        // A stale or edited scratch is preserved for recovery rather than
+        // being removed blindly. Closing the view still never moves a ref.
+        if let Some(view) = self.snapshot.as_mut() {
+            view.comparison = None;
+        }
+        result
+    }
+
+    pub fn comparison_error(&mut self, context: &str, error: Option<String>) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
+            view.comparison_error = error;
+        }
+    }
+
+    fn active_comparison(&mut self, context: &str, id: &str) -> Result<&mut Comparison, String> {
+        self.snapshot.as_mut().filter(|view| view.context == context)
+            .and_then(|view| view.comparison.as_mut()).filter(|comparison| comparison.id == id)
+            .ok_or_else(|| "the comparison is no longer open in this checkout".into())
+    }
+
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else { return };
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
             return;
         }
@@ -141,6 +197,7 @@ impl Panel {
         if self.root.as_deref() == root {
             return;
         }
+        self.discard_open_comparison();
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
@@ -149,8 +206,18 @@ impl Panel {
         self.read(None);
     }
 
+    fn discard_open_comparison(&mut self) {
+        if let (Some(root), Some(comparison)) = (&self.root, self.snapshot.as_mut().and_then(|view| view.comparison.as_mut())) {
+            let _ = comparison.cancel(root);
+        }
+    }
+
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
+    }
+
+    pub fn has_open_comparison(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.comparison.is_some())
     }
 
     pub fn context(&self) -> String {
@@ -158,7 +225,7 @@ impl Panel {
     }
 
     pub fn open(&mut self, context: &str, id: &str) -> bool {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else {
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
             return false;
         };
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
@@ -169,7 +236,7 @@ impl Panel {
     }
 
     pub fn refresh(&mut self, context: &str) -> bool {
-        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none()) else {
             return false;
         };
         let selected = view.detail.as_ref().map(|detail| detail.id.clone());
@@ -208,7 +275,7 @@ impl Panel {
     }
 
     pub fn close(&mut self, context: &str) -> bool {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else {
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
             return false;
         };
         view.detail = None;
@@ -224,6 +291,7 @@ impl Panel {
         };
         let mut view = Snapshot {
             context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
+            comparison: None, comparison_error: None,
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -249,6 +317,20 @@ impl Panel {
             Err(error) => view.error = Some(error.to_string()),
         }
         self.snapshot = Some(view);
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.discard_open_comparison();
+    }
+}
+
+fn comparison_authorized(host: &Host) -> Result<(), String> {
+    if host.enabled && host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty()) {
+        Ok(())
+    } else {
+        Err("sign in to prepare a local comparison".into())
     }
 }
 
@@ -427,7 +509,7 @@ impl From<&Discovery> for Row {
 fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, events: Vec::new(),
-        locations: locations(discovery), error: None,
+        locations: locations(discovery), contributions: Vec::new(), error: None,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
         && let Some(found) = discovery.found.first()
@@ -444,6 +526,7 @@ fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
             }
         }
         view.definition = found.item.clone();
+        view.contributions = contributions(store, &discovery.id).unwrap_or_default();
         match store.events_at(&discovery.id, &found.tip) {
             Ok(mut events) => {
                 for event in &mut events {

@@ -168,6 +168,73 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
+    use intcad_project::{project::tickets, work_items::{Git, panel::Panel}};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let host = Host {
+        enabled: true, account: Some(tickets::Person { account: "fixture".into(), name: "Pat".into() }),
+        ..Default::default()
+    };
+    let created = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
+    let id = created["item"]["id"].as_str().unwrap();
+    let target_ref = format!("refs/heads/task/{id}");
+    let source_ref = format!("refs/heads/work/{id}/bob");
+    let initial = git.resolve(&target_ref).unwrap();
+    let revision = |parent: &str, bytes: &[u8]| {
+        let tree = git.tree_from(Some(parent), &[("Bracket.sc".into(), Some(bytes.to_vec())),
+            ("Part.sc".into(), Some(bytes.to_vec()))]).unwrap();
+        git.commit_object(&tree, &[parent.into()], "fixture version\n").unwrap()
+    };
+    let base = revision(&initial, b"base\n");
+    let target = revision(&base, b"current\n");
+    let source = revision(&base, b"incoming\n");
+    git.text(&["update-ref", &target_ref, &target, &initial]).unwrap();
+    git.text(&["update-ref", &source_ref, &source]).unwrap();
+    let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
+    let head_worktrees = git.text(&["worktree", "list", "--porcelain"]).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, id));
+    assert!(panel.start_comparison(&Host::default(), &context, &source_ref, &source).is_err());
+    assert!(panel.start_comparison(&host, &context, &source_ref, &base).is_err());
+    panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let comparison = &view["comparison"];
+    let comparison_id = comparison["id"].as_str().unwrap();
+    assert_eq!(comparison["targetTip"], target);
+    assert_eq!(comparison["sourceTip"], source);
+    assert_eq!(comparison["base"], base);
+    assert_eq!(comparison["conflicts"].as_array().unwrap().len(), 2);
+    assert!(panel.prepare_comparison(&host, &context, comparison_id).is_err());
+    panel.choose_comparison(&host, &context, comparison_id, "Bracket.sc", "current").unwrap();
+    assert!(panel.prepare_comparison(&host, &context, comparison_id).is_err());
+    panel.cancel_comparison(&context, comparison_id).unwrap();
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+    assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
+    assert!(git.text(&["for-each-ref", "refs/intcad/candidates"]).unwrap().is_empty());
+    assert_eq!(git.resolve("HEAD").unwrap(), head);
+    assert!(git.status().unwrap().is_empty());
+
+    panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let id = view["comparison"]["id"].as_str().unwrap();
+    panel.choose_comparison(&host, &context, id, "Bracket.sc", "current").unwrap();
+    panel.choose_comparison(&host, &context, id, "Part.sc", "incoming").unwrap();
+    panel.prepare_comparison(&host, &context, id).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(git.parents(candidate).unwrap(), [target, source]);
+    assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), b"current\n");
+    assert_eq!(git.blob(candidate, "Part.sc").unwrap().unwrap(), b"incoming\n");
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
     let (root, mut session) = project();
