@@ -482,7 +482,7 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
     Ok(false)
 }
 
-fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
+pub(super) fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
     let configured = git.output(&["config", "--get", "core.hooksPath"])?;
     if configured.status.code() != Some(1) {
         return Err(ActionError::Verification("Git hook configuration prevents Work Items publication".into()));
@@ -542,7 +542,7 @@ pub(super) fn publish_import(
     publish_checkout(git, base, &[], Some(tasks), || Ok(()))
 }
 
-fn import_operation_active(git: &Git) -> Result<bool, ActionError> {
+pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> {
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
         "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
         let path = git.root().join(git.text(&["rev-parse", "--git-path", marker])?);
@@ -556,7 +556,7 @@ fn import_operation_active(git: &Git) -> Result<bool, ActionError> {
 }
 
 fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
-    if import_operation_active(git)? {
+    if checkout_operation_active(git)? {
         return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
     }
     Ok(())
@@ -911,7 +911,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
     let branch = format!("refs/heads/{}", journal.branch);
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.ref_target(&branch)?.as_ref() != Some(&journal.base)
-        || import_operation_active(git)?
+        || checkout_operation_active(git)?
         || !checkout_status_is_safe(git)?
         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())

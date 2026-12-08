@@ -490,6 +490,12 @@ export type TicketStringKey =
   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
+  | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
+  | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
+  | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
+  | 'workItemsDefStale' | 'workItemsDefExclusive' | 'workItemsDefRecording' | 'workItemsDefRecorded'
+  | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
+  | 'workItemsDefNativeDetail' | 'workItemsDefRetainedDraft'
   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
@@ -509,11 +515,23 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
+export interface WorkItemDefinitionPin { reference: string; tip: string }
+export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
+interface WorkItemDefinitionText { title: string; description: string }
+interface WorkItemPublication { item: string; reference: string; commit: string }
+export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
+  | ({ status: 'recorded' } & WorkItemPublication)
+  | ({ status: 'uncertain'; error: string } & WorkItemPublication)
+  | { status: 'stale' }
+  | { status: 'refused'; error: string }
+);
+
 export interface WorkItemsSnapshot {
   context: string;
   items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
   detail: {
     id: string;
+    editTarget?: WorkItemDefinitionPin | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
@@ -522,6 +540,9 @@ export interface WorkItemsSnapshot {
     error: string | null;
   } | null;
   error: string | null;
+  createBase?: WorkItemDefinitionPin | null;
+  definitionAdmissionError?: string | null;
+  definitionReceipt?: WorkItemDefinitionReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
   comment?: ({ request: string; item?: string } & (
@@ -557,7 +578,9 @@ interface WorkItemsReviewFile { path: string; mode: string; object: string | nul
 
 type WorkItemsPanelAction =
   | { type: 'ticket_work_items_open'; context: string; id: string }
-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string; ask?: number }
+  | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
+  | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
@@ -685,7 +708,7 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction, then?: (ok: boolean) => void) {
+export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   asked += 1;
   const number = asked;
   if (then) {
@@ -717,9 +740,11 @@ export function useAssistant(): PageState | null {
   const [state, setState] = useState<PageState | null>(null);
   useEffect(() => {
     window.__assistantHost = { state: next => setState(current => {
-      if (current?.view === 'tickets' && next.view === 'tickets'
-        && current.workItemsContext && next.workItemsContext
-        && BigInt(next.workItemsContext) < BigInt(current.workItemsContext)) return current;
+      if (current && 'view' in current && 'view' in next) {
+        const active = current.workItemsContext ?? current.workItems?.context;
+        const incoming = next.workItemsContext ?? next.workItems?.context;
+        if (active && incoming && BigInt(incoming) < BigInt(active)) return current;
+      }
       return next;
     }) };
     post({ type: 'ready' });

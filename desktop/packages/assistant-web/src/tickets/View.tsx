@@ -111,6 +111,8 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 }
 
 export function Tickets({ state }: { state: TicketsState }) {
+  // Each state the host pushes answers the requests it was pushed for.
+  useEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
@@ -123,8 +125,6 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   const ticket = state.selected ? tickets.find(candidate => candidate.id === state.selected) : undefined;
   const goal = !ticket && state.goal ? state.goals?.find(candidate => candidate.id === state.goal) : undefined;
   const large = Boolean((ticket || goal) && state.expanded);
-  // Each state the host pushes answers the requests it was pushed for.
-  useEffect(() => hear(state), [state]);
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>

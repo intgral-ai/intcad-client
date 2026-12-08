@@ -1,4 +1,4 @@
-//! Local, read-only snapshots for the existing Tickets view.
+//! Local snapshots and native actions for the existing Tickets view.
 
 use std::{collections::{BTreeMap, VecDeque}, path::{Path, PathBuf}};
 
@@ -8,7 +8,9 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 use super::panel_compare::{Branch, Comparison, contributions};
+use super::panel_definition::{self, Request as DefinitionRequest};
 use super::deliver::is_panel_destination;
+pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 
@@ -19,6 +21,9 @@ pub struct Snapshot {
     items: Vec<Row>,
     detail: Option<Detail>,
     error: Option<String>,
+    create_base: Option<DefinitionPin>,
+    definition_admission_error: Option<String>,
+    definition_receipt: Option<DefinitionReceipt>,
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
@@ -75,6 +80,8 @@ struct Location {
 struct Detail {
     id: String,
     definition: Option<Item>,
+    #[serde(rename = "editTarget")]
+    edit_target: Option<DefinitionPin>,
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Branch>,
@@ -93,7 +100,11 @@ pub struct Panel {
     store: Option<WorkItems>,
     comment_receipts: VecDeque<CommentReply>,
     uncertain_items: BTreeMap<String, CommentReply>,
+    definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
 }
+
+// Do not evict a request that may be redelivered with the same checkout context.
+const MAX_DEFINITION_REQUESTS: usize = 512;
 
 impl Panel {
     /// Create a private writable copy of one pinned stage for the native editor.
@@ -264,6 +275,65 @@ impl Panel {
             .ok_or_else(|| "the comparison is no longer open in this checkout".into())
     }
 
+    /// Record a new definition from the named base shown in this checkout.
+    /// Like task publication/delivery, this requires exclusive editing access:
+    /// independent Git operations in other worktrees are not serialized here.
+    pub fn submit_create(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) {
+        self.submit_definition(host, context, request, DefinitionRequest::Create(draft));
+    }
+
+    /// Replace only the selected definition's title and description under the
+    /// same exclusive-access requirement as creation.
+    pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {
+        self.submit_definition(host, context, request, DefinitionRequest::Edit(draft));
+    }
+
+    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        if request.len() > 128 || format::safe_id(request).is_err() {
+            return;
+        }
+        let mut receipt = DefinitionReceipt {
+            request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
+        };
+        let identity = panel_definition::actor(host).map_err(str::to_owned)
+            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+        match identity {
+            Err(error) => receipt.result = DefinitionResult::refused(error),
+            Ok((actor, fingerprint)) => {
+                if let Some((original, cached)) = self.definition_receipts.get(request) {
+                    if original == &fingerprint {
+                        receipt = cached.clone();
+                    } else {
+                        receipt.result = DefinitionResult::refused("this definition request ID is already in use");
+                    }
+                } else if self.definition_receipts.len() == MAX_DEFINITION_REQUESTS {
+                    receipt.result = DefinitionResult::refused("reopen the project before recording more definitions");
+                } else {
+                    let displayed = match &draft {
+                        DefinitionRequest::Create(_) => view.create_base.as_ref(),
+                        DefinitionRequest::Edit(draft) => view.detail.as_ref().filter(|detail| detail.id == draft.item)
+                            .and_then(|detail| detail.edit_target.as_ref()),
+                    };
+                    receipt.result = match (&self.store, displayed) {
+                        _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
+                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
+                            .unwrap_or_else(|error| DefinitionResult::refused(error.to_string())),
+                        (Some(_), Some(_)) => DefinitionResult::Stale,
+                        _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
+                    };
+                    self.definition_receipts.insert(request.into(), (fingerprint, receipt.clone()));
+                    if let DefinitionResult::Recorded { item, .. } = &receipt.result {
+                        self.read(Some(item));
+                    }
+                }
+            }
+        }
+        if let Some(view) = self.snapshot.as_mut() {
+            view.definition_receipt = Some(receipt);
+        }
+    }
+
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
@@ -323,6 +393,7 @@ impl Panel {
         self.snapshot = None;
         self.comment_receipts.clear();
         self.uncertain_items.clear();
+        self.definition_receipts.clear();
         self.read(None);
     }
 
@@ -351,7 +422,7 @@ impl Panel {
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
             return false;
         };
-        view.detail = Some(detail(store, item));
+        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
         true
     }
 
@@ -363,6 +434,17 @@ impl Panel {
         let active = view.comment.as_ref().filter(|reply| matches!(reply.result, CommentResult::Uncertain { .. })).cloned();
         let item_to_recheck = active.as_ref().map(|reply| reply.item.clone()).or_else(|| selected.clone());
         self.read(selected.as_deref());
+        if let Some(store) = &self.store {
+            for (_, receipt) in self.definition_receipts.values_mut() {
+                receipt.result.reconcile(store.git());
+            }
+            if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.definition_receipt.as_mut())
+                && matches!(reply.result, DefinitionResult::Uncertain { .. })
+                && let Some((_, reconciled)) = self.definition_receipts.get(&reply.request)
+            {
+                *reply = reconciled.clone();
+            }
+        }
         if let Some(id) = item_to_recheck
             && let Some(mut reply) = self.uncertain_items.get(&id).cloned()
         {
@@ -411,6 +493,8 @@ impl Panel {
         };
         let mut view = Snapshot {
             context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
+            create_base: None, definition_admission_error: None,
+            definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             comparison: None, comparison_error: None,
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
@@ -426,9 +510,14 @@ impl Panel {
             Ok(None) => return,
             Ok(Some(store)) => match store.discover() {
                 Ok(items) => {
+                    view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
+                    let writable = view.definition_admission_error.is_none();
+                    if writable {
+                        view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+                    }
                     view.items = items.iter().map(Row::from).collect();
                     view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
-                        .map(|item| detail(&store, item));
+                        .map(|item| detail(&store, item, writable));
                     self.store = Some(store);
                     self.discovered = items;
                 }
@@ -542,6 +631,69 @@ mod tests {
     use crate::work_items::{Git, test_support::scratch_repo};
 
     #[test]
+    fn definition_refresh_requires_the_exact_commit_after_ack_loss() {
+        use super::panel_definition::{PublicationEvidence, finish_publication};
+        use crate::work_items::{GitError, git::DefinitionRefError};
+        let root = scratch_repo();
+        let design = root.join("Bracket.sc");
+        std::fs::write(&design, b"").unwrap();
+        crate::project::attach(&design).unwrap();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let reference = "refs/heads/task/t01";
+        let path = Item::path("t01");
+        let bytes = format::item_bytes(&Item::new("t01".into(), "ticket", "Bracket".into())).unwrap();
+        let tree = git.tree_from(Some(&base), &[(path.clone(), Some(bytes.clone()))]).unwrap();
+        let commit = git.commit_object(&tree, std::slice::from_ref(&base), "candidate\n").unwrap();
+        let other = git.commit_object(&tree, std::slice::from_ref(&base), "different commit, same bytes\n").unwrap();
+        git.text(&["update-ref", reference, &commit]).unwrap();
+        git.text(&["update-ref", reference, &other, &commit]).unwrap();
+        let evidence = PublicationEvidence {
+            item: "t01".into(), reference: reference.into(), commit: commit.clone(),
+            parent: base.clone(), blob: git.hash_blob(&bytes).unwrap(),
+        };
+        let result = finish_publication(&git, evidence,
+            Err(DefinitionRefError::PossiblyCommitted(GitError::Repository("lost commit acknowledgement".into()))));
+        assert!(matches!(result, DefinitionResult::Uncertain { .. }));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let draft = CreateDefinition {
+            base: DefinitionPin { reference: "refs/heads/main".into(), tip: base },
+            kind: DefinitionKind::Ticket, title: "Bracket".into(), description: "".into(),
+        };
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let fingerprint = DefinitionRequest::Create(draft.clone()).fingerprint("native-account").unwrap();
+        let pending = DefinitionReceipt { request: "original".into(), operation: DefinitionOperation::Create, result };
+        panel.definition_receipts.insert("original".into(), (fingerprint, pending.clone()));
+        panel.snapshot.as_mut().unwrap().definition_receipt = Some(pending);
+        panel.submit_create(&host, &context, "original", draft.clone());
+        assert!(panel.refresh(&context));
+        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["definitionReceipt"].clone();
+        assert_eq!(receipt(&panel)["status"], "uncertain");
+        assert_eq!(receipt(&panel)["commit"], commit);
+        assert_eq!(receipt(&panel)["reference"], reference);
+        assert!(receipt(&panel).get("blob").is_none());
+        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), other.clone())]);
+        git.text(&["update-ref", "refs/heads/same-candidate", &commit]).unwrap();
+        git.text(&["update-ref", "-d", reference, &other]).unwrap();
+        git.text(&["symbolic-ref", reference, "refs/heads/same-candidate"]).unwrap();
+        assert!(panel.refresh(&context));
+        assert_eq!(receipt(&panel)["status"], "uncertain", "an alias resolving to the exact OID is not publication evidence");
+        git.text(&["symbolic-ref", "--delete", reference]).unwrap();
+        git.text(&["update-ref", reference, &commit]).unwrap();
+        assert!(panel.refresh(&context));
+        assert_eq!(receipt(&panel)["status"], "recorded");
+        assert_eq!(receipt(&panel)["commit"], commit);
+        panel.submit_create(&host, &context, "original", draft);
+        assert_eq!(receipt(&panel)["status"], "recorded");
+        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), commit)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn comment_published_before_cleanup_failure_gets_a_recovery_receipt() {
         let root = scratch_repo();
         let git = Git::open(&root).unwrap();
@@ -627,9 +779,9 @@ impl From<&Discovery> for Row {
     }
 }
 
-fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
     let mut view = Detail {
-        id: discovery.id.clone(), definition: None, events: Vec::new(),
+        id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
@@ -647,6 +799,9 @@ fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
             }
         }
         view.definition = found.item.clone();
+        if writable {
+            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
+        }
         view.contributions = contributions(store, &discovery.id).unwrap_or_default();
         view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
             .filter(|(reference, _)| is_panel_destination(reference))

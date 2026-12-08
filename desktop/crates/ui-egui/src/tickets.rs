@@ -1169,6 +1169,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+            "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
     }
@@ -1530,6 +1531,27 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
             }
             result
+        }
+        "ticket_work_items_create" | "ticket_work_items_edit" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+                return Ok(()); // Delayed IPC from a different activation.
+            }
+            let signed_in_host = app.account.is_installed();
+            if signed_in_host {
+                pass_host(app);
+            }
+            // The browser/test host must never substitute an identity for an absent native port.
+            let unavailable = tickets::Host::default();
+            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
+            let panel = &mut app.tickets.work_items;
+            let draft = action.get("draft").cloned().unwrap_or_default();
+            if kind == "ticket_work_items_create" {
+                serde_json::from_value(draft).map(|draft| panel.submit_create(host, context, field("request"), draft))
+            } else {
+                serde_json::from_value(draft).map(|draft| panel.submit_edit(host, context, field("request"), draft))
+            }.map_err(|error| format!("invalid Work Item definition draft: {error}"))
         }
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
@@ -2006,6 +2028,30 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsNew", "ui.work_items_new"),
+        ("workItemsEdit", "ui.work_items_edit"),
+        ("workItemsCreate", "ui.work_items_create"),
+        ("workItemsSave", "ui.work_items_save"),
+        ("workItemsKind", "ui.work_items_kind"),
+        ("workItemsKindGoal", "ui.work_items_kind_goal"),
+        ("workItemsKindTicket", "ui.work_items_kind_ticket"),
+        ("workItemsKindRequirement", "ui.work_items_kind_requirement"),
+        ("workItemsKindDecision", "ui.work_items_kind_decision"),
+        ("workItemsDescription", "ui.work_items_description"),
+        ("workItemsBase", "ui.work_items_base"),
+        ("workItemsEditTarget", "ui.work_items_edit_target"),
+        ("workItemsUpdatedPin", "ui.work_items_updated_pin"),
+        ("workItemsUseUpdated", "ui.work_items_use_updated"),
+        ("workItemsDefStale", "ui.work_items_def_stale"),
+        ("workItemsDefExclusive", "ui.work_items_def_exclusive"),
+        ("workItemsDefRecording", "ui.work_items_def_recording"),
+        ("workItemsDefRecorded", "ui.work_items_def_recorded"),
+        ("workItemsDefAdmission", "ui.work_items_def_admission"),
+        ("workItemsDefRefused", "ui.work_items_def_refused"),
+        ("workItemsDefUncertain", "ui.work_items_def_uncertain"),
+        ("workItemsDefMissingReceipt", "ui.work_items_def_missing_receipt"),
+        ("workItemsDefNativeDetail", "ui.work_items_def_native_detail"),
+        ("workItemsDefRetainedDraft", "ui.work_items_def_retained_draft"),
         ("workItemsRefresh", "ui.work_items_refresh"),
         ("workItemsReadOnly", "ui.work_items_read_only"),
         ("workItemsEmpty", "ui.work_items_empty"),

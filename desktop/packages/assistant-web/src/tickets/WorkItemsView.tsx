@@ -1,12 +1,15 @@
-import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { post } from '../host';
-import type { TicketsState, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
+import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+import type { DefinitionEditor } from './WorkItemDefinitionForm';
+import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
 export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
@@ -33,11 +36,30 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [editor, setEditor] = useState<DefinitionEditor | null>(null);
+  const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
+  const newDefinition = useRef<HTMLElement>(null);
+  const editDefinition = useRef<HTMLElement>(null);
+  const refreshButton = useRef<HTMLElement>(null);
+  const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
+  const canWrite = canComment && !view.definitionAdmissionError;
+  const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
+    returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
+    setRecorded(receipt ?? null);
+    setEditor(null);
+  }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   const waiting = submitted !== null && !reply;
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
   const draft = detailId ? drafts.get(detailId) ?? '' : '';
   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
+  useEffect(() => {
+    const target = returnFromDefinition.current;
+    if (editor || !target) return;
+    const preferred = target === 'recorded' ? heading.current : target === 'create' ? newDefinition.current : editDefinition.current;
+    (preferred && !preferred.matches(':disabled') ? preferred : refreshButton.current)?.focus();
+    returnFromDefinition.current = null;
+  }, [editor]);
   useEffect(() => {
     if (submitted && reply?.status === 'recorded') {
       setDrafts(current => current.get(submitted.id) === submitted.text
@@ -79,24 +101,32 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
       returnToComparison.current = null;
     }
   }, [view.comparison?.id]);
-  if (view.comparison) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+  if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        {detail ? (
+        {detail && !editor ? (
           <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
+        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
           {words.workItemsRefresh}
-        </Button>
+        </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {view.definitionAdmissionError && <DefinitionNotice words={words} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
+        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite} onClose={closeDefinition} /> : <>
+        {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
+          <p>{words.workItemsDefRecorded}</p>
+          <p className="break-all font-mono text-xs">{recorded.item}</p>
+          <p className="break-all font-mono text-xs">{recorded.reference}</p>
+          <p className="break-all font-mono text-xs">{recorded.commit}</p>
+        </div>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {view.comparisonError && <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>}
         {reply?.status === 'recorded' && (
@@ -115,6 +145,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
           </section>
         ))}
         {!detail ? (
+          <>
+          {canWrite && view.createBase && (
+            <Button ref={newDefinition} className="mb-3" size="sm" variant="primary" icon={<Plus />}
+              disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
+                if (!view.createBase) return;
+                setRecorded(null);
+                setEditor({ operation: 'create', pin: view.createBase });
+              }}>{words.workItemsNew}</Button>
+          )}
           <ul className="divide-y divide-border">
             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
             {items.map(row => {
@@ -136,14 +175,24 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
               );
             })}
           </ul>
+          </>
         ) : (
           <article className="space-y-4">
-            <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>
+            {(!canWrite || !detail.editTarget || !detail.definition) &&
+              <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+            {canWrite && detail.editTarget && detail.definition && (
+              <Button ref={editDefinition} size="sm" variant="ghost" disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
+                if (!detail.editTarget || !detail.definition) return;
+                setRecorded(null);
+                setEditor({ operation: 'edit', item: detail.id, pin: detail.editTarget,
+                  title: detail.definition.title, description: detail.definition.description ?? '' });
+              }}>{words.workItemsEdit}</Button>
+            )}
             {canComment && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
@@ -211,6 +260,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
             </form>}
           </article>
         )}
+        </>}
       </div>
     </div>
   );

@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -78,6 +78,14 @@ pub struct RefUpdate {
     pub name: String,
     pub new: String,
     pub old: String,
+}
+
+/// Once we attempt to send `commit`, even a failed write, missing response or
+/// abnormal child exit cannot prove that publication did not happen.
+#[derive(Debug)]
+pub(super) enum DefinitionRefError {
+    BeforeCommit(GitError),
+    PossiblyCommitted(GitError),
 }
 
 /// An open project repository. `index` is an override used by tree-only operations.
@@ -433,6 +441,17 @@ impl Git {
         self.with_temporary_index(|scoped| scoped.apply_changes(base, changes))
     }
 
+    /// Build a definition tree without running hooks, using a private index.
+    pub(super) fn definition_tree(&self, base: &str, path: &str, bytes: &[u8]) -> Result<String, GitError> {
+        self.with_temporary_index(|scoped| {
+            let tree = scoped.commit_tree(base)?;
+            let blob = scoped.write_blob(bytes)?;
+            scoped.text_without_hooks(&["read-tree", &tree])?;
+            scoped.text_without_hooks(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
+            scoped.text_without_hooks(&["write-tree"])
+        })
+    }
+
     /// Create a tree from the exact regular files selected for a baseline.
     pub(super) fn baseline_tree(&self, entries: &[(String, String, String)]) -> Result<String, GitError> {
         self.with_temporary_index(|scoped| {
@@ -556,7 +575,19 @@ impl Git {
         parents: &[String],
         message: &str,
     ) -> Result<String, GitError> {
+        self.commit_object_with_options(tree, parents, message, &[])
+    }
+
+    /// Do not invoke an external signer configured in the project.
+    pub(super) fn definition_commit(&self, tree: &str, parent: &str, message: &str) -> Result<String, GitError> {
+        self.commit_object_with_options(tree, &[parent.into()], message, &["--no-gpg-sign"])
+    }
+
+    fn commit_object_with_options(
+        &self, tree: &str, parents: &[String], message: &str, options: &[&str],
+    ) -> Result<String, GitError> {
         let mut args: Vec<OsString> = vec!["commit-tree".into(), tree.into()];
+        args.extend(options.iter().map(OsString::from));
         for parent in parents {
             args.push("-p".into());
             args.push(parent.into());
@@ -625,6 +656,47 @@ impl Git {
             return Err(git_failed("update-ref --stdin", &output));
         }
         Ok(())
+    }
+
+    /// Lock the expected-old target and this checkout's HEAD (and its referent).
+    /// The caller checks exact ref shape *while locked*: Git's OID comparisons
+    /// alone accept symbolic aliases at the same OID.
+    pub(super) fn publish_definition_ref(
+        &self, update: &RefUpdate, head: &str, check: impl FnOnce() -> Result<(), GitError>,
+    ) -> Result<(), DefinitionRefError> {
+        use DefinitionRefError::{BeforeCommit, PossiblyCommitted};
+        self.text(&["check-ref-format", &update.name]).map_err(BeforeCommit)?;
+        if ![update.new.as_str(), update.old.as_str(), head].into_iter().all(|oid| {
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err(BeforeCommit(GitError::Repository("expected pinned object ids for definition publication".into())));
+        }
+        // Deliberately dereference HEAD: Git holds HEAD and the branch whose
+        // OID it verifies. Creation also checks the branch name in the callback.
+        let mut script = format!("start\nverify HEAD {head}\n");
+        script.push_str("option no-deref\n");
+        if update.old.bytes().all(|byte| byte == b'0') {
+            script.push_str(&format!("create {} {}\n", update.name, update.new));
+        } else {
+            script.push_str(&format!("update {} {} {}\n", update.name, update.new, update.old));
+        }
+        script.push_str("prepare\n");
+        let hook = self.no_hooks_option();
+        let mut child = git_command(&self.toplevel, None, self.exact_local_objects)
+            .args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|error| BeforeCommit(GitError::Unavailable(format!("could not run `git`: {error}"))))?;
+        let mut input = child.stdin.take().expect("piped Git stdin");
+        let mut output = BufReader::new(child.stdout.take().expect("piped Git stdout"));
+        let result = run_definition_protocol(&mut input, &mut output, script.as_bytes(), check);
+        // EOF aborts an explicit transaction that has not received commit.
+        drop(input);
+        let phase = if matches!(result, Err(BeforeCommit(_))) { BeforeCommit } else { PossiblyCommitted };
+        let output = child.wait_with_output().map_err(|error| phase(definition_io(error)))?;
+        if !output.status.success() {
+            return Err(phase(git_failed("update-ref --stdin", &output)));
+        }
+        result
     }
 
     pub(super) fn no_hooks_option(&self) -> OsString {
@@ -696,6 +768,32 @@ impl Git {
     }
 }
 
+fn definition_io(error: std::io::Error) -> GitError {
+    GitError::Repository(format!("could not communicate with Git's definition ref transaction: {error}"))
+}
+
+fn run_definition_protocol(
+    input: &mut impl Write, output: &mut impl BufRead, script: &[u8],
+    check: impl FnOnce() -> Result<(), GitError>,
+) -> Result<(), DefinitionRefError> {
+    use DefinitionRefError::{BeforeCommit, PossiblyCommitted};
+    let mut ready = String::new();
+    let mut expect = |line| {
+        ready.clear();
+        output.read_line(&mut ready).map_err(definition_io)?;
+        if ready.trim_end_matches(['\r', '\n']) != line {
+            return Err(GitError::Repository(format!("Git did not acknowledge `{line}` in the definition ref transaction")));
+        }
+        Ok(())
+    };
+    input.write_all(script).map_err(|error| BeforeCommit(definition_io(error)))?;
+    expect("start: ok").map_err(BeforeCommit)?;
+    expect("prepare: ok").map_err(BeforeCommit)?;
+    check().map_err(BeforeCommit)?;
+    input.write_all(b"commit\n").map_err(|error| PossiblyCommitted(definition_io(error)))?;
+    expect("commit: ok").map_err(PossiblyCommitted)
+}
+
 /// The installed Git version.
 pub fn version() -> Result<Version, GitError> {
     let output = Command::new("git")
@@ -751,24 +849,8 @@ fn run_git_with<S: AsRef<OsStr>>(
     index: Option<&Path>,
     exact_local_objects: bool,
 ) -> Result<Output, GitError> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(directory)
-        .args(["-c", "core.quotepath=false", "--no-pager"]);
-    if exact_local_objects {
-        command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
-    }
-    command
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
+    let mut command = git_command(directory, index, exact_local_objects);
+    command.args(args);
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -788,6 +870,27 @@ fn run_git_with<S: AsRef<OsStr>>(
     child
         .wait_with_output()
         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
+}
+
+fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(directory)
+        .args(["-c", "core.quotepath=false", "--no-pager"]);
+    if exact_local_objects {
+        command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
+    }
+    command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    command
 }
 
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
@@ -827,6 +930,94 @@ mod tests {
         let update = RefUpdate { name: "refs/heads/main".into(), new: next, old: base.clone() };
         assert!(git.update_refs_guarded(&[update], &[(source, &base)]).is_err());
         assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepared_definition_transaction_holds_the_head_and_base_locks() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let reference = "refs/heads/main";
+        let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
+        git.text(&["branch", "other"]).unwrap();
+        let update = RefUpdate { name: "refs/heads/task/new".into(), new: next.clone(), old: "0".repeat(base.len()) };
+        let external_result = git.publish_definition_ref(&update, &base, || {
+            assert!(git.text(&["symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
+            assert!(git.text(&["update-ref", reference, &next, &base]).is_err());
+            // Refuse after prepare: closing without commit must discard the update.
+            Err(GitError::Repository("simulated refusal before commit".into()))
+        });
+        assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
+        assert_eq!(git.ref_target(&update.name).unwrap(), None);
+        assert_eq!(git.resolve(reference).unwrap(), base);
+        git.text(&["update-ref", reference, &next, &base]).unwrap();
+        assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
+            Err(DefinitionRefError::BeforeCommit(_))));
+        assert_eq!(git.ref_target(&update.name).unwrap(), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepared_definition_edit_prevents_a_current_worktree_switch() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let name = "refs/heads/task/edit";
+        git.text(&["branch", "task/edit"]).unwrap();
+        let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
+        let update = RefUpdate { name: name.into(), new: next.clone(), old: base.clone() };
+        let mut switch = None;
+        let result = git.publish_definition_ref(&update, &base, || {
+            switch = Some(git.output(&["switch", "task/edit"])?);
+            Ok(())
+        });
+        let switch = switch.expect("the transaction prepared");
+        assert!(!switch.status.success(), "Git switched to the edit target during prepare");
+        assert!(String::from_utf8_lossy(&switch.stderr).contains("HEAD.lock"),
+            "Git must refuse because of the prepared HEAD lock: {}", String::from_utf8_lossy(&switch.stderr));
+        result.unwrap();
+        assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.resolve(name).unwrap(), next);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn definition_transaction_lost_ack_is_not_a_pre_commit_refusal() {
+        use std::io::Read;
+        struct DropCommitAck<R> { inner: R, lines: usize }
+        impl<R: BufRead> Read for DropCommitAck<R> {
+            fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> { self.inner.read(dst) }
+        }
+        impl<R: BufRead> BufRead for DropCommitAck<R> {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> { self.inner.fill_buf() }
+            fn consume(&mut self, size: usize) { self.inner.consume(size); }
+            fn read_line(&mut self, line: &mut String) -> std::io::Result<usize> {
+                let count = self.inner.read_line(line)?;
+                self.lines += 1;
+                if self.lines == 3 {
+                    assert_eq!(line.trim_end(), "commit: ok");
+                    line.clear();
+                    return Ok(0);
+                }
+                Ok(count)
+            }
+        }
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let name = "refs/heads/task/ack";
+        let script = format!("start\nverify HEAD {base}\ncreate {name} {base}\nprepare\n");
+        let mut child = git_command(&root, None, true).args(["update-ref", "--stdin"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = DropCommitAck { inner: BufReader::new(child.stdout.take().unwrap()), lines: 0 };
+        let result = run_definition_protocol(&mut input, &mut output, script.as_bytes(), || Ok(()));
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
+        assert_eq!(git.ref_target(name).unwrap(), Some(base));
         std::fs::remove_dir_all(root).unwrap();
     }
 

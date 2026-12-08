@@ -583,6 +583,303 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
 }
 
 #[test]
+fn panel_empty_list_exposes_the_named_create_base() {
+    use intcad_project::work_items::{Git, panel::Panel};
+    let (root, _) = project();
+    let git = Git::open(&root).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert_eq!(view["items"], json!([]));
+    assert_eq!(view["createBase"], json!({
+        "reference": "refs/heads/main", "tip": git.resolve("HEAD").unwrap()
+    }));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+mod panel_definitions {
+    use super::*;
+    use intcad_project::{project::tickets::Person, work_items::{
+        Git, Item, WorkItems, panel::{CreateDefinition, DefinitionKind, DefinitionPin, EditDefinition, Panel},
+    }};
+    use serde_json::Value;
+
+    fn host() -> Host {
+        Host {
+            enabled: true,
+            account: Some(Person { account: "native-account".into(), name: "Pat".into() }),
+            ..Default::default()
+        }
+    }
+
+    fn view(panel: &Panel) -> Value {
+        serde_json::to_value(panel.snapshot().unwrap()).unwrap()
+    }
+
+    fn create(panel: &Panel) -> CreateDefinition {
+        CreateDefinition {
+            base: serde_json::from_value(view(panel)["createBase"].clone()).unwrap(),
+            kind: DefinitionKind::Ticket,
+            title: "Backlog bracket".into(),
+            description: "First line\nSecond line".into(),
+        }
+    }
+
+    fn edit(panel: &Panel, id: &str) -> EditDefinition {
+        EditDefinition {
+            item: id.into(),
+            target: serde_json::from_value(view(panel)["detail"]["editTarget"].clone()).unwrap(),
+            title: "Revised requirement".into(),
+            description: "Updated constraint".into(),
+        }
+    }
+
+    #[test]
+    fn create_records_one_definition_on_an_absent_task_without_touching_checkout() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let index = std::fs::read(git.git_dir().join("index")).unwrap();
+        std::fs::write(root.join("Bracket.sc"), b"unsaved worktree bytes").unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let draft = create(&panel);
+        panel.submit_create(&host(), &context, "first-create", draft.clone());
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        assert_eq!(receipt["operation"], "create");
+        assert_eq!(receipt["request"], "first-create");
+        let id = receipt["item"].as_str().unwrap();
+        assert_eq!(id.len(), 36);
+        let reference = format!("refs/heads/task/{id}");
+        assert_eq!(receipt["reference"], reference);
+        let commit = git.resolve(&reference).unwrap();
+        assert_eq!(receipt["commit"], commit);
+        assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+        assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]).unwrap(), Item::path(id));
+        let item = WorkItems::open(&root).unwrap().load_at(id, &commit).unwrap();
+        assert_eq!((item.title.as_str(), item.description.as_str(), item.key.as_deref()), ("Backlog bracket", "First line\nSecond line", Some("T01")));
+        assert_eq!(git.text(&["show", "-s", "--format=%B", &commit]).unwrap(),
+            "Work Items: create definition\n\nWork-Items-Actor: native-account");
+        assert_eq!(view(&panel)["detail"]["id"], id);
+        assert!(panel.refresh(&context));
+        panel.submit_create(&host(), &context, "first-create", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"], receipt);
+        let mut different = draft;
+        different.title = "Another draft".into();
+        panel.submit_create(&host(), &context, "first-create", different);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference, commit)]);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
+        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"unsaved worktree bytes");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn create_rejects_another_named_head_at_the_same_commit_and_a_moved_base() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let draft = create(&panel);
+        git.text(&["switch", "-c", "other"]).unwrap();
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        panel.submit_create(&host(), &context, "old-name", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
+        git.text(&["switch", "main"]).unwrap();
+        git.text(&["commit", "--allow-empty", "-m", "new base"]).unwrap();
+        panel.submit_create(&host(), &context, "old-tip", draft);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
+        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+        git.text(&["switch", "--detach"]).unwrap();
+        assert!(panel.refresh(&context));
+        assert!(view(&panel)["createBase"].is_null());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn create_has_no_success_receipt_if_git_cannot_lock_the_base() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let draft = create(&panel);
+        let lock = git.git_dir().join("refs/heads/main.lock");
+        std::fs::write(&lock, b"external Git writer").unwrap();
+        panel.submit_create(&host(), &context, "blocked", draft.clone());
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "refused", "{receipt}");
+        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+        std::fs::remove_file(lock).unwrap();
+        panel.submit_create(&host(), &context, "blocked", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"], receipt);
+        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+        panel.submit_create(&host(), &context, "explicit-retry", draft);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "recorded");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn edit_preserves_the_pinned_definition_fields_and_rejects_stale_and_noop() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let id = "req-1";
+        let path = Item::path(id);
+        let reference = "refs/heads/task/req-1";
+        let mut original = json!({"v":1, "id":id, "kind":"requirement", "title":"Old",
+            "key":null, "description":"Old description", "links":[{"rel":"parent", "id":"goal-1", "custom":[1,2]}],
+            "extension":{"nested":true}});
+        // A newer writer can store numeric fields beyond this reader's
+        // precision. Do not corrupt them just because the title changed.
+        let mut original_bytes = serde_json::to_vec(&original).unwrap();
+        assert_eq!(original_bytes.pop(), Some(b'}'));
+        original_bytes.extend_from_slice(br#","largeExtension":1234567890123456789012345678901234567890}"#);
+        let tree = git.tree_from(Some(&base), &[(path.clone(), Some(original_bytes))]).unwrap();
+        let initial = git.commit_object(&tree, &[base.clone()], "initial").unwrap();
+        git.text(&["update-ref", reference, &initial]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, id));
+        let draft = edit(&panel, id);
+        let moved = git.commit_object(&tree, &[initial.clone()], "someone else").unwrap();
+        git.text(&["update-ref", reference, &moved, &initial]).unwrap();
+        panel.submit_edit(&host(), &context, "old-edit", draft);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
+        assert_eq!(git.resolve(reference).unwrap(), moved);
+        assert!(panel.refresh(&context));
+        let draft = edit(&panel, id);
+        panel.submit_edit(&host(), &context, "edit", draft.clone());
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        assert_eq!(receipt["operation"], "edit");
+        assert_eq!(receipt["item"], id);
+        assert_eq!(receipt["reference"], reference);
+        let commit = git.resolve(reference).unwrap();
+        assert_eq!(receipt["commit"], commit);
+        assert_eq!(git.parents(&commit).unwrap(), [moved]);
+        original["title"] = json!("Revised requirement");
+        original["description"] = json!("Updated constraint");
+        let edited = String::from_utf8(git.blob(&commit, &path).unwrap().unwrap()).unwrap();
+        assert!(edited.contains("1234567890123456789012345678901234567890"), "{edited}");
+        let mut edited: Value = serde_json::from_str(&edited).unwrap();
+        edited.as_object_mut().unwrap().remove("largeExtension").unwrap();
+        assert_eq!(edited, original);
+        assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]).unwrap(), path);
+        let same = edit(&panel, id);
+        panel.submit_edit(&host(), &context, "noop", same);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert_eq!(git.resolve(reference).unwrap(), commit);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn definitions_refuse_unauthorized_invalid_or_unsafe_contexts() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let draft = create(&panel);
+        for (request, person) in [("signed-out", Host { enabled: true, ..Host::default() }),
+            ("disabled", Host { enabled: false, ..host() })] {
+            panel.submit_create(&person, &context, request, draft.clone());
+            assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        }
+        let mut invalid = draft.clone();
+        invalid.title = " ".repeat(201) + "title";
+        panel.submit_create(&host(), &context, "oversize", invalid);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        let mut invalid = draft.clone();
+        invalid.description = "no\0".into();
+        panel.submit_create(&host(), &context, "nul", invalid);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        git.text(&["config", "filter.fixture.smudge", "cat"]).unwrap();
+        panel.submit_create(&host(), &context, "unsafe-config", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert!(panel.refresh(&context));
+        let blocked = view(&panel);
+        assert!(blocked["createBase"].is_null());
+        assert!(blocked["definitionAdmissionError"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
+        assert!(panel.refresh(&context));
+        assert!(view(&panel)["definitionAdmissionError"].is_null());
+        git.text(&["config", "remote.test.promisor", "true"]).unwrap();
+        panel.submit_create(&host(), &context, "partial-clone", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        git.text(&["config", "--unset", "remote.test.promisor"]).unwrap();
+        std::fs::write(git.git_dir().join("MERGE_HEAD"), git.resolve("HEAD").unwrap()).unwrap();
+        panel.submit_create(&host(), &context, "merge-in-progress", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        std::fs::remove_file(git.git_dir().join("MERGE_HEAD")).unwrap();
+        panel.observe(None);
+        panel.observe(Some(&root));
+        panel.submit_create(&host(), &context, "former-panel", draft);
+        assert!(view(&panel)["definitionReceipt"].is_null());
+        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_checked_out_symbolic_divergent_and_fetched_only_targets() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        panel.submit_create(&host(), &context, "create", create(&panel));
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded");
+        let id = receipt["item"].as_str().unwrap();
+        let reference = receipt["reference"].as_str().unwrap();
+        let tip = receipt["commit"].as_str().unwrap();
+        let draft = edit(&panel, id);
+        let linked = root.with_extension("definition-owner");
+        git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), reference.trim_start_matches("refs/heads/")]).unwrap();
+        panel.submit_edit(&host(), &context, "linked", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert_eq!(git.resolve(reference).unwrap(), tip);
+        git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+        git.text(&["switch", reference.trim_start_matches("refs/heads/")]).unwrap();
+        panel.submit_edit(&host(), &context, "current", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert_eq!(git.resolve(reference).unwrap(), tip);
+        git.text(&["switch", "main"]).unwrap();
+        let fetched = format!("refs/remotes/fixture/task/{id}");
+        let other = git.commit_object(&git.commit_tree(tip).unwrap(), &[tip.into()], "remote move").unwrap();
+        git.text(&["update-ref", &fetched, &other]).unwrap();
+        panel.submit_edit(&host(), &context, "divergent", draft.clone());
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert_eq!(git.resolve(reference).unwrap(), tip);
+        assert!(panel.refresh(&context));
+        assert!(view(&panel)["detail"]["editTarget"].is_null());
+        git.text(&["update-ref", &fetched, tip, &other]).unwrap();
+        assert!(panel.refresh(&context));
+        assert_eq!(view(&panel)["detail"]["editTarget"], json!(DefinitionPin { reference: reference.into(), tip: tip.into() }));
+        git.text(&["update-ref", "-d", reference, tip]).unwrap();
+        git.text(&["symbolic-ref", reference, &fetched]).unwrap();
+        panel.submit_edit(&host(), &context, "alias", draft);
+        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+        assert!(panel.refresh(&context));
+        assert!(view(&panel)["detail"]["editTarget"].is_null());
+        assert_eq!(git.text(&["symbolic-ref", reference]).unwrap(), fetched);
+        git.text(&["symbolic-ref", "--delete", reference]).unwrap();
+        assert!(panel.refresh(&context));
+        assert!(view(&panel)["detail"]["editTarget"].is_null());
+        assert!(view(&panel)["detail"]["definition"].is_object());
+        assert_eq!(git.resolve(&fetched).unwrap(), tip);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
     let (root, mut session) = project();

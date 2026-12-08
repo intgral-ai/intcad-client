@@ -15,6 +15,7 @@ pub mod lock;
 pub mod migrate;
 pub mod panel;
 mod panel_compare;
+mod panel_definition;
 mod panel_delivery;
 mod panel_editor;
 mod panel_preview;
