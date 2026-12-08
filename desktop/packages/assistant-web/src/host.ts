@@ -517,7 +517,12 @@ export type TicketStringKey =
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
-  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
+  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString;
+
+type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
+  | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
+  | 'Unsupported' | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Definition' | 'Activity' | 'NoActivity' | 'Notices' | 'NoticesOverflow'
+  | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
 type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
@@ -597,6 +602,37 @@ type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
       receiptPath: string; change: WorkItemsDeliveryChange }
   | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
   | { type: 'ticket_work_items_delivery_change_close' }
+);
+export type DeliveredSnapshotPin = { id: string; context: string; generation: string; item: string; commit: string; receiptPath: string };
+export type DeliveredModel = { path: string; mode: string; object: string };
+type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
+  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
+export type DeliveredSnapshotRefusal = { page: string; request: string; snapshot: string | null } &
+  (DeliveredSnapshotError | { status: 'request_limit' });
+type DeliveredModelPin = { id: string; snapshot: DeliveredSnapshotPin; model: DeliveredModel };
+type DeliveredModelReply = { request: string; pin: DeliveredModelPin } & (
+  | { status: 'pending' }
+  | { status: 'ready'; png: string }
+  | { status: 'render_failed'; error: string }
+  | DeliveredSnapshotError
+);
+interface DeliveredSnapshotView {
+  request: DeliveredSnapshotPin;
+  definition: NonNullable<NonNullable<WorkItemsSnapshot['detail']>['definition']>;
+  activity: { path: string; event: { type: string; actor: string; text?: string } }[];
+  models: DeliveredModel[];
+  notices: { path: string; status: 'limited' | 'unclassified'; reason: 'json_blob_size' | 'json_parser_limit' | 'json_unreadable' }[];
+  noticesOverflow: boolean;
+}
+export type DeliveredSnapshotReply = { page: string; request: string; model?: DeliveredModelReply | null } & (
+  | { status: 'pending'; pin: DeliveredSnapshotPin }
+  | { status: 'ready'; view: DeliveredSnapshotView }
+  | DeliveredSnapshotError
+);
+type DeliveredSnapshotAction = { page: string; context: string } & (
+  | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
+  | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
+  | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
 );
 type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
 export type WorkItemsHistoryTargets =
@@ -690,7 +726,7 @@ export type WorkItemsComparisonOpen =
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | DeliveredSnapshotAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
@@ -724,6 +760,10 @@ export interface TicketsState {
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
+  workItemsSnapshot?: DeliveredSnapshotReply | null;
+  workItemsSnapshotRefusals?: DeliveredSnapshotRefusal[];
+  workItemsSnapshotRefusalOverflow?: boolean;
+  workItemsSnapshotBusy?: boolean;
   workItemsThirdEditor?: WorkItemsThirdEditor | null;
   workItemsThirdBusy?: boolean;
   workItemsThirdRetained?: string | null;

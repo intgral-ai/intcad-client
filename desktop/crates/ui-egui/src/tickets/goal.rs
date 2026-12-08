@@ -9,7 +9,7 @@ use intcad_project::work_items::panel::{
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{SolveApp, pass_host, root, tickets};
+use super::{SolveApp, pass_host, root, snapshot, tickets};
 
 // An accepted ID may be replayed after its reply is gone. Never evict a live
 // generation's IDs; a new page generation revokes their entire IPC scope.
@@ -82,12 +82,12 @@ struct Request {
     item: String,
     tip: String,
     request: String,
-    operation: &'static str,
+    operation: Operation,
 }
 
 impl Request {
     fn delivery(&self) -> bool {
-        self.operation.starts_with("delivery_")
+        matches!(self.operation, Operation::DeliveryPreview | Operation::DeliveryConfirm | Operation::DeliveryClose)
     }
 }
 
@@ -136,6 +136,7 @@ fn dismiss(state: &mut super::State) {
 
 pub(super) fn invalidate(state: &mut super::State) {
     dismiss(state);
+    snapshot::invalidate(state);
     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
     state.work_items_goal.accepted.clear();
 }
@@ -166,17 +167,17 @@ pub(super) fn after_refresh(state: &mut super::State) {
     }
 }
 
-fn visible(app: &SolveApp) -> bool {
+pub(super) fn visible(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.visible
         && app.tickets.web_host == Some(true)
         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
 }
 
-fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
+pub(super) fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
     app.quit_requested || app.docs.quitting.is_some() || ctx.input(|input| input.viewport().close_requested())
 }
 
-fn observe(app: &mut SolveApp) {
+pub(super) fn observe(app: &mut SolveApp) {
     let checkout = root(app);
     app.tickets.work_items.observe(checkout.as_deref());
     let actor = if app.account.is_installed() {
@@ -233,9 +234,10 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
     if !shown && app.tickets.work_items_goal.reply.is_some() {
         invalidate(&mut app.tickets);
     }
-    if shown || app.tickets.work_items_goal.busy() {
+    if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);
     }
+    snapshot::poll(app, ctx, shown, frame_settled);
     let goal = &mut app.tickets.work_items_goal;
     if !goal.busy() {
         return;
@@ -333,17 +335,29 @@ fn spawn(
     }
 }
 
-pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, action: &Value) -> Result<(), String> {
-    let operation = match operation {
-        "review" => "review",
-        "confirm" => "confirm",
-        "history" => "history",
-        "close" => "close",
-        "delivery_preview" => "delivery_preview",
-        "delivery_confirm" => "delivery_confirm",
-        "delivery_close" => "delivery_close",
-        _ => return Err("unknown Tickets review action".into()),
-    };
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Operation {
+    Review, Confirm, History, Close, DeliveryPreview, DeliveryConfirm, DeliveryClose,
+}
+
+impl Operation {
+    pub(super) fn from_wire(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "ticket_work_items_goal_review" => Self::Review,
+            "ticket_work_items_goal_confirm" => Self::Confirm,
+            "ticket_work_items_goal_history" => Self::History,
+            "ticket_work_items_goal_close" => Self::Close,
+            "ticket_work_items_delivery_change_preview" => Self::DeliveryPreview,
+            "ticket_work_items_delivery_change_confirm" => Self::DeliveryConfirm,
+            "ticket_work_items_delivery_change_close" => Self::DeliveryClose,
+            _ => return None,
+        })
+    }
+}
+
+pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operation, action: &Value) -> Result<(), String> {
+    use Operation::*;
     observe(app);
     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
     let page = app.tickets.work_items_goal.page();
@@ -357,7 +371,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
     if request.request.is_empty() || request.request.len() > 128 {
         return Err("invalid Tickets request ID".into());
     }
-    if matches!(operation, "close" | "delivery_close") {
+    if matches!(operation, Close | DeliveryClose) {
         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
             reply.request.request == request.request && reply.request.context == request.context
                 && reply.request.item == request.item && reply.request.tip == request.tip
@@ -376,6 +390,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
     }
     accepted.insert(request.request.clone());
     if state.work_items_goal.busy() || state.work_items_history.is_some()
+        || state.work_items_snapshot.busy() || state.work_items_snapshot.open()
         || state.third_editor.is_some() || state.work_items.has_open_comparison()
     {
         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
@@ -388,7 +403,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
     let host = live_host(state);
     let held = state.work_items_goal.hold(&request.item).is_some();
     let outcome = match operation {
-        "delivery_preview" => {
+        DeliveryPreview => {
             let change: DeliveryChange = serde_json::from_value(action["change"].clone())
                 .map_err(|_| "invalid delivery change")?;
             let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
@@ -411,7 +426,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
                 Err(result) => Outcome::DeliveryResult { result },
             }
         }
-        "delivery_confirm" => {
+        DeliveryConfirm => {
             if !state.work_items_goal.reply(true).is_some_and(|reply| {
                 reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
                     && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
@@ -436,7 +451,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
                 }
             }
         }
-        "review" if !held => {
+        Review if !held => {
             dismiss(state);
             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
                 Ok(job) => {
@@ -446,7 +461,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
                 Err(error) => Outcome::Failed { error },
             }
         }
-        "confirm" if !held => {
+        Confirm if !held => {
             let stale = state.work_items_goal.reply.as_ref().and_then(|reply| match &reply.outcome {
                 Outcome::Ready { review, stale } if review.id == field("review") && review.context == request.context
                     && review.item == request.item && review.tip == request.tip && review.tree == field("tree")
@@ -470,14 +485,14 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
                 }
             }
         }
-        "history" if pin_is_selected(state, &request) => {
+        History if pin_is_selected(state, &request) => {
             let root = state.root.clone().ok_or("the local project is unavailable")?;
             dismiss(state);
             let (item, tip) = (request.item.clone(), request.tip.clone());
             spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
             return Ok(());
         }
-        "history" => Outcome::Stale,
+        History => Outcome::Stale,
         _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
         _ => Outcome::Failed { error: "this goal action is not available".into() },
     };

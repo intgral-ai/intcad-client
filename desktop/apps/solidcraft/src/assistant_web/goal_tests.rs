@@ -270,7 +270,7 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
 
 const DELIVERY_REF: &str = "refs/heads/main";
 
-fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+fn delivered_history() -> (Goal, Value) {
     use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
     let mut fixture = Goal::new();
     let git = fixture.git.clone();
@@ -301,26 +301,376 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
         assert!(Instant::now() < until, "receipt scan did not complete: {history}");
         std::thread::yield_now();
     };
-    before(&mut fixture);
+    (fixture, history)
+}
+
+fn delivery_preview(fixture: &mut Goal, history: &Value) -> Value {
     let page = fixture.state()["workItemsGoalPage"].clone();
-    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
-        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
-        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
-    fixture.post(preview);
+    let receipt = &history["receipts"][0];
+    json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"delivery-review",
+        "commit":receipt["commit"],"receiptPath":receipt["path"],"change":{"operation":"undo"}})
+}
+
+fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+    let (mut fixture, history) = delivered_history();
+    before(&mut fixture);
+    let preview = delivery_preview(&mut fixture, &history);
+    let tip = preview["tip"].as_str().unwrap().to_owned();
+    fixture.post(preview.clone());
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
     fixture.settle();
     let state = fixture.state();
     assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
     let view = &state["workItemsDeliveryChange"]["review"];
-    assert_eq!(view["commit"], delivery.commit);
-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
-    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
-        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
-    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+    assert_eq!(view["commit"], tip);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    let confirm = delivery_confirm(&preview, view);
     fixture.post(confirm.clone());
     fixture.ready();
-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
-    (fixture, delivery.commit, confirm)
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "worker must not publish");
+    (fixture, tip, confirm)
+}
+
+fn delivery_confirm(preview: &Value, view: &Value) -> Value {
+    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
+        "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
+    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+    confirm
+}
+
+fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
+    json!({"type":"ticket_work_items_snapshot_open", "page":fixture.state()["workItemsGoalPage"], "context":history["context"],
+        "item":"goal", "generation":history["generation"], "commit":history["receipts"][0]["commit"],
+        "receiptPath":history["receipts"][0]["path"], "request":request})
+}
+
+fn snapshot_model(open: &Value, inventory: &Value, path: &str, request: &str) -> Value {
+    json!({"type":"ticket_work_items_snapshot_model", "page":open["page"], "context":open["context"],
+        "snapshot":inventory["id"], "path":path, "request":request})
+}
+
+fn assert_snapshot_refusal(state: &Value, action: &Value, status: &str) {
+    let reply = state["workItemsSnapshotRefusals"].as_array().unwrap().iter()
+        .find(|reply| reply["request"] == action["request"]).expect("correlated snapshot refusal");
+    assert_eq!(reply["page"], action["page"]);
+    assert_eq!(reply["request"], action["request"]);
+    assert_eq!(reply["snapshot"], action["snapshot"]);
+    assert_eq!(reply["status"], status);
+}
+
+#[test]
+fn tickets_snapshot_host_refresh_retires_ready_or_working_snapshot_without_releasing_the_worker_or_ids() {
+    for phase in ["ready", "inventory", "model"] {
+        let (mut fixture, history) = delivered_history();
+        let open = snapshot_open(&mut fixture, &history, "inventory");
+        fixture.post(open.clone());
+        if phase == "inventory" {
+            assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+        } else {
+            settle_snapshot(&mut fixture);
+            let ready = fixture.state();
+            assert_eq!(ready["workItemsSnapshot"]["status"], "ready");
+            if phase == "model" {
+                fixture.post(snapshot_model(&open, &ready["workItemsSnapshot"]["view"]["request"], "Box.sc", "model"));
+                assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["status"], "pending");
+            }
+        }
+        fixture.post(json!({"type":"ticket_work_items_refresh","context":"obsolete","ask":1}));
+        assert!(!fixture.state()["workItemsSnapshot"].is_null(), "refused Refresh must not dismiss the snapshot");
+        fixture.post(json!({"type":"ticket_work_items_refresh","context":open["context"],"ask":2}));
+        let refreshed = fixture.state();
+        assert_eq!(refreshed["workItemsGoalPage"], open["page"]);
+        assert_eq!(refreshed["workItemsContext"], open["context"]);
+        assert_eq!(refreshed["answered"].as_array().unwrap().last().unwrap()["ok"], true);
+        assert!(refreshed["workItems"]["history"].is_null());
+        assert!(refreshed["workItemsSnapshot"].is_null(), "Refresh kept invalid ownership");
+        assert_eq!(refreshed["workItemsSnapshotBusy"], phase != "ready", "Refresh must not release a still-owned worker");
+        fixture.post(open.clone());
+        assert_eq!(fixture.state()["workItemsSnapshotRefusals"], json!([]), "Refresh allowed the retired ID to replay");
+        settle_snapshot(&mut fixture);
+        assert!(fixture.state()["workItemsSnapshot"].is_null(), "late completion revived ownership");
+        let mut obsolete = open.clone();
+        obsolete["request"] = "new-request-old-history".into();
+        fixture.post(obsolete.clone());
+        let stale = fixture.state();
+        assert_snapshot_refusal(&stale, &obsolete, "stale");
+        assert!(stale["workItemsSnapshot"].is_null());
+        let review = fixture.request("review", "after-refresh");
+        fixture.post(review);
+        fixture.settle();
+        let review = fixture.state()["workItemsGoal"].clone();
+        assert_eq!(review["status"], "ready");
+        fixture.post(json!({"type":"ticket_work_items_refresh","context":open["context"],"ask":3}));
+        assert_eq!(fixture.state()["workItemsGoal"], review, "same-context Refresh must preserve the unchanged goal review");
+    }
+}
+
+#[test]
+fn tickets_snapshot_host_late_open_cannot_take_ownership_from_a_ready_review() {
+    for delivery in [false, true] {
+        let (mut fixture, history) = delivered_history();
+        let open = snapshot_open(&mut fixture, &history, "late-open");
+        let preview = if delivery { delivery_preview(&mut fixture, &history) } else { fixture.request("review", "goal-ready") };
+        fixture.post(preview.clone());
+        fixture.settle();
+        let key = if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" };
+        let ready = fixture.state()[key].clone();
+        assert_eq!(ready["status"], if delivery { "delivery_ready" } else { "ready" });
+        fixture.post(open.clone());
+        let refused = fixture.state();
+        assert_snapshot_refusal(&refused, &open, "busy");
+        assert_eq!(refused[key], ready, "late Open replaced the actionable review");
+        assert!(refused["workItemsSnapshot"].is_null(), "refusal became ownership");
+        assert_eq!(refused["workItemsSnapshotBusy"], false);
+        let confirm = if delivery { delivery_confirm(&preview, &ready["review"]) } else {
+            let mut confirm = fixture.request("confirm", "goal-confirm");
+            confirm["review"] = ready["review"]["id"].clone();
+            confirm["tree"] = ready["review"]["tree"].clone();
+            confirm
+        };
+        fixture.post(confirm);
+        assert_eq!(fixture.state()["workItemsGoalBusy"], true);
+        fixture.ready();
+        fixture.frame(vec![], false, |_| {});
+        if delivery {
+            assert_eq!(fixture.state()[key]["result"]["status"], "recorded");
+        } else {
+            assert_eq!(fixture.state()[key]["publication"]["status"], "recorded");
+        }
+    }
+}
+
+#[test]
+fn tickets_snapshot_host_capacity_refuses_both_operations_without_evicting_ids_or_ownership() {
+    let (mut fixture, history) = delivered_history();
+    let open = snapshot_open(&mut fixture, &history, "inventory");
+    fixture.post(open.clone());
+    settle_snapshot(&mut fixture);
+    let active = fixture.state()["workItemsSnapshot"].clone();
+    assert_eq!(active["status"], "ready");
+    let pin = &active["view"]["request"];
+    for i in 1..512 {
+        let invalid = snapshot_model(&open, pin, "not-listed.sc", &format!("invalid-model-{i}"));
+        fixture.post(invalid);
+    }
+    let full_open = snapshot_open(&mut fixture, &history, "inventory-over-capacity");
+    fixture.post(full_open.clone());
+    let full = fixture.state();
+    assert_snapshot_refusal(&full, &full_open, "request_limit");
+    assert_eq!(full["workItemsSnapshot"]["view"], active["view"]);
+    let full_model = snapshot_model(&open, pin, "Box.sc", "model-over-capacity");
+    fixture.post(full_model.clone());
+    let full = fixture.state();
+    assert_snapshot_refusal(&full, &full_model, "request_limit");
+    assert_eq!(full["workItemsSnapshotBusy"], false);
+    fixture.post(open.clone());
+    fixture.post(snapshot_model(&open, pin, "Box.sc", "invalid-model-1"));
+    let replay = fixture.state();
+    assert_eq!(replay["workItemsSnapshotRefusals"], full["workItemsSnapshotRefusals"], "a retained ID must remain retired at capacity");
+    assert_eq!(replay["workItemsSnapshot"], full["workItemsSnapshot"]);
+    fixture.post(json!({"type":"ready"}));
+    let fresh = snapshot_open(&mut fixture, &history, "inventory");
+    fixture.post(fresh);
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_snapshot_host_replayed_capacity_refusal_cannot_displace_newer_request_in_same_inbox() {
+    let (mut fixture, history) = delivered_history();
+    let stale = snapshot_open(&mut fixture, &history, "fill");
+    for i in 0..512 {
+        let mut action = stale.clone();
+        action["request"] = format!("fill-{i}").into();
+        action["generation"] = "obsolete".into();
+        fixture.post(action);
+    }
+    let a = snapshot_open(&mut fixture, &history, "limit-a");
+    let b = snapshot_open(&mut fixture, &history, "limit-b");
+    let close_a = json!({"type":"ticket_work_items_snapshot_close","page":a["page"],"context":a["context"],"snapshot":a["request"]});
+    // All four requests reach the host before its next page_state packet.
+    fixture.web.inbox.borrow_mut().extend([a.clone(), close_a, b.clone(), a.clone()].map(|v| v.to_string()));
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    let state = fixture.state();
+    assert_snapshot_refusal(&state, &b, "request_limit");
+    assert_snapshot_refusal(&state, &a, "request_limit");
+    assert!(state["workItemsSnapshot"].is_null());
+    assert_eq!(state["workItemsSnapshotBusy"], false);
+
+    for i in 0..128 {
+        let mut action = b.clone();
+        action["request"] = format!("overflow-{i}").into();
+        fixture.post(action);
+    }
+    let overflow = fixture.state();
+    assert_eq!(overflow["workItemsSnapshotRefusalOverflow"], true);
+    let retained = overflow["workItemsSnapshotRefusals"].as_array().unwrap();
+    assert_eq!(retained.len(), 512 + 16);
+    assert!(retained.iter().any(|r| r["request"] == a["request"]));
+    assert!(retained.iter().any(|r| r["request"] == b["request"]));
+    fixture.post(json!({"type":"ready"}));
+    assert_eq!(fixture.state()["workItemsSnapshotRefusalOverflow"], false);
+}
+
+#[test]
+fn tickets_delivery_host_rejects_undocumented_goal_delivery_aliases() {
+    let (mut fixture, history) = delivered_history();
+    let preview = delivery_preview(&mut fixture, &history);
+    let mut alias = preview.clone();
+    alias["type"] = "ticket_work_items_goal_delivery_preview".into();
+    fixture.post(alias);
+    let result = fixture.state();
+    assert_eq!(result["workItemsGoalBusy"], false, "alias started a worker");
+    assert!(result["workItemsDeliveryChange"].is_null(), "alias changed the review");
+    fixture.post(preview.clone()); // Same ID: the alias must not have consumed it.
+    fixture.settle();
+    let ready = fixture.state()["workItemsDeliveryChange"].clone();
+    assert_eq!(ready["status"], "delivery_ready");
+    let mut close = preview.clone();
+    close["type"] = "ticket_work_items_goal_delivery_close".into();
+    fixture.post(close);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "close alias dismissed the review");
+    let confirm = delivery_confirm(&preview, &ready["review"]);
+    let mut alias = confirm.clone();
+    alias["type"] = "ticket_work_items_goal_delivery_confirm".into();
+    fixture.post(alias);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false, "confirm alias started a worker");
+    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "confirm alias consumed the review");
+    fixture.frame(vec![], false, |_| {});
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), preview["tip"]);
+    fixture.post(confirm); // Same ID and review remain usable on the documented route.
+    fixture.ready();
+    fixture.frame(vec![], false, |_| {});
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+}
+
+#[test]
+fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
+    use ui::agent_chat::skill::{Binding, Skill, SkillSupport};
+    // Optional isolated run; the default host test needs neither a window nor
+    // a renderer. Do not install a process-wide GPU during ordinary tests.
+    let require_gpu = std::env::var_os("INTCAD_TEST_SNAPSHOT_GPU").is_some();
+    if require_gpu {
+        let renderer = solidcraft_gpu::capture::shared().expect("headless GPU capture requested");
+        eprintln!("headless snapshot capture renderer: {}", renderer.renderer());
+        solidcraft_engine::capture::install(std::sync::Arc::new(move |scene, camera, width, height| {
+            renderer.rgba(scene, camera, width, height)
+                .map(|rgba| solidcraft_engine::capture::Picture { rgba, renderer: renderer.renderer() })
+                .map_err(|error| error.to_string())
+        }));
+    }
+    let (mut fixture, history) = delivered_history();
+    let live_path = fixture.root.join("Box.sc");
+    let live_path = live_path.to_str().unwrap();
+    // Open through the real SolveApp file path, not by swapping a Panel or session.
+    fixture.app.session.path = None;
+    fixture.app.open_path(live_path);
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let stamp = fixture.app.session.document_stamp();
+    let live_design = solidcraft_engine::io::write_design(&fixture.app.session.design());
+    let open_docs = ui::documents::open_sessions(&fixture.app).len();
+    let head = fixture.git.resolve("HEAD").unwrap();
+    let file_before = std::fs::read(live_path).unwrap();
+    fixture.app.agent_chat.skill_binding = Some(Binding::new(
+        Skill::Anatomy, stamp.document_id.clone(), stamp.revision, "test-model", "test-connection", vec!["sphere".into()], SkillSupport::Supported,
+    ));
+    fixture.app.agent_chat.input = "Keep this live draft".into();
+    fixture.app.account = ui::account::State::default();
+    fixture.frame(vec![], false, |_| {});
+    let state = fixture.state();
+    assert_eq!(state["workItemsCanComment"], false);
+    let page = &state["workItemsGoalPage"];
+    let context = &state["workItemsContext"];
+    let receipt = &history["receipts"][0];
+    let open = json!({"type":"ticket_work_items_snapshot_open","page":page,"context":context,"item":"goal",
+        "generation":history["generation"],"commit":receipt["commit"],"receiptPath":receipt["path"],"request":"inventory"});
+    let mut wrong = open.clone();
+    wrong["request"] = "not-a-receipt".into();
+    wrong["receiptPath"] = "Box.sc".into();
+    fixture.post(wrong.clone());
+    assert_snapshot_refusal(&fixture.state(), &wrong, "refused");
+    assert_eq!(fixture.state()["workItemsSnapshotBusy"], false);
+    fixture.post(open.clone());
+    let pending = fixture.state()["workItemsSnapshot"].clone();
+    assert_eq!(pending["status"], "pending");
+    let mut overlap = open.clone();
+    overlap["request"] = "overlap".into();
+    fixture.post(overlap.clone());
+    let overlapped = fixture.state();
+    assert_snapshot_refusal(&overlapped, &overlap, "busy");
+    assert_eq!(overlapped["workItemsSnapshot"], pending, "a second request displaced the running inventory");
+    settle_snapshot(&mut fixture);
+    let view = fixture.state()["workItemsSnapshot"]["view"].clone();
+    assert_eq!(view["definition"]["title"], "Bounded volume");
+    assert!(view["activity"].as_array().unwrap().iter().any(|entry| entry["event"]["type"] == "delivery"));
+    let pin = &view["request"];
+    assert_eq!(pin, &pending["pin"]);
+    assert_eq!(pin["commit"], receipt["commit"]);
+    assert_eq!(view["models"][0]["path"], "Box.sc");
+    let mut model = json!({"type":"ticket_work_items_snapshot_model","page":page,"context":context,
+        "snapshot":pin["id"],"path":"Box.sc","request":"model"});
+    let mut wrong_model = model.clone();
+    wrong_model["snapshot"] = "other-native-id".into();
+    fixture.post(wrong_model);
+    assert!(fixture.state()["workItemsSnapshot"]["model"].is_null());
+    fixture.post(model.clone());
+    let pending_model = fixture.state()["workItemsSnapshot"]["model"].clone();
+    assert_eq!(pending_model["status"], "pending");
+    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":"obsolete","snapshot":"inventory"}));
+    assert_eq!(fixture.state()["workItemsSnapshot"]["model"], pending_model, "obsolete context closed the live request");
+    settle_snapshot(&mut fixture);
+    let result = fixture.state()["workItemsSnapshot"]["model"].clone();
+    assert_eq!(result["pin"], pending_model["pin"]);
+    assert_eq!(result["pin"]["snapshot"], *pin);
+    assert_eq!(result["pin"]["model"], view["models"][0]);
+    if result["status"] == "ready" {
+        assert!(result["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+        eprintln!("native owner captured a historical PNG");
+    } else {
+        assert!(!require_gpu, "GPU capture was requested: {result}");
+        assert_eq!(result["status"], "render_failed", "headless renderer failure must not be reported as unsupported: {result}");
+        eprintln!("headless native render unavailable: {}", result["error"]);
+    }
+    model["request"] = "late-model".into();
+    fixture.post(model.clone());
+    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":context,"snapshot":"inventory"}));
+    assert_eq!(fixture.state()["workItemsSnapshotBusy"], true, "close cannot release a still-owned worker");
+    settle_snapshot(&mut fixture);
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "late model reopened a closed view");
+    fixture.post(open.clone());
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "a retired open must not restart");
+    let mut next = open.clone();
+    next["request"] = "inventory-again".into();
+    fixture.post(next.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+    fixture.post(json!({"type":"ready"}));
+    settle_snapshot(&mut fixture);
+    fixture.post(next);
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "reload retired the pending request and page");
+    assert_eq!(ui::documents::open_sessions(&fixture.app).len(), open_docs);
+    let after = fixture.app.session.document_stamp();
+    assert_eq!((after.document_id, after.revision), (stamp.document_id.clone(), stamp.revision));
+    assert_eq!(fixture.app.session.path.as_deref(), Some(live_path));
+    assert!(fixture.app.session.is_dirty());
+    assert_eq!(fixture.app.agent_chat.input, "Keep this live draft");
+    let binding = fixture.app.agent_chat.skill_binding.as_ref().unwrap();
+    assert!(!binding.is_stale(&stamp.document_id, stamp.revision));
+    assert_eq!((&*binding.model, &*binding.connection, &binding.selection[..]), ("test-model", "test-connection", &["sphere".to_owned()][..]));
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), head);
+    assert_eq!(std::fs::read(live_path).unwrap(), file_before);
+    fixture.app.run("file.save", json!({})).unwrap();
+    let saved = solidcraft_engine::io::read_design(&std::fs::read(live_path).unwrap()).unwrap();
+    assert_eq!(solidcraft_engine::io::write_design(&saved), live_design);
+}
+
+fn settle_snapshot(fixture: &mut Goal) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fixture.state()["workItemsSnapshotBusy"] == true {
+        fixture.frame(vec![], false, |_| {});
+        assert!(Instant::now() < deadline, "snapshot worker did not settle");
+        std::thread::yield_now();
+    }
 }
 
 #[test]

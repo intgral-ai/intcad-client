@@ -11,6 +11,7 @@ use super::panel_compare::{Branch, Comparison, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
+use super::panel_history_snapshot as delivery_snapshot;
 use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
 pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
@@ -20,6 +21,12 @@ pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
+};
+pub use super::panel_history_snapshot::{
+    DeliverySnapshotActivity, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry,
+    DeliverySnapshotJob, DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob,
+    DeliverySnapshotModelRequest, DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture,
+    DeliverySnapshotRequest, DeliverySnapshotView,
 };
 
 #[derive(Serialize)]
@@ -275,12 +282,92 @@ pub struct Panel {
     delivery_change_review: Option<delivery_change::Review>,
     pending_delivery_confirmation: Option<delivery_change::Request>,
     uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
+    delivery_snapshot: delivery_snapshot::SnapshotState,
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
 const MAX_DEFINITION_REQUESTS: usize = 512;
 
 impl Panel {
+    /// Accept an exact receipt from the displayed history, with no account or
+    /// checked-out-branch precondition. The ref may move after history loads.
+    pub fn begin_delivery_snapshot(
+        &mut self, context: &str, generation: &str, commit: &str, receipt_path: &str,
+    ) -> Result<DeliverySnapshotJob, DeliverySnapshotError> {
+        let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
+        let receipt = history_receipt(history, commit, receipt_path)
+            .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
+        if self.delivery_snapshot.flight.upgrade().is_some() {
+            return Err(DeliverySnapshotError::Busy);
+        }
+        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let request = DeliverySnapshotRequest {
+            id: format::new_id(), context: context.into(), generation: generation.into(),
+            item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
+        };
+        self.delivery_snapshot.clear();
+        self.delivery_snapshot.pending = Some(request.clone());
+        let flight = Arc::new(());
+        self.delivery_snapshot.flight = Arc::downgrade(&flight);
+        Ok(DeliverySnapshotJob { git, request, _flight: flight })
+    }
+
+    /// On the native owner, observe the live checkout before accepting either
+    /// completion. A discarded worker must not replace the displayed view.
+    pub fn complete_delivery_snapshot(
+        &mut self, completion: DeliverySnapshotCompletion,
+    ) -> Result<DeliverySnapshotView, DeliverySnapshotError> {
+        let request = &completion.request;
+        if self.delivery_snapshot.pending.as_ref() != Some(request) || !self.delivery_snapshot_live(request) {
+            return Err(DeliverySnapshotError::Stale);
+        }
+        self.delivery_snapshot.pending = None;
+        let view = completion.result?;
+        self.delivery_snapshot.inventory = Some((view.request.clone(), view.models.clone()));
+        Ok(view)
+    }
+
+    /// A model selection supplies a path, never the revision, mode or blob.
+    pub fn begin_delivery_snapshot_model(
+        &mut self, context: &str, snapshot_id: &str, path: &str,
+    ) -> Result<DeliverySnapshotModelJob, DeliverySnapshotError> {
+        let (snapshot, models) = self.delivery_snapshot.inventory.as_ref()
+            .filter(|(pin, _)| pin.context == context && pin.id == snapshot_id && self.delivery_snapshot_live(pin))
+            .ok_or(DeliverySnapshotError::Stale)?;
+        let model = models.iter().find(|model| model.path == path)
+            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
+        if self.delivery_snapshot.flight.upgrade().is_some() {
+            return Err(DeliverySnapshotError::Busy);
+        }
+        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let request = DeliverySnapshotModelRequest { id: format::new_id(), snapshot: snapshot.clone(), model: model.clone() };
+        self.delivery_snapshot.selected = Some(request.clone());
+        let flight = Arc::new(());
+        self.delivery_snapshot.flight = Arc::downgrade(&flight);
+        Ok(DeliverySnapshotModelJob { git, request, _flight: flight })
+    }
+
+    pub fn complete_delivery_snapshot_model(
+        &mut self, completion: DeliverySnapshotModelCompletion,
+    ) -> Result<DeliverySnapshotGeometry, DeliverySnapshotError> {
+        let request = &completion.request;
+        if self.delivery_snapshot.selected.as_ref() != Some(request) || !self.delivery_snapshot_live(&request.snapshot) {
+            return Err(DeliverySnapshotError::Stale);
+        }
+        self.delivery_snapshot.selected = None;
+        completion.result
+    }
+
+    pub fn close_delivery_snapshot(&mut self, context: &str) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.delivery_snapshot.clear()
+    }
+
+    fn delivery_snapshot_live(&self, request: &DeliverySnapshotRequest) -> bool {
+        self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
+            history.request.item == request.item && history_receipt(history, &request.commit, &request.receipt_path).is_some()
+        })
+    }
+
     /// A signed-in read-only review of an exact receipt in the displayed history.
     /// Target, tip and item are taken from that history, never from a free-form revision.
     pub fn begin_delivery_change_preview(
@@ -562,6 +649,7 @@ impl Panel {
         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
         view.history = None;
         let job = HistoryTargetsJob { git: git.clone(), request };
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         Ok(job)
     }
@@ -597,6 +685,7 @@ impl Panel {
         };
         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
         let job = HistoryJob { git: git.clone(), request };
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         Ok(job)
     }
@@ -625,6 +714,7 @@ impl Panel {
         if let Some(detail) = view.detail.as_mut() {
             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
         }
+        closed |= self.delivery_snapshot.clear();
         self.clear_delivery_change() || closed
     }
 
@@ -710,6 +800,7 @@ impl Panel {
         let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         Ok(())
     }
@@ -733,6 +824,7 @@ impl Panel {
             .map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         Ok(())
     }
@@ -963,6 +1055,7 @@ impl Panel {
         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
         view.history = None;
         self.clear_goal_review();
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         true
     }
@@ -1024,11 +1117,13 @@ impl Panel {
         view.detail = None;
         view.history = None;
         self.clear_goal_review();
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         true
     }
 
     fn read(&mut self, id: Option<&str>) {
+        self.delivery_snapshot.clear();
         self.clear_delivery_change();
         self.store = None;
         self.discovered.clear();

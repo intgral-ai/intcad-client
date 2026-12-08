@@ -13,8 +13,8 @@ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
-export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
-  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
+export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
@@ -22,7 +22,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
+  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
+  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
 }) {
+  const historyBusy = scanBusy || snapshotBusy;
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
   const prefixCounts = new Map<string, number>();
@@ -153,8 +156,9 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   }, [view.comparison?.id]);
   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
-  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
+  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
+    snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals} snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy}
     onClose={() => {
       returnFromHistory.current = true;
       setHistoryItem(null);

@@ -1,9 +1,11 @@
 import { ChevronLeft, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
-import { ask, ticketAnswer } from '../host';
+import { ask, post, ticketAnswer } from '../host';
 import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
 import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
+import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import type { SnapshotAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
 type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
@@ -11,10 +13,13 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
   | { status: 'accepted'; generation: string }
   | { status: 'unavailable' };
 
-export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
+export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold,
+  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose }: {
   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
   page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
   nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
+  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
+  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
 }) {
   const { context } = view;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -25,11 +30,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
   const [review, setReview] = useState<{
     operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
   } | null>(null);
+  const [snapshot, setSnapshot] = useState<SnapshotAttempt | null>(null);
   const [pinExpired, setPinExpired] = useState(false);
   const markPinExpired = useCallback(() => setPinExpired(true), []);
   const returnFromReview = useRef(false);
   const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
   const triggerKey = useRef('');
+  const snapshotButtons = useRef(new Map<string, HTMLButtonElement>());
+  const snapshotFocus = useRef<string | null>(null);
   const loadTargets = useCallback(() => {
     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
     setSelected(null);
@@ -76,6 +84,23 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
   const active = signedIn && page && history?.status === 'receipts' && review?.page === page
     && review.generation === history.generation ? review : null;
+  const activeSnapshot = page && history?.status === 'receipts' && snapshot?.page === page
+    && snapshot.generation === history.generation && !pinExpired
+    && history.receipts.some(receipt => receipt.commit === snapshot.commit && receipt.path === snapshot.receiptPath) ? snapshot : null;
+  useLayoutEffect(() => {
+    if (snapshot && !activeSnapshot) setSnapshot(null);
+    if (!activeSnapshot && snapshotFocus.current) {
+      const trigger = snapshotButtons.current.get(snapshotFocus.current);
+      const focused = document.activeElement;
+      // Restore the entry, or the history heading while a closed worker still
+      // owns the slot. Never steal focus once the person has moved elsewhere.
+      if (focused === document.body || focused === heading.current) {
+        if (trigger && !trigger.disabled) trigger.focus();
+        else heading.current?.focus();
+      }
+      if (!snapshotBusy) snapshotFocus.current = null;
+    }
+  }, [snapshot, activeSnapshot, snapshotBusy]);
   useLayoutEffect(() => {
     if (review && !active) {
       returnFromReview.current = true;
@@ -89,13 +114,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
     }
   }, [active, review]);
   const start = () => {
-    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
+    if (!pin || busy || reviewBusy || snapshotBusy || pinExpired || scan?.status === 'starting'
+      || history?.status === 'pending' || history?.status === 'stale') return;
     setScan({ status: 'starting', previous: result?.generation,
       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
   };
   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
-  const locked = busy || reviewBusy || pendingTargets || pendingScan;
+  const locked = busy || reviewBusy || snapshotBusy || pendingTargets || pendingScan;
   const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
@@ -108,10 +134,15 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
     : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+      {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
-      </header>
-      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
+      </header>}
+      {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
+        busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
+        refusalOverflow={snapshotRefusalOverflow} onClose={() => {
+          post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });
+          setSnapshot(null);
+        }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
           returnFromReview.current = true;
@@ -151,8 +182,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
         </div>
         {history?.status === 'receipts' && <ul className="space-y-2">
           {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
-            {signedIn && page && <div className="flex flex-wrap gap-2">
-              {(['undo', 'restore'] as const).map(operation => {
+            {page && <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="ghost" disabled={locked || pinExpired} ref={element => {
+                const key = `${receipt.commit}/${receipt.path}`;
+                if (element instanceof HTMLButtonElement) snapshotButtons.current.set(key, element);
+                else snapshotButtons.current.delete(key);
+              }} onClick={() => {
+                const attempt = { page, context, item, generation: history.generation, commit: receipt.commit,
+                  receiptPath: receipt.path, request: snapshotRequestId() };
+                snapshotFocus.current = `${receipt.commit}/${receipt.path}`;
+                setSnapshot(attempt);
+                post({ type: 'ticket_work_items_snapshot_open', ...attempt });
+              }}>{words.workItemsSnapshotOpen}</Button>
+              {signedIn && (['undo', 'restore'] as const).map(operation => {
                 const key = `${receipt.commit}/${receipt.path}/${operation}`;
                 return <Button key={operation} size="sm" variant="ghost"
                   ref={element => {

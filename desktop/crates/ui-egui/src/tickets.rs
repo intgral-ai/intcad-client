@@ -27,6 +27,8 @@ use crate::i18n::{format as trf, tr};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod goal;
+#[cfg(not(target_arch = "wasm32"))]
+mod snapshot;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkItemsPicture {
@@ -69,6 +71,8 @@ pub struct State {
     work_items_history: Option<WorkItemsHistory>,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_goal: goal::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_snapshot: snapshot::State,
     #[cfg(not(target_arch = "wasm32"))]
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1265,6 +1269,9 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
 pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
     observe_work_items(app);
+    if app.tickets.work_items_snapshot.open() {
+        goal::observe(app);
+    }
     let third_editor = app.tickets.third_editor.as_mut()
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
@@ -1286,6 +1293,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsGoalUncertain": goal.uncertain(&work_items),
             "workItemsDeliveryChange": goal.reply(true),
             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+            "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
+            "workItemsSnapshotRefusals": app.tickets.work_items_snapshot.refusals(),
+            "workItemsSnapshotRefusalOverflow": app.tickets.work_items_snapshot.refusal_overflow(),
+            "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
@@ -1565,18 +1576,22 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    let review = goal::Operation::from_wire(kind);
+    if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+        return Err("unknown Tickets review action".into());
+    }
     observe_work_items(app);
-    if let Some(operation) = kind.strip_prefix("ticket_work_items_goal_") {
+    if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
         ctx.request_repaint();
         return result;
     }
-    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
-        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
+    if kind.starts_with("ticket_work_items_snapshot_") {
+        let result = snapshot::receive(app, ctx, action);
         ctx.request_repaint();
         return result;
     }
-    if app.tickets.work_items_goal.busy()
+    if (app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy())
         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
     {
@@ -1723,6 +1738,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 "ticket_work_items_refresh" => {
                     let accepted = app.tickets.work_items.refresh(context);
                     if accepted {
+                        snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
                     }
                     accepted
@@ -2280,6 +2296,35 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+        ("workItemsSnapshotOpen", "ui.work_items_snapshot_open"),
+        ("workItemsSnapshotHeading", "ui.work_items_snapshot_heading"),
+        ("workItemsSnapshotClose", "ui.work_items_snapshot_close"),
+        ("workItemsSnapshotScope", "ui.work_items_snapshot_scope"),
+        ("workItemsSnapshotCommit", "ui.work_items_snapshot_commit"),
+        ("workItemsSnapshotModel", "ui.work_items_snapshot_model"),
+        ("workItemsSnapshotChoose", "ui.work_items_snapshot_choose"),
+        ("workItemsSnapshotPath", "ui.work_items_snapshot_path"),
+        ("workItemsSnapshotPicture", "ui.work_items_snapshot_picture"),
+        ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
+        ("workItemsSnapshotBuilding", "ui.work_items_snapshot_building"),
+        ("workItemsSnapshotReady", "ui.work_items_snapshot_ready"),
+        ("workItemsSnapshotEmpty", "ui.work_items_snapshot_empty"),
+        ("workItemsSnapshotStale", "ui.work_items_snapshot_stale"),
+        ("workItemsSnapshotBusy", "ui.work_items_snapshot_busy"),
+        ("workItemsSnapshotLimited", "ui.work_items_snapshot_limited"),
+        ("workItemsSnapshotIncomplete", "ui.work_items_snapshot_incomplete"),
+        ("workItemsSnapshotUnsupported", "ui.work_items_snapshot_unsupported"),
+        ("workItemsSnapshotRefused", "ui.work_items_snapshot_refused"),
+        ("workItemsSnapshotRequestLimit", "ui.work_items_snapshot_request_limit"),
+        ("workItemsSnapshotRenderFailed", "ui.work_items_snapshot_render_failed"),
+        ("workItemsSnapshotDefinition", "ui.work_items_snapshot_definition"),
+        ("workItemsSnapshotActivity", "ui.work_items_snapshot_activity"),
+        ("workItemsSnapshotNoActivity", "ui.work_items_snapshot_no_activity"),
+        ("workItemsSnapshotNotices", "ui.work_items_snapshot_notices"),
+        ("workItemsSnapshotNoticesOverflow", "ui.work_items_snapshot_notices_overflow"),
+        ("workItemsSnapshotJsonBlobSize", "ui.work_items_snapshot_json_blob_size"),
+        ("workItemsSnapshotJsonParserLimit", "ui.work_items_snapshot_json_parser_limit"),
+        ("workItemsSnapshotJsonUnreadable", "ui.work_items_snapshot_json_unreadable"),
         ("workItemsChangeUndo", "ui.work_items_change_undo"),
         ("workItemsChangeRestore", "ui.work_items_change_restore"),
         ("workItemsChangeClose", "ui.work_items_change_close"),

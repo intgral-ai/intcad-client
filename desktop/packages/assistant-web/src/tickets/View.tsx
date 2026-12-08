@@ -118,6 +118,8 @@ export function Tickets({ state }: { state: TicketsState }) {
     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
     deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+    snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+    snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }

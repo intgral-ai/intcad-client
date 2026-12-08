@@ -1567,6 +1567,13 @@ impl DeliveryChangeFixture {
     }
 
     fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
+        Self::with_delivered_files(later, old, delivered, executable_baseline, Vec::new())
+    }
+
+    fn with_delivered_files(
+        later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool,
+        files: Vec<(String, Option<Vec<u8>>)>,
+    ) -> Self {
         use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
         let (root, git, panel, item) = history_panel();
         std::fs::write(root.join(CHANGE_FILE), old).unwrap();
@@ -1584,9 +1591,11 @@ impl DeliveryChangeFixture {
         let task = format!("refs/heads/task/{item}");
         let item_path = Item::path(&item);
         let record = git.blob(&task, &item_path).unwrap();
-        let tree = git.tree_from(Some(&parent), &[
+        let mut changes = vec![
             (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
-        ]).unwrap();
+        ];
+        changes.extend(files);
+        let tree = git.tree_from(Some(&parent), &changes).unwrap();
         let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
         git.text(&["update-ref", &task, &source]).unwrap();
         let review = integrate::Integration::start(&root, &task, "main").unwrap()
@@ -1640,6 +1649,291 @@ impl DeliveryChangeFixture {
 
 impl Drop for DeliveryChangeFixture {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+}
+
+fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
+    let mut design = Session::new(Default::default());
+    design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
+    if packed { solidcraft_io::write_design_container(&design.doc).unwrap() }
+    else { solidcraft_io::write_design(&design.doc) }
+}
+
+fn begin_delivery_snapshot(f: &mut DeliveryChangeFixture) -> intcad_project::work_items::panel::DeliverySnapshotJob {
+    let history = history_state(&f.panel);
+    f.panel.begin_delivery_snapshot(&f.panel.context(), history["generation"].as_str().unwrap(), &f.commit, &f.receipt).unwrap()
+}
+
+#[test]
+fn panel_delivery_snapshot_reads_old_models_and_typed_records_without_touching_live_state() {
+    use intcad_project::work_items::Item;
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[("Bracket[1].sc", Some(&delivered_box(30, false)))], b"old", b"delivered", false,
+        vec![
+            ("Bracket[1].sc".into(), Some(delivered_box(3, true))),
+            ("Second.json".into(), Some(delivered_box(6, false))),
+            ("settings.json".into(), Some(br#"{"format":"custom/1","features":[]}"#.to_vec())),
+            ("tools.json".into(), Some(br#"{"name":"Options","params":[],"features":[{"id":1,"name":"Autoupdate","type":"flag"}]}"#.to_vec())),
+            ("package.json".into(), Some(br#"{"name":"example","version":"1.1.1"}"#.to_vec())),
+            ("tool.json".into(), Some(b"{not a native design}".to_vec())),
+        ],
+    );
+    let mut later_item = Item::new(f.item.clone(), "ticket", "Later title".into());
+    later_item.description = "Not delivered".into();
+    let tree = f.git.tree_from(Some(&f.tip), &[
+        (Item::path(&f.item), Some(serde_json::to_vec(&later_item).unwrap())),
+    ]).unwrap();
+    let later = f.git.commit_object(&tree, &[f.tip.clone()], "moved since history").unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &later, &f.tip]).unwrap();
+    std::fs::write(f.root.join("Bracket[1].sc"), delivered_box(60, false)).unwrap();
+    let mut live = Session::new(Default::default());
+    live.execute("solid.box", &json!({"length":90,"width":90,"height":90})).unwrap();
+    let live_doc = live.doc.to_json();
+    let before = |f: &DeliveryChangeFixture| (
+        f.git.resolve("HEAD").unwrap(), f.git.refs(&["refs"]).unwrap(),
+        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
+        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
+        std::fs::read(f.git.git_dir().join("index")).unwrap(),
+        std::fs::read(f.root.join("Bracket[1].sc")).unwrap(),
+        f.git.git_dir().join("intcad-work-items/tmp").read_dir().ok().map(|dir| dir.map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()),
+    );
+    let unchanged = before(f);
+    let context = f.panel.context();
+    let history = history_state(&f.panel);
+    let generation = history["generation"].as_str().unwrap();
+    for (commit, path) in [(&f.parent, f.receipt.as_str()), (&f.tip, f.receipt.as_str()), (&f.commit, "bogus")] {
+        assert!(f.panel.begin_delivery_snapshot(&context, generation, commit, path).is_err());
+    }
+    let worker = begin_delivery_snapshot(f);
+    let completion = std::thread::spawn(move || worker.run()).join().unwrap();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    assert_eq!(view.request.commit, f.commit);
+    assert_eq!(serde_json::to_value(&view.request).unwrap()["receiptPath"], f.receipt);
+    assert_eq!(view.definition.title, "Read delivery history");
+    assert_eq!(view.definition.id, f.item);
+    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery" && row.event.actor == "original"));
+    assert!(!view.activity.iter().any(|row| row.event.actor == "later"));
+    // The unchanged `Bracket.sc` came from the project's base; this is a
+    // delivery snapshot inventory, not a list of changed paths.
+    assert_eq!(view.models.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Bracket[1].sc", "Second.json"]);
+    assert_eq!(serde_json::to_value(&view).unwrap()["notices"], json!([
+        {"path":"tool.json","status":"unclassified","reason":"json_unreadable"}
+    ]));
+    assert!(f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "Bracket1.sc").is_err());
+    let mut frames = Vec::new();
+    for path in ["Bracket[1].sc", "Second.json"] {
+        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path).unwrap();
+        let completion = std::thread::spawn(move || job.run()).join().unwrap();
+        let frame = f.panel.complete_delivery_snapshot_model(completion).unwrap();
+        assert_eq!(frame.request.snapshot, view.request);
+        assert_eq!(frame.request.model.path, path);
+        assert_eq!(frame.request.model.mode, "100644");
+        assert_eq!(frame.request.model.object, f.git.resolve(&format!("{}:{path}", f.commit)).unwrap());
+        assert!(!frame.scene.meshes.is_empty());
+        frames.push(frame);
+    }
+    for (frame, size) in frames.iter().zip([3.0_f64, 6.0]) {
+        assert!((frame.scene.meshes[0].mesh.bounds().diagonal() - 3.0_f64.sqrt() * size).abs() < 1e-6);
+    }
+    assert!((frames[1].camera.distance / frames[0].camera.distance - 2.0).abs() < 1e-6);
+    assert_eq!(live.doc.to_json(), live_doc);
+    assert_eq!(before(f), unchanged);
+}
+
+#[test]
+fn panel_delivery_snapshot_discards_late_close_reselect_history_and_checkout_results() {
+    use intcad_project::work_items::panel::DeliverySnapshotError;
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[], b"old", b"delivered", false, vec![
+            ("First.sc".into(), Some(delivered_box(3, false))),
+            ("Second.sc".into(), Some(delivered_box(6, false))),
+        ],
+    );
+    let context = f.panel.context();
+    let job = begin_delivery_snapshot(f);
+    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
+    assert!(matches!(f.panel.begin_delivery_snapshot(&context, &generation, &f.commit, &f.receipt), Err(DeliverySnapshotError::Busy)));
+    let late = job.run();
+    assert!(f.panel.close_delivery_snapshot(&context));
+    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
+    let pending = begin_delivery_snapshot(f).run();
+    let replacement = begin_delivery_snapshot(f).run();
+    assert!(matches!(f.panel.complete_delivery_snapshot(pending), Err(DeliverySnapshotError::Stale)));
+    let view = f.panel.complete_delivery_snapshot(replacement).unwrap();
+    let id = &view.request.id;
+    let late = f.panel.begin_delivery_snapshot_model(&context, id, "First.sc").unwrap().run();
+    let selected = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
+    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
+    assert_eq!(f.panel.complete_delivery_snapshot_model(selected).unwrap().request.model.path, "Second.sc");
+    let late = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
+    f.reload();
+    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
+    let ready = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(ready).unwrap();
+    let late = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "First.sc").unwrap().run();
+    assert!(f.panel.close_delivery_snapshot(&context));
+    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
+    let late = begin_delivery_snapshot(f).run();
+    assert!(f.panel.open(&context, &f.item));
+    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
+    f.reload();
+    let late = begin_delivery_snapshot(f).run();
+    let linked = f.root.join("alternate-checkout");
+    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.parent]).unwrap();
+    f.panel.observe(Some(&linked));
+    assert_ne!(f.panel.context(), context);
+    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
+}
+
+#[test]
+fn panel_delivery_snapshot_reports_unsupported_and_limited_models_and_stays_offline() {
+    use intcad_project::work_items::panel::DeliverySnapshotError as Error;
+    let mut design = Session::new(Default::default());
+    design.execute("solid.box", &json!({"length":3,"width":3,"height":3})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut design.doc);
+    doc.links.insert(0, solidcraft_engine::doc::DesignLink {
+        path: "file:///does-not-exist.sc".into(), feature: doc.features[0].id,
+        inherited: Vec::new(), file_sha256: None,
+    });
+    let linked = solidcraft_io::write_design(doc);
+    doc.links.clear();
+    doc.name = "x".repeat(2 * 1024 * 1024 + 1);
+    let expanded = solidcraft_io::write_design_container(doc).unwrap();
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[], b"old", b"delivered", false, vec![
+            ("Linked.sc".into(), Some(linked)),
+            ("Draw.scdwg".into(), Some(b"drawing".to_vec())),
+            ("Future.json".into(), Some(br#"{"format":"solidcraft/100000","params":[],"features":[]}"#.to_vec())),
+            ("Huge.sc".into(), Some(vec![b'x'; 1024 * 1024 + 1])),
+            ("Expanded.sc".into(), Some(expanded)),
+            ("Valid.sc".into(), Some(delivered_box(3, false))),
+        ],
+    );
+    let context = f.panel.context();
+    let completion = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    let mut model = |path| {
+        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path)?;
+        f.panel.complete_delivery_snapshot_model(job.run())
+    };
+    for path in ["Linked.sc", "Draw.scdwg", "Future.json"] {
+        assert!(matches!(model(path), Err(Error::Unsupported { .. })), "{path}");
+    }
+    for path in ["Huge.sc", "Expanded.sc"] {
+        assert!(matches!(model(path), Err(Error::Limited { .. })), "{path}");
+    }
+    let blob = f.git.resolve(&format!("{}:Valid.sc", f.commit)).unwrap();
+    let path = f.git.git_dir().join("objects").join(&blob[..2]).join(&blob[2..]);
+    std::fs::remove_file(path).unwrap();
+    assert!(matches!(model("Valid.sc"), Err(Error::Incomplete { .. })));
+    let offline = begin_delivery_snapshot(f);
+    f.git.text(&["config", "remote.absent.promisor", "true"]).unwrap();
+    assert!(matches!(f.panel.complete_delivery_snapshot(offline.run()), Err(Error::Incomplete { .. })));
+}
+
+#[test]
+fn panel_delivery_snapshot_does_not_return_a_truncated_inventory() {
+    use intcad_project::work_items::panel::DeliverySnapshotError;
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[], b"old", b"delivered", false, (0..64).map(|i| (
+            format!("model{i}.sc"), Some(delivered_box(3, false)),
+        )).collect(),
+    );
+    let completion = begin_delivery_snapshot(f).run();
+    assert!(matches!(f.panel.complete_delivery_snapshot(completion), Err(DeliverySnapshotError::Limited { .. })));
+}
+
+fn assert_snapshot_json_limit(path: &str, bytes: Vec<u8>, reason: &str) {
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[], b"old", b"delivered", false, vec![
+            (path.into(), Some(bytes)),
+            ("Valid.sc".into(), Some(delivered_box(3, false))),
+            ("ordinary.json".into(), Some(br#"{"name":"settings","format":"vendor/1"}"#.to_vec())),
+        ],
+    );
+    let completion = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    assert_eq!(view.definition.id, f.item);
+    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
+    assert_eq!(view.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Valid.sc"]);
+    let serialized = serde_json::to_value(&view).unwrap();
+    assert_eq!(serialized["notices"], json!([{"path":path,"status":"limited","reason":reason}]));
+    let context = f.panel.context();
+    assert!(f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path).is_err());
+    let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "Valid.sc").unwrap();
+    assert!(!f.panel.complete_delivery_snapshot_model(job.run()).unwrap().scene.meshes.is_empty());
+}
+
+#[test]
+fn panel_delivery_snapshot_reports_oversized_json_without_blocking_known_models() {
+    let large_json = serde_json::to_vec(&json!({"ordinaryConfig":" ".repeat(1024 * 1024)})).unwrap();
+    assert_snapshot_json_limit("Large.json", large_json, "json_blob_size");
+}
+
+#[test]
+fn panel_delivery_snapshot_preserves_full_model_inventory_alongside_a_notice() {
+    let design = delivered_box(3, false);
+    let mut files: Vec<_> = (0..63).map(|i| (format!("Model{i:02}.sc"), Some(design.clone()))).collect();
+    let large_json = serde_json::to_vec(&json!({"ordinaryConfig":" ".repeat(1024 * 1024)})).unwrap();
+    files.push(("ZLarge.json".into(), Some(large_json)));
+    let f = &mut DeliveryChangeFixture::with_delivered_files(&[], b"old", b"delivered", false, files);
+    let completion = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    assert_eq!(view.definition.id, f.item);
+    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
+    assert_eq!(view.models.len(), 64); // 63 added models and the base Bracket.sc.
+    assert_eq!(view.models.last().unwrap().path, "Model62.sc");
+    let serialized = serde_json::to_value(&view).unwrap();
+    assert_eq!(serialized["notices"], json!([{"path":"ZLarge.json","status":"limited","reason":"json_blob_size"}]));
+    assert_eq!(serialized["noticesOverflow"], false);
+    let job = f.panel.begin_delivery_snapshot_model(&f.panel.context(), &view.request.id, "Model62.sc").unwrap();
+    assert!(!f.panel.complete_delivery_snapshot_model(job.run()).unwrap().scene.meshes.is_empty());
+}
+
+#[test]
+fn panel_delivery_snapshot_caps_notices_and_still_classifies_models_after_overflow() {
+    let mut files: Vec<_> = (0..65).map(|i| (format!("Config{i:02}.json"), Some(b"{unclassified}".to_vec()))).collect();
+    files.push(("ZModel.json".into(), Some(delivered_box(3, false))));
+    let f = &mut DeliveryChangeFixture::with_delivered_files(&[], b"old", b"delivered", false, files);
+    let completion = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    assert_eq!(view.definition.id, f.item);
+    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
+    assert_eq!(view.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "ZModel.json"]);
+    let serialized = serde_json::to_value(&view).unwrap();
+    assert_eq!(serialized["notices"].as_array().unwrap().len(), 64);
+    assert_eq!(serialized["notices"][63]["path"], "Config63.json");
+    assert_eq!(serialized["noticesOverflow"], true);
+}
+
+#[test]
+fn panel_delivery_snapshot_reports_native_json_zip_over_parser_limit() {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("container.json", options).unwrap();
+    zip.write_all(br#"{"format":"solidcraft-container/1"}"#).unwrap();
+    zip.start_file("document.json", options).unwrap();
+    zip.write_all(&delivered_box(3, false)).unwrap();
+    for i in 0..256 {
+        zip.start_file(format!("other/{i}"), options).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    assert!(bytes.len() < 1024 * 1024);
+    assert_snapshot_json_limit("Packed.json", bytes, "json_parser_limit");
+}
+
+#[test]
+fn panel_delivery_snapshot_bounds_native_parser_input_before_typed_validation() {
+    use intcad_project::work_items::panel::DeliverySnapshotError;
+    let mut doc: serde_json::Value = serde_json::from_slice(&delivered_box(3, false)).unwrap();
+    doc["timeline_groups"] = json!(vec![0; 257]);
+    let f = &mut DeliveryChangeFixture::with_delivered_files(
+        &[], b"old", b"delivered", false, vec![("ManyGroups.sc".into(), Some(serde_json::to_vec(&doc).unwrap()))],
+    );
+    let completion = begin_delivery_snapshot(f).run();
+    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
+    let job = f.panel.begin_delivery_snapshot_model(&f.panel.context(), &view.request.id, "ManyGroups.sc").unwrap();
+    assert!(matches!(f.panel.complete_delivery_snapshot_model(job.run()), Err(DeliverySnapshotError::Limited { .. })));
 }
 
 #[test]
