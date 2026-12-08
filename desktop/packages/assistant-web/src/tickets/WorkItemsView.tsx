@@ -1,18 +1,21 @@
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { post } from '../host';
-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+import { ask, post } from '../host';
+import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
+import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
-export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
+export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+  historyBusy: boolean;
+  answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const { context, detail, items } = view;
@@ -33,6 +36,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   const [deliveryRef, setDeliveryRef] = useState('');
   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
   const detailId = detail?.id ?? null;
+  const [historyItem, setHistoryItem] = useState<string | null>(null);
+  const historyButton = useRef<HTMLElement>(null);
+  const returnFromHistory = useRef(false);
+  const [comparisonPending, setComparisonPending] = useState(false);
+  const openComparison = (action: WorkItemsComparisonOpen) => {
+    if (comparisonPending) return;
+    setComparisonPending(true);
+    ask(action, () => setComparisonPending(false));
+  };
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -50,7 +62,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   const waiting = submitted !== null && !reply;
-  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain';
+  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending;
   const openDefinition = (next: DefinitionEditor) => {
     if (commentBlocksDefinition) return;
     // The editor can reread the snapshot and retire a terminal comment reply.
@@ -87,7 +99,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
     post({ type: 'ticket_work_items_refresh', context });
   };
   const submit = () => {
-    if (!canComment || !detailId || !tip || waiting || refreshing
+    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending
       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSubmitted({ id: detailId, request, text: draft });
@@ -98,6 +110,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
     else if (previous.current) rows.current.get(previous.current)?.focus();
     previous.current = detailId;
   }, [detailId]);
+  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
+  useEffect(() => {
+    if (!inHistory && historyItem !== null) setHistoryItem(null);
+    if (!inHistory && returnFromHistory.current) {
+      const trigger = historyButton.current;
+      (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
+      returnFromHistory.current = false;
+    }
+  }, [historyItem, inHistory]);
   useEffect(() => {
     if (view.comparison?.formalDelivery) returnToDelivery.current = true;
     else if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
@@ -112,17 +133,23 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   }, [view.comparison?.id]);
   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
+    onClose={() => {
+      returnFromHistory.current = true;
+      setHistoryItem(null);
+      post({ type: 'ticket_work_items_history_close', context });
+    }} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         {detail && !editor ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
+        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending} onClick={refresh}>
           {words.workItemsRefresh}
         </Button>}
       </header>
@@ -193,6 +220,8 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+            <Button ref={historyButton} size="sm" variant="ghost" disabled={historyBusy || commentBlocksDefinition}
+              onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
             {canWrite && detail.editTarget && detail.definition && (
               <Button ref={editDefinition} size="sm" variant="ghost" disabled={commentBlocksDefinition} onClick={() => {
                 if (!detail.editTarget || !detail.definition) return;
@@ -211,9 +240,9 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
                   ))}
                 </select>
                 {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
-                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || waiting || reply?.status === 'uncertain'}
+                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || commentBlocksDefinition}
                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
-                  onClick={() => deliveryTarget && post({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
+                  onClick={() => deliveryTarget && openComparison({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
                   {words.workItemsDeliveryOpen}
                 </button>
               </div>
@@ -223,15 +252,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
                 <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>
                 <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                   ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
-                  disabled={waiting || reply?.status === 'uncertain'}
-                  onClick={() => post({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                  disabled={commentBlocksDefinition}
+                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
                   {words.workItemsCompare}
                 </button>
               </div>
             ))}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
               </li>)}
             </ul> : null}
             <section className="space-y-2">
@@ -261,7 +290,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
-              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}
               </Button>
             </form>}

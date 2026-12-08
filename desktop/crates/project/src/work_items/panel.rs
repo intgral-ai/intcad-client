@@ -6,10 +6,10 @@ use serde::Serialize;
 
 use crate::project::tickets::{Host, MAX_COMMENT};
 
-use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
+use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
 use super::panel_compare::{Branch, Comparison, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
-use super::deliver::is_panel_destination;
+use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
 pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
@@ -27,6 +27,160 @@ pub struct Snapshot {
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
+    history: Option<HistoryView>,
+}
+
+/// The correlation tuple shared by a snapshot and its detached worker.
+/// `generation` is a string so it round-trips through JavaScript exactly.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct HistoryRequest {
+    context: String,
+    generation: String,
+    item: String,
+    target: String,
+    tip: String,
+}
+
+#[derive(Serialize)]
+struct HistoryView {
+    #[serde(flatten)]
+    request: HistoryRequest,
+    #[serde(flatten)]
+    state: HistoryState,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HistoryState {
+    Pending,
+    Stale,
+    Limited,
+    Incomplete,
+    Empty,
+    Receipts { receipts: Vec<HistoryReceipt> },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryReceipt {
+    commit: String,
+    path: String,
+    actor: String,
+    actor_provenance: &'static str,
+    target: String,
+    source: String,
+    candidate: String,
+    decision: Option<String>,
+    present: bool,
+    undone: bool,
+}
+
+impl HistoryReceipt {
+    fn from_verified(receipt: Receipt) -> Option<Self> {
+        let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
+        Some(Self {
+            commit: receipt.commit, path: receipt.path, actor: receipt.event.actor,
+            actor_provenance: "reported_unverified",
+            target: field("target")?, source: field("source")?, candidate: field("candidate")?,
+            decision: field("decision"), present: receipt.present, undone: receipt.undone,
+        })
+    }
+}
+
+/// Send this job to a bounded background worker. Never run it in snapshot/render
+/// code. It owns Git and the pin, not the panel, document, session, or account.
+pub struct HistoryJob {
+    git: Git,
+    request: HistoryRequest,
+}
+
+/// Pass the result back after observing the live checkout, not the job's root.
+pub struct HistoryCompletion {
+    request: HistoryRequest,
+    state: HistoryState,
+}
+
+impl HistoryRequest {
+    /// Preserve this correlation tuple for scheduler/worker failure.
+    pub fn unavailable(self) -> HistoryCompletion {
+        HistoryCompletion { request: self, state: HistoryState::Incomplete }
+    }
+}
+
+impl HistoryJob {
+    pub fn request(&self) -> &HistoryRequest {
+        &self.request
+    }
+
+    pub fn run(self) -> HistoryCompletion {
+        let request = self.request;
+        let state = match panel_history(&self.git, &request.item, &request.target, &request.tip) {
+            PanelHistoryResult::Stale => HistoryState::Stale,
+            PanelHistoryResult::Limited => HistoryState::Limited,
+            PanelHistoryResult::Incomplete => HistoryState::Incomplete,
+            PanelHistoryResult::Verified(history) if history.receipts.is_empty() => HistoryState::Empty,
+            PanelHistoryResult::Verified(history) => {
+                match history.receipts.into_iter().map(HistoryReceipt::from_verified).collect() {
+                    Some(receipts) => HistoryState::Receipts { receipts },
+                    None => HistoryState::Incomplete,
+                }
+            }
+        };
+        HistoryCompletion { request, state }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct HistoryTargetsRequest {
+    context: String,
+    generation: String,
+    item: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HistoryTargets {
+    Idle,
+    Pending { #[serde(flatten)] request: HistoryTargetsRequest },
+    Ready { branches: Vec<Branch> },
+    Empty,
+    Limited,
+    Unavailable,
+}
+
+/// Enumerates direct local history targets off the panel thread.
+pub struct HistoryTargetsJob {
+    git: Git,
+    request: HistoryTargetsRequest,
+}
+
+pub struct HistoryTargetsCompletion {
+    request: HistoryTargetsRequest,
+    targets: HistoryTargets,
+}
+
+impl HistoryTargetsRequest {
+    pub fn unavailable(self) -> HistoryTargetsCompletion {
+        HistoryTargetsCompletion { request: self, targets: HistoryTargets::Unavailable }
+    }
+}
+
+impl HistoryTargetsJob {
+    pub fn request(&self) -> &HistoryTargetsRequest {
+        &self.request
+    }
+
+    pub fn run(self) -> HistoryTargetsCompletion {
+        let targets = match self.git.bounded_history(true).direct_history_branches("refs/heads") {
+            Ok(branches) if branches.is_empty() => HistoryTargets::Empty,
+            Ok(branches) => HistoryTargets::Ready {
+                branches: branches.into_iter().map(|(reference, tip)| Branch { reference, tip }).collect(),
+            },
+            Err(GitError::ReadLimited) => HistoryTargets::Limited,
+            Err(_) => HistoryTargets::Unavailable,
+        };
+        HistoryTargetsCompletion { request: self.request, targets }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -86,6 +240,8 @@ struct Detail {
     locations: Vec<Location>,
     contributions: Vec<Branch>,
     delivery_targets: Vec<Branch>,
+    #[serde(rename = "historyTargets")]
+    history_targets: HistoryTargets,
     error: Option<String>,
 }
 
@@ -95,6 +251,7 @@ struct Detail {
 pub struct Panel {
     root: Option<PathBuf>,
     context: u64,
+    history_generation: u64,
     snapshot: Option<Snapshot>,
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
@@ -107,6 +264,78 @@ pub struct Panel {
 const MAX_DEFINITION_REQUESTS: usize = 512;
 
 impl Panel {
+    /// Begin the picker separately so the panel thread does not enumerate refs.
+    pub fn begin_history_targets(&mut self, context: &str, item: &str) -> Result<HistoryTargetsJob, String> {
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+        let detail = view.detail.as_mut().filter(|detail| detail.id == item).ok_or("the selected Work Item changed")?;
+        self.history_generation = self.history_generation.checked_add(1).ok_or("history request generations exhausted")?;
+        let request = HistoryTargetsRequest { context: context.into(), generation: self.history_generation.to_string(), item: item.into() };
+        detail.history_targets = HistoryTargets::Pending { request: request.clone() };
+        view.history = None;
+        Ok(HistoryTargetsJob { git: git.clone(), request })
+    }
+
+    /// Observe the live checkout before accepting picker or scan results.
+    pub fn complete_history_targets(&mut self, completion: HistoryTargetsCompletion) -> bool {
+        let Some(detail) = self.snapshot.as_mut().filter(|view| view.context == completion.request.context)
+            .and_then(|view| view.detail.as_mut()).filter(|detail| detail.id == completion.request.item) else {
+            return false;
+        };
+        if !matches!(&detail.history_targets, HistoryTargets::Pending { request } if *request == completion.request) {
+            return false;
+        }
+        detail.history_targets = completion.targets;
+        true
+    }
+
+    /// Admit only the exact selected item, direct ref and full tip shown in the
+    /// snapshot. This performs no Git calls and needs no account or write access.
+    pub fn begin_history(&mut self, context: &str, item: &str, target: &str, tip: &str) -> Result<HistoryJob, String> {
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+        let detail = view.detail.as_ref().filter(|detail| detail.id == item).ok_or("the selected Work Item changed")?;
+        let HistoryTargets::Ready { branches } = &detail.history_targets else {
+            return Err("load the local history branch choices first".into());
+        };
+        let pin = branches.iter().find(|branch| branch.reference == target && branch.tip == tip)
+            .ok_or("choose a listed local history branch and its displayed tip")?;
+        self.history_generation = self.history_generation.checked_add(1).ok_or("history request generations exhausted")?;
+        let request = HistoryRequest {
+            context: context.into(), generation: self.history_generation.to_string(), item: item.into(),
+            target: pin.reference.clone(), tip: pin.tip.clone(),
+        };
+        view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
+        Ok(HistoryJob { git: git.clone(), request })
+    }
+
+    /// The caller observes the live checkout immediately before delivery. This
+    /// gate performs no Git I/O and discards late or already-consumed results.
+    pub fn complete_history(&mut self, completion: HistoryCompletion) -> bool {
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == completion.request.context
+            && view.detail.as_ref().is_some_and(|detail| detail.id == completion.request.item)) else {
+            return false;
+        };
+        let Some(history) = view.history.as_mut().filter(|history| history.request == completion.request
+            && matches!(history.state, HistoryState::Pending)) else {
+            return false;
+        };
+        history.state = completion.state;
+        true
+    }
+
+    /// Close just the read-only history view. No comparison or editor is changed.
+    pub fn close_history(&mut self, context: &str) -> bool {
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else {
+            return false;
+        };
+        let mut closed = view.history.take().is_some();
+        if let Some(detail) = view.detail.as_mut() {
+            closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
+        }
+        closed
+    }
+
     /// Create a private writable copy of one pinned stage for the native editor.
     pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
         let actor = comparison_account(host)?;
@@ -253,7 +482,14 @@ impl Panel {
             view.comparison = None;
         }
         if refresh && result.is_ok() {
+            // This internal reread must not drop a terminal reply the page
+            // could not display while the comparison was open.
+            let refusal = self.snapshot.as_mut().and_then(|view| view.comment
+                .take_if(|reply| matches!(reply.result, CommentResult::Refused { .. })));
             self.refresh(context);
+            if let Some(view) = self.snapshot.as_mut().filter(|view| view.comment.is_none()) {
+                view.comment = refusal;
+            }
         }
         result
     }
@@ -337,8 +573,12 @@ impl Panel {
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else { return };
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
+            return;
+        }
+        let comparing = view.comparison.is_some();
+        if comparing && view.detail.as_ref().is_none_or(|detail| detail.id != id) {
             return;
         }
         if let Some(receipt) = self.comment_receipts.iter().find(|receipt| receipt.request == request) {
@@ -355,6 +595,8 @@ impl Panel {
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
             match (&self.store, tip) {
+                // A comment queued behind a delayed comparison still needs a reply.
+                _ if comparing => refuse("close the open comparison before submitting a comment"),
                 (Some(store), Some(tip)) if tip.tip == seen => {
                     let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
                     record_comment(store, id, &reference, seen, actor, text)
@@ -423,6 +665,7 @@ impl Panel {
             return false;
         };
         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+        view.history = None;
         true
     }
 
@@ -481,6 +724,7 @@ impl Panel {
             return false;
         };
         view.detail = None;
+        view.history = None;
         true
     }
 
@@ -496,6 +740,7 @@ impl Panel {
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             comparison: None, comparison_error: None,
+            history: None,
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -783,6 +1028,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
+        history_targets: HistoryTargets::Idle,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
         && let Some(found) = discovery.found.first()

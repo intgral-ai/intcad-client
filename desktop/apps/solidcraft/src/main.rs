@@ -221,7 +221,7 @@ fn changes_settings(event: &egui::Event) -> bool {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        solidcraft_ui_egui::tickets::poll_third_editor(&mut self.solve, ctx);
+        solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
         // Explicit account actions run before any paint, network or controlled dispatch this
         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
         // old session's commit authority before the control queue is read below.

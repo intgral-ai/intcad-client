@@ -25,6 +25,7 @@ members = [
     "crates/gpu",
     "crates/mcp",
     "crates/project",
+    "crates/project/windows-history-process",
     "crates/render-provider",
     "crates/render-resources",
     "crates/space-mouse",

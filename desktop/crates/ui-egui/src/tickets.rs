@@ -32,6 +32,29 @@ struct WorkItemsPicture {
     result: std::sync::mpsc::Receiver<Result<intcad_project::work_items::panel::ComparisonPicture, String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+enum HistoryCompletion {
+    Targets(intcad_project::work_items::panel::HistoryTargetsCompletion),
+    Scan(intcad_project::work_items::panel::HistoryCompletion),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HistoryCompletion {
+    fn apply(self, panel: &mut intcad_project::work_items::panel::Panel) {
+        match self {
+            Self::Targets(result) => { panel.complete_history_targets(result); }
+            Self::Scan(result) => { panel.complete_history(result); }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkItemsHistory {
+    thread: std::thread::JoinHandle<()>,
+    result: std::sync::mpsc::Receiver<HistoryCompletion>,
+    unavailable: HistoryCompletion,
+}
+
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
 pub struct State {
@@ -39,6 +62,8 @@ pub struct State {
     work_items: intcad_project::work_items::panel::Panel,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_picture: Option<WorkItemsPicture>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_history: Option<WorkItemsHistory>,
     #[cfg(not(target_arch = "wasm32"))]
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -206,6 +231,12 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
 fn observe_work_items(app: &mut SolveApp) {
     let root = root(app);
     app.tickets.work_items.observe(root.as_deref());
+    // A closed selection discards its completion, but not the occupied slot.
+    if app.tickets.work_items_history.as_ref().is_some_and(|worker| worker.thread.is_finished())
+        && let Some(worker) = app.tickets.work_items_history.take()
+    {
+        worker.result.try_recv().unwrap_or(worker.unavailable).apply(&mut app.tickets.work_items);
+    }
     // The job owns only immutable Git pins. The current native context is
     // checked after observing the live checkout and before displaying anything.
     if let Some(picture) = &app.tickets.work_items_picture {
@@ -220,15 +251,18 @@ fn observe_work_items(app: &mut SolveApp) {
     }
 }
 
-/// Reap closed scratch editors even when Tickets is hidden. Switching the
-/// checkout never imports or removes the old result.
+/// Reap Tickets workers and scratch editors even when Tickets is hidden.
+/// Switching the checkout never imports or removes an old editor result.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
+pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
-    if app.tickets.third_editor.is_none() {
+    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none() {
         return;
     }
     observe_work_items(app);
+    if app.tickets.work_items_history.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
     if let Some(editor) = &mut app.tickets.third_editor {
         let current = app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison()));
         if !current {
@@ -240,6 +274,32 @@ pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
             Ok(_) => {}
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_work_items_history(state: &mut State, context: &str, item: &str, pin: Option<(&str, &str)>) -> Result<(), String> {
+    if state.work_items_history.is_some() || state.work_items.has_open_comparison() {
+        return Err("another Tickets inspection is already running".into());
+    }
+    let (send, result) = std::sync::mpsc::channel();
+    let builder = std::thread::Builder::new().name("work-item-history".into());
+    let (thread, unavailable) = match pin {
+        Some((target, tip)) => {
+            let job = state.work_items.begin_history(context, item, target, tip)?;
+            let unavailable = HistoryCompletion::Scan(job.request().clone().unavailable());
+            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Scan(job.run())); }), unavailable)
+        }
+        None => {
+            let job = state.work_items.begin_history_targets(context, item)?;
+            let unavailable = HistoryCompletion::Targets(job.request().clone().unavailable());
+            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Targets(job.run())); }), unavailable)
+        }
+    };
+    match thread {
+        Ok(thread) => state.work_items_history = Some(WorkItemsHistory { thread, result, unavailable }),
+        Err(_) => unavailable.apply(&mut state.work_items),
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1169,6 +1229,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+            "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
@@ -1452,6 +1513,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_history_targets" | "ticket_work_items_history_read" | "ticket_work_items_history_close" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if kind == "ticket_work_items_history_close" {
+                app.tickets.work_items.close_history(context);
+                Ok(())
+            } else {
+                let pin = (kind == "ticket_work_items_history_read").then(|| (field("target"), field("tip")));
+                start_work_items_history(&mut app.tickets, context, field("item"), pin)
+            }
+        }
         "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
@@ -2094,6 +2166,33 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
         ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
         ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
+        ("workItemsHistoryOpen", "ui.work_items_history_open"),
+        ("workItemsHistoryClose", "ui.work_items_history_close"),
+        ("workItemsHistoryScope", "ui.work_items_history_scope"),
+        ("workItemsHistoryBranch", "ui.work_items_history_branch"),
+        ("workItemsHistoryChoose", "ui.work_items_history_choose"),
+        ("workItemsHistoryReload", "ui.work_items_history_reload"),
+        ("workItemsHistoryInspect", "ui.work_items_history_inspect"),
+        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending"),
+        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited"),
+        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable"),
+        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty"),
+        ("workItemsHistoryPending", "ui.work_items_history_pending"),
+        ("workItemsHistoryStale", "ui.work_items_history_stale"),
+        ("workItemsHistoryLimited", "ui.work_items_history_limited"),
+        ("workItemsHistoryIncomplete", "ui.work_items_history_incomplete"),
+        ("workItemsHistoryEmpty", "ui.work_items_history_empty"),
+        ("workItemsHistoryCommit", "ui.work_items_history_commit"),
+        ("workItemsHistoryPath", "ui.work_items_history_path"),
+        ("workItemsHistoryActor", "ui.work_items_history_actor"),
+        ("workItemsHistoryTarget", "ui.work_items_history_target"),
+        ("workItemsHistorySource", "ui.work_items_history_source"),
+        ("workItemsHistoryCandidate", "ui.work_items_history_candidate"),
+        ("workItemsHistoryDecision", "ui.work_items_history_decision"),
+        ("workItemsHistoryPresent", "ui.work_items_history_present"),
+        ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+        ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+        ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),

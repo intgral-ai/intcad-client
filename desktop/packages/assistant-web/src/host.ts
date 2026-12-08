@@ -507,6 +507,13 @@ export type TicketStringKey =
   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
+  | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
+  | 'workItemsHistoryBranch' | 'workItemsHistoryChoose' | 'workItemsHistoryReload' | 'workItemsHistoryInspect'
+  | 'workItemsHistoryTargetsPending' | 'workItemsHistoryTargetsLimited' | 'workItemsHistoryTargetsUnavailable' | 'workItemsHistoryTargetsEmpty'
+  | 'workItemsHistoryPending' | 'workItemsHistoryStale' | 'workItemsHistoryLimited' | 'workItemsHistoryIncomplete' | 'workItemsHistoryEmpty'
+  | 'workItemsHistoryCommit' | 'workItemsHistoryPath' | 'workItemsHistoryActor' | 'workItemsHistoryTarget'
+  | 'workItemsHistorySource' | 'workItemsHistoryCandidate' | 'workItemsHistoryDecision'
+  | 'workItemsHistoryPresent' | 'workItemsHistoryAbsent' | 'workItemsHistoryUndone' | 'workItemsHistoryNotUndone'
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
@@ -516,6 +523,27 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
 export interface WorkItemDefinitionPin { reference: string; tip: string }
+type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+export type WorkItemsHistoryTargets =
+  | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+  | ({ status: 'pending' } & WorkItemsHistoryRequest)
+  | { status: 'ready'; branches: WorkItemDefinitionPin[] };
+export interface WorkItemsHistoryReceipt {
+  commit: string;
+  path: string;
+  actor: string;
+  actorProvenance: 'reported_unverified';
+  target: string;
+  source: string;
+  candidate: string;
+  decision: string | null;
+  present: boolean;
+  undone: boolean;
+}
+export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: string } & (
+  | { status: 'pending' | 'stale' | 'limited' | 'incomplete' | 'empty' }
+  | { status: 'receipts'; receipts: WorkItemsHistoryReceipt[] }
+);
 export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
 interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
@@ -537,6 +565,7 @@ export interface WorkItemsSnapshot {
     locations: WorkItemLocation[];
     contributions?: { reference: string; tip: string }[];
     deliveryTargets?: { reference: string; tip: string }[];
+    historyTargets?: WorkItemsHistoryTargets;
     error: string | null;
   } | null;
   error: string | null;
@@ -545,6 +574,7 @@ export interface WorkItemsSnapshot {
   definitionReceipt?: WorkItemDefinitionReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
+  history?: WorkItemsHistory | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
@@ -576,21 +606,30 @@ export interface WorkItemsComparison {
 
 interface WorkItemsReviewFile { path: string; mode: string; object: string | null; canPreview: boolean }
 
-type WorkItemsPanelAction =
+type WorkItemsHistoryAsk =
+  | { type: 'ticket_work_items_history_targets'; context: string; item: string }
+  | { type: 'ticket_work_items_history_read'; context: string; item: string; target: string; tip: string };
+
+export type WorkItemsComparisonOpen =
+  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+
+type WorkItemsPanelAction = (
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen
+  | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string; ask?: number }
+  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
   | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
   | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
-  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_compare_publish'; context: string; comparison: string; candidate: string }
-  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string }
   | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
-  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
+  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+) & { ask?: number };
 
 export interface TicketsState {
   view: 'tickets';
@@ -603,6 +642,7 @@ export interface TicketsState {
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  workItemsHistoryBusy?: boolean;
   workItemsThirdEditor?: WorkItemsThirdEditor | null;
   workItemsThirdBusy?: boolean;
   workItemsThirdRetained?: string | null;
@@ -708,7 +748,8 @@ let latest: TicketsState | null = null;
 const ANSWER_WAIT_MS = 10_000;
 
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
-export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
+  | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
   asked += 1;
   const number = asked;
   if (then) {
@@ -718,6 +759,7 @@ export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type:
     }, ANSWER_WAIT_MS);
   }
   post({ ...action, ask: number });
+  return number;
 }
 
 /** The tickets view's state as the host last pushed it. */

@@ -316,6 +316,86 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
     history_at(&git, item, target_ref, &tip)
 }
 
+pub(super) enum PanelHistoryResult {
+    Verified(History),
+    Stale,
+    Incomplete,
+    Limited,
+}
+
+/// The panel accepts an exact direct ref and full object ID from its snapshot;
+/// unlike CLI history this never resolves a revision expression or follows a ref.
+pub(super) fn panel_history(git: &Git, item: &str, target: &str, tip: &str) -> PanelHistoryResult {
+    at_history_pin(git, target, tip, |git| history_at(git, item, target, tip))
+}
+
+fn at_history_pin(
+    git: &Git, target: &str, tip: &str, scan: impl FnOnce(&Git) -> Result<History, DeliveryError>,
+) -> PanelHistoryResult {
+    use PanelHistoryResult::*;
+    fn read_error(error: DeliveryError) -> PanelHistoryResult {
+        if matches!(error, DeliveryError::Git(GitError::ReadLimited)) { Limited } else { Incomplete }
+    }
+    let matches = |git: &Git| -> Result<bool, GitError> {
+        Ok(git.direct_history_branches(target)?.iter().any(|(name, object)| name == target && object == tip))
+    };
+    let read = git.bounded_history(false);
+    match matches(&read) {
+        Ok(false) => return Stale,
+        Err(error) => return read_error(error.into()),
+        Ok(true) => {}
+    }
+    let result = prepare_history_scan(&read, tip).and_then(|()| scan(&read));
+    match matches(&git.bounded_history(true)) {
+        Ok(false) => Stale,
+        Err(error) => read_error(error.into()),
+        Ok(true) => match result {
+            Ok(history) => Verified(history),
+            Err(error) => read_error(error),
+        },
+    }
+}
+
+fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
+    let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
+    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+        return Err(incomplete());
+    }
+    // Detect promisor packs even if a remote's promisor config was removed.
+    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
+    match std::fs::read_dir(packs) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index == 4096 {
+                    return Err(GitError::ReadLimited.into());
+                }
+                let entry = entry.map_err(|_| incomplete())?;
+                if Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "promisor") {
+                    return Err(incomplete());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(incomplete()),
+    }
+    if git.text(&["cat-file", "-t", tip])? != "commit" {
+        return Err(incomplete());
+    }
+    // Probe the unfiltered walk first; limiting only path-matching commits is
+    // not a bound when a long history has little or no Work Items activity.
+    let count = git.text(&["rev-list", "--first-parent", "--max-count=2049", "--count", tip])?;
+    if count.parse::<usize>().map_err(|_| incomplete())? > 2048 {
+        return Err(GitError::ReadLimited.into());
+    }
+    Ok(())
+}
+
+fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
+    let (meta, path) = entry.split_once('\t')?;
+    let (mode_kind, oid) = meta.rsplit_once(' ')?;
+    matches!(mode_kind, "100644 blob" | "100755 blob").then_some((oid, path))
+}
+
 fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
     let dir = format::Item::event_dir(item);
     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
@@ -323,12 +403,27 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
     let mut seen = BTreeSet::new();
     for commit in commits.lines().filter(|commit| !commit.is_empty()) {
         let parents = git.parents(commit)?;
-        let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?;
-        for path in paths.split_terminator('\0') {
+        let paths = if git.has_history_budget() {
+            git.text(&["ls-tree", "-r", "-z", commit, "--", &dir])?
+        } else {
+            git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?
+        };
+        for entry in paths.split_terminator('\0') {
+            let (blob, path) = if git.has_history_budget() {
+                let Some((blob, path)) = history_tree_entry(entry) else { continue };
+                (Some(blob), path)
+            } else {
+                (None, entry)
+            };
             if seen.contains(path) || format::event_id(path, item).is_none() {
                 continue;
             }
-            let Some(bytes) = git.blob(commit, path)? else { continue };
+            let bytes = if let Some(blob) = blob {
+                git.history_blob(blob)?
+            } else {
+                let Some(bytes) = git.blob(commit, path)? else { continue };
+                bytes
+            };
             let Ok(event) = format::parse_event(&bytes) else { continue };
             if event.kind != "delivery"
                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
@@ -338,11 +433,20 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
                 continue;
             }
             seen.insert(path.to_string());
+            let present = if let Some(blob) = blob {
+                // Object IDs prove unchanged bytes without loading a newer payload
+                // or interpreting an unreadable tree as a missing receipt.
+                let entries = git.text(&["ls-tree", "-z", tip, "--", path])?;
+                entries.split_terminator('\0').filter_map(history_tree_entry)
+                    .any(|(object, entry)| entry == path && object == blob)
+            } else {
+                git.blob(tip, path)?.as_deref() == Some(bytes.as_slice())
+            };
             receipts.push(Receipt {
                 event,
                 path: path.to_string(),
                 commit: commit.to_string(),
-                present: git.blob(tip, path)?.as_deref() == Some(bytes.as_slice()),
+                present,
                 undone: false,
             });
         }
@@ -418,6 +522,9 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
             return Ok(false);
         }
         let load = |object| -> Result<Vec<u8>, DeliveryError> {
+            if git.has_history_budget() {
+                return Ok(git.history_blob(object)?);
+            }
             let output = git.output(&["cat-file", "blob", object])?;
             if !output.status.success() {
                 return Err(DeliveryError::Invalid("could not load an undo verification blob".into()));
@@ -453,6 +560,13 @@ fn modified_blob_pair(metadata: &[u8]) -> Option<(&str, &str, &str)> {
 }
 
 fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bool, DeliveryError> {
+    // Git's merge-file rejects a NUL in the first 8,000 bytes of any input.
+    // Binary deltas can still be verified by exact equality above, but this
+    // text-only fallback cannot prove a non-exact binary undo.
+    const GIT_BINARY_PROBE: usize = 8_000;
+    if git.has_history_budget() && blobs.iter().any(|bytes| bytes[..bytes.len().min(GIT_BINARY_PROBE)].contains(&0)) {
+        return Ok(false);
+    }
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -462,13 +576,28 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
             let _ = std::fs::remove_dir(&self.0);
         }
     }
-    let dir = std::env::temp_dir().join(format!("intcad-undo-{}", format::new_id()));
-    let mut builder = std::fs::DirBuilder::new();
+    let temp = if git.has_history_budget() {
+        // Text replay needs scratch files, but never inside the user's project,
+        // its Git metadata, or a linked worktree's common Git directory.
+        let canonical = |path: &Path| std::fs::canonicalize(path).map_err(|error| DeliveryError::Io(error.to_string()));
+        let scratch = canonical(&std::env::temp_dir())?;
+        let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
+        if scratch.starts_with(git.root()) || scratch.starts_with(git.git_dir()) || scratch.starts_with(common) {
+            return Err(DeliveryError::Invalid("undo verification requires a temporary directory outside the checkout".into()));
+        }
+        scratch
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = temp.join(format!("intcad-undo-{}", format::new_id()));
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(&dir).map_err(|error| DeliveryError::Io(error.to_string()))?;
     let scratch = Scratch(dir);
     let files = ["current", "base", "incoming"].map(|name| scratch.0.join(name));
@@ -478,6 +607,9 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
     use std::ffi::OsStr;
     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
+    if git.has_history_budget() && !matches!(output.status.code(), Some(0..=127)) {
+        return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
+    }
     Ok(output.status.success() && output.stdout == result)
 }
 
@@ -488,22 +620,40 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: 
     else {
         return Ok(false);
     };
-    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && (!git.has_history_budget() || id.len() == commit.len());
     if parents.first().map(String::as_str) != Some(target)
         || !reference.starts_with("refs/heads/")
         || !valid_id(source)
         || !valid_id(candidate)
-        || git.object_kind(candidate)?.as_deref() != Some("tree")
     {
+        return Ok(false);
+    }
+    if git.has_history_budget() {
+        if git.text(&["cat-file", "-t", candidate])? != "tree" || git.text(&["cat-file", "-t", source])? != "commit" {
+            return Ok(false);
+        }
+    } else if git.object_kind(candidate)?.as_deref() != Some("tree") {
         return Ok(false);
     }
     match parents {
         [_, second] if second == source => {}
-        [first] if git.output(&["merge-base", "--is-ancestor", source, first])?.status.success() => {}
+        [first] => {
+            let status = git.output(&["merge-base", "--is-ancestor", source, first])?.status;
+            if !status.success() {
+                if git.has_history_budget() && status.code() != Some(1) {
+                    return Err(DeliveryError::Invalid("could not verify the delivery source's ancestry".into()));
+                }
+                return Ok(false);
+            }
+        }
         _ => return Ok(false),
     }
     let tree = git.commit_tree(commit)?;
     let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", candidate, &tree])?;
+    if git.has_history_budget() && !diff.status.success() {
+        return Err(DeliveryError::Invalid("could not verify the delivery tree delta".into()));
+    }
     Ok(diff.status.success() && diff.stdout == format!("A\0{path}\0").as_bytes())
 }
 
@@ -689,4 +839,24 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
         .split_terminator('\0')
         .map(str::to_string)
         .collect())
+}
+
+#[cfg(test)]
+mod panel_history_tests {
+    use super::*;
+
+    #[test]
+    fn panel_history_checks_the_same_direct_pin_again_after_scanning() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let target = "refs/heads/release";
+        let tip = git.resolve("HEAD").unwrap();
+        git.text(&["update-ref", target, &tip]).unwrap();
+        let result = at_history_pin(&git, target, &tip, |scan_git| {
+            let history = history_at(scan_git, "item", target, &tip)?;
+            git.text(&["update-ref", "-d", target, &tip]).unwrap();
+            Ok(history)
+        });
+        assert!(matches!(result, PanelHistoryResult::Stale));
+    }
 }

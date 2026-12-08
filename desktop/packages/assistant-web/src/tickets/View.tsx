@@ -114,6 +114,7 @@ export function Tickets({ state }: { state: TicketsState }) {
   // Each state the host pushes answers the requests it was pushed for.
   useEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }

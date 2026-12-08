@@ -9,6 +9,10 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::git_history_process::capture_history_output;
 
 /// A Git command that did not succeed, or Git that is not installed.
 #[derive(Debug)]
@@ -25,6 +29,8 @@ pub enum GitError {
     Repository(String),
     /// The requested path is not inside this repository.
     OutsideRepository(String),
+    /// The panel's read-only history budget was exhausted.
+    ReadLimited,
 }
 
 impl fmt::Display for GitError {
@@ -48,6 +54,7 @@ impl fmt::Display for GitError {
                 }
             }
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
+            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
         }
     }
 }
@@ -97,7 +104,22 @@ pub struct Git {
     version: Version,
     index: Option<PathBuf>,
     exact_local_objects: bool,
+    history_budget: Option<Arc<Mutex<HistoryBudget>>>,
 }
+
+/// Bounds apply to verification as well as traversal, including probes of malformed events.
+/// Each scan has a best-effort 5 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
+/// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
+/// short deadline so a limited scan can still report a ref race.
+#[derive(Debug)]
+struct HistoryBudget {
+    until: Instant,
+    commands: usize,
+    bytes: usize,
+}
+
+const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
+const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
 impl Git {
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
@@ -131,6 +153,7 @@ impl Git {
             version,
             index: None,
             exact_local_objects: false,
+            history_budget: None,
         })
     }
 
@@ -204,6 +227,15 @@ impl Git {
 
     /// Run a command and return its complete output without judging the status.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
+        if let Some(budget) = &self.history_budget {
+            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
+            let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
+            let output = bounded_history_output(&self.toplevel, args, cap, until)?;
+            budget.bytes -= output.stdout.len() + output.stderr.len();
+            return Ok(output);
+        }
         run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.exact_local_objects)
     }
 
@@ -220,6 +252,71 @@ impl Git {
     pub(crate) fn exact_local_objects(mut self) -> Self {
         self.exact_local_objects = true;
         self
+    }
+
+    pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
+        let mut git = self.clone().exact_local_objects();
+        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
+            until: Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) },
+            commands: if final_probe { 1 } else { 512 },
+            bytes: 16 * HISTORY_COMMAND_BYTES,
+        })));
+        git
+    }
+
+    pub(super) fn has_history_budget(&self) -> bool {
+        self.history_budget.is_some()
+    }
+
+    /// Only real branch names, not symbolic aliases or peeled revisions. Run
+    /// off-thread with a history budget; `--count` also caps picker result rows.
+    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
+        const MAX_PICKER_REFS: usize = 1024;
+        debug_assert!(self.has_history_budget());
+        let count = format!("--count={}", MAX_PICKER_REFS + 1);
+        let output = self.output(&["for-each-ref", &count, "--format=%(refname)%00%(objectname)%00%(symref)", pattern])?;
+        if !output.status.success() {
+            return Err(git_failed("for-each-ref", &output));
+        }
+        // Git can exit 0 after omitting a broken ref. Neither partial output
+        // nor a diagnostic-only result is evidence of a complete branch list.
+        if !output.stderr.is_empty() {
+            return Err(GitError::Repository("Git reported an incomplete local branch list".into()));
+        }
+        if output.stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let invalid = || GitError::Repository("could not decode the local Git branch list".into());
+        let rows = output.stdout.strip_suffix(b"\n").ok_or_else(invalid)?;
+        let mut branches = Vec::new();
+        for (index, line) in rows.split(|&byte| byte == b'\n').enumerate() {
+            if index == MAX_PICKER_REFS {
+                return Err(GitError::ReadLimited);
+            }
+            let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).map_err(|_| invalid())?;
+            let (reference, rest) = line.split_once('\0').ok_or_else(invalid)?;
+            let (object, symbolic) = rest.split_once('\0').ok_or_else(invalid)?;
+            if symbolic.is_empty() && reference.starts_with("refs/heads/") {
+                if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                branches.push((reference.to_owned(), object.to_owned()));
+            }
+        }
+        Ok(branches)
+    }
+
+    pub(super) fn history_blob(&self, object: &str) -> Result<Vec<u8>, GitError> {
+        let size = self.text(&["cat-file", "-s", object])?.parse::<u64>()
+            .map_err(|_| GitError::Repository("could not read the history blob size".into()))?;
+        if size > HISTORY_COMMAND_BYTES as u64 {
+            return Err(GitError::ReadLimited);
+        }
+        let output = self.output(&["cat-file", "blob", object])?;
+        if !output.status.success() || output.stdout.len() as u64 != size {
+            return Err(git_failed("cat-file blob", &output));
+        }
+        Ok(output.stdout)
     }
 
     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
@@ -872,6 +969,30 @@ fn run_git_with<S: AsRef<OsStr>>(
         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
 }
 
+fn bounded_history_output<S: AsRef<OsStr>>(
+    directory: &Path, args: &[S], cap: usize, until: Instant,
+) -> Result<Output, GitError> {
+    let mut command = git_command(directory, None, true);
+    command
+        // Do not invoke signature verification, transport helpers (even on old Git),
+        // or use grafts/commit graphs in place of the recorded parent objects.
+        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false", "--literal-pathspecs"])
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env_remove("GIT_SHALLOW_FILE");
+    match args.split_first() {
+        Some((name, rest)) if name.as_ref() == "diff-tree" => {
+            command.arg(name).args(["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]).args(rest);
+        }
+        Some((name, rest)) if name.as_ref() == "log" => {
+            command.arg(name).arg("--no-notes").args(rest);
+        }
+        _ => { command.args(args); }
+    }
+    capture_history_output(&mut command, cap, until)
+}
+
 fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
     let mut command = Command::new("git");
     command
@@ -911,6 +1032,55 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    #[ignore = "subprocess fixture for the bounded history pipe"]
+    fn history_pipe_child_fixture() {
+        let Ok(role) = std::env::var("INTCAD_TEST_HISTORY_PIPE") else { return };
+        let path = std::env::var_os("INTCAD_TEST_HISTORY_PIPE_PATH").unwrap();
+        if role == "parent" {
+            let _descendant = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored"])
+                .env("INTCAD_TEST_HISTORY_PIPE", "descendant")
+                .spawn().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+        } else if role == "noisy" {
+            print!("{}", "o".repeat(700));
+            eprint!("{}", "e".repeat(700));
+        } else {
+            std::fs::write(Path::new(&path).join("ready"), b"stdout inherited").unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            std::fs::write(Path::new(&path).join("survived"), b"not terminated").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn panel_history_pipe_caps_combined_stdout_and_diagnostics() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored", "--nocapture"])
+            .env("INTCAD_TEST_HISTORY_PIPE", "noisy").env("INTCAD_TEST_HISTORY_PIPE_PATH", ".");
+        let output = capture_history_output(&mut command, 1024, Instant::now() + Duration::from_secs(2));
+        assert!(matches!(output, Err(GitError::ReadLimited)));
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn panel_history_pipe_deadline_terminates_child_with_inherited_stdout() {
+        let scratch = crate::work_items::test_support::scratch_repo();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored"])
+            .env("INTCAD_TEST_HISTORY_PIPE", "parent").env("INTCAD_TEST_HISTORY_PIPE_PATH", &scratch);
+        let start = Instant::now();
+        let output = capture_history_output(&mut command, 1024, start + Duration::from_secs(1));
+        assert!(matches!(output, Err(GitError::ReadLimited)));
+        assert!(start.elapsed() < Duration::from_millis(1400), "the inherited pipe must not delay cleanup");
+        assert!(scratch.join("ready").is_file(), "the descendant inherited stdout before the deadline");
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!scratch.join("survived").exists(), "the descendant must not outlive cleanup");
+    }
 
     #[test]
     fn installed_git_is_recent_enough() {
