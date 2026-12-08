@@ -507,7 +507,7 @@ export interface WorkItemsSnapshot {
     error: string | null;
   } | null;
   error: string | null;
-  comment?: ({ request: string } & (
+  comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
     | { status: 'refused'; error: string }

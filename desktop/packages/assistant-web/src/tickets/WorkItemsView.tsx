@@ -41,7 +41,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
   }, [refreshing, view.comment]);
   const refresh = () => {
     if (reply?.status === 'stale') setRefreshing(true);
-    else setSubmitted(null);
+    else if (reply?.status !== 'uncertain') setSubmitted(null);
     post({ type: 'ticket_work_items_refresh', context });
   };
   const submit = () => {
@@ -62,7 +62,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         {detail ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
@@ -78,6 +78,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
             {reply.needs_recovery && <p>{words.workItemsCommentRecovery}</p>}
           </div>
         )}
+        {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
@@ -118,7 +119,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
               </li>)}
             </ul> : null}
             <section className="space-y-2">
@@ -147,7 +148,6 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
                 onChange={event => updateDraft(detail.id, event.target.value)} />
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
-              {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}

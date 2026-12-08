@@ -1,6 +1,6 @@
 //! Local, read-only snapshots for the existing Tickets view.
 
-use std::{collections::{BTreeSet, VecDeque}, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, VecDeque}, path::{Path, PathBuf}};
 
 use serde::Serialize;
 
@@ -21,6 +21,7 @@ pub struct Snapshot {
 #[derive(Clone, Serialize)]
 struct CommentReply {
     request: String,
+    item: String,
     #[serde(flatten)]
     result: CommentResult,
 }
@@ -29,9 +30,22 @@ struct CommentReply {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum CommentResult {
     Recorded { commit: String, needs_recovery: bool },
-    Uncertain { error: String },
+    Uncertain { error: String, #[serde(skip)] publication: CommentPublication },
     Stale,
     Refused { error: String },
+}
+
+#[derive(Clone)]
+struct CommentPublication {
+    update: RefUpdate,
+    path: String,
+    blob: String,
+}
+
+enum BranchEvidence {
+    Recorded,
+    Absent { changed: bool },
+    Unknown,
 }
 
 #[derive(Serialize)]
@@ -70,7 +84,7 @@ pub struct Panel {
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
     comment_receipts: VecDeque<CommentReply>,
-    uncertain_items: BTreeSet<String>,
+    uncertain_items: BTreeMap<String, CommentReply>,
 }
 
 impl Panel {
@@ -88,8 +102,8 @@ impl Panel {
             return;
         }
         let refuse = |error: &str| CommentResult::Refused { error: error.into() };
-        let result = if self.uncertain_items.contains(id) {
-            CommentResult::Uncertain { error: "check the local branch and recover the previous write before retrying".into() }
+        let result = if let Some(pending) = self.uncertain_items.get(id) {
+            pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
@@ -105,9 +119,9 @@ impl Panel {
         } else {
             refuse("sign in to submit a Work Items comment")
         };
-        let reply = CommentReply { request: request.into(), result };
+        let reply = CommentReply { request: request.into(), item: id.into(), result };
         if matches!(reply.result, CommentResult::Uncertain { .. }) {
-            self.uncertain_items.insert(id.into());
+            self.uncertain_items.entry(id.into()).or_insert_with(|| reply.clone());
         }
         if matches!(reply.result, CommentResult::Recorded { .. }) {
             self.read(Some(id));
@@ -159,7 +173,37 @@ impl Panel {
             return false;
         };
         let selected = view.detail.as_ref().map(|detail| detail.id.clone());
+        let active = view.comment.as_ref().filter(|reply| matches!(reply.result, CommentResult::Uncertain { .. })).cloned();
+        let item_to_recheck = active.as_ref().map(|reply| reply.item.clone()).or_else(|| selected.clone());
         self.read(selected.as_deref());
+        if let Some(id) = item_to_recheck
+            && let Some(mut reply) = self.uncertain_items.get(&id).cloned()
+        {
+            if let Some(active) = active {
+                reply.request = active.request;
+            }
+            if let (Some(store), CommentResult::Uncertain { publication, .. }) = (&self.store, &reply.result) {
+                let next = match publication.evidence(store.git()) {
+                    BranchEvidence::Recorded => Some(CommentResult::Recorded { commit: publication.update.new.clone(), needs_recovery: true }),
+                    BranchEvidence::Absent { .. } => Some(CommentResult::Refused {
+                        error: "the comment was not found on the local branch; submit the retained draft if you still want to record it".into(),
+                    }),
+                    BranchEvidence::Unknown => None,
+                };
+                if let Some(next) = next {
+                    self.uncertain_items.remove(&id);
+                    for cached in self.comment_receipts.iter_mut().filter(|cached| cached.item == id
+                        && matches!(cached.result, CommentResult::Uncertain { .. }))
+                    {
+                        cached.result = next.clone();
+                    }
+                    reply.result = next;
+                }
+            }
+            if let Some(view) = self.snapshot.as_mut() {
+                view.comment = Some(reply);
+            }
+        }
         true
     }
 
@@ -237,7 +281,8 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
         let update = RefUpdate { name: reference.into(), new: commit.clone(), old: seen.into() };
         // A checked-out task must be installed with its index and work tree;
         // another checkout owns its own branch publication.
-        Ok(finish_comment_publication(git, update, &path, &bytes,
+        let publication = CommentPublication { update, path, blob: git.hash_blob(&bytes)? };
+        Ok(finish_comment_publication(git, publication,
             |git, update| action::publish_target(git, update, &[])))
     };
     match write() {
@@ -256,31 +301,36 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
 
 fn finish_comment_publication(
     git: &super::Git,
-    update: RefUpdate,
-    path: &str,
-    bytes: &[u8],
+    publication: CommentPublication,
     publish: impl FnOnce(&super::Git, RefUpdate) -> Result<(), super::ActionError>,
 ) -> CommentResult {
-    let commit = update.new.clone();
-    if let Err(error) = publish(git, update.clone()) {
+    let commit = publication.update.new.clone();
+    if let Err(error) = publish(git, publication.update.clone()) {
         // Publishing a checked-out branch can fail *after* advancing its ref.
         // Check the exact event bytes at the current ref before offering retry.
         let original_error = error.to_string();
-        match git.ref_target(&update.name) {
-            Ok(Some(tip)) if tip == commit => return CommentResult::Recorded { commit, needs_recovery: true },
-            Ok(Some(tip)) => match git.tree_entry(&tip, path) {
-                Ok(Some((mode, blob))) if mode == "100644" && git.hash_blob(bytes).is_ok_and(|expected| expected == blob) => {
-                    return CommentResult::Recorded { commit, needs_recovery: true };
-                }
-                Ok(None) if tip != update.old => return CommentResult::Stale,
-                Ok(None) => {}
-                _ => return CommentResult::Uncertain { error: original_error },
-            },
-            _ => return CommentResult::Uncertain { error: original_error },
-        }
-        return CommentResult::Refused { error: original_error };
+        return match publication.evidence(git) {
+            BranchEvidence::Recorded => CommentResult::Recorded { commit, needs_recovery: true },
+            BranchEvidence::Absent { changed: true } => CommentResult::Stale,
+            BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error },
+            BranchEvidence::Unknown => CommentResult::Uncertain { error: original_error, publication },
+        };
     }
     CommentResult::Recorded { commit, needs_recovery: false }
+}
+
+impl CommentPublication {
+    fn evidence(&self, git: &super::Git) -> BranchEvidence {
+        let Ok(Some(tip)) = git.ref_target(&self.update.name) else { return BranchEvidence::Unknown };
+        if tip == self.update.new {
+            return BranchEvidence::Recorded;
+        }
+        match git.tree_entry(&tip, &self.path) {
+            Ok(Some((mode, blob))) if mode == "100644" && self.blob == blob => BranchEvidence::Recorded,
+            Ok(None) => BranchEvidence::Absent { changed: tip != self.update.old },
+            _ => BranchEvidence::Unknown,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -298,12 +348,59 @@ mod tests {
         let tree = git.tree_from(Some(&base), &[(path.clone(), Some(bytes.clone()))]).unwrap();
         let commit = git.commit_object(&tree, &[base.clone()], "comment\n").unwrap();
         let update = RefUpdate { name: "refs/heads/main".into(), old: base, new: commit.clone() };
-        let receipt = finish_comment_publication(&git, update, &path, &bytes, |git, update| {
+        let publication = CommentPublication { update, path: path.clone(), blob: git.hash_blob(&bytes).unwrap() };
+        let receipt = finish_comment_publication(&git, publication, |git, update| {
             git.update_ref(&update)?;
             Err(super::super::ActionError::Verification("cleanup interrupted".into()))
         });
         assert!(matches!(receipt, CommentResult::Recorded { ref commit, needs_recovery: true } if commit == &git.resolve("HEAD").unwrap()));
         assert_eq!(git.blob("HEAD", &path).unwrap().unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refresh_reconciles_an_uncertain_comment_without_another_write() {
+        let root = scratch_repo();
+        let design = root.join("Bracket.sc");
+        std::fs::write(&design, b"").unwrap();
+        crate::project::attach(&design).unwrap();
+        let git = Git::open(&root).unwrap();
+        let baseline = git.resolve("HEAD").unwrap();
+        let reference = "refs/heads/task/t01";
+        let item = Item::new("t01".into(), "ticket", "Bracket".into());
+        let tree = git.tree_from(Some(&baseline), &[(Item::path("t01"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+        let parent = git.commit_object(&tree, &[baseline], "task\n").unwrap();
+        git.text(&["update-ref", reference, &parent]).unwrap();
+        let path = Item::event_path("t01", "comment-fixture");
+        let bytes = format::event_bytes(&Event::new("comment", "Pat".into(), Some("Saved".into()))).unwrap();
+        let tree = git.tree_from(Some(&parent), &[(path.clone(), Some(bytes.clone()))]).unwrap();
+        let commit = git.commit_object(&tree, &[parent.clone()], "comment\n").unwrap();
+        let publication = CommentPublication {
+            update: RefUpdate { name: reference.into(), old: parent.clone(), new: commit.clone() },
+            path, blob: git.hash_blob(&bytes).unwrap(),
+        };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let result = finish_comment_publication(&git, publication, |git, update| {
+            git.text(&["update-ref", "-d", &update.name, &update.old])?;
+            Err(super::super::ActionError::Verification("could not read destination".into()))
+        });
+        assert!(matches!(result, CommentResult::Uncertain { .. }));
+        let pending = CommentReply { item: "t01".into(), request: "original".into(), result };
+        panel.uncertain_items.insert(pending.item.clone(), pending.clone());
+        panel.comment_receipts.push_back(pending.clone());
+        panel.snapshot.as_mut().unwrap().comment = Some(pending);
+        assert!(panel.refresh(&context));
+        assert!(matches!(panel.snapshot().unwrap().comment.as_ref().unwrap().result, CommentResult::Uncertain { .. }));
+        git.text(&["update-ref", reference, &commit]).unwrap();
+        assert!(panel.refresh(&context));
+        assert!(matches!(&panel.snapshot().unwrap().comment.as_ref().unwrap().result,
+            CommentResult::Recorded { commit: recorded, needs_recovery: true } if recorded == &commit));
+        assert!(panel.uncertain_items.is_empty());
+        assert!(matches!(&panel.comment_receipts[0].result, CommentResult::Recorded { .. }));
+        assert_eq!(git.resolve(reference).unwrap(), commit);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
