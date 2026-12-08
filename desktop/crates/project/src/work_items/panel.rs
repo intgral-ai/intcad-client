@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{Discovery, Event, Item, WorkItems, check};
+use crate::project::tickets::{Host, MAX_COMMENT};
+
+use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +15,22 @@ pub struct Snapshot {
     items: Vec<Row>,
     detail: Option<Detail>,
     error: Option<String>,
+    comment: Option<CommentReply>,
+}
+
+#[derive(Serialize)]
+struct CommentReply {
+    request: String,
+    #[serde(flatten)]
+    result: CommentResult,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum CommentResult {
+    Recorded { commit: String },
+    Stale,
+    Refused { error: String },
 }
 
 #[derive(Serialize)]
@@ -53,6 +71,37 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// This port is for the trusted native Tickets host only. The request
+    /// cannot choose an actor, a repository, a branch, or an event path.
+    pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
+            return;
+        }
+        let refuse = |error: &str| CommentResult::Refused { error: error.into() };
+        let result = if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
+            let reference = format!("refs/heads/task/{id}");
+            let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
+            let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
+            match (&self.store, tip) {
+                (Some(store), Some(tip)) if tip.tip == seen => {
+                    let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
+                    record_comment(store, id, &reference, seen, actor, text)
+                }
+                (Some(_), Some(_)) => CommentResult::Stale,
+                _ => refuse("select a local Work Item without conflicting versions before submitting"),
+            }
+        } else {
+            refuse("sign in to submit a Work Items comment")
+        };
+        if matches!(result, CommentResult::Recorded { .. }) {
+            self.read(Some(id));
+        }
+        if let Some(view) = self.snapshot.as_mut() {
+            view.comment = Some(CommentReply { request: request.into(), result });
+        }
+    }
+
     pub fn observe(&mut self, root: Option<&Path>) {
         if self.root.as_deref() == root {
             return;
@@ -107,7 +156,7 @@ impl Panel {
             return;
         };
         let mut view = Snapshot {
-            context: self.context.to_string(), items: Vec::new(), detail: None, error: None,
+            context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -133,6 +182,52 @@ impl Panel {
             Err(error) => view.error = Some(error.to_string()),
         }
         self.snapshot = Some(view);
+    }
+}
+
+fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &str, text: &str) -> CommentResult {
+    let git = store.git();
+    let write = || -> Result<CommentResult, super::ActionError> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_COMMENT || text.contains('\0') {
+            return Err(super::ActionError::Verification(format!("a comment must contain 1–{MAX_COMMENT} characters")));
+        }
+        if git.is_partial_clone()? {
+            return Err(super::ActionError::Verification("comments require a complete local repository".into()));
+        }
+        let _lock = Lock::acquire(git)?;
+        action::require_no_unfinished_action(git)?;
+        if git.ref_target(reference)?.as_deref() != Some(seen) {
+            return Ok(CommentResult::Stale);
+        }
+        let configuration = git.unsafe_configuration()?;
+        if !configuration.is_empty() {
+            return Err(super::ActionError::UnsafeConfiguration(configuration));
+        }
+        let path = Item::event_path(id, &format::new_id());
+        let bytes = format::event_bytes(&Event::new("comment", actor.into(), Some(text.into())))?;
+        let tree = git.tree_from(Some(seen), &[(path.clone(), Some(bytes.clone()))])?;
+        let commit = git.commit_object(&tree, &[seen.into()], "Work Items: record a local comment\n")?;
+        if git.blob(&commit, &path)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(super::ActionError::Verification("the commit did not contain the comment".into()));
+        }
+        let update = RefUpdate { name: reference.into(), new: commit.clone(), old: seen.into() };
+        // A checked-out task must be installed with its index and work tree;
+        // another checkout owns its own branch publication.
+        action::publish_target(git, update, &[])?;
+        Ok(CommentResult::Recorded { commit })
+    };
+    match write() {
+        Ok(result) => result,
+        Err(error) => {
+            if matches!(&error, super::ActionError::Git(_))
+                && git.ref_target(reference).is_ok_and(|tip| tip.as_deref().is_some_and(|tip| tip != seen))
+            {
+                CommentResult::Stale
+            } else {
+                CommentResult::Refused { error: error.to_string() }
+            }
+        }
     }
 }
 

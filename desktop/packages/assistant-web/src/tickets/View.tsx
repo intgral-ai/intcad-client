@@ -111,7 +111,7 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 }
 
 export function Tickets({ state }: { state: TicketsState }) {
-  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} />;
+  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }
 

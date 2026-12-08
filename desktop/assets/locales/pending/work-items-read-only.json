@@ -7,7 +7,11 @@
     "ui.work_items_repair": "Work item needs repair",
     "ui.work_items_divergent": "Versions differ",
     "ui.work_items_locations": "Branches and revisions",
-    "ui.work_items_unverified": "Reported, not verified"
+    "ui.work_items_unverified": "Reported, not verified",
+    "ui.work_items_submit_comment": "Submit comment",
+    "ui.work_items_comment_stale": "The local work item changed. Refresh and submit again; your draft is still here.",
+    "ui.work_items_comment_recorded": "Recorded locally",
+    "ui.work_items_comment_recording": "Recording…"
   },
   "zh": {
     "ui.work_items_title": "工作项",
@@ -17,6 +21,10 @@
     "ui.work_items_repair": "工作项需要修复",
     "ui.work_items_divergent": "版本有分歧",
     "ui.work_items_locations": "分支和版本",
-    "ui.work_items_unverified": "已报告，未验证"
+    "ui.work_items_unverified": "已报告，未验证",
+    "ui.work_items_submit_comment": "提交评论",
+    "ui.work_items_comment_stale": "本地工作项已更新。草稿仍在，请刷新后重新提交。",
+    "ui.work_items_comment_recorded": "已记录到本地",
+    "ui.work_items_comment_recording": "正在记录…"
   }
 }

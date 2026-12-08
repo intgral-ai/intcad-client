@@ -1,12 +1,13 @@
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { post } from '../host';
 import type { TicketsState, WorkItemsSnapshot } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
+import { Textarea } from '@/ds/components/Textarea';
 
-export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words: TicketsState['strings'] }) {
+export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean }) {
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
   const prefixCounts = new Map<string, number>();
@@ -19,6 +20,36 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
   const previous = useRef<string | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const detailId = detail?.id ?? null;
+  const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
+  const [submitted, setSubmitted] = useState<{ id: string; request: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const reply = submitted?.request === view.comment?.request ? view.comment : null;
+  const waiting = submitted !== null && !reply;
+  const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
+  const draft = detailId ? drafts.get(detailId) ?? '' : '';
+  const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
+  useEffect(() => {
+    if (submitted && reply?.status === 'recorded') {
+      setDrafts(current => new Map(current).set(submitted.id, ''));
+    }
+  }, [submitted, reply?.status]);
+  useEffect(() => {
+    if (refreshing && !view.comment) {
+      setRefreshing(false);
+      setSubmitted(null);
+    }
+  }, [refreshing, view.comment]);
+  const refresh = () => {
+    if (reply?.status === 'stale') setRefreshing(true);
+    else setSubmitted(null);
+    post({ type: 'ticket_work_items_refresh', context });
+  };
+  const submit = () => {
+    if (!canComment || !detailId || !tip || waiting || refreshing || reply?.status === 'stale' || !draft.trim()) return;
+    const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setSubmitted({ id: detailId, request });
+    post({ type: 'ticket_work_items_comment', context, id: detailId, tip, request, text: draft });
+  };
   useEffect(() => {
     if (detailId) heading.current?.focus();
     else if (previous.current) rows.current.get(previous.current)?.focus();
@@ -30,16 +61,17 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         {detail ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={() => post({ type: 'ticket_work_items_close', context })}>
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        <Button size="sm" variant="ghost" icon={<RefreshCw />} onClick={() => post({ type: 'ticket_work_items_refresh', context })}>
+        <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
           {words.workItemsRefresh}
         </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {reply?.status === 'recorded' && <p role="status" className="mb-3 text-sm">{words.workItemsCommentRecorded}</p>}
         {!detail ? (
           <ul className="divide-y divide-border">
             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
@@ -72,7 +104,7 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" onClick={() => open(link.id)}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
               </li>)}
             </ul> : null}
             <section className="space-y-2">
@@ -95,6 +127,17 @@ export function WorkItemsView({ view, words }: { view: WorkItemsSnapshot; words:
                 </li>)}
               </ul>
             </section>}
+            {((canComment && tip) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); submit(); }}>
+              <label htmlFor="work-item-comment" className="block text-sm font-medium">{words.comment}</label>
+              <Textarea id="work-item-comment" value={draft} disabled={waiting} rows={3} maxLength={4000}
+                onChange={event => updateDraft(detail.id, event.target.value)} />
+              {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
+              {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+              {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
+              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale'}>
+                {words.workItemsSubmitComment}
+              </Button>
+            </form>}
           </article>
         )}
       </div>

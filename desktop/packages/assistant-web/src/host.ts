@@ -490,7 +490,8 @@ export type TicketStringKey =
   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
-  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified';
+  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
+  | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -505,11 +506,17 @@ export interface WorkItemsSnapshot {
     error: string | null;
   } | null;
   error: string | null;
+  comment?: ({ request: string } & (
+    | { status: 'recorded'; commit: string }
+    | { status: 'stale' }
+    | { status: 'refused'; error: string }
+  )) | null;
 }
 
-type WorkItemsReadAction =
+type WorkItemsPanelAction =
   | { type: 'ticket_work_items_open'; context: string; id: string }
-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string };
+  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+  | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string };
 
 export interface TicketsState {
   view: 'tickets';
@@ -521,6 +528,7 @@ export interface TicketsState {
   project: boolean;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
+  workItemsCanComment?: boolean;
   tickets: Ticket[];
   /** The ticket whose page is open, and its record, oldest first. */
   selected: string | null;
@@ -611,7 +619,7 @@ export function pictureUrl(key: string) {
   return `picture/${encodeURIComponent(key)}`;
 }
 
-export function post(action: Action | TicketAction | WorkItemsReadAction) {
+export function post(action: Action | TicketAction | WorkItemsPanelAction) {
   window.ipc?.postMessage(JSON.stringify(action));
 }
 

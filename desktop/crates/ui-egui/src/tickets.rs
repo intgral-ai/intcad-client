@@ -1024,6 +1024,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
+            "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
     }
@@ -1305,6 +1306,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_comment" if app.account.is_installed() => {
+            // Re-read the native signed-in identity at dispatch. No account,
+            // ref, or file path is accepted from the embedded page.
+            pass_host(app);
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            app.tickets.work_items.submit_comment(&app.tickets.host, field("context"), field("id"),
+                field("tip"), field("request"), field("text"));
+            Ok(())
+        }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
             let accepted = match kind {
@@ -1778,6 +1788,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDivergent", "ui.work_items_divergent"),
         ("workItemsLocations", "ui.work_items_locations"),
         ("workItemsUnverified", "ui.work_items_unverified"),
+        ("workItemsSubmitComment", "ui.work_items_submit_comment"),
+        ("workItemsCommentStale", "ui.work_items_comment_stale"),
+        ("workItemsCommentRecorded", "ui.work_items_comment_recorded"),
+        ("workItemsCommentRecording", "ui.work_items_comment_recording"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

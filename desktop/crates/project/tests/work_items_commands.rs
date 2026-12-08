@@ -168,6 +168,71 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+    use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let mut host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
+    let id = created["item"]["id"].as_str().unwrap();
+    let reference = format!("refs/heads/task/{id}");
+    let initial = git.resolve(&reference).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let index = std::fs::read(git.git_dir().join("index")).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, id));
+    let result = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
+    panel.submit_comment(&host, &context, id, &initial, "request-1", "Draft comment");
+    assert_eq!(result(&panel)["status"], "refused");
+    assert_eq!(git.resolve(&reference).unwrap(), initial);
+    host.account = Some(tickets::Person { account: "native-account".into(), name: "Pat".into() });
+    let other = WorkItems::open(&root).unwrap().comment(id, "Other", "New note", None).unwrap().commit;
+    panel.submit_comment(&host, &context, id, &initial, "request-2", "Draft comment");
+    assert_eq!(result(&panel)["status"], "stale");
+    assert_eq!(git.resolve(&reference).unwrap(), other);
+    assert!(panel.refresh(&context));
+    assert_eq!(git.resolve(&reference).unwrap(), other, "refresh must not publish the draft");
+    panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
+    let commit = git.resolve(&reference).unwrap();
+    assert_eq!(result(&panel)["status"], "recorded");
+    assert_eq!(result(&panel)["commit"], commit);
+    assert_eq!(git.parents(&commit).unwrap(), [other.clone()]);
+    let events = WorkItems::open(&root).unwrap().events(id).unwrap();
+    assert_eq!(events.len(), 2);
+    let saved = events.iter().find(|event| event.text.as_deref() == Some("Draft comment")).unwrap();
+    assert_eq!(saved.actor, "Pat");
+    panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
+    assert_eq!(git.resolve(&reference).unwrap(), commit, "duplicate click must not record another event");
+    panel.observe(None);
+    panel.observe(Some(&root));
+    panel.submit_comment(&host, &context, id, &commit, "late", "Must not be recorded");
+    assert_eq!(git.resolve(&reference).unwrap(), commit);
+    assert_eq!(git.resolve("HEAD").unwrap(), head);
+    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
+    assert!(git.status().unwrap().is_empty());
+    let linked = root.with_extension("comment-owner");
+    git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{id}")]).unwrap();
+    let current = panel.context();
+    assert!(panel.open(&current, id));
+    panel.submit_comment(&host, &current, id, &commit, "request-4", "Refuse from another checkout");
+    assert_eq!(result(&panel)["status"], "refused");
+    assert_eq!(git.resolve(&reference).unwrap(), commit);
+    panel.observe(Some(&linked));
+    let context = panel.context();
+    assert!(panel.open(&context, id));
+    panel.submit_comment(&host, &context, id, &commit, "request-5", "From owning checkout");
+    assert_eq!(result(&panel)["status"], "recorded");
+    let checkout = Git::open(&linked).unwrap();
+    assert_eq!(checkout.resolve("HEAD").unwrap(), result(&panel)["commit"].as_str().unwrap());
+    assert!(checkout.status().unwrap().is_empty());
+    git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     use intcad_project::work_items::{Git, Item, format, panel::Panel};
     let (root, mut session) = project();
