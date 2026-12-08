@@ -274,7 +274,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
             if !snapshot.admit(&page, &request, None)? {
                 return Ok(());
             }
-            let result = if blocked || snapshot.busy() {
+            let result = if blocked || snapshot.busy() || snapshot.open() {
                 Err(DeliverySnapshotError::Busy)
             } else {
                 let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok())

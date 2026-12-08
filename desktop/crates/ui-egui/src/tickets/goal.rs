@@ -389,8 +389,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Err("Tickets review request limit reached; close and reopen Tickets".into());
     }
     accepted.insert(request.request.clone());
+    if state.work_items_snapshot.busy() || state.work_items_snapshot.open() {
+        // Retire this ID, but don't install a review reply: the snapshot
+        // owns the view, and its next model selection must remain admissible.
+        return Err("a delivery snapshot is open or still being read".into());
+    }
     if state.work_items_goal.busy() || state.work_items_history.is_some()
-        || state.work_items_snapshot.busy() || state.work_items_snapshot.open()
         || state.third_editor.is_some() || state.work_items.has_open_comparison()
     {
         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {

@@ -442,6 +442,96 @@ fn tickets_snapshot_host_late_open_cannot_take_ownership_from_a_ready_review() {
 }
 
 #[test]
+fn tickets_snapshot_host_late_review_cannot_take_ownership_from_a_ready_snapshot() {
+    for delivery in [false, true] {
+        let (mut fixture, history) = delivered_history();
+        let open = snapshot_open(&mut fixture, &history, "inventory");
+        fixture.post(open.clone());
+        settle_snapshot(&mut fixture);
+        let ready = fixture.state();
+        let owner = &ready["workItemsSnapshot"];
+        assert_eq!(owner["status"], "ready");
+        assert_eq!(ready["workItemsSnapshotBusy"], false);
+
+        let late = if delivery { delivery_preview(&mut fixture, &history) } else { fixture.request("review", "late-review") };
+        let key = if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" };
+        fixture.post(late.clone());
+        let refused = fixture.state();
+        assert!(refused[key].is_null(), "late review created an owner-like reply: {}", refused[key]);
+        assert_eq!(refused["workItemsGoalBusy"], false);
+        assert_eq!(refused["workItemsSnapshot"], *owner);
+        let close_review = if delivery { "ticket_work_items_delivery_change_close" } else { "ticket_work_items_goal_close" };
+        let mut late_close = late.clone();
+        late_close["type"] = close_review.into();
+        fixture.post(late_close.clone());
+        assert_eq!(fixture.state()["workItemsSnapshot"], *owner);
+
+        let pin = &owner["view"]["request"];
+        fixture.post(snapshot_model(&open, pin, "Box.sc", "still-owns-model"));
+        assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["status"], "pending");
+        settle_snapshot(&mut fixture);
+        let model = fixture.state()["workItemsSnapshot"]["model"].clone();
+        assert_eq!(model["pin"]["snapshot"], *pin);
+        assert!(matches!(model["status"].as_str(), Some("ready" | "render_failed")), "{model}");
+
+        fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":open["page"],"context":open["context"],"snapshot":open["request"]}));
+        assert!(fixture.state()["workItemsSnapshot"].is_null());
+        fixture.post(late.clone());
+        assert_eq!(fixture.state()["workItemsGoalBusy"], false, "refused review ID was not retired");
+        let mut fresh = late;
+        fresh["request"] = "fresh-review".into();
+        fixture.post(fresh.clone());
+        assert_eq!(fixture.state()[key]["status"], "pending");
+        fixture.settle();
+        let review = fixture.state()[key].clone();
+        assert_eq!(review["status"], if delivery { "delivery_ready" } else { "ready" });
+        fixture.post(late_close);
+        assert_eq!(fixture.state()[key], review, "late Close dismissed the fresh review");
+        fresh["type"] = close_review.into();
+        fixture.post(fresh);
+        assert!(fixture.state()[key].is_null(), "matching Close did not dismiss the fresh review");
+    }
+}
+
+#[test]
+fn tickets_snapshot_host_second_open_cannot_replace_a_ready_idle_snapshot() {
+    let (mut fixture, history) = delivered_history();
+    let original = snapshot_open(&mut fixture, &history, "original");
+    fixture.post(original.clone());
+    settle_snapshot(&mut fixture);
+    let ready = fixture.state();
+    let owner = &ready["workItemsSnapshot"];
+    assert_eq!(owner["status"], "ready");
+    assert_eq!(ready["workItemsSnapshotBusy"], false);
+
+    let competing = snapshot_open(&mut fixture, &history, "competing");
+    fixture.post(competing.clone());
+    let refused = fixture.state();
+    assert_eq!(refused["workItemsSnapshot"], *owner, "an idle worker slot did not grant replacement authority");
+    assert_eq!(refused["workItemsSnapshotBusy"], false);
+    assert_snapshot_refusal(&refused, &competing, "busy");
+    let close = |open: &Value| json!({"type":"ticket_work_items_snapshot_close","page":open["page"],"context":open["context"],"snapshot":open["request"]});
+    fixture.post(close(&competing));
+    assert_eq!(fixture.state()["workItemsSnapshot"], *owner);
+    fixture.post(close(&original));
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "original owner's Close was lost");
+    fixture.post(competing);
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "an old refused request replayed after Close");
+
+    let fresh = snapshot_open(&mut fixture, &history, "fresh");
+    fixture.post(fresh.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+    settle_snapshot(&mut fixture);
+    let new_owner = fixture.state()["workItemsSnapshot"].clone();
+    assert_eq!(new_owner["status"], "ready");
+    assert_ne!(new_owner["view"]["request"]["id"], owner["view"]["request"]["id"]);
+    fixture.post(close(&original));
+    assert_eq!(fixture.state()["workItemsSnapshot"], new_owner);
+    fixture.post(close(&fresh));
+    assert!(fixture.state()["workItemsSnapshot"].is_null());
+}
+
+#[test]
 fn tickets_snapshot_host_capacity_refuses_both_operations_without_evicting_ids_or_ownership() {
     let (mut fixture, history) = delivered_history();
     let open = snapshot_open(&mut fixture, &history, "inventory");
