@@ -79,10 +79,18 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           <p className="break-all font-mono text-xs">{candidate.tree}</p>
           {candidate.files?.length === 0 && <p className="text-xs">{words.workItemsDeliveryNoChanges}</p>}
           <ul className="space-y-2 text-xs">
-            {candidate.files?.map(file => {
+            {candidate.files?.map(file => <li key={file.path} className="space-y-1 border-t border-border pt-2">
+              <p className="break-all font-medium">{file.path}</p>
+              <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
+            </li>)}
+          </ul>
+          {candidate.models && <p role="status" className="text-xs">{words.workItemsDeliveryValidated}</p>}
+          {!!candidate.models?.length && <section className="space-y-2">
+            <h3 className="text-xs font-semibold">{words.workItemsDeliveryModels}</h3>
+            {candidate.models.map(file => {
               const image = view.preview;
               const showImage = image?.stage === 4 && image.path === file.path && image.revision === candidate.commit && image.object === file.object;
-              return <li key={file.path} className="space-y-1 border-t border-border pt-2">
+              return <div key={file.path} className="space-y-1 border-t border-border pt-2 text-xs">
                 <p className="break-all font-medium">{file.path}</p>
                 <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
                 {file.canPreview && <Button size="sm" variant="ghost" disabled={view.previewPending}
@@ -92,9 +100,9 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
                 </Button>}
                 {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
                   src={`data:image/png;base64,${image.png}`} alt={file.path} />}
-              </li>;
+              </div>;
             })}
-          </ul>
+          </section>}
           {view.delivery ? <div role="status" className="space-y-1">
             <h3 className="text-sm font-semibold">{words.workItemsDeliveryRecorded}</h3>
             <p className="break-all font-mono text-xs">{view.delivery.commit}</p>
@@ -103,7 +111,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
             <p className="text-xs text-muted-foreground">{words.workItemsDeliveryScope}</p>
             {view.deliveryBlocked
               ? <p role="status" className="text-xs">{words.workItemsDeliveryBlocked}</p>
-              : candidate.files && <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
+              : candidate.models && <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
                 onClick={() => post({ type: 'ticket_work_items_delivery_confirm', context, comparison, targetTip: view.targetTip, tree: candidate.tree })}>
                 {words.workItemsDeliveryConfirm}
               </Button>}

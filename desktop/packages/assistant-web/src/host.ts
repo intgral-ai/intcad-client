@@ -500,6 +500,7 @@ export type TicketStringKey =
   | 'workItemsDeliveryTarget' | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
+  | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
@@ -545,12 +546,14 @@ export interface WorkItemsComparison {
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   previewPending?: boolean;
   previewError?: string | null;
-  candidate: { commit: string; tree: string; files?: { path: string; mode: string; object: string | null; canPreview: boolean }[] | null } | null;
+  candidate: { commit: string; tree: string; files?: WorkItemsReviewFile[] | null; models?: WorkItemsReviewFile[] | null } | null;
   published?: boolean;
   formalDelivery?: boolean;
   delivery?: { commit: string; receipt: string } | null;
   deliveryBlocked?: boolean;
 }
+
+interface WorkItemsReviewFile { path: string; mode: string; object: string | null; canPreview: boolean }
 
 type WorkItemsPanelAction =
   | { type: 'ticket_work_items_open'; context: string; id: string }

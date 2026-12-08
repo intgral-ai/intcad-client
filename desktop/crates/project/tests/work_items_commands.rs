@@ -1171,6 +1171,67 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     assert_eq!(git.parents(repeated["commit"].as_str().unwrap()).unwrap(), [recorded.clone()]);
     assert!(panel.confirm_delivery(&host, &context, cmp, &recorded, repeated["tree"].as_str().unwrap()).is_err());
     assert_eq!(git.resolve(target).unwrap(), recorded);
+    panel.cancel_comparison(&context, cmp).unwrap();
+    let first = "refs/heads/already-merged";
+    git.text(&["update-ref", first, &source]).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_delivery(&host, &context, first, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    panel.prepare_comparison(&host, &context, cmp).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let frozen = &view["comparison"]["candidate"];
+    assert!(frozen["files"].as_array().unwrap().is_empty());
+    let unchanged = panel.comparison_geometry(&context, cmp, "Bracket.sc", 4).unwrap();
+    assert_eq!(unchanged.revision, frozen["commit"]);
+    assert_eq!(unchanged.object, git.resolve(&format!("{source}:Bracket.sc")).unwrap());
+    panel.confirm_delivery(&host, &context, cmp, &source, frozen["tree"].as_str().unwrap()).unwrap();
+    let first_tip = git.resolve(first).unwrap();
+    assert_eq!(git.parents(&first_tip).unwrap(), [source.clone()]);
+    assert_eq!(deliver::history(&root, item, first, &first_tip).unwrap().receipts.len(), 1);
+    panel.cancel_comparison(&context, cmp).unwrap();
+
+    let bad = "refs/heads/invalid-model";
+    let mut broken = (*design.doc).clone();
+    if let solidcraft_engine::doc::FeatureKind::Box { length, .. } = &mut broken.features[0].kind {
+        *length = "parameter_not_defined".into();
+    } else { panic!("expected box fixture"); }
+    let bytes = solidcraft_io::write_design(&broken);
+    assert!(solidcraft_io::read_design(&bytes).is_ok(), "readable but fails Engine evaluation");
+    let bad_tree = git.tree_from(Some(&old), &[("Broken.sc".into(), Some(bytes))]).unwrap();
+    let bad_tip = git.commit_object(&bad_tree, &[old.clone()], "invalid unchanged model on target\n").unwrap();
+    git.text(&["update-ref", bad, &bad_tip]).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_delivery(&host, &context, bad, &bad_tip).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    let error = panel.prepare_comparison(&host, &context, cmp).unwrap_err();
+    assert!(error.contains("Broken.sc") && error.contains("evaluate"), "{error}");
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let frozen = &view["comparison"]["candidate"];
+    assert!(frozen["files"].as_array().unwrap().iter().all(|path| path["path"] != "Broken.sc"));
+    assert!(panel.confirm_delivery(&host, &context, cmp, &bad_tip, frozen["tree"].as_str().unwrap()).is_err());
+    assert_eq!(git.resolve(bad).unwrap(), bad_tip);
+    assert!(deliver::history(&root, item, bad, &bad_tip).unwrap().receipts.is_empty());
+    panel.cancel_comparison(&context, cmp).unwrap();
+    let record_path = intcad_project::work_items::Item::path(item);
+    let mut definition: serde_json::Value = serde_json::from_slice(&git.blob(&source, &record_path).unwrap().unwrap()).unwrap();
+    definition["links"] = json!([{"rel":"requires","id":"missing-requirement"}]);
+    let broken_records = git.tree_from(Some(&source), &[(record_path, Some(serde_json::to_vec(&definition).unwrap()))]).unwrap();
+    let broken_tip = git.commit_object(&broken_records, &[source.clone()], "unresolved item dependency\n").unwrap();
+    let broken_target = "refs/heads/invalid-records";
+    git.text(&["update-ref", &task, &broken_tip, &source]).unwrap();
+    git.text(&["update-ref", broken_target, &broken_tip]).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_delivery(&host, &context, broken_target, &broken_tip).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    let error = panel.prepare_comparison(&host, &context, cmp).unwrap_err();
+    assert!(error.contains("missing-requirement") && error.contains("absent from the candidate"), "{error}");
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    assert!(panel.confirm_delivery(&host, &context, cmp, &broken_tip,
+        view["comparison"]["candidate"]["tree"].as_str().unwrap()).is_err());
+    assert!(deliver::history(&root, item, broken_target, &broken_tip).unwrap().receipts.is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 

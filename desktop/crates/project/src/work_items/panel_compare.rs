@@ -83,6 +83,7 @@ struct Frozen {
     commit: String,
     tree: String,
     files: Option<Vec<ReviewFile>>,
+    models: Option<Vec<ReviewFile>>,
     #[serde(skip)]
     review: String,
     #[serde(skip)]
@@ -181,7 +182,7 @@ impl Comparison {
     pub(super) fn preview_job(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
         if stage == 4 && self.formal_delivery {
             let candidate = self.candidate.as_ref().ok_or("prepare a delivery candidate first")?;
-            let file = candidate.files.as_ref().and_then(|files| files.iter().find(|file| file.path == path && file.can_preview))
+            let file = candidate.models.as_ref().and_then(|models| models.iter().find(|file| file.path == path))
                 .ok_or("this candidate path has no native geometry preview")?;
             let object = file.object.as_ref().ok_or("the candidate removed this file")?;
             return Ok(ComparisonPreviewJob { git: store.git().clone(), revision: candidate.commit.clone(),
@@ -255,17 +256,16 @@ impl Comparison {
             Ok(result) => {
                 self.checkpoint = None;
                 let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
-                    parents: result.parents, reviewer: actor.into(), files: None };
+                    parents: result.parents, reviewer: actor.into(), files: None, models: None };
                 if self.formal_delivery {
-                    let files = Git::open(root).map_err(IntegrationError::from).and_then(|git|
-                        panel_delivery::changes(&git.exact_local_objects(), &self.target_tip, &candidate.tree));
-                    match files {
-                        Ok(files) => candidate.files = Some(files),
-                        Err(error) => {
-                            self.candidate = Some(candidate);
-                            return Err(error);
-                        }
-                    }
+                    let validation = (|| {
+                        let git = Git::open(root)?.exact_local_objects();
+                        candidate.files = Some(panel_delivery::changes(&git, &self.target_tip, &candidate.tree)?);
+                        candidate.models = Some(panel_delivery::validated_models(&git, &candidate.commit)?);
+                        Ok(())
+                    })();
+                    self.candidate = Some(candidate);
+                    return validation;
                 }
                 self.candidate = Some(candidate);
                 Ok(())
@@ -305,8 +305,8 @@ impl Comparison {
 
     pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), String> {
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
-            && candidate.files.is_some() && candidate.tree == tree && self.target_tip == expected)
-            .ok_or("confirm only the frozen delivery and target version shown in this comparison")?;
+            && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
+            .ok_or("confirm only a validated frozen delivery and the target version shown in this comparison")?;
         if candidate.reviewer != actor {
             return Err("sign in with the account that prepared this delivery review".into());
         }

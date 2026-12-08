@@ -16,6 +16,7 @@
 - Keep task publication, delivery, remote push and goal closure separate. No Assistant or MCP writes.
 - Require exclusive editing access and an unchecked-out local destination. No live-session reconciliation in this slice.
 - Show exact change paths and candidate identity, with frozen geometry preview for the already-supported native primitive slice.
+- Before confirmation, reopen and evaluate every tracked model in the combined tree, not just edited files, and validate Work Item records and same-tree link targets. This slice admits only self-contained primitive designs; unsupported dependencies, drawings, symlinks and submodules fail closed. Limits: 16 models, 256 changed paths, 1,024 Work Item records, 256 KiB per record and 8 MiB of records in aggregate.
 
 ## Review Focus
 
@@ -30,4 +31,5 @@
 - [x] Implement delivery comparison, frozen review inventory, native confirmation, and a separate native Tickets IPC action. Use local exact objects and pass both source and candidate verification to the ref transaction.
 - [x] Build the generated page and check browser fixtures for explicit review and confirmation, stale error and retained candidate.
 - [x] Verify project, MCP, native desktop, reproducible bundle and attribution.
+- [x] Regress an unchanged model in an already-reachable first delivery, a readable but invalid unchanged model, and a missing Work Item dependency. Check that the first delivery has one parent and invalid combined trees cannot be confirmed.
 - [ ] Close independent review, push and update #98. Linux and Windows real-window evidence remains separate.

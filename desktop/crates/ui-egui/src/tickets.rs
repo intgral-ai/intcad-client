@@ -2046,6 +2046,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded"),
         ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
+        ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
+        ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),

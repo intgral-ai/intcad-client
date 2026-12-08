@@ -1,8 +1,10 @@
 //! Read-only inventory of the frozen tree that the Tickets reviewer can confirm.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
 
-use super::{Git, integrate::IntegrationError, panel_preview::is_preview_file};
+use super::{Git, format, integrate::IntegrationError, panel_preview::{ComparisonPreviewJob, is_preview_file, reopen_editor_model}};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,6 +13,96 @@ pub(super) struct ReviewFile {
     pub(super) mode: String,
     pub(super) object: Option<String>,
     pub(super) can_preview: bool,
+}
+
+/// Validate task records and *every* model in the immutable combined tree,
+/// including unchanged models. This slice cannot validate external references,
+/// assemblies or drawings; refuse them rather than consulting live files.
+pub(super) fn validated_models(git: &Git, candidate: &str) -> Result<Vec<ReviewFile>, IntegrationError> {
+    let invalid = |msg: &str| IntegrationError::Invalid(msg.into());
+    let output = git.output(&["ls-tree", "-r", "-z", "--full-tree", candidate])?;
+    if !output.status.success() {
+        return Err(invalid("could not inspect the combined delivery tree"));
+    }
+    let entries = std::str::from_utf8(&output.stdout).map_err(|_| invalid("the delivery tree contains a non-UTF-8 path"))?;
+    let mut models = Vec::new();
+    let mut items = BTreeMap::new();
+    let mut event_owners = BTreeSet::new();
+    let mut record_bytes = 0usize;
+    let mut records = 0usize;
+    for entry in entries.split_terminator('\0') {
+        let (metadata, path) = entry.split_once('\t').ok_or_else(|| invalid("invalid delivery tree entry"))?;
+        let mut fields = metadata.split_whitespace();
+        let (Some(mode), Some("blob"), Some(blob), None) = (fields.next(), fields.next(), fields.next(), fields.next())
+        else { return Err(invalid(&format!("`{path}` is not a regular file in the delivery tree"))); };
+        if !matches!(mode, "100644" | "100755") {
+            return Err(invalid(&format!("`{path}` is not a regular file in the delivery tree")));
+        }
+        if let Some(relative) = path.strip_prefix(".intcad/work-items/") {
+            records += 1;
+            if records > 1024 {
+                return Err(invalid("too many Work Item records for this delivery review"));
+            }
+            let size = git.text(&["cat-file", "-s", blob])?.parse::<usize>()
+                .map_err(|_| invalid("could not verify the Work Item record size"))?;
+            record_bytes = record_bytes.saturating_add(size);
+            if size > 256 * 1024 || record_bytes > 8 * 1024 * 1024 {
+                return Err(invalid("Work Item records exceed the delivery validation budget"));
+            }
+            let bytes = git.object_bytes(blob)?.ok_or_else(|| invalid(&format!("`{path}` is missing")))?;
+            let bad_record = |message: String| invalid(&format!("`{path}`: {message}"));
+            let (id, tail) = relative.split_once('/').unwrap_or((relative, ""));
+            if tail == format::ITEM_FILE {
+                let item = format::parse_item(&bytes).map_err(|error| bad_record(error.to_string()))?;
+                if item.id != id || !item.editable() || !format::KINDS.contains(&item.kind.as_str()) {
+                    return Err(bad_record("unsupported Work Item definition or mismatched identity".into()));
+                }
+                items.insert(item.id.clone(), item);
+            } else if let Some(event) = format::event_id(path, id) {
+                format::safe_id(id).and_then(|()| format::safe_id(&event))
+                    .map_err(|error| bad_record(error.to_string()))?;
+                let entry = format::parse_event(&bytes).map_err(|error| bad_record(error.to_string()))?;
+                if entry.v != format::SCHEMA_VERSION {
+                    return Err(bad_record("unsupported Work Item event version".into()));
+                }
+                event_owners.insert(id.to_owned());
+            } else if relative == "legacy-read-only" || (id == "import" && tail.ends_with(".json")) {
+                // Migration records remain evidence, not editable Work Item definitions.
+                if relative != "legacy-read-only" {
+                    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|error| bad_record(error.to_string()))?;
+                }
+            } else {
+                return Err(bad_record("unsupported file in Work Item records".into()));
+            }
+        } else if is_preview_file(path, mode) {
+            if models.len() == 16 {
+                return Err(invalid("too many CAD models for this delivery review"));
+            }
+            let pin = ComparisonPreviewJob { git: git.clone(), revision: candidate.into(), path: path.into(),
+                stage: 4, mode: mode.into(), object: blob.into() };
+            let bytes = pin.checked_blob().map_err(|error| invalid(&format!("`{path}`: {error}")))?;
+            reopen_editor_model(&bytes).map_err(|error| invalid(&format!("`{path}`: {error}")))?;
+            models.push(ReviewFile { path: path.into(), mode: mode.into(), object: Some(blob.into()), can_preview: true });
+        } else if solidcraft_io::is_design_container_path(std::path::Path::new(path))
+            || solidcraft_io::is_drawing_path(path)
+        {
+            return Err(invalid(&format!("`{path}` is outside the supported delivery model scope")));
+        }
+    }
+    for owner in event_owners {
+        if !items.contains_key(&owner) {
+            return Err(invalid(&format!("Work Item `{owner}` has events but no definition in the candidate")));
+        }
+    }
+    for item in items.values() {
+        for link in &item.links {
+            let peer = items.get(&link.id).ok_or_else(|| invalid(&format!("Work Item `{}` links to `{}`, which is absent from the candidate", item.id, link.id)))?;
+            if (link.rel == "requires" && peer.kind != "requirement") || (link.rel == "parent" && !matches!(peer.kind.as_str(), "ticket" | "goal")) {
+                return Err(invalid(&format!("Work Item `{}` has an invalid `{}` link to `{}`", item.id, link.rel, link.id)));
+            }
+        }
+    }
+    Ok(models)
 }
 
 pub(super) fn changes(git: &Git, previous: &str, candidate: &str) -> Result<Vec<ReviewFile>, IntegrationError> {
