@@ -50,6 +50,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   const waiting = submitted !== null && !reply;
+  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain';
+  const openDefinition = (next: DefinitionEditor) => {
+    if (commentBlocksDefinition) return;
+    // The editor can reread the snapshot and retire a terminal comment reply.
+    // Settle that matching request now, without changing any comment draft.
+    if (reply) setSubmitted(null);
+    setRecorded(null);
+    setEditor(next);
+  };
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
   const draft = detailId ? drafts.get(detailId) ?? '' : '';
   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
@@ -148,10 +157,9 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
           <>
           {canWrite && view.createBase && (
             <Button ref={newDefinition} className="mb-3" size="sm" variant="primary" icon={<Plus />}
-              disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
+              disabled={commentBlocksDefinition} onClick={() => {
                 if (!view.createBase) return;
-                setRecorded(null);
-                setEditor({ operation: 'create', pin: view.createBase });
+                openDefinition({ operation: 'create', pin: view.createBase });
               }}>{words.workItemsNew}</Button>
           )}
           <ul className="divide-y divide-border">
@@ -186,10 +194,9 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {canWrite && detail.editTarget && detail.definition && (
-              <Button ref={editDefinition} size="sm" variant="ghost" disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
+              <Button ref={editDefinition} size="sm" variant="ghost" disabled={commentBlocksDefinition} onClick={() => {
                 if (!detail.editTarget || !detail.definition) return;
-                setRecorded(null);
-                setEditor({ operation: 'edit', item: detail.id, pin: detail.editTarget,
+                openDefinition({ operation: 'edit', item: detail.id, pin: detail.editTarget,
                   title: detail.definition.title, description: detail.definition.description ?? '' });
               }}>{words.workItemsEdit}</Button>
             )}
