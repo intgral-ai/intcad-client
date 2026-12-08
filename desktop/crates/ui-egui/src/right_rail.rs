@@ -151,7 +151,12 @@ pub(crate) fn open(app: &SolveApp) -> Option<Item> {
 
 /// Open `item`'s panel, or close it when it is the open one.
 pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
-    app.preferences.right_rail_open = if open(app) == Some(item) { String::new() } else { item.id().to_string() };
+    let previous = open(app);
+    app.preferences.right_rail_open = if previous == Some(item) { String::new() } else { item.id().to_string() };
+    #[cfg(not(target_arch = "wasm32"))]
+    if previous == Some(Item::Tickets) {
+        crate::tickets::goal_visibility(app, false);
+    }
 }
 
 /// The stored panel width, in range: a preferences file can hold anything.

@@ -143,7 +143,7 @@ fn reopen(bytes: &[u8], native_package: bool) -> Result<Session, String> {
 
 /// A preview never hydrates embedded resources or reads caches. Decode only
 /// the document and its tiny container descriptor, with actual read limits.
-fn read_metadata(bytes: &[u8], native_package: bool) -> Result<Document, String> {
+pub(super) fn read_metadata(bytes: &[u8], native_package: bool) -> Result<Document, String> {
     fn decode(bytes: &[u8]) -> Result<Document, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "the pinned CAD metadata is not UTF-8")?;
         Document::from_json(text).map_err(|_| "the pinned blob is not a readable native design".into())

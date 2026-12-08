@@ -1151,6 +1151,8 @@ impl SolveApp {
     pub fn drain_account_lifecycle(&mut self) {
         if self.account.take_lifecycle_event().is_some() {
             self.end_controlled_session();
+            #[cfg(not(target_arch = "wasm32"))]
+            tickets::goal_account_changed(self);
         }
     }
 

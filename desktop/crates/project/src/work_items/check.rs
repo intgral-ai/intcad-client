@@ -80,6 +80,11 @@ struct VolumeLimit {
     max_mm3: f64,
 }
 
+#[derive(Deserialize)]
+struct TypedVolumeRequirement {
+    volume_limit: VolumeLimit,
+}
+
 /// A fresh local Engine result. The associated Git event alone is not proof of provenance
 /// when read later or imported: verify evidence by running the measurement again.
 #[derive(Debug)]
@@ -207,12 +212,18 @@ fn pin_inputs_after_resolve(
     let git = open_local_evidence(root)?;
     let tip = git.resolve(&format!("{revision}^{{commit}}"))?;
     after_resolve()?;
+    pin_inputs_at(&git, &tip, paths, requirements)
+}
+
+fn pin_inputs_at(
+    git: &Git, tip: &str, paths: &[String], requirements: &[String],
+) -> Result<(Vec<Pin>, Vec<RequirementPin>), CheckError> {
     let regular_blob = |path: &str| -> Result<String, CheckError> {
         action::safe_path(path)?;
         if path.contains(':') || path.split('/').any(|component| matches!(component, "" | "." | "..")) {
             return Err(CheckError::Format(format!("`{path}` is not a canonical project path")));
         }
-        let Some((mode, blob)) = git.tree_entry(&tip, path)? else {
+        let Some((mode, blob)) = git.tree_entry(tip, path)? else {
             return Err(CheckError::Missing(format!("`{path}` does not exist at `{tip}`")));
         };
         if !matches!(mode.as_str(), "100644" | "100755") {
@@ -229,11 +240,7 @@ fn pin_inputs_after_resolve(
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
         let path = format::Item::path(id);
         let blob = regular_blob(&path)?;
-        let bytes = git.output(&["cat-file", "blob", &blob])?;
-        if !bytes.status.success() {
-            return Err(CheckError::Missing(format!("missing requirement blob `{blob}` for `{id}`")));
-        }
-        let definition = format::parse_item(&bytes.stdout).map_err(|error| CheckError::Format(error.to_string()))?;
+        let definition = format::parse_item(&read_object(git, &blob)?).map_err(|error| CheckError::Format(error.to_string()))?;
         if definition.kind != "requirement" || definition.id != *id {
             return Err(CheckError::Format(format!("`{id}` is not the matching requirement at `{tip}`")));
         }
@@ -264,7 +271,7 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
     Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
 }
 
-fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
+pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("`candidate` must be an exact commit object ID"));
@@ -293,7 +300,7 @@ fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     Ok(git)
 }
 
-fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {
+pub(super) fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {
     let output = git.output(&["cat-file", "commit", commit])?;
     if !output.status.success() {
         return Err(CheckError::Missing(format!("could not read evidence commit `{commit}`")));
@@ -308,19 +315,33 @@ fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError
         }).collect()
 }
 
+fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError> {
+    if git.has_history_budget() {
+        return Ok(git.history_blob(blob)?);
+    }
+    let output = git.output(&["cat-file", "blob", blob])?;
+    if !output.status.success() {
+        return Err(CheckError::Missing(format!("candidate blob `{blob}` is unavailable")));
+    }
+    Ok(output.stdout)
+}
+
+pub(super) fn recompute_goal_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+    compute_volume(git, candidate, item, requirement, goal_box_volume)
+}
+
 fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+    compute_volume(git, candidate, item, requirement, single_box_volume)
+}
+
+fn compute_volume(
+    git: &Git, candidate: &str, item: &str, requirement: &str, measure: fn(&[u8]) -> Result<f64, String>,
+) -> Result<(Check, f64), CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
     for id in [item, requirement] {
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
-    let read_object = |blob: &str| -> Result<Vec<u8>, CheckError> {
-        let output = git.output(&["cat-file", "blob", blob])?;
-        if !output.status.success() {
-            return Err(CheckError::Missing(format!("candidate blob `{blob}` is unavailable")));
-        }
-        Ok(output.stdout)
-    };
-    let read_definition = |id: &str| -> Result<format::Item, CheckError> {
+    let read_definition = |id: &str| -> Result<(format::Item, Vec<u8>), CheckError> {
         let file = format::Item::path(id);
         let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
             return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
@@ -328,32 +349,35 @@ fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -
         if !matches!(mode.as_str(), "100644" | "100755") {
             return Err(invalid("the candidate definition must be a regular file"));
         }
-        let definition = format::parse_item(&read_object(&blob)?)
+        let bytes = read_object(git, &blob)?;
+        let definition = format::parse_item(&bytes)
             .map_err(|error| CheckError::Format(error.to_string()))?;
         if definition.id != id {
             return Err(invalid("the candidate definition has a different item ID"));
         }
-        Ok(definition)
+        Ok((definition, bytes))
     };
-    let task = read_definition(item)?;
+    let (task, _) = read_definition(item)?;
     if !task.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
         return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
     }
-    let rule = read_definition(requirement)?;
+    let (rule, rule_bytes) = read_definition(requirement)?;
     if rule.kind != "requirement" {
         return Err(invalid("the named limit is not a requirement"));
     }
-    let limit: VolumeLimit = serde_json::from_value(rule.extra.get("volume_limit").cloned().unwrap_or(Value::Null))
+    // Decode the typed field from the original bytes. A generic JSON map has
+    // already collapsed duplicates and cannot prove which limit was specified.
+    let TypedVolumeRequirement { volume_limit: limit } = serde_json::from_slice(&rule_bytes)
         .map_err(|error| CheckError::Format(format!("invalid pinned `volume_limit`: {error}")))?;
     if !limit.max_mm3.is_finite() || limit.max_mm3 < 0.0 {
         return Err(invalid("the pinned volume limit must be nonnegative and finite"));
     }
-    let (paths, requirements) = pin_inputs(git.root(), candidate, &[limit.path], &[requirement.into()])?;
+    let (paths, requirements) = pin_inputs_at(git, candidate, &[limit.path], &[requirement.into()])?;
     let inputs = Inputs {
         paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
         version: VOLUME_ENGINE.into(), units: "mm3".into(),
     };
-    let measurement = single_box_volume(&read_object(&inputs.paths[0].blob)?);
+    let measurement = measure(&read_object(git, &inputs.paths[0].blob)?);
     let (measured, result, uncovered) = match measurement {
         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
@@ -419,14 +443,49 @@ pub(crate) fn label_git_check(event: &mut Event) {
 }
 
 fn single_box_volume(bytes: &[u8]) -> Result<f64, String> {
-    use solidcraft_engine::doc::FeatureKind;
     let doc = solidcraft_io::read_design(bytes).map_err(|_| "the pinned blob is not a readable native design".to_string())?;
+    require_single_box(&doc)?;
+    measure_box(doc)
+}
+
+fn goal_box_volume(bytes: &[u8]) -> Result<f64, String> {
+    let require_self_contained = |doc: &solidcraft_engine::doc::Document| -> Result<(), String> {
+        require_single_box(doc)?;
+        if !doc.assembly.is_empty() || !doc.canvases.is_empty() || !doc.point_clouds.is_empty()
+            || !doc.render.resources.is_empty() || !doc.body_components.is_empty() || !doc.body_offsets.is_empty()
+        {
+            return Err("the goal check does not cover assembly state or additional design resources".into());
+        }
+        Ok(())
+    };
+    let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
+    solidcraft_io::vfs::scoped(Some(scope), || {
+        // Bound the archive and gate its metadata before native reopening can
+        // hydrate any package resources. Never read external paths or caches.
+        let metadata = super::panel_preview::read_metadata(bytes, true)?;
+        require_self_contained(&metadata)?;
+        let doc = if solidcraft_io::is_design_container(bytes) {
+            solidcraft_io::read_design(bytes).map_err(|_| "the pinned native design package is unreadable".to_string())?
+        } else {
+            metadata
+        };
+        require_self_contained(&doc)?;
+        measure_box(doc)
+    })
+}
+
+fn require_single_box(doc: &solidcraft_engine::doc::Document) -> Result<(), String> {
+    use solidcraft_engine::doc::FeatureKind;
     if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
         || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
         || !matches!(doc.features.as_slice(), [feature] if !feature.suppressed && matches!(feature.kind, FeatureKind::Box { .. }))
     {
         return Err("the local volume method only covers a self-contained single box".into());
     }
+    Ok(())
+}
+
+fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
     let mut session = solidcraft_engine::Session::opened(doc, None);
     if !session.model.param_errors.is_empty()
         || session.model.results.iter().any(|feature| feature.error.is_some() || feature.warning.is_some() || feature.stale || feature.skipped)

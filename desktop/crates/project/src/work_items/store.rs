@@ -729,7 +729,7 @@ fn task_ref(id: &str) -> String {
     format!("refs/heads/task/{id}")
 }
 
-fn task_ref_parts(name: &str) -> Option<(Source, String)> {
+pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
     if let Some(id) = name.strip_prefix("refs/heads/task/") {
         return Some((Source::Local, id.to_string()));
     }

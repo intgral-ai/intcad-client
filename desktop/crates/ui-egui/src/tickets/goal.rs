@@ -1,0 +1,393 @@
+//! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
+
+use intcad_project::work_items::panel::{
+    GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{SolveApp, pass_host, root, tickets};
+
+// An accepted ID may be replayed after its reply is gone. Never evict a live
+// generation's IDs; a new page generation revokes their entire IPC scope.
+const MAX_REQUESTS_PER_GENERATION: usize = 512;
+
+#[derive(Default)]
+pub(super) struct State {
+    epoch: u64,
+    ready: bool,
+    visible: bool,
+    live: Option<Live>,
+    checkout: Option<PathBuf>,
+    worker: Option<Worker>,
+    accepted: BTreeSet<String>,
+    pub(super) reply: Option<Reply>,
+    // Keep a hold even if the person leaves this checkout and returns in the
+    // same desktop session. History is read-only and never lifts the hold.
+    uncertain: BTreeMap<(PathBuf, String), Uncertain>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Live {
+    context: String,
+    design: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Uncertain {
+    receipt: GoalReceipt,
+    error: String,
+}
+
+impl State {
+    pub(super) fn page(&self) -> Option<String> {
+        self.ready.then(|| self.epoch.to_string())
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub(super) fn completion_ready(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
+    }
+
+    pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
+        let item = snapshot.get("detail")?.get("id")?.as_str()?;
+        self.hold(item)
+    }
+
+    fn hold(&self, item: &str) -> Option<&Uncertain> {
+        self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Request {
+    context: String,
+    item: String,
+    tip: String,
+    request: String,
+    operation: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct Reply {
+    #[serde(flatten)]
+    request: Request,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Outcome {
+    Pending,
+    Ready { review: GoalReviewView, stale: bool },
+    History { closures: Vec<GoalClosure> },
+    Publication { publication: GoalPublication },
+    Stale,
+    Failed { error: String },
+}
+
+enum Completion {
+    Review(GoalReviewCompletion),
+    Confirm(GoalConfirmCompletion),
+    History(Result<Vec<GoalClosure>, String>),
+}
+
+struct Worker {
+    thread: thread::JoinHandle<()>,
+    result: mpsc::Receiver<Completion>,
+    epoch: u64,
+    request: Request,
+}
+
+fn dismiss(state: &mut super::State) {
+    state.work_items.cancel_goal_review(&state.work_items.context());
+    state.work_items_goal.reply = None;
+}
+
+pub(super) fn invalidate(state: &mut super::State) {
+    dismiss(state);
+    state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
+    state.work_items_goal.accepted.clear();
+}
+
+pub(super) fn reset(state: &mut super::State, ready: bool) {
+    invalidate(state);
+    state.work_items_goal.ready = ready;
+}
+
+/// Refresh is allowed with a displayed review. Keep its old evidence but
+/// permanently revoke confirmation when Refresh observes a different pin.
+pub(super) fn after_refresh(state: &mut super::State) {
+    let Some(reply) = &state.work_items_goal.reply else { return };
+    if matches!(reply.outcome, Outcome::Publication { .. } | Outcome::Stale | Outcome::Failed { .. })
+        || pin_is_selected(state, &reply.request)
+    {
+        return;
+    }
+    state.work_items.cancel_goal_review(&reply.request.context);
+    let reply = state.work_items_goal.reply.as_mut().expect("observed goal reply");
+    match &mut reply.outcome {
+        Outcome::Ready { stale, .. } => *stale = true,
+        _ => reply.outcome = Outcome::Stale,
+    }
+}
+
+fn visible(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.visible
+        && app.tickets.web_host == Some(true)
+        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+}
+
+fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
+    app.quit_requested || app.docs.quitting.is_some() || ctx.input(|input| input.viewport().close_requested())
+}
+
+fn observe(app: &mut SolveApp) {
+    let checkout = root(app);
+    app.tickets.work_items.observe(checkout.as_deref());
+    let actor = if app.account.is_installed() {
+        pass_host(app);
+        app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| person.account.clone())
+    } else {
+        None
+    };
+    let live = Live { context: app.tickets.work_items.context(), design: app.session.path.clone(), actor };
+    if app.tickets.work_items_goal.live.as_ref() != Some(&live) {
+        invalidate(&mut app.tickets);
+        app.tickets.work_items_goal.live = Some(live);
+        app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
+    }
+}
+
+fn live_host(state: &super::State) -> tickets::Host {
+    if state.work_items_goal.live.as_ref().is_some_and(|live| live.actor.is_some()) {
+        state.host.clone()
+    } else {
+        tickets::Host::default()
+    }
+}
+
+// The project Panel exposes its authoritative selected location through its
+// snapshot. Validate the exact local canonical ref and tip, not an arbitrary
+// browser-provided revision expression, before starting historical reads.
+fn pin_is_selected(state: &super::State, request: &Request) -> bool {
+    let Some(snapshot) = state.work_items.snapshot().and_then(|snapshot| serde_json::to_value(snapshot).ok()) else {
+        return false;
+    };
+    let detail = &snapshot["detail"];
+    let reference = format!("refs/heads/task/{}", request.item);
+    snapshot["context"].as_str() == Some(request.context.as_str())
+        && snapshot["comparison"].is_null()
+        && detail["id"].as_str() == Some(request.item.as_str())
+        && detail["definition"]["kind"].as_str() == Some("goal")
+        && detail["error"].is_null()
+        && detail["locations"].as_array().is_some_and(|locations| locations.iter().any(|entry| {
+            entry["reference"].as_str() == Some(reference.as_str()) && entry["tip"].as_str() == Some(request.tip.as_str())
+                && entry["error"].is_null()
+        }))
+}
+
+pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
+    let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
+    if was_visible && !visible(app) {
+        invalidate(&mut app.tickets);
+    }
+}
+
+pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
+    let shown = visible(app) && !closing(app, ctx);
+    if !shown && app.tickets.work_items_goal.reply.is_some() {
+        invalidate(&mut app.tickets);
+    }
+    if shown || app.tickets.work_items_goal.busy() {
+        observe(app);
+    }
+    let goal = &mut app.tickets.work_items_goal;
+    if !goal.busy() {
+        return;
+    }
+    if !goal.completion_ready() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+        return;
+    }
+    // Logic does not know the result of this turn's rail controls or layout.
+    // Keep a ready worker in the slot until the visible frame resolves that.
+    if shown && !frame_settled {
+        ctx.request_repaint();
+        return;
+    }
+    let worker = goal.worker.take().expect("observed goal worker");
+    if shown {
+        complete(&mut app.tickets, worker);
+    }
+    ctx.request_repaint();
+}
+
+fn complete(state: &mut super::State, worker: Worker) {
+    let goal = &state.work_items_goal;
+    if !goal.ready || goal.epoch != worker.epoch
+        || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+    {
+        return;
+    }
+    // Only here, on the native owner after observe() has checked the live
+    // checkout and account, may the consumed human decision publish.
+    let host = live_host(state);
+    let Ok(completion) = worker.result.try_recv() else {
+        dismiss(state);
+        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the goal worker stopped".into() } });
+        return;
+    };
+    let outcome = match completion {
+        Completion::Review(result) => match state.work_items.complete_goal_review(&host, result) {
+            Ok(review) => Outcome::Ready { review, stale: false },
+            Err(error) => Outcome::Failed { error },
+        },
+        Completion::Confirm(result) => {
+            let publication = state.work_items.complete_goal_confirmation(&host, result);
+            if let GoalPublication::Uncertain { receipt, error } = &publication
+                && let Some(root) = &state.work_items_goal.checkout
+            {
+                state.work_items_goal.uncertain.insert((root.clone(), worker.request.item.clone()), Uncertain {
+                    receipt: receipt.clone(), error: error.clone(),
+                });
+            }
+            // Refresh is a separate Tickets action. It must never turn
+            // history, reachability, or an uncertain write into a receipt.
+            Outcome::Publication { publication }
+        }
+        Completion::History(_) if !pin_is_selected(state, &worker.request) => Outcome::Stale,
+        Completion::History(result) => match result {
+            Ok(closures) => Outcome::History { closures },
+            Err(error) => Outcome::Failed { error },
+        },
+    };
+    state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+}
+
+fn spawn(
+    state: &mut super::State, request: Request, ctx: &egui::Context,
+    run: impl FnOnce() -> Completion + Send + 'static,
+) {
+    let (send, result) = mpsc::channel();
+    let repaint = ctx.clone();
+    let thread = thread::Builder::new().name("work-item-goal".into()).spawn(move || {
+        let _ = send.send(run());
+        repaint.request_repaint();
+    });
+    let epoch = state.work_items_goal.epoch;
+    state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+    match thread {
+        Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
+        Err(_) => {
+            dismiss(state);
+            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the goal worker could not start".into() } });
+        }
+    }
+}
+
+pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, action: &Value) -> Result<(), String> {
+    let operation = match operation {
+        "review" => "review",
+        "confirm" => "confirm",
+        "history" => "history",
+        "close" => "close",
+        _ => return Err("unknown goal action".into()),
+    };
+    observe(app);
+    let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+    let page = app.tickets.work_items_goal.page();
+    if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
+        return Ok(()); // The view is no longer authoritative.
+    }
+    let state = &mut app.tickets;
+    let request = Request {
+        context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
+    };
+    if request.request.is_empty() || request.request.len() > 128 {
+        return Err("invalid goal request ID".into());
+    }
+    if operation == "close" {
+        if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+            reply.request.request == request.request && reply.request.context == request.context
+                && reply.request.item == request.item && reply.request.tip == request.tip
+        }) {
+            dismiss(state);
+        }
+        return Ok(());
+    }
+    let accepted = &mut state.work_items_goal.accepted;
+    if accepted.contains(&request.request) {
+        return Ok(());
+    }
+    if accepted.len() == MAX_REQUESTS_PER_GENERATION {
+        return Err("Tickets goal request limit reached; close and reopen Tickets".into());
+    }
+    accepted.insert(request.request.clone());
+    if state.work_items_goal.busy() || state.work_items_history.is_some()
+        || state.third_editor.is_some() || state.work_items.has_open_comparison()
+    {
+        if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
+            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
+                error: "another Tickets operation is already running".into(),
+            } });
+        }
+        return Ok(());
+    }
+    let host = live_host(state);
+    let held = state.work_items_goal.hold(&request.item).is_some();
+    let outcome = match operation {
+        "review" if !held => {
+            dismiss(state);
+            match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+                Ok(job) => {
+                    spawn(state, request, ctx, || Completion::Review(job.run()));
+                    return Ok(());
+                }
+                Err(error) => Outcome::Failed { error },
+            }
+        }
+        "confirm" if !held => {
+            let stale = state.work_items_goal.reply.as_ref().and_then(|reply| match &reply.outcome {
+                Outcome::Ready { review, stale } if review.id == field("review") && review.context == request.context
+                    && review.item == request.item && review.tip == request.tip && review.tree == field("tree")
+                    && review.can_confirm => Some(*stale),
+                _ => None,
+            });
+            let Some(stale) = stale else {
+                // An uncorrelated request must not consume the actual open review.
+                return Err("no matching confirmable goal review is open".into());
+            };
+            if stale || !pin_is_selected(state, &request) {
+                dismiss(state);
+                Outcome::Publication { publication: GoalPublication::Stale }
+            } else {
+                match state.work_items.begin_goal_confirmation(&host, &request.context, field("review"), &request.item, &request.tip, field("tree")) {
+                    Ok(job) => {
+                        spawn(state, request, ctx, || Completion::Confirm(job.run()));
+                        return Ok(());
+                    }
+                    Err(publication) => Outcome::Publication { publication },
+                }
+            }
+        }
+        "history" if pin_is_selected(state, &request) => {
+            let root = state.root.clone().ok_or("the local project is unavailable")?;
+            dismiss(state);
+            let (item, tip) = (request.item.clone(), request.tip.clone());
+            spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
+            return Ok(());
+        }
+        "history" => Outcome::Stale,
+        _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
+        _ => Outcome::Failed { error: "this goal action is not available".into() },
+    };
+    state.work_items_goal.reply = Some(Reply { request, outcome });
+    Ok(())
+}

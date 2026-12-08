@@ -800,6 +800,8 @@ fn batch_step(app: &mut SolveApp) {
 /// design with unsaved changes, then sets `app.quit_requested` for the host to close the window.
 /// Cancel, or a Save that didn't save, stays open.
 pub fn request_quit(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::tickets::goal_quit_intent(app);
     if app.file_picker_busy() {
         return;
     }

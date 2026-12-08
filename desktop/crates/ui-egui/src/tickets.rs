@@ -26,6 +26,9 @@ use crate::SolveApp;
 use crate::i18n::{format as trf, tr};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod goal;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct WorkItemsPicture {
     context: String,
     comparison: String,
@@ -64,6 +67,8 @@ pub struct State {
     work_items_picture: Option<WorkItemsPicture>,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_history: Option<WorkItemsHistory>,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_goal: goal::State,
     #[cfg(not(target_arch = "wasm32"))]
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -249,6 +254,49 @@ fn observe_work_items(app: &mut SolveApp) {
         let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
         app.tickets.work_items_picture = None;
     }
+}
+
+/// The Tickets WebView lifecycle, independently of the Assistant's page.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
+    goal::reset(&mut app.tickets, ready);
+}
+
+/// Explicit account transitions revoke even if the new sign-in has the same label.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_account_changed(app: &mut SolveApp) {
+    goal::invalidate(&mut app.tickets);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
+    goal::visibility(app, visible);
+}
+
+/// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
+/// the window open or is canceled before the next frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
+    goal::invalidate(&mut app.tickets);
+}
+
+/// Whether a detached Tickets goal result is ready for the native owner.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_completion_ready(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.completion_ready()
+}
+
+/// Poll workers while the app is not painting. Only revoked results can be reaped here.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
+    goal::poll(app, ctx, false);
+}
+
+/// Only this post-layout WebView path may finish a live goal request.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
+    goal::visibility(app, visible);
+    goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
 }
 
 /// Reap Tickets workers and scratch editors even when Tickets is hidden.
@@ -1221,6 +1269,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(work_items) = app.tickets.work_items.snapshot() {
+        let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+        let goal = &app.tickets.work_items_goal;
         return serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
@@ -1230,6 +1280,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+            "workItemsGoalPage": goal.page(),
+            "workItemsGoalBusy": goal.busy(),
+            "workItemsGoal": goal.reply,
+            "workItemsGoalUncertain": goal.uncertain(&work_items),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
@@ -1510,6 +1564,26 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
     observe_work_items(app);
+    if let Some(operation) = kind.strip_prefix("ticket_work_items_goal_") {
+        let result = goal::receive(app, ctx, operation, &action);
+        ctx.request_repaint();
+        return result;
+    }
+    if app.tickets.work_items_goal.busy()
+        && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+            | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+    {
+        answer(app, (n, ask, false));
+        ctx.request_repaint();
+        return Err("a goal operation is still running".into());
+    }
+    // Old controls have their own receipts. Do not swallow a queued write;
+    // revoke goal authority before handling it instead.
+    if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
+        && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
+    {
+        goal::invalidate(&mut app.tickets);
+    }
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
@@ -1639,7 +1713,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let accepted = match kind {
                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
-                "ticket_work_items_refresh" => app.tickets.work_items.refresh(context),
+                "ticket_work_items_refresh" => {
+                    let accepted = app.tickets.work_items.refresh(context);
+                    if accepted {
+                        goal::after_refresh(&mut app.tickets);
+                    }
+                    accepted
+                }
                 _ => app.tickets.work_items.close(context),
             };
             accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
@@ -2193,6 +2273,52 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+        ("workItemsGoalReview", "ui.work_items_goal_review"),
+        ("workItemsGoalHeading", "ui.work_items_goal_heading"),
+        ("workItemsGoalClose", "ui.work_items_goal_close"),
+        ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
+        ("workItemsGoalHistory", "ui.work_items_goal_history"),
+        ("workItemsGoalHistoryHeading", "ui.work_items_goal_history_heading"),
+        ("workItemsGoalHistoryClose", "ui.work_items_goal_history_close"),
+        ("workItemsGoalReading", "ui.work_items_goal_reading"),
+        ("workItemsGoalConfirming", "ui.work_items_goal_confirming"),
+        ("workItemsGoalHistoryReading", "ui.work_items_goal_history_reading"),
+        ("workItemsGoalPass", "ui.work_items_goal_pass"),
+        ("workItemsGoalMiss", "ui.work_items_goal_miss"),
+        ("workItemsGoalUncovered", "ui.work_items_goal_uncovered"),
+        ("workItemsGoalStale", "ui.work_items_goal_stale"),
+        ("workItemsGoalRefused", "ui.work_items_goal_refused"),
+        ("workItemsGoalRecorded", "ui.work_items_goal_recorded"),
+        ("workItemsGoalUncertain", "ui.work_items_goal_uncertain"),
+        ("workItemsGoalHistoryEmpty", "ui.work_items_goal_history_empty"),
+        ("workItemsGoalHistoryFailed", "ui.work_items_goal_history_failed"),
+        ("workItemsGoalHistoryStale", "ui.work_items_goal_history_stale"),
+        ("workItemsGoalScope", "ui.work_items_goal_scope"),
+        ("workItemsGoalProcedure", "ui.work_items_goal_procedure"),
+        ("workItemsGoalReference", "ui.work_items_goal_reference"),
+        ("workItemsGoalTip", "ui.work_items_goal_tip"),
+        ("workItemsGoalTree", "ui.work_items_goal_tree"),
+        ("workItemsGoalActor", "ui.work_items_goal_actor"),
+        ("workItemsGoalActorUnverified", "ui.work_items_goal_actor_unverified"),
+        ("workItemsGoalModel", "ui.work_items_goal_model"),
+        ("workItemsGoalRequirement", "ui.work_items_goal_requirement"),
+        ("workItemsGoalBlob", "ui.work_items_goal_blob"),
+        ("workItemsGoalSelection", "ui.work_items_goal_selection"),
+        ("workItemsGoalMethod", "ui.work_items_goal_method"),
+        ("workItemsGoalVersion", "ui.work_items_goal_version"),
+        ("workItemsGoalUnits", "ui.work_items_goal_units"),
+        ("workItemsGoalMeasured", "ui.work_items_goal_measured"),
+        ("workItemsGoalMaximum", "ui.work_items_goal_maximum"),
+        ("workItemsGoalCommit", "ui.work_items_goal_commit"),
+        ("workItemsGoalCheckPath", "ui.work_items_goal_check_path"),
+        ("workItemsGoalClosurePath", "ui.work_items_goal_closure_path"),
+        ("workItemsGoalHistoricalCheck", "ui.work_items_goal_historical_check"),
+        ("workItemsGoalApplicable", "ui.work_items_goal_applicable"),
+        ("workItemsGoalNotApplicable", "ui.work_items_goal_not_applicable"),
+        ("workItemsGoalPresent", "ui.work_items_goal_present"),
+        ("workItemsGoalAbsent", "ui.work_items_goal_absent"),
+        ("workItemsGoalRefresh", "ui.work_items_goal_refresh"),
+        ("workItemsGoalCurrentTip", "ui.work_items_goal_current_tip"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),

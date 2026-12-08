@@ -19,6 +19,7 @@ mod panel_compare;
 mod panel_definition;
 mod panel_delivery;
 mod panel_editor;
+mod panel_goal;
 mod panel_preview;
 mod panel_third;
 pub mod store;

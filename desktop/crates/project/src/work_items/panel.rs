@@ -1,6 +1,6 @@
 //! Local snapshots and native actions for the existing Tickets view.
 
-use std::{collections::{BTreeMap, VecDeque}, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}};
 
 use serde::Serialize;
 
@@ -9,10 +9,12 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
 use super::panel_compare::{Branch, Comparison, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
+use super::panel_goal;
 use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
 pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,12 +260,152 @@ pub struct Panel {
     comment_receipts: VecDeque<CommentReply>,
     uncertain_items: BTreeMap<String, CommentReply>,
     definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
+    pending_goal: Option<panel_goal::Request>,
+    pending_goal_confirmation: Option<panel_goal::Request>,
+    goal_review: Option<panel_goal::Review>,
+    uncertain_goals: BTreeSet<String>,
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
 const MAX_DEFINITION_REQUESTS: usize = 512;
 
 impl Panel {
+    /// Native signed-in Tickets only. Admit the selected goal's exact local tip
+    /// from this checkout's snapshot. The detached job cannot publish.
+    pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, String> {
+        let actor = goal_actor(host)?;
+        let detail = self.goal_detail(context, item)?;
+        format::safe_id(item).map_err(|error| error.to_string())?;
+        let reference = WorkItems::task_ref_for(item);
+        if !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == tip && entry.error.is_none()) {
+            return Err("choose the displayed canonical local goal revision".into());
+        }
+        if self.uncertain_goals.contains(item) {
+            return Err("a goal confirmation may have been recorded; inspect local history before starting a new review".into());
+        }
+        if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some() {
+            return Err("a goal review or confirmation is already running".into());
+        }
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
+        let request = panel_goal::Request {
+            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
+        };
+        let job = GoalReviewJob::new(git, request.clone());
+        self.goal_review = None;
+        self.pending_goal = Some(request);
+        Ok(job)
+    }
+
+    /// Observe the live checkout and account at completion, never the worker's
+    /// captured account. Only a displayed native review can later be confirmed.
+    pub fn complete_goal_review(&mut self, host: &Host, completion: GoalReviewCompletion) -> Result<GoalReviewView, String> {
+        if self.pending_goal.as_ref() != Some(&completion.request) {
+            return Err("the goal review is no longer pending".into());
+        }
+        let request = self.pending_goal.take().expect("matched pending goal review");
+        let detail = self.goal_detail(&request.context, &request.item)?;
+        let reference = WorkItems::task_ref_for(&request.item);
+        if goal_actor(host)? != request.actor
+            || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
+        {
+            return Err("the signed-in account or displayed goal changed; start a new review".into());
+        }
+        let review = completion.result?;
+        let view = review.view.clone();
+        self.goal_review = Some(review);
+        Ok(view)
+    }
+
+    /// Start the explicit affirmative action and consume the shown review before
+    /// dispatch. The worker prepares evidence but has no publication authority.
+    pub fn begin_goal_confirmation(&mut self, host: &Host, context: &str, review_id: &str, item: &str, tip: &str, tree: &str) -> Result<GoalConfirmJob, GoalPublication> {
+        use panel_goal::refused;
+        self.goal_detail(context, item).map_err(refused)?;
+        if !self.goal_review.as_ref().is_some_and(|review| {
+            let shown = &review.view;
+            shown.id == review_id && shown.context == context && shown.item == item
+        }) {
+            return Err(refused("no matching native goal review is open"));
+        }
+        let review = self.goal_review.take().expect("matched goal review");
+        if review.view.tip != tip || review.view.tree != tree {
+            return Err(GoalPublication::Stale);
+        }
+        match goal_actor(host) {
+            Ok(actor) if actor == review.view.actor => {}
+            _ => return Err(refused("the signed-in account changed; start a new goal review")),
+        }
+        if !review.view.can_confirm {
+            return Err(refused("the reviewed goal does not have a supported passing check"));
+        }
+        let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
+        let request = panel_goal::Request {
+            id: review.view.id.clone(), context: context.into(), item: item.into(),
+            tip: tip.into(), actor: review.view.actor.clone(),
+        };
+        let job = GoalConfirmJob::new(store.git(), request.clone(), review);
+        self.pending_goal_confirmation = Some(request);
+        Ok(job)
+    }
+
+    /// Call on the native owner after observing the live checkout and account.
+    /// The matching completion can publish once. Refresh the view separately
+    /// after a receipt; discovery is not part of the guarded publication phase.
+    pub fn complete_goal_confirmation(&mut self, host: &Host, completion: GoalConfirmCompletion) -> GoalPublication {
+        self.complete_goal_confirmation_with(host, completion, panel_goal::publish)
+    }
+
+    fn complete_goal_confirmation_with(
+        &mut self, host: &Host, completion: GoalConfirmCompletion,
+        publish: impl FnOnce(&Git, panel_goal::PreparedClosure) -> GoalPublication,
+    ) -> GoalPublication {
+        use panel_goal::refused;
+        if self.pending_goal_confirmation.as_ref() != Some(&completion.request) {
+            return refused("the goal confirmation is no longer pending");
+        }
+        let request = self.pending_goal_confirmation.take().expect("matched pending goal confirmation");
+        let detail = match self.goal_detail(&request.context, &request.item) {
+            Ok(detail) => detail,
+            Err(error) => return refused(error),
+        };
+        let reference = WorkItems::task_ref_for(&request.item);
+        if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
+            return GoalPublication::Stale;
+        }
+        if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
+            return refused("the signed-in account changed; start a new goal review");
+        }
+        let Some(store) = &self.store else { return refused("the local project is unavailable") };
+        let result = match completion.prepared {
+            Ok(prepared) => publish(store.git(), prepared),
+            Err(result) => result,
+        };
+        if matches!(result, GoalPublication::Uncertain { .. }) {
+            self.uncertain_goals.insert(request.item);
+        }
+        result
+    }
+
+    /// Revoke pending review or confirmation authority. A worker already
+    /// preparing a confirmation may leave unreachable Git objects, never refs.
+    pub fn cancel_goal_review(&mut self, context: &str) -> bool {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) { return false }
+        self.clear_goal_review()
+    }
+
+    fn clear_goal_review(&mut self) -> bool {
+        let review = self.goal_review.take().is_some();
+        let confirmation = self.pending_goal_confirmation.take().is_some();
+        self.pending_goal.take().is_some() || review || confirmation
+    }
+
+    fn goal_detail(&self, context: &str, item: &str) -> Result<&Detail, String> {
+        self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())
+            .and_then(|view| view.detail.as_ref()).filter(|detail| detail.id == item)
+            .filter(|detail| detail.error.is_none() && detail.definition.as_ref().is_some_and(|definition| definition.kind == "goal"))
+            .ok_or_else(|| "open the local goal in this checkout without a comparison or competing definition".into())
+    }
+
     /// Begin the picker separately so the panel thread does not enumerate refs.
     pub fn begin_history_targets(&mut self, context: &str, item: &str) -> Result<HistoryTargetsJob, String> {
         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
@@ -630,6 +772,8 @@ impl Panel {
             return;
         }
         self.discard_open_comparison();
+        self.clear_goal_review();
+        self.uncertain_goals.clear();
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
@@ -666,6 +810,7 @@ impl Panel {
         };
         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
         view.history = None;
+        self.clear_goal_review();
         true
     }
 
@@ -725,6 +870,7 @@ impl Panel {
         };
         view.detail = None;
         view.history = None;
+        self.clear_goal_review();
         true
     }
 
@@ -782,6 +928,10 @@ impl Drop for Panel {
 
 fn comparison_authorized(host: &Host) -> Result<(), String> {
     comparison_account(host).map(|_| ())
+}
+
+fn goal_actor(host: &Host) -> Result<&str, String> {
+    panel_definition::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
 }
 
 fn comparison_account(host: &Host) -> Result<&str, String> {
@@ -874,6 +1024,67 @@ impl CommentPublication {
 mod tests {
     use super::*;
     use crate::work_items::{Git, test_support::scratch_repo};
+
+    #[test]
+    fn goal_ack_loss_reports_uncertain_and_never_replays_the_consumed_confirmation() {
+        use super::super::git::DefinitionRefError;
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2, "width":3, "height":4})).unwrap();
+        let design = solidcraft_io::write_design(&engine.doc);
+        std::fs::write(&design_path, &design).unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "clean project fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
+        let mut limit = Item::new("limit".into(), "requirement", "Volume bound".into());
+        limit.extra.insert("volume_limit".into(), serde_json::json!({"path":"Bracket.sc","max_mm3":24}));
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("limit"), Some(format::item_bytes(&limit).unwrap())),
+        ]).unwrap();
+        let expected = git.commit_object(&tree, std::slice::from_ref(&head), "eligible goal").unwrap();
+        let reference = "refs/heads/task/goal";
+        git.text(&["update-ref", reference, &expected]).unwrap();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Display Name".into(),
+        }), ..Default::default() };
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "goal"));
+        let job = panel.begin_goal_review(&host, &context, "goal", &expected).unwrap();
+        let shown = panel.complete_goal_review(&host, job.run()).unwrap();
+        let job = panel.begin_goal_confirmation(&host, &context, &shown.id, "goal", &shown.tip, &shown.tree).unwrap();
+        let completion = job.run();
+        assert_eq!(git.resolve(reference).unwrap(), expected);
+        let still_pending = completion.request.clone();
+        let result = panel.complete_goal_confirmation_with(&host, completion, |git, prepared| {
+            panel_goal::publish_with_ack(git, prepared, |ack| {
+                // Simulate loss only after the real prepared transaction ran.
+                ack.unwrap();
+                Err(DefinitionRefError::PossiblyCommitted(GitError::Repository("lost commit acknowledgement".into())))
+            })
+        });
+        let GoalPublication::Uncertain { receipt, .. } = result else { panic!("only an uncertain result may follow lost acknowledgement") };
+        assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
+        assert_eq!(git.parents(&receipt.commit).unwrap(), [expected.as_str()]);
+        assert!(panel.begin_goal_confirmation(&host, &context, &shown.id, "goal", &shown.tip, &shown.tree).is_err());
+        let replay = GoalConfirmCompletion { request: still_pending, prepared: Err(GoalPublication::Stale) };
+        assert!(matches!(panel.complete_goal_confirmation_with(&host, replay, |_, _| panic!("must not publish twice")), GoalPublication::Refused { .. }));
+        assert!(panel.refresh(&context));
+        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().contains("may have been recorded"));
+        let history = read_goal_history(&root, "goal", &receipt.commit).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].actor_provenance, "reported_unverified");
+        assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
+        assert_eq!(git.resolve("HEAD").unwrap(), head);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn definition_refresh_requires_the_exact_commit_after_ack_loss() {
@@ -1056,6 +1267,9 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
             Ok(mut events) => {
                 for event in &mut events {
                     check::label_git_check(event);
+                    if event.kind == "goal_closure" {
+                        event.extra.insert("actor_provenance".into(), "reported_unverified".into());
+                    }
                 }
                 view.events = events;
             }

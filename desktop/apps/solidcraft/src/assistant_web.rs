@@ -459,6 +459,9 @@ impl AssistantWeb {
                 Drag::Dropped(paths) => web::dropped(solve, paths),
             }
         }
+        if self.page == Page::Tickets {
+            solidcraft_ui_egui::tickets::poll_goal(solve, ctx);
+        }
         self.tell(solve);
     }
 
@@ -543,6 +546,22 @@ impl AssistantWeb {
                 };
                 ctx.request_repaint_after(wait);
             }
+        }
+        self.finish_goal_frame(solve, ctx);
+    }
+
+    fn finish_goal_frame(&mut self, solve: &mut SolveApp, ctx: &egui::Context) {
+        if self.page == Page::Tickets {
+            // Placement and the final GTK turn can queue a reload or Tickets
+            // action after logic drained IPC. Let logic handle it first.
+            let inbox_settled = !self.inbox.borrow().iter().any(|message| {
+                serde_json::from_str::<serde_json::Value>(message).ok().is_some_and(|value| {
+                    value["type"].as_str().is_some_and(|kind| {
+                        matches!(kind, "ready" | "tickets-page-loading") || kind.starts_with("ticket_work_items_")
+                    })
+                })
+            });
+            solidcraft_ui_egui::tickets::goal_frame(solve, ctx, self.shown, inbox_settled);
         }
     }
 
@@ -658,11 +677,18 @@ impl AssistantWeb {
             // The page (re)started: it knows nothing yet.
             Some("ready") => {
                 self.told.clear();
+                if self.page == Page::Tickets {
+                    solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
+                }
                 #[cfg(target_os = "linux")]
                 {
                     self.gtk_shape = None;
                     self.applied_shape = None;
                 }
+            }
+            Some("tickets-page-loading") if self.page == Page::Tickets => {
+                solidcraft_ui_egui::tickets::goal_page_reset(solve, false);
+                self.told.clear();
             }
             #[cfg(target_os = "linux")]
             Some("painted-footprint") => {
@@ -786,6 +812,16 @@ impl AssistantWeb {
                 inbox.borrow_mut().push(message.into_body());
                 repaint.request_repaint();
             });
+        let builder = if self.page == Page::Tickets {
+            let inbox = self.inbox.clone();
+            let repaint = ctx.clone();
+            builder.with_on_page_load_handler(move |event, _url| {
+                if matches!(event, wry::PageLoadEvent::Started) {
+                    inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
+                    repaint.request_repaint();
+                }
+            })
+        } else { builder };
         // See-through outside what the page draws, where a view can be: the page rounds its own
         // corners, and the panel's frame (its border and shadow) shows around them.
         let builder = if SEE_THROUGH { builder.with_transparent(true) } else { builder.with_background_color(opaque(backing)) };
@@ -1185,6 +1221,10 @@ fn zoom_over(pixels_per_point: f32, engine_scale: i32) -> f64 {
 fn opaque(colour: egui::Color32) -> wry::RGBA {
     (colour.r(), colour.g(), colour.b(), 255)
 }
+
+#[cfg(test)]
+#[path = "assistant_web/goal_tests.rs"]
+mod goal_tests;
 
 #[cfg(test)]
 mod tests {

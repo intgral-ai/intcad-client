@@ -272,16 +272,10 @@ impl eframe::App for App {
         self.watch_device();
         // The design on screen is the one whose commands a crash report replays.
         self.solve.session.crash_journal = solidcraft_engine::crash::enabled();
-        // The OS closing the window (Alt+F4, Cmd+Q, the window manager): ask about unsaved
-        // designs first; the window closes once they are answered (`quit_requested`).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.solve.quit_requested {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            solidcraft_ui_egui::documents::request_quit(&mut self.solve);
-            // Closed from the taskbar or a window switcher while another app had the focus: the
-            // "save changes?" prompt is only seen once the window comes forward.
-            if !self.solve.quit_requested {
-                self.come_forward.start(std::time::Instant::now());
-            }
+        if handle_window_close(&mut self.solve, ctx) {
+            // If closed from the taskbar while another app had focus, bring
+            // the unsaved-changes prompt forward.
+            self.come_forward.start(std::time::Instant::now());
         }
         self.come_forward.tick(ctx, _frame);
         #[cfg(target_os = "macos")]
@@ -539,6 +533,17 @@ fn case_variants(exts: &[&str]) -> Vec<String> {
         }
     }
     all
+}
+
+/// An OS close first asks about unsaved designs. Returns whether the window is
+/// staying open for that request.
+fn handle_window_close(app: &mut SolveApp, ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.viewport().close_requested()) || app.quit_requested {
+        return false;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    solidcraft_ui_egui::documents::request_quit(app);
+    !app.quit_requested
 }
 
 /// egui's root Ui spans the whole viewport, including native safe areas. Lay out the app

@@ -8,15 +8,19 @@ import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
+import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
-export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained }: {
+export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+  goalPage, goalBusy, goalReply, goalUncertain }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+  goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+  goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
 }) {
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
@@ -27,6 +31,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   }
   const open = (id: string) => post({ type: 'ticket_work_items_open', context, id });
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusDetail = useCallback(() => heading.current?.focus(), []);
   const previous = useRef<string | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const compareButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -36,12 +41,21 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   const [deliveryRef, setDeliveryRef] = useState('');
   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
   const detailId = detail?.id ?? null;
+  const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
+  const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
+  // A Refresh may remove the selected goal or make it ambiguous. Keep the
+  // old review mounted but without a current pin. A view/selection change
+  // instead gets a new native page generation and discards the old review.
+  const goalItem = inGoal ? activeGoal.item : detail?.definition?.kind === 'goal' && !detail.error ? detail.id : null;
+  const setGoalOpen = useCallback((active: boolean) =>
+    setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
+  const goalBlocks = inGoal || goalBusy;
   const [historyItem, setHistoryItem] = useState<string | null>(null);
   const historyButton = useRef<HTMLElement>(null);
   const returnFromHistory = useRef(false);
   const [comparisonPending, setComparisonPending] = useState(false);
   const openComparison = (action: WorkItemsComparisonOpen) => {
-    if (comparisonPending) return;
+    if (comparisonPending || goalBlocks) return;
     setComparisonPending(true);
     ask(action, () => setComparisonPending(false));
   };
@@ -62,7 +76,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   }, [editor]);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   const waiting = submitted !== null && !reply;
-  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending;
+  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
   const openDefinition = (next: DefinitionEditor) => {
     if (commentBlocksDefinition) return;
     // The editor can reread the snapshot and retire a terminal comment reply.
@@ -72,6 +86,8 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
     setEditor(next);
   };
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
+  const goalPin = detail?.definition?.kind === 'goal' && !detail.error && detail.locations.find(location =>
+    location.reference === `refs/heads/task/${detail.id}` && !location.error);
   const draft = detailId ? drafts.get(detailId) ?? '' : '';
   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
   useEffect(() => {
@@ -99,7 +115,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
     post({ type: 'ticket_work_items_refresh', context });
   };
   const submit = () => {
-    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending
+    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending || goalBlocks
       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSubmitted({ id: detailId, request, text: draft });
@@ -145,11 +161,11 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         {detail && !editor ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
             {words.workItemsTitle}
           </Button>
         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending} onClick={refresh}>
+        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
           {words.workItemsRefresh}
         </Button>}
       </header>
@@ -172,6 +188,13 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
           </div>
         )}
         {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
+        {goalItem && goalPage && <div className="mb-3">
+          <WorkItemsGoalView key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem}
+            pin={goalPin || undefined} words={words} signedIn={canComment} busy={goalBusy}
+            blocked={waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
+            nativeReply={goalReply} nativeUncertain={goalUncertain}
+            focusDetail={focusDetail} setActive={setGoalOpen} />
+        </div>}
         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
@@ -232,7 +255,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
             {canComment && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
-                <select id="work-item-delivery-target" value={deliveryRef} onChange={event => setDeliveryRef(event.target.value)}
+                <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
                   <option value="">—</option>
                   {detail.deliveryTargets.map(branch => (
@@ -260,7 +283,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
             ))}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
               </li>)}
             </ul> : null}
             <section className="space-y-2">
@@ -290,7 +313,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
-               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+                <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}
               </Button>
             </form>}

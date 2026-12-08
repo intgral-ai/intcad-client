@@ -115,6 +115,8 @@ export function Tickets({ state }: { state: TicketsState }) {
   useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+    goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+    goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }

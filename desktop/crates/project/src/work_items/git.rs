@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::git_history_process::capture_history_output;
+use super::git_history_process::{bounded_ref_transaction, capture_history_output};
 
 /// A Git command that did not succeed, or Git that is not installed.
 #[derive(Debug)]
@@ -255,10 +255,15 @@ impl Git {
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
+        let until = Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) };
+        self.bounded_reads(until, if final_probe { 1 } else { 512 })
+    }
+
+    pub(super) fn bounded_reads(&self, until: Instant, commands: usize) -> Self {
         let mut git = self.clone().exact_local_objects();
         git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
-            until: Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) },
-            commands: if final_probe { 1 } else { 512 },
+            until,
+            commands,
             bytes: 16 * HISTORY_COMMAND_BYTES,
         })));
         git
@@ -334,6 +339,7 @@ impl Git {
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
+            OsStr::new("-c"), OsStr::new("core.fsmonitor=false"),
             OsStr::new("--no-optional-locks"), OsStr::new("status"),
             OsStr::new("--porcelain=v1"), OsStr::new("-z"), OsStr::new("-M"),
             OsStr::new("--untracked-files=all"),
@@ -540,11 +546,18 @@ impl Git {
 
     /// Build a definition tree without running hooks, using a private index.
     pub(super) fn definition_tree(&self, base: &str, path: &str, bytes: &[u8]) -> Result<String, GitError> {
+        self.record_tree(base, &[(path, bytes)])
+    }
+
+    /// Build a tree of regular record files without touching the checkout index or invoking hooks.
+    pub(super) fn record_tree(&self, base: &str, records: &[(&str, &[u8])]) -> Result<String, GitError> {
         self.with_temporary_index(|scoped| {
             let tree = scoped.commit_tree(base)?;
-            let blob = scoped.write_blob(bytes)?;
             scoped.text_without_hooks(&["read-tree", &tree])?;
-            scoped.text_without_hooks(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
+            for (path, bytes) in records {
+                let blob = scoped.write_blob(bytes)?;
+                scoped.text_without_hooks(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
+            }
             scoped.text_without_hooks(&["write-tree"])
         })
     }
@@ -762,22 +775,7 @@ impl Git {
         &self, update: &RefUpdate, head: &str, check: impl FnOnce() -> Result<(), GitError>,
     ) -> Result<(), DefinitionRefError> {
         use DefinitionRefError::{BeforeCommit, PossiblyCommitted};
-        self.text(&["check-ref-format", &update.name]).map_err(BeforeCommit)?;
-        if ![update.new.as_str(), update.old.as_str(), head].into_iter().all(|oid| {
-            matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
-            return Err(BeforeCommit(GitError::Repository("expected pinned object ids for definition publication".into())));
-        }
-        // Deliberately dereference HEAD: Git holds HEAD and the branch whose
-        // OID it verifies. Creation also checks the branch name in the callback.
-        let mut script = format!("start\nverify HEAD {head}\n");
-        script.push_str("option no-deref\n");
-        if update.old.bytes().all(|byte| byte == b'0') {
-            script.push_str(&format!("create {} {}\n", update.name, update.new));
-        } else {
-            script.push_str(&format!("update {} {} {}\n", update.name, update.new, update.old));
-        }
-        script.push_str("prepare\n");
+        let script = self.definition_script(update, head).map_err(BeforeCommit)?;
         let hook = self.no_hooks_option();
         let mut child = git_command(&self.toplevel, None, self.exact_local_objects)
             .args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
@@ -794,6 +792,44 @@ impl Git {
             return Err(phase(git_failed("update-ref --stdin", &output)));
         }
         result
+    }
+
+    pub(super) fn publish_definition_ref_bounded(
+        &self, update: &RefUpdate, head: &str, until: Instant,
+        check: impl FnOnce() -> Result<(), GitError>,
+    ) -> Result<(), DefinitionRefError> {
+        let script = self.bounded_reads(until, 1).definition_script(update, head).map_err(DefinitionRefError::BeforeCommit)?;
+        let hook = self.no_hooks_option();
+        let mut command = git_command(&self.toplevel, None, true);
+        command.args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
+            .env("GIT_ALLOW_PROTOCOL", "");
+        bounded_ref_transaction(&mut command, script.as_bytes(), until, check)
+    }
+
+    fn definition_script(&self, update: &RefUpdate, head: &str) -> Result<String, GitError> {
+        self.text(&["check-ref-format", &update.name])?;
+        if ![update.new.as_str(), update.old.as_str(), head].into_iter().all(|oid| {
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err(GitError::Repository("expected pinned object ids for definition publication".into()));
+        }
+        // Deliberately dereference HEAD: Git holds HEAD and the branch whose
+        // OID it verifies. The caller also checks the live symbolic branch.
+        let mut script = format!("start\nverify HEAD {head}\noption no-deref\n");
+        if update.old.bytes().all(|byte| byte == b'0') {
+            script.push_str(&format!("create {} {}\n", update.name, update.new));
+        } else {
+            script.push_str(&format!("update {} {} {}\n", update.name, update.new, update.old));
+        }
+        script.push_str("prepare\n");
+        Ok(script)
+    }
+
+    /// Revalidate an open handle without using the unbounded `Git::open` probes.
+    pub(super) fn live_location_matches(&self) -> Result<bool, GitError> {
+        let root = self.text(&["rev-parse", "--show-toplevel"])?;
+        let git_dir = self.text(&["rev-parse", "--absolute-git-dir"])?;
+        Ok(canonical(Path::new(&root))? == self.toplevel && canonical(Path::new(&git_dir))? == self.git_dir)
     }
 
     pub(super) fn no_hooks_option(&self) -> OsString {
