@@ -111,6 +111,7 @@ fn mark(step: &str) {
 
 struct App {
     solve: SolveApp,
+    runtime_policy: work_item_editor::RuntimePolicy,
     /// The settings folder whose start marker the first frame clears (`startup::started`).
     starting: Option<std::path::PathBuf>,
     /// Frames begun; the second one means the first was drawn (startup is over).
@@ -255,9 +256,11 @@ impl eframe::App for App {
                 solidcraft_engine::crash::phase(solidcraft_engine::crash::RUNNING);
                 // A DMG install has no installer step: put intcad-cli on PATH, quietly.
                 #[cfg(target_os = "macos")]
-                std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
+                if self.runtime_policy.allow_relaunch {
+                    std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
+                }
                 // Automation runs (a control port was asked for) leave the user's AI apps alone.
-                if !self.take_focus_unwanted {
+                if self.runtime_policy.start_host_integrations {
                     solidcraft_ui_egui::ai_connect::begin(&mut self.solve);
                     solidcraft_ui_egui::agent_chat::begin(&mut self.solve);
                 }
@@ -411,13 +414,17 @@ impl Drop for App {
         if let Some(gpu) = &self.gpu
             && let Some(lost_at) = gpu.lost_at
         {
-            device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
+            if self.runtime_policy.allow_relaunch {
+                device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
+            }
             // The window's GPU surface is still to be dropped, and on a lost device that may
             // never return (#9044).
-            device_lost::end();
+            device_lost::end(self.runtime_policy.device_loss_exit_code);
         }
         // An update asked to restart into the new version or to run its installer.
-        if let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve) {
+        if self.runtime_policy.allow_relaunch
+            && let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve)
+        {
             let mut command = std::process::Command::new(&program);
             command.args(&args);
             #[cfg(windows)]
@@ -1192,6 +1199,7 @@ fn main() -> eframe::Result {
     // The Microsoft runtime a packaged copy carries is used only after its terms are accepted.
     // This runs before the account runtime and the window: a refused copy reaches neither, and a
     // `--control` start meets the same gate as a normal one.
+    let runtime_policy = work_item_editor::RuntimePolicy::new(third_mode, control_port.is_some());
     let launch_mode = if control_port.is_some() {
         solidcraft_ui_egui::runtime_terms::LaunchMode::Control
     } else {
@@ -1417,7 +1425,7 @@ fn main() -> eframe::Result {
             mark("app state and prefs");
             let gpu = cc.wgpu_render_state.as_ref().map(|rs| LostWatch {
                 lost: rs.device_lost.clone(),
-                restart_on_software: !third_mode && device_lost::restart_on_software(after_loss, cpu_renderer),
+                restart_on_software: device_lost::restart_on_software(after_loss, cpu_renderer),
                 lost_at: None,
                 reason: String::new(),
             });
@@ -1487,7 +1495,11 @@ fn main() -> eframe::Result {
             }
             // Lock files next to open designs: a design open on another computer says so (#5467),
             // the files given at launch included.
-            solidcraft_ui_egui::open_elsewhere::start(&mut app);
+            // Tickets already owns the single writer and waits for its actual
+            // exit. A crashed scratch editor must not leave a shared-doc lock.
+            if runtime_policy.manage_document_locks {
+                solidcraft_ui_egui::open_elsewhere::start(&mut app);
+            }
             // A launch from Finder: its files arrived before the window.
             #[cfg(target_os = "macos")]
             let files = {
@@ -1567,6 +1579,7 @@ fn main() -> eframe::Result {
                 // Before `app` moves: the settings as read, already on disk.
                 prefs_writer: PrefsWriter::read(app.prefs()),
                 solve: app,
+                runtime_policy,
                 starting,
                 frames: 0,
                 take_focus_unwanted: control_port.is_some(),

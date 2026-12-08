@@ -1205,6 +1205,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
+        "workItemsThirdRetained": tickets.third_retained,
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),

@@ -127,14 +127,19 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   useEffect(() => hear(state), [state]);
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
-    <div className={`h-dvh overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
-      {ticket ? (
-        <TicketView state={state} ticket={ticket} tickets={tickets} large={large} onAddSub={() => setCreating(ticket.id)} />
-      ) : goal ? (
-        <GoalView state={state} goal={goal} tickets={tickets} large={large} />
-      ) : (
-        <Board state={state} tickets={tickets} onNew={() => setCreating(null)} />
-      )}
+    <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
+        {state.strings.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
+      </p>}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {ticket ? (
+          <TicketView state={state} ticket={ticket} tickets={tickets} large={large} onAddSub={() => setCreating(ticket.id)} />
+        ) : goal ? (
+          <GoalView state={state} goal={goal} tickets={tickets} large={large} />
+        ) : (
+          <Board state={state} tickets={tickets} onNew={() => setCreating(null)} />
+        )}
+      </div>
       {creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
       <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
     </div>

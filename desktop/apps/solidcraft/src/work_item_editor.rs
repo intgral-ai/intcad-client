@@ -2,6 +2,25 @@
 
 use std::{ffi::OsStr, fs, path::Path};
 
+#[derive(Clone, Copy)]
+pub(crate) struct RuntimePolicy {
+    pub(crate) allow_relaunch: bool,
+    pub(crate) device_loss_exit_code: i32,
+    pub(crate) start_host_integrations: bool,
+    pub(crate) manage_document_locks: bool,
+}
+
+impl RuntimePolicy {
+    pub(crate) fn new(third_editor: bool, automation: bool) -> Self {
+        Self {
+            allow_relaunch: !third_editor,
+            device_loss_exit_code: i32::from(third_editor),
+            start_host_integrations: !third_editor && !automation,
+            manage_document_locks: !third_editor,
+        }
+    }
+}
+
 pub(crate) fn launch(args: &[String], settings: Option<&OsStr>, recovery: Option<&OsStr>) -> Result<Option<String>, String> {
     let Some(index) = args.iter().position(|arg| arg == "--work-item-editor") else { return Ok(None) };
     let [_, file, state] = args else { return Err("invalid third-result editor launch".into()) };
@@ -57,5 +76,19 @@ mod tests {
         fs::create_dir(&file).unwrap();
         assert!(launch(&args, Some(storage.as_os_str()), Some(recovery.as_os_str())).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn third_editor_has_no_detached_restart_host_integrations_or_document_lock() {
+        let scratch = RuntimePolicy::new(true, false);
+        assert!(!scratch.allow_relaunch);
+        assert_ne!(scratch.device_loss_exit_code, 0);
+        assert!(!scratch.start_host_integrations);
+        assert!(!scratch.manage_document_locks);
+
+        let normal = RuntimePolicy::new(false, false);
+        assert!(normal.allow_relaunch && normal.start_host_integrations && normal.manage_document_locks);
+        assert_eq!(normal.device_loss_exit_code, 0);
+        assert!(!RuntimePolicy::new(false, true).start_host_integrations);
     }
 }
