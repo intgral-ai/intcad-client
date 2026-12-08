@@ -46,6 +46,20 @@ CACHE_DIRECTORY_MOUNT = "/sccache-data"
 # the cache and candidate code cannot reach the host socket.
 CACHE_SOCKET_MOUNT = "/tmp/intcad-sccache.sock"
 MAX_PROBE_BYTES = 4096
+MAX_SCCACHE_STATS_BYTES = 64 * 1024
+SCCACHE_BUILD_STATS_PREFIX = "INTCAD_SCCACHE_BUILD_STATS "
+# Compile exactly the admitted argv and preserve its exit code. The daemon
+# socket only exists in this namespace, so sample it after Cargo returns and
+# before the namespace tears down. Neither Cargo nor stats stdout is logged.
+SCCACHE_BUILD_WITH_STATS = (
+    '"$@" >/dev/null || exit $?; '
+    'set -o pipefail; '
+    # Encode before Bash captures the pipe so command substitution cannot
+    # strip NULs or trailing bytes and turn invalid JSON into valid data.
+    'encoded=$(/usr/bin/timeout --kill-after=1s 5s "$RUSTC_WRAPPER" --show-stats --stats-format=json '
+    f'| /usr/bin/head -c {MAX_SCCACHE_STATS_BYTES + 1} | /usr/bin/base64 -w0) || exit 0; '
+    'printf "%s" "$encoded" | /usr/bin/base64 --decode || :'
+)
 SCCACHE_PROBE = (
     'fail() { printf "%s\\n" "$1"; exit 0; }; '
     'p=$(mktemp "$SCCACHE_DIR/.probe.XXXXXXXX") || fail cache-write; '
@@ -104,6 +118,37 @@ def timed_phase(name):
     if name not in PHASES:
         raise ValueError("unknown build phase")
     return _TimedPhase(name)
+
+
+def report_sccache_stats(raw):
+    """Report bounded sandbox observations, never raw text or release evidence."""
+    facts = {"status": "unavailable"}
+    try:
+        if not 0 < len(raw) <= MAX_SCCACHE_STATS_BYTES:
+            raise ValueError("missing or oversized cache stats")
+        stats = desktop_cache._json_unique(raw)["stats"]
+
+        def counter(value):
+            if type(value) is not int or not 0 <= value <= 10_000_000:
+                raise ValueError("invalid cache counter")
+            return value
+
+        def total(name):
+            counts = stats[name]["counts"]
+            if type(counts) is not dict or len(counts) > 64:
+                raise ValueError("invalid cache counter map")
+            return counter(sum(counter(value) for value in counts.values()))
+
+        facts = {"status": "observed", "requests": counter(stats["compile_requests"]),
+                 "hits": total("cache_hits"), "misses": total("cache_misses"),
+                 "errors": total("cache_errors")}
+    except (ValueError, TypeError, KeyError, RecursionError):
+        pass
+    try:
+        line = SCCACHE_BUILD_STATS_PREFIX + json.dumps(facts, sort_keys=True) + "\n"
+        os.write(sys.stdout.fileno(), line.encode("utf-8"))
+    except (OSError, ValueError):
+        pass
 
 
 def prepare_sandbox_cache(scratch, environ=None, receipt=None):
@@ -390,7 +435,11 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
                 # The wrapper and daemon both run inside this sandbox. The
                 # cache directory is the writable local-disk bind; no socket,
                 # bucket, region, prefix, or AWS/session variable is mounted.
-                sandbox.run("desktop build", argv, timeout=3900, **cached)
+                stats = sandbox.run(
+                    "desktop build", ["/bin/bash", "-c", SCCACHE_BUILD_WITH_STATS, "cached-build", *argv],
+                    limit=MAX_SCCACHE_STATS_BYTES + 1, timeout=3908, **cached,
+                )
+                report_sccache_stats(stats)
 
     # The producer namespace is gone. Only the controller opens its output,
     # copies regular bytes, and later publishes the independently tested copy.
