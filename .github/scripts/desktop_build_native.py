@@ -145,9 +145,24 @@ def child_environment(scratch, environ=None, *, platform=None, receipt=None):
     )
     approved = desktop_cache.approved_local_cache(environ, platform, receipt)
     cache_env = approved[0] if approved else {}
+    app_data, local_app_data = home / "appdata", home / "localappdata"
+    if approved and platform == "windows-x64":
+        # sccache resolves Windows known folders while building its default
+        # config, even when the disk cache path has already been supplied.
+        # Keep the standard profile directories present inside our fresh home;
+        # explicit config paths also prevent loading any runner-profile config.
+        app_data, local_app_data = home / "AppData/Roaming", home / "AppData/Local"
+        app_data.mkdir(parents=True)
+        local_app_data.mkdir()
+        config = scratch / "sccache-config"
+        config.mkdir()
+        cache_env |= {
+            "SCCACHE_CONF": str(config / "config.toml"),
+            "SCCACHE_CACHED_CONF": str(config / "cached-config.toml"),
+        }
     return {key: environ[key] for key in native_keys if key in environ} | {
         "HOME": str(home), "USERPROFILE": str(home),
-        "APPDATA": str(home / "appdata"), "LOCALAPPDATA": str(home / "localappdata"),
+        "APPDATA": str(app_data), "LOCALAPPDATA": str(local_app_data),
         "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
         "CARGO_HOME": str(scratch / "cargo"), "RUSTUP_HOME": str(scratch / "rustup"),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(home / "empty.gitconfig"),

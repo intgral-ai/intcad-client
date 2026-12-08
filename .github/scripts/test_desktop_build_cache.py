@@ -2162,6 +2162,38 @@ class MaterializeDeadlineTests(unittest.TestCase):
 
 
 class ControllerAllowlistTests(unittest.TestCase):
+    def test_windows_approved_cache_uses_fresh_profile_and_explicit_local_config_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env_file, output = root / "env", root / "out"
+            env = snapshot_environ(root, output, env_file, "windows-x64", INTCAD_CACHE_RESTORE_STATE="cold")
+            ambient = {"SCCACHE_CONF": str(root / "ambient.toml"),
+                       "SCCACHE_CACHED_CONF": str(root / "ambient-cached"),
+                       "APPDATA": str(root / "ambient-roaming"), "LOCALAPPDATA": str(root / "ambient-local")}
+            with patch.object(cache, "provision", return_value=fake_wrapper(root)):
+                self.assertTrue(cache.materialize_from_environment(env))
+            receipt = read_output(output)["materialization"]
+            local = read_environment(env_file)
+            for name, pin in (("approved", receipt), ("unapproved", None)):
+                scratch = root / name
+                scratch.mkdir()
+                child = native.child_environment(scratch, env | local | ambient, platform="windows-x64", receipt=pin)
+                if pin is None:
+                    self.assertFalse(set(child) & {"SCCACHE_CONF", "SCCACHE_CACHED_CONF", "RUSTC_WRAPPER"})
+                    continue
+                home = Path(child["USERPROFILE"])
+                for key, directory in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+                    self.assertEqual(Path(child[key]), home / "AppData" / directory)
+                    self.assertTrue(Path(child[key]).is_dir())
+                self.assertEqual(child["RUSTC_WRAPPER"], local["RUSTC_WRAPPER"])
+                for key in ("SCCACHE_CONF", "SCCACHE_CACHED_CONF"):
+                    config = Path(child[key])
+                    self.assertTrue(config.is_relative_to(scratch))
+                    self.assertTrue(config.parent.is_dir())
+                    self.assertFalse(config.exists())
+                    self.assertNotEqual(child[key], ambient[key])
+                self.assertNotEqual(child["SCCACHE_CONF"], child["SCCACHE_CACHED_CONF"])
+
     def test_native_child_environment_forwards_only_local_cache_variables(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
