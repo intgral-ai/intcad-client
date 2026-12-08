@@ -3,7 +3,7 @@
 // (`selected`, `goal`) and whether it is large (`expanded`), and checks every step against the
 // ticket's state and the revision the person saw.
 import { FileText, Paperclip, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import type { TicketsState } from '../host';
 import { ask, hear, pictureUrl } from '../host';
 import { Board } from './Board';
@@ -111,8 +111,8 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
 }
 
 export function Tickets({ state }: { state: TicketsState }) {
-  // Each state the host pushes answers the requests it was pushed for.
-  useEffect(() => hear(state), [state]);
+  // Record the host's answer sequence before child effects can send requests.
+  useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;

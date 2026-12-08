@@ -740,8 +740,19 @@ export function post(action: Action | TicketAction | WorkItemsPanelAction) {
   window.ipc?.postMessage(JSON.stringify(action));
 }
 
+export type TicketRequest = { ask: number; after: number };
+type TicketAnswer = NonNullable<TicketsState['answered']>[number];
+
+function answersRequest(answer: TicketAnswer, request: TicketRequest) {
+  return answer.ask === request.ask && answer.n > request.after;
+}
+
+export function ticketAnswer(answers: TicketsState['answered'], request: TicketRequest) {
+  return answers?.find(answer => answersRequest(answer, request));
+}
+
 let asked = 0;
-const waiting = new Map<number, (ok: boolean) => void>();
+const waiting = new Map<number, { request: TicketRequest; then: (ok: boolean) => void }>();
 let latest: TicketsState | null = null;
 
 /** How long a request waits for its answer before it counts as not taken (a host that never answers must not hold the next save forever). */
@@ -750,16 +761,18 @@ const ANSWER_WAIT_MS = 10_000;
 /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
 export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
-  asked += 1;
-  const number = asked;
+  // A reloaded WebView starts numbering again, but the native host retains
+  // previous answers. Only answers beyond the pre-send host sequence count.
+  const after = latest?.answered?.reduce((max, answer) => Math.max(max, answer.n), 0) ?? 0;
+  const request: TicketRequest = { ask: ++asked, after };
   if (then) {
-    waiting.set(number, then);
+    waiting.set(request.ask, { request, then });
     window.setTimeout(() => {
-      if (waiting.delete(number)) then(false);
+      if (waiting.delete(request.ask)) then(false);
     }, ANSWER_WAIT_MS);
   }
-  post({ ...action, ask: number });
-  return number;
+  post({ ...action, ask: request.ask });
+  return request;
 }
 
 /** The tickets view's state as the host last pushed it. */
@@ -769,10 +782,10 @@ export const lastTickets = () => latest;
 export function hear(state: TicketsState) {
   latest = state;
   for (const answer of state.answered ?? []) {
-    const then = answer.ask != null ? waiting.get(answer.ask) : undefined;
-    if (answer.ask != null && then) {
-      waiting.delete(answer.ask);
-      then(answer.ok);
+    const pending = answer.ask != null ? waiting.get(answer.ask) : undefined;
+    if (pending && answersRequest(answer, pending.request)) {
+      waiting.delete(pending.request.ask);
+      pending.then(answer.ok);
     }
   }
 }

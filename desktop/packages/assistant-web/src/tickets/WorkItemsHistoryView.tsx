@@ -1,12 +1,12 @@
 import { ChevronLeft, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
-import { ask } from '../host';
-import type { TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
+import { ask, ticketAnswer } from '../host';
+import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
 
 type Words = TicketsState['strings'];
-type Picker = { status: 'starting'; request: number | null } | { status: 'accepted' | 'unavailable' };
-type Scan = { status: 'starting'; request: number; previous?: string }
+type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
+type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
   | { status: 'accepted'; generation: string }
   | { status: 'unavailable' };
 
@@ -38,7 +38,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
   // lifetime. A closed view can drop these request numbers without retrying.
   useEffect(() => {
     if (picker.status === 'starting' && picker.request !== null) {
-      const answer = answers?.find(answer => answer.ask === picker.request);
+      const answer = ticketAnswer(answers, picker.request);
       if (answer) setPicker({ status: answer.ok && pickerSnapshot && pickerSnapshot.status !== 'idle' ? 'accepted' : 'unavailable' });
     } else if (picker.status === 'accepted' && pickerSnapshot?.status === 'idle') {
       setPicker({ status: 'unavailable' });
@@ -48,7 +48,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
   }, [answers, picker, pickerSnapshot]);
   useEffect(() => {
     if (scan?.status !== 'starting') return;
-    const answer = answers?.find(answer => answer.ask === scan.request);
+    const answer = ticketAnswer(answers, scan.request);
     if (!answer) return;
     // Acknowledgement may already carry a terminal result. Bind to the
     // generation in that snapshot, not just a ref/tip we may have read before.
