@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Git, format, integrate::IntegrationError, panel_preview::{ComparisonPreviewJob, is_preview_file, reopen_editor_model}};
 
@@ -75,12 +75,17 @@ pub(super) fn validated_models(git: &Git, candidate: &str) -> Result<Vec<ReviewF
                 return Err(bad_record("unsupported file in Work Item records".into()));
             }
         } else if is_preview_file(path, mode) {
-            if models.len() == 16 {
-                return Err(invalid("too many CAD models for this delivery review"));
-            }
             let pin = ComparisonPreviewJob { git: git.clone(), revision: candidate.into(), path: path.into(),
                 stage: 4, mode: mode.into(), object: blob.into() };
             let bytes = pin.checked_blob().map_err(|error| invalid(&format!("`{path}`: {error}")))?;
+            if std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                && !native_json(&bytes).map_err(|error| invalid(&format!("`{path}`: {error}")))?
+            {
+                continue;
+            }
+            if models.len() == 16 {
+                return Err(invalid("too many CAD models for this delivery review"));
+            }
             reopen_editor_model(&bytes).map_err(|error| invalid(&format!("`{path}`: {error}")))?;
             models.push(ReviewFile { path: path.into(), mode: mode.into(), object: Some(blob.into()), can_preview: true });
         } else if solidcraft_io::is_design_container_path(std::path::Path::new(path))
@@ -103,6 +108,27 @@ pub(super) fn validated_models(git: &Git, candidate: &str) -> Result<Vec<ReviewF
         }
     }
     Ok(models)
+}
+
+/// A JSON extension is only a hint. Classify the bounded frozen bytes,
+/// and keep declared-but-unreadable native formats on the validation path.
+fn native_json(bytes: &[u8]) -> Result<bool, serde_json::Error> {
+    if solidcraft_io::is_design_container(bytes) {
+        return Ok(true);
+    }
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let Some(object) = value.as_object() else { return Ok(false) };
+    // The typed header also rejects ambiguous duplicate format declarations.
+    #[derive(Deserialize)]
+    struct Header { format: Option<serde_json::Value> }
+    let header: Header = serde_json::from_slice(bytes)?;
+    let declared = header.format.as_ref().and_then(serde_json::Value::as_str)
+        .is_some_and(|tag| tag.starts_with("solidcraft/")
+            || tag.starts_with(solidcraft_doc::format::LEGACY_FORMAT_PREFIX)
+            || tag.starts_with("solidcraft-drawing/"));
+    let legacy_shape = !object.contains_key("format")
+        && ["name", "params", "features"].into_iter().all(|key| object.contains_key(key));
+    Ok(declared || legacy_shape)
 }
 
 pub(super) fn changes(git: &Git, previous: &str, candidate: &str) -> Result<Vec<ReviewFile>, IntegrationError> {

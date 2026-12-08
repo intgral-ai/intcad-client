@@ -1097,7 +1097,12 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let task_start = git.resolve(&task).unwrap();
     let mut design = Session::default();
     design.execute("solid.box", &json!({"length":2,"width":3,"height":4})).unwrap();
-    let tree = git.tree_from(Some(&task_start), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&design.doc)))]).unwrap();
+    let design_bytes = solidcraft_io::write_design(&design.doc);
+    let tree = git.tree_from(Some(&task_start), &[
+        ("Bracket.sc".into(), Some(design_bytes.clone())),
+        ("Secondary.json".into(), Some(design_bytes)),
+        ("settings.json".into(), Some(br#"{"format":"settings/1","theme":"dark"}"#.to_vec())),
+    ]).unwrap();
     let source = git.commit_object(&tree, &[task_start.clone()], "reviewed model\n").unwrap();
     git.text(&["update-ref", &task, &source, &task_start]).unwrap();
     let target = "refs/heads/release";
@@ -1115,6 +1120,9 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     panel.prepare_comparison(&host, &context, cmp).unwrap();
     let frozen = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let c = frozen["comparison"]["candidate"]["tree"].as_str().unwrap();
+    let models = frozen["comparison"]["candidate"]["models"].as_array().unwrap();
+    assert_eq!(models.iter().filter_map(|entry| entry["path"].as_str()).collect::<Vec<_>>(),
+        ["Bracket.sc", "Secondary.json"]);
     assert!(frozen["comparison"]["candidate"]["files"].as_array().unwrap().iter()
         .any(|file| file["path"] == format!(".intcad/work-items/{item}/item.json")));
     let geometry = panel.comparison_geometry(&context, cmp, "Bracket.sc", 4).unwrap();
@@ -1232,6 +1240,20 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     assert!(panel.confirm_delivery(&host, &context, cmp, &broken_tip,
         view["comparison"]["candidate"]["tree"].as_str().unwrap()).is_err());
     assert!(deliver::history(&root, item, broken_target, &broken_tip).unwrap().receipts.is_empty());
+    panel.cancel_comparison(&context, cmp).unwrap();
+    let bad_json = "refs/heads/malformed-native-json";
+    let malformed_json_tree = git.tree_from(Some(&source), &[
+        ("Malformed.json".into(), Some(br#"{"format":"solidcraft/1","name":"Missing timeline"}"#.to_vec())),
+    ]).unwrap();
+    let malformed_json_tip = git.commit_object(&malformed_json_tree, &[source], "invalid declared native JSON\n").unwrap();
+    git.text(&["update-ref", &task, &malformed_json_tip, &broken_tip]).unwrap();
+    git.text(&["update-ref", bad_json, &malformed_json_tip]).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_delivery(&host, &context, bad_json, &malformed_json_tip).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    assert!(panel.prepare_comparison(&host, &context, cmp).unwrap_err().contains("Malformed.json"));
+    assert!(deliver::history(&root, item, bad_json, &malformed_json_tip).unwrap().receipts.is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -17,6 +17,7 @@
 - Require exclusive editing access and an unchecked-out local destination. No live-session reconciliation in this slice.
 - Show exact change paths and candidate identity, with frozen geometry preview for the already-supported native primitive slice.
 - Before confirmation, reopen and evaluate every tracked model in the combined tree, not just edited files, and validate Work Item records and same-tree link targets. This slice admits only self-contained primitive designs; unsupported dependencies, drawings, symlinks and submodules fail closed. Limits: 16 models, 256 changed paths, 1,024 Work Item records, 256 KiB per record and 8 MiB of records in aggregate.
+- Classify `.json` from its bounded frozen content, not the extension alone. Ordinary valid JSON is not a model; native format declarations and untagged legacy model shapes still require native validation.
 
 ## Review Focus
 
@@ -32,4 +33,5 @@
 - [x] Build the generated page and check browser fixtures for explicit review and confirmation, stale error and retained candidate.
 - [x] Verify project, MCP, native desktop, reproducible bundle and attribution.
 - [x] Regress an unchanged model in an already-reachable first delivery, a readable but invalid unchanged model, and a missing Work Item dependency. Check that the first delivery has one parent and invalid combined trees cannot be confirmed.
+- [x] Regress ordinary configuration JSON alongside native JSON and `.sc` geometry, and refuse a correctly tagged but malformed native JSON model.
 - [ ] Close independent review, push and update #98. Linux and Windows real-window evidence remains separate.
