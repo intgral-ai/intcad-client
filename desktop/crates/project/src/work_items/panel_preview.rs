@@ -9,7 +9,7 @@ use super::Git;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
-const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Geometry computed by Engine without opening or retargeting the live session.
@@ -41,7 +41,18 @@ pub struct ComparisonPreviewJob {
 
 impl ComparisonPreviewJob {
     pub(super) fn geometry(&self) -> Result<ComparisonGeometry, String> {
-        geometry(&self.git, &self.revision, &self.path, &self.mode, &self.object)
+        let bytes = self.checked_blob()?;
+        let session = reopen_model(&bytes)?;
+        let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
+        let mut camera = Camera::default();
+        camera.set_view(StandardView::Iso);
+        camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
+        let scene = view::scene(&session, &camera).map_err(|error| error.to_string())?;
+        Ok(ComparisonGeometry { revision: self.revision.clone(), object: self.object.clone(), camera, scene })
+    }
+
+    pub(super) fn checked_blob(&self) -> Result<Vec<u8>, String> {
+        checked_blob(&self.git, &self.revision, &self.path, &self.mode, &self.object)
     }
 
     /// Compute geometry and capture a raster on the desktop's installed renderer.
@@ -61,7 +72,7 @@ pub(super) fn is_preview_file(path: &str, mode: &str) -> bool {
     matches!(mode, "100644" | "100755") && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
 }
 
-fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<ComparisonGeometry, String> {
+fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<Vec<u8>, String> {
     if !is_preview_file(path, mode) {
         return Err("geometry preview needs a regular native CAD design".into());
     }
@@ -77,11 +88,14 @@ fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> 
     if !size.trim().parse::<u64>().is_ok_and(|size| size <= MAX_BLOB_BYTES) {
         return Err("the pinned CAD file exceeds the preview size limit".into());
     }
-    let bytes = git.object_bytes(object).map_err(|error| error.to_string())?
-        .ok_or("the pinned CAD blob is unavailable")?;
+    git.object_bytes(object).map_err(|error| error.to_string())?
+        .ok_or_else(|| "the pinned CAD blob is unavailable".into())
+}
+
+pub(super) fn reopen_model(bytes: &[u8]) -> Result<Session, String> {
     let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
     solidcraft_io::vfs::scoped(Some(scope), || {
-        let doc = read_metadata(&bytes)?;
+        let doc = read_metadata(bytes)?;
         if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
             || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
             || !doc.canvases.is_empty() || !doc.point_clouds.is_empty()
@@ -90,7 +104,7 @@ fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> 
                 FeatureKind::Box { .. } | FeatureKind::Cylinder { .. } | FeatureKind::Sphere { .. }
                 | FeatureKind::Torus { .. } | FeatureKind::Cone { .. }))
         {
-            return Err("this preview supports only self-contained primitive designs".into());
+            return Err("only self-contained primitive designs are supported".into());
         }
         let session = Session::opened(doc, None);
         if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
@@ -102,11 +116,7 @@ fn geometry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> 
         if bounds.is_empty() || !bounds.diagonal().is_finite() {
             return Err("the pinned CAD design has no visible geometry".into());
         }
-        let mut camera = Camera::default();
-        camera.set_view(StandardView::Iso);
-        camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
-        let scene = view::scene(&session, &camera).map_err(|error| error.to_string())?;
-        Ok(ComparisonGeometry { revision: revision.into(), object: object.into(), camera, scene })
+        Ok(session)
     })
 }
 

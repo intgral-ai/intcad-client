@@ -586,6 +586,22 @@ impl Integration {
         self.conflicts()
     }
 
+    /// Stage already reopened bytes without writing through the merge
+    /// worktree or feeding them through a text filter.
+    pub(super) fn stage_validated_model(&mut self, path: &str, mode: &str, bytes: &[u8]) -> Result<(), IntegrationError> {
+        safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        let admin = self.verify_before_edit()?;
+        if !matches!(mode, "100644" | "100755")
+            || !self.conflicts()?.iter().any(|conflict| conflict.path == path && conflict.stages.iter().any(|entry| entry.mode == mode))
+        {
+            return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
+        }
+        let object = self.git.write_blob(bytes)?;
+        run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
+        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+        Ok(())
+    }
+
     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
     pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
         self.finish_review(None, message)
@@ -719,7 +735,7 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
     std::fs::read(path).map_err(|error| IntegrationError::Io(format!("could not read `{}`: {error}", path.display())))
 }
 
-fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
+pub(super) fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
     let invalid = || IntegrationError::Invalid("the pending worktree is missing or is not owned by this project".into());
     let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|_| invalid());
     let expected_parent = canonical(git.git_dir())?.join("intcad-work-items/worktrees");
@@ -895,7 +911,7 @@ fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, confli
     Ok(())
 }
 
-fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
+pub(super) fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
     let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
     if result.status.code() != Some(1) {
         return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
@@ -972,7 +988,7 @@ fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, Integ
         .map_err(|error| IntegrationError::Io(format!("could not run `git`: {error}")))
 }
 
-fn run_text(directory: &Path, args: &[&str]) -> Result<String, IntegrationError> {
+pub(super) fn run_text(directory: &Path, args: &[&str]) -> Result<String, IntegrationError> {
     let output = run_in(directory, args)?;
     if !output.status.success() {
         return Err(IntegrationError::Git(GitError::Failed {

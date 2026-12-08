@@ -1,11 +1,12 @@
 //! Pinned comparison state owned by the native Tickets view.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{Choice, Integration, IntegrationError, WorkItems, format};
+use super::{Choice, Git, Integration, IntegrationError, Lock, WorkItems, format};
 use super::panel_preview::{ComparisonPicture, ComparisonPreviewJob, is_preview_file};
+use super::panel_third::ThirdEdit;
 
 #[derive(Serialize)]
 pub(super) struct Branch {
@@ -40,6 +41,8 @@ pub(super) struct Comparison {
     pub(super) preview_error: Option<String>,
     #[serde(skip)]
     checkpoint: Option<String>,
+    #[serde(skip)]
+    third_edit: Option<ThirdEdit>,
 }
 
 #[derive(Serialize)]
@@ -47,6 +50,8 @@ struct PathChoice {
     path: String,
     stages: Vec<StagePreview>,
     choice: Option<Side>,
+    #[serde(skip)]
+    third: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Serialize)]
@@ -63,6 +68,7 @@ struct StagePreview {
 enum Side {
     Current,
     Incoming,
+    Third,
 }
 
 #[derive(Serialize)]
@@ -98,15 +104,55 @@ impl Comparison {
                 ));
                 StagePreview { stage: stage.stage, mode: stage.mode, object: stage.object, can_preview }
             }).collect();
-            PathChoice { path: conflict.path, stages, choice: None }
+            PathChoice { path: conflict.path, stages, choice: None, third: None }
         }).collect();
         let checkpoint = integration.checkpoint()?;
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None,
-            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint),
+            preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), third_edit: None,
         })
+    }
+
+    pub(super) fn has_third_editor(&self) -> bool {
+        self.third_edit.is_some()
+    }
+
+    pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob) -> Result<PathBuf, String> {
+        if self.choices_locked || self.has_third_editor() {
+            return Err("close the third-result editor or reopen the comparison before starting another edit".into());
+        }
+        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
+        let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
+        let edit = ThirdEdit::start(pin)?;
+        let file = edit.file();
+        self.third_edit = Some(edit);
+        Ok(file)
+    }
+
+    pub(super) fn accept_third_edit(&mut self, root: &Path) -> Result<(), String> {
+        let checkpoint = self.checkpoint.as_deref().ok_or("the result is already frozen")?;
+        let _pending = Integration::resume(root, checkpoint).map_err(|error| error.to_string())?;
+        let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
+        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
+        let path = self.conflicts.iter_mut().find(|entry| entry.path == edit.path)
+            .ok_or("the third result no longer matches a conflict in this comparison")?;
+        let bytes = edit.saved_bytes(&git)?;
+        edit.cancel(&git)?;
+        path.third = Some((edit.mode.clone(), bytes));
+        path.choice = Some(Side::Third);
+        self.third_edit = None;
+        Ok(())
+    }
+
+    pub(super) fn cancel_third_edit(&mut self, root: &Path) -> Result<(), String> {
+        let edit = self.third_edit.as_ref().ok_or("no third-result editor is open")?;
+        let git = Git::open(root).map_err(|error| error.to_string())?.exact_local_objects();
+        let _guard = Lock::acquire(&git).map_err(|error| error.to_string())?;
+        edit.cancel(&git)?;
+        self.third_edit = None;
+        Ok(())
     }
 
     pub(super) fn preview_job(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
@@ -138,10 +184,14 @@ impl Comparison {
         let path = self.conflicts.iter_mut().find(|entry| entry.path == path)
             .ok_or_else(|| IntegrationError::Invalid("the path is not on this comparison".into()))?;
         path.choice = Some(side);
+        path.third = None;
         Ok(())
     }
 
     pub(super) fn prepare(&mut self, root: &Path) -> Result<(), IntegrationError> {
+        if self.has_third_editor() {
+            return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
+        }
         let unresolved: Vec<_> = self.conflicts.iter().filter(|path| path.choice.is_none())
             .map(|path| path.path.clone()).collect();
         if !unresolved.is_empty() {
@@ -152,9 +202,18 @@ impl Comparison {
         self.choices_locked = true;
         let result = (|| {
             for conflict in integration.conflicts()? {
-                let side = self.conflicts.iter().find(|path| path.path == conflict.path).and_then(|path| path.choice)
+                let path = self.conflicts.iter().find(|path| path.path == conflict.path)
                     .ok_or_else(|| IntegrationError::Unresolved(vec![conflict.path.clone()]))?;
-                integration.resolve(&conflict.path, match side { Side::Current => Choice::Current, Side::Incoming => Choice::Incoming })?;
+                match path.choice {
+                    Some(Side::Current) => { integration.resolve(&conflict.path, Choice::Current)?; }
+                    Some(Side::Incoming) => { integration.resolve(&conflict.path, Choice::Incoming)?; }
+                    Some(Side::Third) => {
+                        let (mode, bytes) = path.third.as_ref()
+                            .ok_or_else(|| IntegrationError::Unresolved(vec![conflict.path.clone()]))?;
+                        integration.stage_validated_model(&conflict.path, mode, bytes)?;
+                    }
+                    None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
+                }
             }
             integration.finish_review(Some(&self.item), "Work Items: prepare a comparison result\n")
         })();
@@ -173,6 +232,9 @@ impl Comparison {
     }
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
+        if self.has_third_editor() {
+            return Err(IntegrationError::Invalid("close or cancel the third-result editor before closing the comparison".into()));
+        }
         if let Some(checkpoint) = &self.checkpoint {
             Integration::cancel_checkpoint(root, checkpoint).map_err(|error| IntegrationError::Invalid(
                 format!("{error}; private comparison checkpoint `{checkpoint}` was preserved"),

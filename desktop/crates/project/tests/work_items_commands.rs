@@ -168,6 +168,89 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
 }
 
 #[test]
+fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
+    use intcad_project::work_items::{Git, panel::Panel};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "fixture".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    let item = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Third result"})).unwrap().unwrap();
+    let id = item["item"]["id"].as_str().unwrap();
+    let task = format!("refs/heads/task/{id}");
+    let source = format!("refs/heads/work/{id}/fixture");
+    let make = |parent: &str, size| {
+        let mut model = Session::default();
+        model.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
+        let tree = git.tree_from(Some(parent), &[
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&model.doc))),
+        ]).unwrap();
+        git.commit_object(&tree, &[parent.into()], "fixed box\n").unwrap()
+    };
+    let base = make(&git.resolve(&task).unwrap(), 2);
+    let current = make(&base, 3);
+    let incoming = make(&base, 5);
+    git.text(&["update-ref", &task, &current]).unwrap();
+    git.text(&["update-ref", &source, &incoming]).unwrap();
+    let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
+    let checkout = git.resolve("HEAD").unwrap();
+    let live = std::fs::read(root.join("Bracket.sc")).unwrap();
+    let initial_worktrees = git.text(&["worktree", "list", "--porcelain"]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, id));
+    panel.start_comparison(&host, &context, &source, &incoming).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+
+    let edit = panel.begin_third_edit(&host, &context, cmp, "Bracket.sc", 2).unwrap();
+    let scratch = Git::open(edit.parent().unwrap()).unwrap();
+    assert_eq!(scratch.text(&["ls-files"]).unwrap(), "Result.sc");
+    assert!(scratch.status().unwrap().is_empty());
+    assert_eq!(std::fs::read(&edit).unwrap(), git.blob(&current, "Bracket.sc").unwrap().unwrap());
+    assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
+    std::fs::write(&edit, b"not a CAD save").unwrap();
+    assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
+    assert!(panel.prepare_comparison(&host, &context, cmp).is_err());
+    assert!(panel.cancel_comparison(&context, cmp).is_err());
+    let added_file = edit.with_file_name("Another-design.sc");
+    std::fs::write(&added_file, b"keep the user's unexpected file").unwrap();
+    assert!(panel.cancel_third_edit(&context, cmp).is_err());
+    assert!(added_file.exists());
+    std::fs::remove_file(added_file).unwrap();
+    panel.cancel_third_edit(&context, cmp).unwrap();
+    assert!(!edit.exists());
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+
+    let edit = panel.begin_third_edit(&host, &context, cmp, "Bracket.sc", 3).unwrap();
+    let mut editor = Session::default();
+    let path = edit.to_str().unwrap();
+    editor.execute("doc.open", &json!({"path": path})).unwrap();
+    editor.execute("solid.box", &json!({"length":7,"width":7,"height":7})).unwrap();
+    editor.execute("file.save", &json!({"cache":false})).unwrap();
+    drop(editor);
+    let saved = std::fs::read(&edit).unwrap();
+    assert!(panel.accept_third_edit(&host, "obsolete", cmp).is_err());
+    git.text(&["update-ref", &source, &base, &incoming]).unwrap();
+    assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
+    assert_eq!(std::fs::read(&edit).unwrap(), saved);
+    git.text(&["update-ref", &source, &incoming, &base]).unwrap();
+    panel.accept_third_edit(&host, &context, cmp).unwrap();
+    panel.prepare_comparison(&host, &context, cmp).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(git.parents(candidate).unwrap(), [current, incoming]);
+    assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), saved);
+    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+    assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), initial_worktrees);
+    assert_eq!(git.resolve("HEAD").unwrap(), checkout);
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn panel_geometry_preview_is_bound_to_comparison_commits() {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();

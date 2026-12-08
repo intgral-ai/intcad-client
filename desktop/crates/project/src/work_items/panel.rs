@@ -93,6 +93,27 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Create a private writable copy of one pinned stage for the native editor.
+    pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
+        comparison_authorized(host)?;
+        let pin = self.comparison_preview_job(context, id, path, stage)?;
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.begin_third_edit(&root, pin)
+    }
+
+    /// Reopen the saved copy after the native editor process has stopped.
+    pub fn accept_third_edit(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.accept_third_edit(&root)
+    }
+
+    /// Dispose of an owned scratch after the native editor process has stopped.
+    pub fn cancel_third_edit(&mut self, context: &str, id: &str) -> Result<(), String> {
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.cancel_third_edit(&root)
+    }
+
     /// Read the exact comparison stage and compute a detached preview scene.
     pub fn comparison_geometry(&self, context: &str, id: &str, path: &str, stage: u8) -> Result<ComparisonGeometry, String> {
         self.comparison_preview_job(context, id, path, stage)?.geometry()
@@ -164,6 +185,9 @@ impl Panel {
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
         let root = self.root.clone().ok_or("the project closed")?;
+        if self.active_comparison(context, id)?.has_third_editor() {
+            return Err("close or cancel the third-result editor before closing the comparison".into());
+        }
         let result = self.active_comparison(context, id)?.cancel(&root).map_err(|error| error.to_string());
         // A stale or edited scratch is preserved for recovery rather than
         // being removed blindly. Closing the view still never moves a ref.
