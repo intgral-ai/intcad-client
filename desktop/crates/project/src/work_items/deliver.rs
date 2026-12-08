@@ -483,7 +483,7 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
 }
 
 /// A message is only a locator. Compare the recorded path, mode and object changes.
-fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, DeliveryError> {
+pub(super) fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, DeliveryError> {
     let undo_parents = git.parents(undo)?;
     let change_parents = git.parents(change)?;
     let (Some(target), Some(mainline)) = (undo_parents.first(), change_parents.first()) else {
@@ -508,11 +508,20 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
     // three-way text merge and compare its output; do not invoke repository merge drivers.
     let expected = raw_delta_entries(&expected)?;
     let actual = raw_delta_entries(&actual)?;
-    if !expected.keys().eq(actual.keys()) {
+    if actual.keys().any(|path| !expected.contains_key(path)) {
         return Ok(false);
     }
     for (path, inverse) in expected {
-        let observed = actual[path];
+        let Some(&observed) = actual.get(path) else {
+            // The revert can omit a path already at the mainline version
+            // (including an already deleted path). Compare exact tree entries
+            // instead of interpreting its absence from a diff as evidence.
+            let Ok(path) = std::str::from_utf8(path) else { return Ok(false) };
+            if git.tree_entry(target, path)? != git.tree_entry(mainline, path)? {
+                return Ok(false);
+            }
+            continue;
+        };
         if inverse == observed {
             continue;
         }

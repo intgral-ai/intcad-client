@@ -14,13 +14,14 @@ import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
 export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
-  goalPage, goalBusy, goalReply, goalUncertain }: {
+  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+  deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
 }) {
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
@@ -126,7 +127,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
     else if (previous.current) rows.current.get(previous.current)?.focus();
     previous.current = detailId;
   }, [detailId]);
-  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
+  // The shared review worker may belong to this very history screen. Keep
+  // history mounted during preparation, but still gate unrelated entry points.
+  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor
+    && !waiting && !refreshing && reply?.status !== 'uncertain' && !comparisonPending && !inGoal;
   useEffect(() => {
     if (!inHistory && historyItem !== null) setHistoryItem(null);
     if (!inHistory && returnFromHistory.current) {
@@ -150,6 +154,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
+    page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
     onClose={() => {
       returnFromHistory.current = true;
       setHistoryItem(null);

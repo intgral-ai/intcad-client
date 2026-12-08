@@ -1546,6 +1546,461 @@ fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json
     serde_json::to_value(panel.snapshot().unwrap()).unwrap()["history"].clone()
 }
 
+const CHANGE_TARGET: &str = "refs/heads/main";
+const CHANGE_FILE: &str = "design[1].txt";
+
+struct DeliveryChangeFixture {
+    root: PathBuf,
+    git: intcad_project::work_items::Git,
+    panel: intcad_project::work_items::panel::Panel,
+    host: Host,
+    item: String,
+    parent: String,
+    commit: String,
+    receipt: String,
+    tip: String,
+}
+
+impl DeliveryChangeFixture {
+    fn new(later: &[(&str, Option<&[u8]>)]) -> Self {
+        Self::with_model(later, b"old\n", b"delivered\n", true)
+    }
+
+    fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
+        use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
+        let (root, git, panel, item) = history_panel();
+        std::fs::write(root.join(CHANGE_FILE), old).unwrap();
+        #[cfg(unix)]
+        if executable_baseline {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join(CHANGE_FILE), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git.text(&["add", "--", CHANGE_FILE]).unwrap();
+        if executable_baseline {
+            git.text(&["update-index", "--chmod=+x", "--", CHANGE_FILE]).unwrap();
+        }
+        git.text(&["commit", "-qm", "base model"]).unwrap();
+        let parent = git.resolve(CHANGE_TARGET).unwrap();
+        let task = format!("refs/heads/task/{item}");
+        let item_path = Item::path(&item);
+        let record = git.blob(&task, &item_path).unwrap();
+        let tree = git.tree_from(Some(&parent), &[
+            (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
+        ]).unwrap();
+        let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
+        git.text(&["update-ref", &task, &source]).unwrap();
+        let review = integrate::Integration::start(&root, &task, "main").unwrap()
+            .finish_review(Some(&item), "review\n").unwrap();
+        let delivery = deliver::deliver(&root, &Confirm {
+            item: item.clone(), source, target_ref: CHANGE_TARGET.into(), target: parent.clone(),
+            candidate: review.tree, review: review.review,
+        }, "original", "approved").unwrap();
+        let comment = Item::event_path(&item, "later-decision");
+        let mut changes = vec![(comment, Some(br#"{"v":1,"type":"decision","actor":"later","text":"preserve this"}"#.to_vec()))];
+        changes.extend(later.iter().map(|(path, bytes)| (path.to_string(), bytes.map(<[u8]>::to_vec))));
+        let tree = git.tree_from(Some(&delivery.commit), &changes).unwrap();
+        git.text(&["checkout", "--detach", &parent]).unwrap();
+        let tip = git.commit_object(&tree, &[delivery.commit.clone()], "later decisions").unwrap();
+        git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
+        let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+            account: "reviewer".into(), name: "Reviewer".into(),
+        }), ..Default::default() };
+        let mut fixture = Self {
+            root, git, panel, host, item, parent, commit: delivery.commit, receipt: delivery.receipt, tip,
+        };
+        fixture.reload();
+        fixture
+    }
+
+    fn reload(&mut self) {
+        let context = self.panel.context();
+        assert!(self.panel.refresh(&context));
+        load_history_targets(&mut self.panel, &context, &self.item);
+        let job = self.panel.begin_history(&context, &self.item, CHANGE_TARGET, &self.tip).unwrap();
+        assert!(self.panel.complete_history(job.run()));
+        assert_eq!(history_state(&self.panel)["status"], "receipts");
+    }
+
+    fn preview(&mut self, operation: intcad_project::work_items::panel::DeliveryChange)
+        -> Result<intcad_project::work_items::panel::DeliveryChangePreview, intcad_project::work_items::panel::DeliveryChangeOutcome>
+    {
+        let generation = history_state(&self.panel)["generation"].as_str().unwrap().to_owned();
+        let job = self.panel.begin_delivery_change_preview(
+            &self.host, &self.panel.context(), &generation, &self.commit, &self.receipt, operation,
+        )?;
+        self.panel.complete_delivery_change_preview(&self.host, job.run())
+    }
+
+    fn confirm(&mut self, id: &str, mainline: Option<u32>, exclusive: bool)
+        -> Result<intcad_project::work_items::panel::DeliveryChangeConfirmJob, intcad_project::work_items::panel::DeliveryChangeOutcome>
+    {
+        self.panel.begin_delivery_change_confirmation(&self.host, &self.panel.context(), id, mainline, exclusive)
+    }
+}
+
+impl Drop for DeliveryChangeFixture {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+}
+
+#[test]
+fn panel_delivery_undo_previews_without_writing_and_preserves_later_decisions() {
+    use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome}};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let checkout = f.git.resolve("HEAD").unwrap();
+    let before = |f: &DeliveryChangeFixture| (
+        f.git.refs(&["refs"]).unwrap(),
+        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
+        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
+        std::fs::read(f.git.git_dir().join("index")).unwrap(),
+    );
+    let unchanged = before(&f);
+    let view = f.preview(DeliveryChange::Undo).unwrap();
+    assert_eq!(view.parents[0].number, 1);
+    assert_eq!(view.parents[0].commit, f.parent);
+    assert_eq!(view.parents[1].number, 2);
+    assert!(view.paths.iter().any(|entry| entry.path == CHANGE_FILE));
+    assert_eq!(before(&f), unchanged);
+    assert!(f.confirm(&view.id, None, true).is_err());
+    assert!(f.confirm(&view.id, Some(2), true).is_err());
+    assert!(f.confirm(&view.id, Some(1), false).is_err());
+    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+    assert_eq!(f.git.text(&["worktree", "list", "--porcelain"]).unwrap(), unchanged.2);
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
+    assert!(f.confirm(&view.id, Some(1), true).is_err());
+    assert_eq!(f.git.resolve("HEAD").unwrap(), checkout);
+    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
+    assert!(f.git.blob(&commit, &Item::event_path(&f.item, "later-decision")).unwrap().is_some());
+    f.tip = commit;
+    f.reload();
+    let row = &history_state(&f.panel)["receipts"][0];
+    assert_eq!(row["commit"], f.commit);
+    assert_eq!(row["undone"], true);
+}
+
+#[test]
+fn panel_delivery_restore_writes_one_literal_path_without_marking_undo() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[("design1.txt", Some(b"keep\n")), (CHANGE_FILE, Some(b"newer\n"))]);
+    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(operation.clone()).unwrap();
+    let shown = serde_json::to_value(&view).unwrap();
+    assert_eq!(shown["id"], view.id);
+    assert_eq!(shown["context"], f.panel.context());
+    assert_eq!(shown["target"], CHANGE_TARGET);
+    assert_eq!(shown["tip"], f.tip);
+    assert_eq!(shown["commit"], f.commit);
+    assert_eq!(shown["receiptPath"], f.receipt);
+    assert_eq!(shown["operation"], "restore");
+    assert_eq!(shown["version"], "target_parent");
+    assert_eq!(shown["sourceCommit"], f.parent);
+    assert_eq!(shown["paths"][0]["after"]["mode"], "100755");
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(f.git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &f.tip, &commit]).unwrap(), CHANGE_FILE);
+    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
+    assert_eq!(f.git.blob(&commit, "design1.txt").unwrap().unwrap(), b"keep\n");
+    assert_eq!(
+        f.git.text(&["--literal-pathspecs", "ls-tree", &commit, "--", CHANGE_FILE]).unwrap(),
+        f.git.text(&["--literal-pathspecs", "ls-tree", &f.parent, "--", CHANGE_FILE]).unwrap(),
+    );
+    f.tip = commit;
+    f.reload();
+    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
+    let view = f.preview(operation).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::NoChange));
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+    let another = f.preview(DeliveryChange::Restore {
+        version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into(),
+    }).unwrap();
+    let completion = f.confirm(&another.id, None, true).unwrap().run();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.commit]).unwrap();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+}
+
+#[test]
+fn panel_delivery_change_rejects_unverified_receipts_and_unsafe_restore_paths() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let nested = format!("{CHANGE_FILE}/child");
+    let mut f = DeliveryChangeFixture::new(&[(CHANGE_FILE, None), (&nested, Some(b"keep\n"))]);
+    let context = f.panel.context();
+    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
+    for (commit, receipt) in [("HEAD", f.receipt.as_str()), (&f.parent, &f.receipt), (&f.commit, CHANGE_FILE)] {
+        assert!(f.panel.begin_delivery_change_preview(
+            &f.host, &context, &generation, commit, receipt, DeliveryChange::Undo,
+        ).is_err());
+    }
+    for path in [CHANGE_FILE, "design1.txt", "../elsewhere", ":(glob)*", "fake//name", ".GIT/config"] {
+        let result = f.preview(DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: path.into() });
+        assert!(matches!(result, Err(Outcome::Refused { .. })), "{path}: {result:?}");
+    }
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+    assert_eq!(f.git.blob(&f.tip, &nested).unwrap().unwrap(), b"keep\n");
+}
+
+#[test]
+fn panel_delivery_undo_reports_overlapping_edits_as_a_conflict_without_publication() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome};
+    let mut f = DeliveryChangeFixture::new(&[(CHANGE_FILE, Some(b"overlapping edit\n"))]);
+    let worktrees = f.git.text(&["worktree", "list", "--porcelain"]).unwrap();
+    let view = f.preview(DeliveryChange::Undo).unwrap();
+    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    assert!(matches!(&outcome, Outcome::Conflict { paths } if paths == &[CHANGE_FILE]), "{outcome:?}");
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+    assert_eq!(f.git.text(&["worktree", "list", "--porcelain"]).unwrap(), worktrees);
+}
+
+#[test]
+fn panel_delivery_restore_then_undo_accepts_only_proven_mainline_omissions() {
+    use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let original_tip = f.tip.clone();
+    let tree = f.git.tree_from(Some(&original_tip), &[(f.receipt.clone(), None)]).unwrap();
+    f.tip = f.git.commit_object(&tree, &[original_tip.clone()], &format!("Forged partial undo\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    f.reload();
+    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
+    assert_eq!(f.git.blob(&f.tip, CHANGE_FILE).unwrap().unwrap(), b"delivered\n");
+    let tree = f.git.tree_from(Some(&original_tip), &[(CHANGE_FILE.into(), Some(b"old\n".to_vec()))]).unwrap();
+    let wrong_mode = f.git.commit_object(&tree, &[original_tip.clone()], "mainline bytes, different mode").unwrap();
+    let tree = f.git.tree_from(Some(&wrong_mode), &[(f.receipt.clone(), None), (Item::path(&f.item), None)]).unwrap();
+    f.tip = f.git.commit_object(&tree, &[wrong_mode], &format!("Forged undo omitting a mode change\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    f.reload();
+    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
+    f.tip = original_tip;
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    f.reload();
+    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
+    f.tip = commit;
+    f.reload();
+    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
+    let view = f.preview(DeliveryChange::Undo).unwrap();
+    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
+    assert!(f.git.blob(&commit, &Item::event_path(&f.item, "later-decision")).unwrap().is_some());
+    assert!(!f.git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &f.tip, &commit]).unwrap().lines().any(|path| path == CHANGE_FILE));
+    f.tip = commit;
+    f.reload();
+    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], true);
+}
+
+#[test]
+fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
+    use intcad_project::work_items::Item;
+    let padding = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
+    let old = format!("old\n{padding}tail\n");
+    let delivered = format!("delivered\n{padding}tail\n");
+    let later = format!("delivered\n{padding}later\n");
+    let merged = format!("old\n{padding}later\n");
+    // Both historical sides are regular non-executable files so history must
+    // verify a text merge, not an exact inverse or mode-only change.
+    let mut f = DeliveryChangeFixture::with_model(&[(CHANGE_FILE, Some(later.as_bytes()))], old.as_bytes(), delivered.as_bytes(), false);
+    let tree = f.git.tree_from(Some(&f.tip), &[
+        (CHANGE_FILE.into(), Some(merged.into_bytes())), (f.receipt.clone(), None), (Item::path(&f.item), None),
+    ]).unwrap();
+    f.tip = f.git.commit_object(&tree, &[f.tip.clone()], &format!("text revert\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    let scratch = f.root.with_extension("preview-scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "panel_delivery_text_undo_scratch_child", "--nocapture"])
+        .env("INTCAD_TEST_DELIVERY_ROOT", &f.root).env("INTCAD_TEST_DELIVERY_ITEM", &f.item)
+        .env("INTCAD_TEST_DELIVERY_TIP", &f.tip).env("INTCAD_TEST_DELIVERY_COMMIT", &f.commit)
+        .env("INTCAD_TEST_DELIVERY_RECEIPT", &f.receipt).env("INTCAD_TEST_DELIVERY_SCRATCH", &scratch)
+        .env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch)
+        .output().unwrap();
+    if scratch.is_file() { std::fs::remove_file(&scratch).unwrap(); }
+    else { let _ = std::fs::remove_dir(&scratch); }
+    assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+#[ignore = "child for panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo"]
+fn panel_delivery_text_undo_scratch_child() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryVersion, Panel};
+    let env = |key| std::env::var(format!("INTCAD_TEST_DELIVERY_{key}")).unwrap();
+    let root = PathBuf::from(env("ROOT"));
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    let item = env("ITEM");
+    assert!(panel.open(&context, &item));
+    load_history_targets(&mut panel, &context, &item);
+    let job = panel.begin_history(&context, &item, CHANGE_TARGET, &env("TIP")).unwrap();
+    assert!(panel.complete_history(job.run()));
+    let history = history_state(&panel);
+    assert_eq!(history["receipts"][0]["undone"], true, "{history}");
+    let scratch = PathBuf::from(env("SCRATCH"));
+    std::fs::remove_dir(&scratch).unwrap();
+    std::fs::write(&scratch, b"scratch is unavailable").unwrap();
+    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "reviewer".into(), name: "Reviewer".into(),
+    }), ..Default::default() };
+    let job = panel.begin_delivery_change_preview(&host, &context, history["generation"].as_str().unwrap(),
+        &env("COMMIT"), &env("RECEIPT"),
+        DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: CHANGE_FILE.into() },
+    ).unwrap();
+    panel.complete_delivery_change_preview(&host, job.run()).unwrap();
+    assert_eq!(std::fs::read(scratch).unwrap(), b"scratch is unavailable");
+}
+
+#[test]
+fn panel_delivery_owner_refuses_a_journal_inventory_over_budget() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let journal = f.git.git_dir().join("intcad-work-items/journal");
+    std::fs::create_dir_all(&journal).unwrap();
+    for index in 0..1025 {
+        std::fs::write(journal.join(format!("{index}.unrelated")), b"").unwrap();
+    }
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    assert!(matches!(outcome, Outcome::Limited), "{outcome:?}");
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+}
+
+#[test]
+fn panel_delivery_change_refuses_late_moves_and_symbolic_targets_even_at_the_same_oid() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.commit]).unwrap();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.commit);
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    f.git.text(&["update-ref", "refs/heads/referent", &f.tip]).unwrap();
+    f.git.text(&["symbolic-ref", CHANGE_TARGET, "refs/heads/referent"]).unwrap();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+    assert_eq!(f.git.resolve("refs/heads/referent").unwrap(), f.tip);
+    assert_eq!(f.git.text(&["symbolic-ref", CHANGE_TARGET]).unwrap(), "refs/heads/referent");
+}
+
+#[test]
+fn panel_delivery_change_refuses_a_late_linked_checkout_and_cooperating_writer() {
+    use intcad_project::work_items::{Lock, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let lock = Lock::acquire(&f.git).unwrap();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Refused { .. }));
+    drop(lock);
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let linked = f.root.join("linked");
+    f.git.text(&["worktree", "add", linked.to_str().unwrap(), "main"]).unwrap();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Refused { .. }));
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
+    let linked_git = intcad_project::work_items::Git::open(&linked).unwrap();
+    f.git.text(&["symbolic-ref", "refs/heads/alias-to-main", CHANGE_TARGET]).unwrap();
+    linked_git.text(&["symbolic-ref", "--no-recurse", "HEAD", "refs/heads/alias-to-main"]).unwrap();
+    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
+}
+
+#[test]
+fn panel_delivery_change_refuses_a_target_owned_by_a_detached_rebase() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let linked = f.root.join("linked");
+    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.tip]).unwrap();
+    let linked_git = intcad_project::work_items::Git::open(&linked).unwrap();
+    let rebase = linked_git.git_dir().join("rebase-merge");
+    std::fs::create_dir(&rebase).unwrap();
+    std::fs::write(rebase.join("head-name"), format!("{CHANGE_TARGET}\n")).unwrap();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    assert!(matches!(&outcome, Outcome::Refused { error } if error.contains("in-progress rebase")), "{outcome:?}");
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+}
+
+#[test]
+fn panel_delivery_change_discards_late_account_and_selection_and_keeps_one_worker() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let mut different = f.host.clone();
+    different.account.as_mut().unwrap().account = "different".into();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&different, completion), Outcome::Refused { .. }));
+    assert!(f.confirm(&view.id, None, true).is_err());
+    let view = f.preview(restore()).unwrap();
+    let job = f.confirm(&view.id, None, true).unwrap();
+    assert!(f.panel.cancel_delivery_change(&f.panel.context()));
+    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
+    let completion = job.run();
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+    let view = f.preview(restore()).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    f.panel.observe(None);
+    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+}
+
+#[test]
+fn panel_delivery_restore_refuses_a_symlink_at_the_exact_selected_path() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    // Synthesize the symlink directly in the object database, even on
+    // platforms where creating a working-tree symlink requires privileges.
+    let index = "GIT_INDEX_FILE";
+    let path = f.root.join("fixture.index");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).current_dir(&f.root).env(index, &path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let link = f.git.write_blob(b"outside").unwrap();
+    git(&["read-tree", &f.tip]);
+    git(&["update-index", "--add", "--cacheinfo", &format!("120000,{link},{CHANGE_FILE}")]);
+    let tree = git(&["write-tree"]);
+    f.tip = f.git.commit_object(&tree, &[f.tip.clone()], "symlink at target").unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+    f.reload();
+    let result = f.preview(DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: CHANGE_FILE.into() });
+    assert!(matches!(result, Err(Outcome::Refused { .. })), "{result:?}");
+    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
+}
+
+#[cfg(unix)]
+#[test]
+fn panel_delivery_undo_does_not_execute_configured_drivers_or_signers() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome};
+    let mut f = DeliveryChangeFixture::new(&[(".gitattributes", Some(b"*.txt filter=probe merge=probe\n"))]);
+    let called = f.root.join("driver-called");
+    let driver = f.root.join("probe");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(&driver, format!("#!/bin/sh\ntouch '{}'\nexit 99\n", called.display())).unwrap();
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let include = f.git.git_dir().join("fixture.inc");
+    std::fs::write(&include, format!("[filter \"probe\"]\n\tsmudge = '{}'\n[merge \"probe\"]\n\tdriver = '{}'\n", driver.display(), driver.display())).unwrap();
+    f.git.text(&["config", "--local", "include.path", include.to_str().unwrap()]).unwrap();
+    f.git.text(&["config", "--local", "gpg.program", driver.to_str().unwrap()]).unwrap();
+    f.git.text(&["config", "--local", "commit.gpgSign", "true"]).unwrap();
+    let review = f.preview(DeliveryChange::Undo).unwrap();
+    let completion = f.confirm(&review.id, Some(1), true).unwrap().run();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
+    assert!(matches!(outcome, Outcome::Recorded { .. }), "{outcome:?}");
+    assert!(!called.exists());
+}
+
 #[test]
 fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
     let (_root, git, mut panel, item) = history_panel();

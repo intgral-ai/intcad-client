@@ -103,7 +103,7 @@ impl Goal {
     fn ready(&self) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !ui::tickets::goal_completion_ready(&self.app) {
-            assert!(Instant::now() < deadline, "the real Git goal worker never completed");
+            assert!(Instant::now() < deadline, "the real Git Tickets review worker never completed");
             std::thread::yield_now();
         }
     }
@@ -266,4 +266,143 @@ fn tickets_goal_host_retired_review_cannot_replace_a_new_ready_review() {
 #[test]
 fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
     retired_request_cannot_replace_a_new_ready_review("history", "history");
+}
+
+const DELIVERY_REF: &str = "refs/heads/main";
+
+fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
+    let mut fixture = Goal::new();
+    let git = fixture.git.clone();
+    let base = git.resolve(DELIVERY_REF).unwrap();
+    let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
+        .finish_review(Some("goal"), "review\n").unwrap();
+    let delivery = deliver::deliver(&fixture.root, &Confirm {
+        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
+        candidate: review.tree, review: review.review,
+    }, "original", "approved").unwrap();
+    git.text(&["checkout", "--detach", &base]).unwrap();
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+    fixture.post(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"}));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        if fixture.state()["workItems"]["detail"]["historyTargets"]["status"] == "ready" { break; }
+        assert!(Instant::now() < until, "branch picker did not complete: {}", fixture.state()["workItems"]);
+        std::thread::yield_now();
+    }
+    fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
+        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
+    let history = loop {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let history = fixture.state()["workItems"]["history"].clone();
+        if history["status"] == "receipts" { break history; }
+        assert!(Instant::now() < until, "receipt scan did not complete: {history}");
+        std::thread::yield_now();
+    };
+    before(&mut fixture);
+    let page = fixture.state()["workItemsGoalPage"].clone();
+    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
+        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
+        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
+    fixture.post(preview);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+    fixture.settle();
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+    let view = &state["workItemsDeliveryChange"]["review"];
+    assert_eq!(view["commit"], delivery.commit);
+    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
+    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
+        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
+    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+    fixture.post(confirm.clone());
+    fixture.ready();
+    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
+    (fixture, delivery.commit, confirm)
+}
+
+#[test]
+fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
+    let mut release = None;
+    let (mut fixture, tip, confirm) = prepare_delivery(|fixture| {
+        fixture.frame(vec![], false, |_| {});
+        let pos = ui::scenario::handle_at("rail:item:tickets").expect("laid-out Tickets rail button");
+        let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        fixture.frame(vec![egui::Event::PointerMoved(pos), pointer(true)], false, |_| {});
+        release = Some(pointer(false));
+    });
+    fixture.frame(vec![release.unwrap()], false, |_| {});
+    assert!(fixture.app.preferences.right_rail_open.is_empty(), "the actual egui rail button was closed");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    fixture.frame(vec![], false, |app| app.preferences.right_rail_open = "tickets".into());
+    fixture.post(confirm);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+#[test]
+fn tickets_delivery_host_drops_ready_confirmation_on_os_close_with_unsaved_prompt() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    fixture.frame(vec![], true, |_| {});
+    assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    fixture.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+#[test]
+fn tickets_delivery_host_records_only_in_the_visible_post_layout_frame() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let git = fixture.git.clone();
+    fixture.frame(vec![], false, |_| assert_eq!(git.resolve(DELIVERY_REF).unwrap(), tip));
+    let recorded = git.resolve(DELIVERY_REF).unwrap();
+    assert_ne!(recorded, tip);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["commit"], recorded);
+}
+
+#[test]
+fn tickets_delivery_host_drains_queued_review_close_before_completing() {
+    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
+    let mut close = confirm.clone();
+    close["type"] = "ticket_work_items_delivery_change_close".into();
+    fixture.web.inbox.borrow_mut().push(close.to_string());
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], true, "the close IPC is still queued");
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    assert!(fixture.state()["workItemsDeliveryChange"].is_null());
+    fixture.post(confirm);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+#[test]
+fn tickets_delivery_host_reloads_live_account_before_completing() {
+    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
+    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
+    let state = fixture.state();
+    assert!(state["workItemsDeliveryChange"].is_null());
+    assert_eq!(state["workItemsGoalBusy"], false);
+    assert_ne!(state["workItemsGoalPage"], confirm["page"]);
+    assert_eq!(state["workItemsCanComment"], false);
+    assert_eq!(state["workItems"]["history"]["status"], "receipts");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+#[test]
+fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let git = fixture.git.clone();
+    fixture.frame(vec![], false, |_| {
+        git.text(&["switch", "-qc", "other-checkout"]).unwrap();
+    });
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
 }

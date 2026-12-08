@@ -1012,7 +1012,8 @@ fn bounded_history_output<S: AsRef<OsStr>>(
     command
         // Do not invoke signature verification, transport helpers (even on old Git),
         // or use grafts/commit graphs in place of the recorded parent objects.
-        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false", "--literal-pathspecs"])
+        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false",
+            "-c", "advice.graftFileDeprecated=false", "--literal-pathspecs"])
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })

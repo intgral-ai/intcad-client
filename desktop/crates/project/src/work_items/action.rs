@@ -400,8 +400,32 @@ impl<'a> Writer<'a> {
 }
 
 pub(super) fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
+    inspect_journal(git, None)
+}
+
+/// The native delivery owner shares its ref-transaction deadline with this
+/// inventory. As with bounded Git reads, this is not an OS filesystem timeout.
+pub(super) fn require_no_unfinished_action_bounded(
+    git: &Git, until: std::time::Instant,
+) -> Result<(), ActionError> {
+    inspect_journal(git, Some(until))
+}
+
+fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), ActionError> {
+    const MAX_ENTRIES: usize = 1024;
+    let check_time = || {
+        if until.is_some_and(|until| std::time::Instant::now() >= until) {
+            return Err(ActionError::Git(GitError::ReadLimited));
+        }
+        Ok(())
+    };
+    check_time()?;
     let path = git.private("journal")?;
-    for entry in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))? {
+    for (index, entry) in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))?.enumerate() {
+        check_time()?;
+        if until.is_some() && index >= MAX_ENTRIES {
+            return Err(GitError::ReadLimited.into());
+        }
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
         if entry.path().extension().is_some_and(|extension| extension == "json") {
             return Err(ActionError::Verification(
@@ -409,7 +433,7 @@ pub(super) fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError>
             ));
         }
     }
-    Ok(())
+    check_time()
 }
 
 pub(super) fn current_ref(git: &Git, reference: &str) -> bool {
@@ -433,11 +457,29 @@ pub(super) fn ensure_target_checkout(git: &Git, reference: &str) -> Result<(), A
 }
 
 fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionError> {
+    inspect_worktree_operations(git, reference, None)
+}
+
+/// Native delivery publication also needs to bound marker reads in the
+/// authorization callback, not just the Git children it starts.
+pub(super) fn bounded_worktree_operation_owns(
+    git: &Git, reference: &str, until: std::time::Instant,
+) -> Result<bool, ActionError> {
+    inspect_worktree_operations(git, reference, Some(until))
+}
+
+fn inspect_worktree_operations(git: &Git, reference: &str, until: Option<std::time::Instant>) -> Result<bool, ActionError> {
+    let budget = || ActionError::Verification("could not verify worktree operations within the publication budget".into());
+    let within = || {
+        if until.is_some_and(|until| std::time::Instant::now() >= until) { Err(budget()) } else { Ok(()) }
+    };
     let common = git.root().join(git.text(&["rev-parse", "--git-common-dir"])?);
     let mut registrations = vec![common.clone()];
     match std::fs::read_dir(common.join("worktrees")) {
         Ok(entries) => {
-            for entry in entries {
+            for (index, entry) in entries.enumerate() {
+                within()?;
+                if until.is_some() && index >= 1024 { return Err(budget()); }
                 let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
                 let kind = entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?;
                 if kind.is_dir() {
@@ -451,7 +493,8 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
     let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     for registration in registrations {
         for marker in ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"] {
-            match std::fs::read_to_string(registration.join(marker)) {
+            within()?;
+            match read_worktree_marker(&registration, marker, until.is_some()) {
                 Ok(branch) if branch.trim_end_matches(['\r', '\n']) == reference
                     || (marker == "BISECT_START" && branch.trim_end_matches(['\r', '\n']) == short) => return Ok(true),
                 Ok(_) => {}
@@ -459,7 +502,8 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
                 Err(error) => return Err(ActionError::Io(format!("could not check `{marker}`: {error}"))),
             }
         }
-        match std::fs::read_to_string(registration.join("rebase-merge/update-refs")) {
+        within()?;
+        match read_worktree_marker(&registration, "rebase-merge/update-refs", until.is_some()) {
             Ok(pending) => {
                 let mut rows = pending.lines();
                 let object_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -480,6 +524,29 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
         }
     }
     Ok(false)
+}
+
+fn read_worktree_marker(registration: &Path, marker: &str, bounded: bool) -> std::io::Result<String> {
+    let path = registration.join(marker);
+    if !bounded {
+        return std::fs::read_to_string(path);
+    }
+    use std::io::{Error, ErrorKind, Read};
+    let invalid = || Error::new(ErrorKind::InvalidData, "expected a small, regular Git operation marker");
+    if let Some((dir, _)) = marker.split_once('/')
+        && !std::fs::symlink_metadata(registration.join(dir))?.is_dir()
+    {
+        return Err(invalid());
+    }
+    let metadata = std::fs::symlink_metadata(&path)?;
+    const MAX: u64 = 64 * 1024;
+    if !metadata.is_file() || metadata.len() > MAX {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(MAX + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX { return Err(invalid()); }
+    Ok(text)
 }
 
 pub(super) fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {

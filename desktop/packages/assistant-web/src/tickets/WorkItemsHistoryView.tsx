@@ -1,8 +1,9 @@
 import { ChevronLeft, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, ticketAnswer } from '../host';
 import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
+import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
 
 type Words = TicketsState['strings'];
 type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
@@ -10,8 +11,10 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
   | { status: 'accepted'; generation: string }
   | { status: 'unavailable' };
 
-export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose }: {
+export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
+  page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
+  nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
 }) {
   const { context } = view;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -19,10 +22,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
   const [picker, setPicker] = useState<Picker>({ status: 'starting', request: null });
   const [selected, setSelected] = useState<WorkItemDefinitionPin | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
+  const [review, setReview] = useState<{
+    operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
+  } | null>(null);
+  const [pinExpired, setPinExpired] = useState(false);
+  const markPinExpired = useCallback(() => setPinExpired(true), []);
+  const returnFromReview = useRef(false);
+  const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
+  const triggerKey = useRef('');
   const loadTargets = useCallback(() => {
     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
     setSelected(null);
     setScan(null);
+    setPinExpired(false);
   }, [context, item]);
   useEffect(() => {
     heading.current?.focus();
@@ -62,14 +74,29 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
   const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
   const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
+  const active = signedIn && page && history?.status === 'receipts' && review?.page === page
+    && review.generation === history.generation ? review : null;
+  useLayoutEffect(() => {
+    if (review && !active) {
+      returnFromReview.current = true;
+      setReview(null);
+    }
+    if (!active && returnFromReview.current) {
+      const trigger = reviewButtons.current.get(triggerKey.current);
+      if (trigger && !trigger.disabled) trigger.focus();
+      else heading.current?.focus();
+      returnFromReview.current = false;
+    }
+  }, [active, review]);
   const start = () => {
-    if (!pin || busy || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
+    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
     setScan({ status: 'starting', previous: result?.generation,
       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
   };
   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
-  const locked = busy || pendingTargets || pendingScan;
+  const locked = busy || reviewBusy || pendingTargets || pendingScan;
+  const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
     : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
@@ -84,7 +111,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
       <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>
-      <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
+      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
+        target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+        busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
+          returnFromReview.current = true;
+          setReview(null);
+        }} /> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
         <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
           {words.workItemsHistoryOpen}
         </h1>
@@ -93,7 +125,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
         <div className="space-y-2 rounded-md border border-border p-3">
           {branches && <>
             <label htmlFor="work-item-history-branch" className="block text-xs font-medium">{words.workItemsHistoryBranch}</label>
-            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || history?.status === 'stale'}
+            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || pinExpired || history?.status === 'stale'}
               className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
               onChange={event => {
                 setSelected(branches.find(branch => branch.reference === event.target.value) ?? null);
@@ -106,7 +138,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
           </>}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={locked} onClick={loadTargets}>{words.workItemsHistoryReload}</Button>
-            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || history?.status === 'stale'} onClick={start}>
+            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || pinExpired || history?.status === 'stale'} onClick={start}>
               {words.workItemsHistoryInspect}
             </Button>}
           </div>
@@ -114,16 +146,36 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
         <div role="status" className="text-sm">
           {pickerMessage && <p>{pickerMessage}</p>}
           {historyMessage && <p>{historyMessage}</p>}
+          {pinExpired && !historyMessage && <p>{words.workItemsHistoryStale}</p>}
+          {hold && <DeliveryResult words={words} result={{ ...hold, status: 'uncertain' }} />}
         </div>
         {history?.status === 'receipts' && <ul className="space-y-2">
-          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words} />)}
+          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
+            {signedIn && page && <div className="flex flex-wrap gap-2">
+              {(['undo', 'restore'] as const).map(operation => {
+                const key = `${receipt.commit}/${receipt.path}/${operation}`;
+                return <Button key={operation} size="sm" variant="ghost"
+                  ref={element => {
+                    if (element instanceof HTMLButtonElement) reviewButtons.current.set(key, element);
+                    else reviewButtons.current.delete(key);
+                  }}
+                  disabled={locked || pinExpired || !!hold || (operation === 'undo' && receipt.undone)}
+                  onClick={() => {
+                    triggerKey.current = key;
+                    setReview({ operation, receipt, page, generation: history.generation });
+                  }}>
+                  {operation === 'undo' ? words.workItemsChangeUndo : words.workItemsChangeRestore}
+                </Button>;
+              })}
+            </div>}
+          </Receipt>)}
         </ul>}
-      </section>
+      </section>}
     </div>
   );
 }
 
-function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: Words }) {
+function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceipt; words: Words; children: React.ReactNode }) {
   const fields = [
     [words.workItemsHistoryCommit, receipt.commit],
     [words.workItemsHistoryPath, receipt.path],
@@ -143,6 +195,7 @@ function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: 
       </dl>
       <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>
       <p>{receipt.undone ? words.workItemsHistoryUndone : words.workItemsHistoryNotUndone}</p>
+      {children}
     </li>
   );
 }

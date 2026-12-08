@@ -1,0 +1,901 @@
+//! Receipt-bound Tickets writes. Workers can prepare objects, not publish refs.
+
+use std::{
+    ffi::OsStr,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Git, Lock, action, deliver, format,
+    git::{DefinitionRefError, GitError, RefUpdate},
+    git_history_process::capture_history_output,
+    panel_definition,
+};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum DeliveryChange {
+    Undo,
+    Restore {
+        version: DeliveryVersion,
+        path: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryVersion {
+    Delivery,
+    TargetParent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Request {
+    #[serde(skip)]
+    pub id: String,
+    pub context: String,
+    pub generation: String,
+    pub item: String,
+    pub target: String,
+    pub tip: String,
+    pub commit: String,
+    pub receipt_path: String,
+    #[serde(skip)]
+    pub receipt_parent: String,
+    #[serde(skip)]
+    pub receipt_undone: bool,
+    pub actor: String,
+    #[serde(flatten)]
+    pub operation: DeliveryChange,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DeliveryParent {
+    pub number: u32,
+    pub commit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeliveryFile {
+    pub mode: String,
+    pub object: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeliveryPathChange {
+    pub path: String,
+    pub before: Option<DeliveryFile>,
+    pub after: Option<DeliveryFile>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryChangePreview {
+    pub id: String,
+    #[serde(flatten)]
+    pub(super) request: Request,
+    pub parents: Vec<DeliveryParent>,
+    pub paths: Vec<DeliveryPathChange>,
+    pub source_commit: Option<String>,
+    pub checkout_ref: Option<String>,
+    pub checkout_tip: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DeliveryChangeOutcome {
+    Recorded {
+        target: String,
+        commit: String,
+    },
+    NoChange,
+    Conflict {
+        paths: Vec<String>,
+    },
+    Stale,
+    Limited,
+    Refused {
+        error: String,
+    },
+    /// Never retry this automatically: only the caller can inspect the live ref.
+    Uncertain {
+        target: String,
+        commit: String,
+        error: String,
+    },
+}
+
+pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
+    DeliveryChangeOutcome::Refused {
+        error: error.into(),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> GitError {
+    GitError::Repository(message.into())
+}
+
+impl From<GitError> for DeliveryChangeOutcome {
+    fn from(error: GitError) -> Self {
+        match error {
+            GitError::ReadLimited => Self::Limited,
+            _ => refused(error.to_string()),
+        }
+    }
+}
+
+pub struct DeliveryChangePreviewJob {
+    pub(super) git: Git,
+    pub(super) request: Request,
+    pub(super) flight: Arc<()>,
+}
+
+pub struct DeliveryChangePreviewCompletion {
+    pub(super) request: Request,
+    pub(super) result: Result<Review, DeliveryChangeOutcome>,
+    pub(super) _flight: Arc<()>,
+}
+
+pub(super) struct Review {
+    pub view: DeliveryChangePreview,
+}
+
+impl DeliveryChangePreviewJob {
+    pub fn run(self) -> DeliveryChangePreviewCompletion {
+        let result = preview(&self.git, &self.request);
+        DeliveryChangePreviewCompletion {
+            request: self.request,
+            result,
+            _flight: self.flight,
+        }
+    }
+
+    pub fn unavailable(self) -> DeliveryChangePreviewCompletion {
+        DeliveryChangePreviewCompletion {
+            request: self.request,
+            result: Err(refused("the delivery preview worker is unavailable")),
+            _flight: self.flight,
+        }
+    }
+}
+
+pub struct DeliveryChangeConfirmJob {
+    pub(super) git: Git,
+    pub(super) review: Review,
+    pub(super) mainline: Option<u32>,
+    pub(super) flight: Arc<()>,
+}
+
+pub struct DeliveryChangeConfirmCompletion {
+    pub(super) request: Request,
+    pub(super) result: Result<Prepared, DeliveryChangeOutcome>,
+    pub(super) _flight: Arc<()>,
+}
+
+pub(super) struct Prepared {
+    review: Review,
+    commit: Option<String>,
+}
+
+impl DeliveryChangeConfirmJob {
+    pub fn run(self) -> DeliveryChangeConfirmCompletion {
+        let request = self.review.view.request.clone();
+        let result = prepare(&self.git, self.review, self.mainline);
+        DeliveryChangeConfirmCompletion {
+            request,
+            result,
+            _flight: self.flight,
+        }
+    }
+
+    pub fn unavailable(self) -> DeliveryChangeConfirmCompletion {
+        DeliveryChangeConfirmCompletion {
+            request: self.review.view.request,
+            result: Err(refused("the delivery confirmation worker is unavailable")),
+            _flight: self.flight,
+        }
+    }
+}
+
+fn checkout(git: &Git) -> Result<(Option<String>, String), GitError> {
+    let output = git.output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+    let reference = match output.status.code() {
+        Some(0) => {
+            let reference = std::str::from_utf8(&output.stdout)
+                .map_err(|_| invalid("invalid checkout ref"))?
+                .trim_end();
+            let resolved = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
+            if !reference.starts_with("refs/heads/") || resolved != reference {
+                return Err(invalid("the active checkout points to a symbolic alias"));
+            }
+            Some(reference.to_owned())
+        }
+        Some(1) if output.stderr.is_empty() => None,
+        _ => return Err(invalid("could not inspect the active checkout ref")),
+    };
+    Ok((reference, git.resolve("HEAD^{commit}")?))
+}
+
+fn direct(git: &Git, target: &str, tip: &str) -> Result<bool, GitError> {
+    Ok(git
+        .direct_history_branches(target)?
+        .iter()
+        .any(|(name, oid)| name == target && oid == tip))
+}
+
+fn unchanged(git: &Git, view: &DeliveryChangePreview) -> Result<bool, GitError> {
+    Ok(git.live_location_matches()?
+        && direct(git, &view.request.target, &view.request.tip)?
+        && checkout(git)? == (view.checkout_ref.clone(), view.checkout_tip.clone()))
+}
+
+fn require_unchecked(git: &Git, target: &str) -> Result<(), GitError> {
+    let listing = git.output(&["worktree", "list", "--porcelain"])?;
+    // Porcelain C-quotes paths containing unusual bytes. Branch records
+    // contain neither spaces nor newlines and name the resolved checkout ref.
+    if !listing.status.success() || !listing.stderr.is_empty() {
+        return Err(invalid(
+            "could not verify local worktree ownership of the delivery target",
+        ));
+    }
+    if listing.stdout.split(|&byte| byte == b'\n').any(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        line.strip_prefix(b"branch ")
+            .is_some_and(|name| name.eq_ignore_ascii_case(target.as_bytes()))
+    }) {
+        return Err(invalid(
+            "the delivery target is checked out; switch off it before confirming",
+        ));
+    }
+    Ok(())
+}
+
+fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome> {
+    use DeliveryChangeOutcome::{NoChange, Stale};
+    let read = git.bounded_history(false);
+    if !read.live_location_matches()? || !direct(&read, &request.target, &request.tip)? {
+        return Err(Stale);
+    }
+    let (checkout_ref, checkout_tip) = checkout(&read)?;
+    // The native history generation already verified this receipt at this
+    // exact immutable tip. Do not replay historical text merges in a preview:
+    // history's verifier may need external scratch, while preview must not.
+    if matches!(request.operation, DeliveryChange::Undo) && request.receipt_undone {
+        return Err(NoChange);
+    }
+    let revisions = read.parents(&request.commit)?;
+    let ([parent] | [parent, _]) = revisions.as_slice() else {
+        return Err(refused(
+            "the verified delivery does not have a supported parent list",
+        ));
+    };
+    if parent != &request.receipt_parent {
+        return Err(Stale);
+    }
+    let inverse = delta(&read, &request.commit, parent)?;
+    let (paths, source_commit) = match &request.operation {
+        DeliveryChange::Undo => {
+            for entry in &inverse {
+                safe_regular_change(entry)?;
+                regular_file(&read, &request.tip, &entry.path)?;
+            }
+            (inverse, None)
+        }
+        DeliveryChange::Restore { version, path } => {
+            safe_path(path)?;
+            if !inverse.iter().any(|entry| &entry.path == path) {
+                return Err(refused("choose a file changed by this delivery"));
+            }
+            let source = match version {
+                DeliveryVersion::Delivery => &request.commit,
+                DeliveryVersion::TargetParent => parent,
+            };
+            let after = regular_file(&read, source, path)?
+                .ok_or_else(|| refused("the chosen version does not contain this regular file"))?;
+            let before = regular_file(&read, &request.tip, path)?;
+            (
+                vec![DeliveryPathChange {
+                    path: path.clone(),
+                    before,
+                    after: Some(after),
+                }],
+                Some(source.clone()),
+            )
+        }
+    };
+    let view = DeliveryChangePreview {
+        id: request.id.clone(),
+        request: request.clone(),
+        parents: revisions
+            .into_iter()
+            .enumerate()
+            .map(|(index, commit)| DeliveryParent {
+                number: index as u32 + 1,
+                commit,
+            })
+            .collect(),
+        paths,
+        source_commit,
+        checkout_ref,
+        checkout_tip,
+    };
+    if !unchanged(&read, &view)? {
+        return Err(Stale);
+    }
+    // History can always be read while checked out; a write review cannot.
+    require_unchecked(&read, &request.target)?;
+    Ok(Review { view })
+}
+
+fn safe_path(path: &str) -> Result<(), GitError> {
+    let valid = path.len() <= 1024
+        && path.split('/').count() <= 32
+        && path.split('/').all(|component| {
+            let leaf = component
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            !component.is_empty()
+                && !matches!(component, "." | "..")
+                && !component.eq_ignore_ascii_case(".git")
+                && !component.eq_ignore_ascii_case("git~1")
+                && !component.ends_with(['.', ' '])
+                && !matches!(leaf.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                && !["COM", "LPT"].iter().any(|prefix| {
+                    leaf.strip_prefix(prefix).is_some_and(|tail| {
+                        matches!(
+                            tail,
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                        )
+                    })
+                })
+                && !component
+                    .chars()
+                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+        });
+    if !valid {
+        return Err(invalid(
+            "the selected path is not a supported literal file path",
+        ));
+    }
+    Ok(())
+}
+
+fn is_regular(file: &DeliveryFile) -> bool {
+    matches!(file.mode.as_str(), "100644" | "100755")
+}
+
+fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), GitError> {
+    safe_path(&entry.path)?;
+    if !entry.before.iter().chain(&entry.after).all(is_regular) {
+        return Err(invalid(format!("`{}` is not a regular file", entry.path)));
+    }
+    Ok(())
+}
+
+fn regular_file(git: &Git, commit: &str, path: &str) -> Result<Option<DeliveryFile>, GitError> {
+    for (end, _) in path.match_indices('/') {
+        if git
+            .tree_entry(commit, &path[..end])?
+            .is_some_and(|(mode, _)| mode != "040000")
+        {
+            return Err(invalid(format!(
+                "`{path}` crosses a non-directory path in the selected tree"
+            )));
+        }
+    }
+    match git.tree_entry(commit, path)? {
+        Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => {
+            Ok(Some(DeliveryFile { mode, object }))
+        }
+        None => Ok(None),
+        _ => Err(invalid(format!(
+            "`{path}` is not a regular file in the selected tree"
+        ))),
+    }
+}
+
+fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
+    let args = [
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        from,
+        to,
+    ];
+    let output = git.output(&args)?;
+    let malformed = || invalid("could not read the exact Git tree delta");
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(invalid(format!(
+            "could not read the exact Git tree delta: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| malformed())?;
+    if !text.is_empty() && !text.ends_with('\0') {
+        return Err(malformed());
+    }
+    let mut fields = text.split_terminator('\0');
+    let mut paths = Vec::new();
+    while let Some(header) = fields.next() {
+        if paths.len() == 256 {
+            return Err(GitError::ReadLimited);
+        }
+        let path = fields.next().ok_or_else(malformed)?;
+        let mut meta = header
+            .strip_prefix(':')
+            .ok_or_else(malformed)?
+            .split_ascii_whitespace();
+        let [
+            Some(old_mode),
+            Some(new_mode),
+            Some(old_oid),
+            Some(new_oid),
+            Some(_),
+            None,
+        ] = std::array::from_fn(|_| meta.next())
+        else {
+            return Err(malformed());
+        };
+        let file = |mode: &str, object: &str| {
+            (mode != "000000").then(|| DeliveryFile {
+                mode: mode.into(),
+                object: object.into(),
+            })
+        };
+        paths.push(DeliveryPathChange {
+            path: path.into(),
+            before: file(old_mode, old_oid),
+            after: file(new_mode, new_oid),
+        });
+    }
+    Ok(paths)
+}
+
+fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
+    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
+    action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
+        action::ActionError::Git(error) => error,
+        other => invalid(other.to_string()),
+    })?;
+    require_unchecked(git, target)?;
+    if action::bounded_worktree_operation_owns(git, target, until)
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Err(invalid(
+            "the delivery target belongs to an in-progress rebase or bisect",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare(
+    git: &Git,
+    review: Review,
+    mainline: Option<u32>,
+) -> Result<Prepared, DeliveryChangeOutcome> {
+    use DeliveryChangeOutcome::Stale;
+    let view = &review.view;
+    let request = &view.request;
+    let until = Instant::now() + Duration::from_secs(30);
+    let read = git.bounded_reads(until, 192);
+    if !unchanged(&read, view)? {
+        return Err(Stale);
+    }
+    write_admission(&read, &request.target, until)?;
+    let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+    if !unchanged(&read, view)? {
+        return Err(Stale);
+    }
+    if matches!(request.operation, DeliveryChange::Restore { .. })
+        && view.paths[0].before == view.paths[0].after
+    {
+        return Ok(Prepared {
+            review,
+            commit: None,
+        });
+    }
+    let scratch = PrivateGit::create(&read, until)?;
+    let message = match &request.operation {
+        DeliveryChange::Undo => {
+            scratch.checked(
+                ["checkout", "--detach", &request.tip],
+                "check out the pinned tip in the private repository",
+            )?;
+            let mut args = vec!["revert", "--no-commit", "--strategy=ort", "-Xno-renames"];
+            if mainline.is_some() {
+                args.extend(["--mainline", "1"]);
+            }
+            args.push(&request.commit);
+            let output = scratch.run(args, true)?;
+            if !output.status.success() {
+                return Err(scratch.revert_error(&output)?);
+            }
+            format!(
+                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
+                request.commit, request.commit
+            )
+        }
+        DeliveryChange::Restore { .. } => {
+            let change = &view.paths[0];
+            let file = change
+                .after
+                .as_ref()
+                .expect("review pins a regular source file");
+            let base_tree = read.commit_tree(&request.tip)?;
+            scratch.checked(
+                ["read-tree", &base_tree],
+                "read the target tree into the private index",
+            )?;
+            let entry = format!("{},{},{}", file.mode, file.object, change.path);
+            scratch.checked(
+                ["update-index", "--add", "--cacheinfo", &entry],
+                "copy the pinned file entry into the private index",
+            )?;
+            format!(
+                "Work Items: restore one file from {}\n",
+                view.source_commit
+                    .as_deref()
+                    .expect("restore pins a source")
+            )
+        }
+    };
+    let tree = scratch.checked(["write-tree"], "write the prepared tree")?;
+    if read.commit_tree(&request.tip)? == tree {
+        return Ok(Prepared {
+            review,
+            commit: None,
+        });
+    }
+    // No ref is written by commit-tree. Disable configured signing programs.
+    // Publication is a different owner-only phase.
+    let commit = read.text(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &request.tip,
+        "--no-gpg-sign",
+        "-m",
+        &message,
+    ])?;
+    if read.parents(&commit)? != [request.tip.clone()] || read.commit_tree(&commit)? != tree {
+        return Err(refused("could not verify the prepared delivery change"));
+    }
+    match &request.operation {
+        DeliveryChange::Restore { .. } if delta(&read, &request.tip, &commit)? == view.paths => {}
+        DeliveryChange::Undo
+            if deliver::has_inverse_delta(&read, &commit, &request.commit).map_err(
+                |error| match error {
+                    deliver::DeliveryError::Git(error) => DeliveryChangeOutcome::from(error),
+                    _ => refused(error.to_string()),
+                },
+            )? => {}
+        _ => {
+            return Err(refused(
+                "the prepared commit did not exactly match the reviewed change",
+            ));
+        }
+    }
+    Ok(Prepared {
+        review,
+        commit: Some(commit),
+    })
+}
+
+/// A detached checkout with completely independent Git config/index/worktree
+/// registration. A linked revert worktree would inherit merge/filter config
+/// and local attributes; do not use one for untrusted repository content.
+struct PrivateGit {
+    path: PathBuf,
+    objects: PathBuf,
+    until: Instant,
+}
+
+impl PrivateGit {
+    fn create(git: &Git, until: Instant) -> Result<Self, GitError> {
+        let temp = std::env::temp_dir().canonicalize().map_err(scratch_io)?;
+        let common = git
+            .root()
+            .join(git.text(&["rev-parse", "--git-common-dir"])?)
+            .canonicalize()
+            .map_err(scratch_io)?;
+        let objects = git
+            .root()
+            .join(git.text(&["rev-parse", "--git-path", "objects"])?)
+            .canonicalize()
+            .map_err(scratch_io)?;
+        if temp.starts_with(git.root())
+            || temp.starts_with(git.git_dir())
+            || temp.starts_with(&common)
+            || temp.starts_with(&objects)
+        {
+            return Err(invalid(
+                "preparing a delivery change requires a temporary directory outside the repository",
+            ));
+        }
+        let object_format = git.text(&["rev-parse", "--show-object-format"])?;
+        let format = match object_format.as_str() {
+            "sha1" => "--object-format=sha1",
+            "sha256" => "--object-format=sha256",
+            _ => return Err(invalid("unsupported Git object format")),
+        };
+        let path = temp.join(format!("intcad-delivery-{}", format::new_id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(scratch_io)?;
+        let scratch = Self {
+            path,
+            objects,
+            until,
+        };
+        if !scratch
+            .run(["init", "--quiet", "--template=", format], false)?
+            .status
+            .success()
+        {
+            return Err(invalid(
+                "could not initialize the private delivery repository",
+            ));
+        }
+        Ok(scratch)
+    }
+
+    fn run<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
+        &self,
+        args: I,
+        shared_objects: bool,
+    ) -> Result<Output, GitError> {
+        let mut git = Command::new("git");
+        // In particular, ignore injected config, templates, alternate object
+        // paths and tracing destinations. Never consult system/global config.
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                git.env_remove(name);
+            }
+        }
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        git.current_dir(&self.path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null)
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_AUTHOR_NAME", "IntCAD")
+            .env("GIT_AUTHOR_EMAIL", "intcad@localhost")
+            .env("GIT_COMMITTER_NAME", "IntCAD")
+            .env("GIT_COMMITTER_EMAIL", "intcad@localhost")
+            .env("LC_ALL", "C")
+            .args([
+                "--no-pager",
+                "--no-replace-objects",
+                "-c",
+                "core.quotepath=true",
+                "-c",
+                "core.protectNTFS=true",
+                "-c",
+                "core.protectHFS=true",
+                "-c",
+                "core.attributesFile=",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "rerere.enabled=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args);
+        if shared_objects {
+            git.env("GIT_OBJECT_DIRECTORY", &self.objects);
+        }
+        capture_history_output(&mut git, 256 * 1024, self.until)
+    }
+
+    fn checked<const N: usize>(
+        &self,
+        args: [&str; N],
+        operation: &str,
+    ) -> Result<String, GitError> {
+        let output = self.run(args, true)?;
+        if !output.status.success() {
+            return Err(invalid(format!(
+                "Git could not {operation}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(std::str::from_utf8(&output.stdout)
+            .map_err(|_| invalid("invalid private Git output"))?
+            .trim_end()
+            .to_owned())
+    }
+
+    fn revert_error(&self, output: &Output) -> Result<DeliveryChangeOutcome, GitError> {
+        let unmerged = self.checked(
+            ["ls-files", "--unmerged", "-z"],
+            "list private revert conflicts",
+        )?;
+        let mut paths = std::collections::BTreeSet::new();
+        for row in unmerged.split_terminator('\0') {
+            let (_, path) = row
+                .split_once('\t')
+                .ok_or_else(|| invalid("invalid private Git conflict entry"))?;
+            if paths.len() == 256 {
+                return Err(GitError::ReadLimited);
+            }
+            paths.insert(path.to_owned());
+        }
+        Ok(if paths.is_empty() {
+            refused(format!(
+                "Git could not prepare a clean undo: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        } else {
+            DeliveryChangeOutcome::Conflict {
+                paths: paths.into_iter().collect(),
+            }
+        })
+    }
+}
+
+impl Drop for PrivateGit {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn scratch_io(error: std::io::Error) -> GitError {
+    invalid(format!("could not use private delivery scratch: {error}"))
+}
+
+pub(super) fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
+    publish_with_ack(git, prepared, |result| result).unwrap_or_else(Into::into)
+}
+
+fn publish_with_ack(
+    git: &Git,
+    prepared: Prepared,
+    receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
+) -> Result<DeliveryChangeOutcome, GitError> {
+    use DeliveryChangeOutcome::{Recorded, Stale, Uncertain};
+    let Prepared { review, commit } = prepared;
+    let view = &review.view;
+    let request = &view.request;
+    let until = Instant::now() + Duration::from_secs(5);
+    let read = git.bounded_reads(until, 64);
+    if !unchanged(&read, view)? {
+        return Ok(Stale);
+    }
+    let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+    write_admission(&read, &request.target, until)?;
+    let Some(commit) = commit else {
+        return Ok(if unchanged(&read, view)? {
+            DeliveryChangeOutcome::NoChange
+        } else {
+            Stale
+        });
+    };
+    let update = RefUpdate {
+        name: request.target.clone(),
+        new: commit.clone(),
+        old: request.tip.clone(),
+    };
+    // Other Git clients do not honor the Work Items lock. Confirmation requires
+    // exclusive repository editing access; also recheck ownership with the
+    // target and current checkout locked, immediately before the commit command.
+    let ack =
+        receive(
+            read.publish_definition_ref_bounded(&update, &view.checkout_tip, until, || {
+                if !unchanged(&read, view)? {
+                    return Err(invalid("the target or checkout changed during publication"));
+                }
+                write_admission(&read, &request.target, until)
+            }),
+        );
+    let target = update.name;
+    Ok(match ack {
+        Err(DefinitionRefError::BeforeCommit(_))
+            if unchanged(&read, view).is_ok_and(|same| !same) =>
+        {
+            Stale
+        }
+        Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
+        Err(DefinitionRefError::PossiblyCommitted(error)) => Uncertain {
+            target,
+            commit,
+            error: error.to_string(),
+        },
+        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit },
+        Ok(()) => Uncertain {
+            target,
+            commit,
+            error: "Git acknowledged publication but the exact ref could not be verified".into(),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_delivery_change_lost_ack_remains_uncertain_after_real_ref_publication() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let (checkout_ref, checkout_tip) = checkout(&git).unwrap();
+        let target = "refs/heads/history-change-test";
+        git.text(&["update-ref", target, &head]).unwrap();
+        let tree = git
+            .tree_from(
+                Some(&head),
+                &[("model.txt".into(), Some(b"prepared".to_vec()))],
+            )
+            .unwrap();
+        let commit = git
+            .definition_commit(&tree, &head, "prepared delivery change")
+            .unwrap();
+        let request = Request {
+            id: "test".into(),
+            context: "1".into(),
+            generation: "1".into(),
+            item: "item".into(),
+            target: target.into(),
+            tip: head,
+            commit: checkout_tip.clone(),
+            receipt_path: "test".into(),
+            receipt_parent: String::new(),
+            receipt_undone: false,
+            actor: "reviewer".into(),
+            operation: DeliveryChange::Undo,
+        };
+        let view = DeliveryChangePreview {
+            id: request.id.clone(),
+            request,
+            parents: vec![],
+            paths: vec![],
+            source_commit: None,
+            checkout_ref,
+            checkout_tip,
+        };
+        let prepared = Prepared {
+            review: Review { view },
+            commit: Some(commit.clone()),
+        };
+        let outcome = publish_with_ack(&git, prepared, |actual| {
+            actual.expect("real Git committed the transaction");
+            Err(DefinitionRefError::PossiblyCommitted(invalid(
+                "fixture lost the acknowledgement",
+            )))
+        })
+        .unwrap();
+        assert!(
+            matches!(outcome, DeliveryChangeOutcome::Uncertain { target: reported, commit: candidate, .. }
+            if reported == target && candidate == commit)
+        );
+        assert_eq!(git.resolve(target).unwrap(), commit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -517,7 +517,13 @@ export type TicketStringKey =
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
-  | WorkItemsGoalString;
+  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
+
+type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
+  | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
+  | 'Path' | 'PathTooLong' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Ready' | 'Preparing'
+  | 'Recorded' | 'Commit' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
+  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
 
 type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Confirm' | 'History' | 'HistoryHeading'
   | 'HistoryClose' | 'HistoryStale' | 'Reading' | 'Confirming' | 'HistoryReading' | 'Pass' | 'Miss' | 'Uncovered' | 'Stale' | 'Refused' | 'Recorded'
@@ -561,6 +567,36 @@ export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
+);
+
+export type WorkItemsDeliveryChange =
+  | { operation: 'undo' }
+  | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string };
+interface WorkItemsDeliveryFile { mode: string; object: string }
+export type WorkItemsDeliveryPreview = WorkItemsDeliveryChange & {
+  id: string; context: string; item: string; generation: string; target: string; tip: string; commit: string;
+  receiptPath: string; actor: string; parents: { number: number; commit: string }[]; sourceCommit: string | null;
+  checkoutRef: string | null; checkoutTip: string;
+  paths: { path: string; before: WorkItemsDeliveryFile | null; after: WorkItemsDeliveryFile | null }[];
+};
+export type WorkItemsDeliveryHold = { target: string; commit: string; error: string };
+export type WorkItemsDeliveryResult =
+  | { status: 'recorded'; target: string; commit: string }
+  | { status: 'no_change' | 'stale' | 'limited' }
+  | { status: 'conflict'; paths: string[] }
+  | { status: 'refused'; error: string }
+  | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
+export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
+  | { status: 'pending' }
+  | { status: 'failed'; error: string }
+  | { status: 'delivery_ready'; review: WorkItemsDeliveryPreview }
+  | { status: 'delivery_result'; result: WorkItemsDeliveryResult }
+);
+type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
+  | { type: 'ticket_work_items_delivery_change_preview'; generation: string; target: string; commit: string;
+      receiptPath: string; change: WorkItemsDeliveryChange }
+  | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
+  | { type: 'ticket_work_items_delivery_change_close' }
 );
 type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
 export type WorkItemsHistoryTargets =
@@ -654,7 +690,7 @@ export type WorkItemsComparisonOpen =
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
@@ -686,6 +722,8 @@ export interface TicketsState {
   workItemsGoalBusy?: boolean;
   workItemsGoal?: WorkItemsGoalReply | null;
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+  workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
+  workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsThirdEditor?: WorkItemsThirdEditor | null;
   workItemsThirdBusy?: boolean;
   workItemsThirdRetained?: string | null;

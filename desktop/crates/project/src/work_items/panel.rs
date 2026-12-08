@@ -1,6 +1,6 @@
 //! Local snapshots and native actions for the existing Tickets view.
 
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}};
 
 use serde::Serialize;
 
@@ -10,11 +10,17 @@ use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git:
 use super::panel_compare::{Branch, Comparison, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
+use super::panel_history_change as delivery_change;
 use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
 pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
+pub use super::panel_history_change::{
+    DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
+    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
+    DeliveryParent, DeliveryPathChange, DeliveryVersion,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,12 +270,152 @@ pub struct Panel {
     pending_goal_confirmation: Option<panel_goal::Request>,
     goal_review: Option<panel_goal::Review>,
     uncertain_goals: BTreeSet<String>,
+    delivery_change_flight: Weak<()>,
+    pending_delivery_preview: Option<delivery_change::Request>,
+    delivery_change_review: Option<delivery_change::Review>,
+    pending_delivery_confirmation: Option<delivery_change::Request>,
+    uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
 const MAX_DEFINITION_REQUESTS: usize = 512;
 
 impl Panel {
+    /// A signed-in read-only review of an exact receipt in the displayed history.
+    /// Target, tip and item are taken from that history, never from a free-form revision.
+    pub fn begin_delivery_change_preview(
+        &mut self, host: &Host, context: &str, generation: &str, commit: &str, receipt_path: &str,
+        operation: DeliveryChange,
+    ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
+        use delivery_change::refused;
+        let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
+        let receipt = history_receipt(history, commit, receipt_path)
+            .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
+        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
+        if self.uncertain_delivery_targets.contains(&(git.root().to_owned(), history.request.target.clone())) {
+            return Err(refused("a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
+        }
+        if self.delivery_change_flight.upgrade().is_some() {
+            return Err(refused("a delivery change preview or confirmation is already running"));
+        }
+        let request = delivery_change::Request {
+            id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
+            item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
+            commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
+            receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
+        };
+        let flight = Arc::new(());
+        self.delivery_change_flight = Arc::downgrade(&flight);
+        self.delivery_change_review = None;
+        self.pending_delivery_preview = Some(request.clone());
+        Ok(DeliveryChangePreviewJob { git, request, flight })
+    }
+
+    pub fn complete_delivery_change_preview(
+        &mut self, host: &Host, completion: DeliveryChangePreviewCompletion,
+    ) -> Result<DeliveryChangePreview, DeliveryChangeOutcome> {
+        if self.pending_delivery_preview.as_ref() != Some(&completion.request) {
+            return Err(DeliveryChangeOutcome::Stale);
+        }
+        self.pending_delivery_preview = None;
+        self.delivery_change_live(host, &completion.request)?;
+        let review = completion.result?;
+        let view = review.view.clone();
+        self.delivery_change_review = Some(review);
+        Ok(view)
+    }
+
+    /// Explicit affirmative action. The single-use review is consumed before
+    /// dispatch, and there is no path from the worker to a writeable ref.
+    pub fn begin_delivery_change_confirmation(
+        &mut self, host: &Host, context: &str, review_id: &str, mainline: Option<u32>, exclusive_access: bool,
+    ) -> Result<DeliveryChangeConfirmJob, DeliveryChangeOutcome> {
+        use delivery_change::refused;
+        let review = self.delivery_change_review.as_ref().filter(|review| {
+            review.view.id == review_id && review.view.request.context == context
+        }).ok_or(DeliveryChangeOutcome::Stale)?;
+        if let Err(error) = self.delivery_change_live(host, &review.view.request) {
+            self.delivery_change_review = None;
+            return Err(error);
+        }
+        if !exclusive_access {
+            return Err(refused("confirm exclusive editing access to the local repository"));
+        }
+        match (&review.view.request.operation, review.view.parents.len(), mainline) {
+            (DeliveryChange::Undo, 2, Some(1)) | (DeliveryChange::Undo, 1, None) | (DeliveryChange::Restore { .. }, _, None) => {}
+            (DeliveryChange::Undo, 2, _) => return Err(refused("explicitly choose parent 1, the delivery target parent")),
+            _ => return Err(refused("this operation does not accept a merge mainline")),
+        }
+        if self.delivery_change_flight.upgrade().is_some() {
+            return Err(refused("a delivery change preview or confirmation is already running"));
+        }
+        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
+        let review = self.delivery_change_review.take().expect("matched native delivery review");
+        let flight = Arc::new(());
+        self.delivery_change_flight = Arc::downgrade(&flight);
+        self.pending_delivery_confirmation = Some(review.view.request.clone());
+        Ok(DeliveryChangeConfirmJob { git, review, mainline, flight })
+    }
+
+    /// Call on the native owner after observing the live checkout and account.
+    /// A confirmation is consumed whether publication succeeds, fails or is uncertain.
+    pub fn complete_delivery_change_confirmation(
+        &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
+    ) -> DeliveryChangeOutcome {
+        if self.pending_delivery_confirmation.as_ref() != Some(&completion.request) {
+            return DeliveryChangeOutcome::Stale;
+        }
+        self.pending_delivery_confirmation = None;
+        if let Err(outcome) = self.delivery_change_live(host, &completion.request) {
+            return outcome;
+        }
+        let Some(store) = &self.store else { return delivery_change::refused("the local project is unavailable") };
+        let result = match completion.result {
+            Ok(prepared) => delivery_change::publish(store.git(), prepared),
+            Err(outcome) => outcome,
+        };
+        if matches!(result, DeliveryChangeOutcome::Uncertain { .. }) {
+            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), completion.request.target));
+        }
+        result
+    }
+
+    /// Revocation does not stop a worker already preparing unreachable objects.
+    /// Its flight remains occupied until the worker and its completion are dropped.
+    pub fn cancel_delivery_change(&mut self, context: &str) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.clear_delivery_change()
+    }
+
+    fn clear_delivery_change(&mut self) -> bool {
+        let preview = self.pending_delivery_preview.take().is_some();
+        let review = self.delivery_change_review.take().is_some();
+        let confirmation = self.pending_delivery_confirmation.take().is_some();
+        preview || review || confirmation
+    }
+
+    fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())?;
+        let history = view.history.as_ref().filter(|history| history.request.generation == generation)?;
+        view.detail.as_ref().filter(|detail| detail.id == history.request.item)?;
+        Some(history)
+    }
+
+    fn delivery_change_live(&self, host: &Host, request: &delivery_change::Request) -> Result<(), DeliveryChangeOutcome> {
+        if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
+            return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
+        }
+        if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
+            history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
+                && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
+                    receipt.target == request.receipt_parent && receipt.undone == request.receipt_undone
+                })
+        }) {
+            return Err(DeliveryChangeOutcome::Stale);
+        }
+        Ok(())
+    }
+
     /// Native signed-in Tickets only. Admit the selected goal's exact local tip
     /// from this checkout's snapshot. The detached job cannot publish.
     pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, String> {
@@ -415,7 +561,9 @@ impl Panel {
         let request = HistoryTargetsRequest { context: context.into(), generation: self.history_generation.to_string(), item: item.into() };
         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
         view.history = None;
-        Ok(HistoryTargetsJob { git: git.clone(), request })
+        let job = HistoryTargetsJob { git: git.clone(), request };
+        self.clear_delivery_change();
+        Ok(job)
     }
 
     /// Observe the live checkout before accepting picker or scan results.
@@ -448,7 +596,9 @@ impl Panel {
             target: pin.reference.clone(), tip: pin.tip.clone(),
         };
         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
-        Ok(HistoryJob { git: git.clone(), request })
+        let job = HistoryJob { git: git.clone(), request };
+        self.clear_delivery_change();
+        Ok(job)
     }
 
     /// The caller observes the live checkout immediately before delivery. This
@@ -475,7 +625,7 @@ impl Panel {
         if let Some(detail) = view.detail.as_mut() {
             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
         }
-        closed
+        self.clear_delivery_change() || closed
     }
 
     /// Create a private writable copy of one pinned stage for the native editor.
@@ -560,6 +710,7 @@ impl Panel {
         let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
+        self.clear_delivery_change();
         Ok(())
     }
 
@@ -582,6 +733,7 @@ impl Panel {
             .map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
+        self.clear_delivery_change();
         Ok(())
     }
 
@@ -811,6 +963,7 @@ impl Panel {
         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
         view.history = None;
         self.clear_goal_review();
+        self.clear_delivery_change();
         true
     }
 
@@ -871,10 +1024,12 @@ impl Panel {
         view.detail = None;
         view.history = None;
         self.clear_goal_review();
+        self.clear_delivery_change();
         true
     }
 
     fn read(&mut self, id: Option<&str>) {
+        self.clear_delivery_change();
         self.store = None;
         self.discovered.clear();
         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
@@ -924,6 +1079,11 @@ impl Drop for Panel {
     fn drop(&mut self) {
         self.discard_open_comparison();
     }
+}
+
+fn history_receipt<'a>(history: &'a HistoryView, commit: &str, path: &str) -> Option<&'a HistoryReceipt> {
+    let HistoryState::Receipts { receipts } = &history.state else { return None };
+    receipts.iter().find(|receipt| receipt.commit == commit && receipt.path == path)
 }
 
 fn comparison_authorized(host: &Host) -> Result<(), String> {

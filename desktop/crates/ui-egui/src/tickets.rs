@@ -280,7 +280,7 @@ pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
     goal::invalidate(&mut app.tickets);
 }
 
-/// Whether a detached Tickets goal result is ready for the native owner.
+/// Whether a detached Tickets review result is ready for the native owner.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_completion_ready(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.completion_ready()
@@ -292,7 +292,7 @@ pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
     goal::poll(app, ctx, false);
 }
 
-/// Only this post-layout WebView path may finish a live goal request.
+/// Only this post-layout WebView path may finish a live review request.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
     goal::visibility(app, visible);
@@ -1282,8 +1282,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
             "workItemsGoalPage": goal.page(),
             "workItemsGoalBusy": goal.busy(),
-            "workItemsGoal": goal.reply,
+            "workItemsGoal": goal.reply(false),
             "workItemsGoalUncertain": goal.uncertain(&work_items),
+            "workItemsDeliveryChange": goal.reply(true),
+            "workItemsDeliveryHold": goal.delivery_hold(&work_items),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
@@ -1569,16 +1571,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return result;
     }
+    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
+        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
+        ctx.request_repaint();
+        return result;
+    }
     if app.tickets.work_items_goal.busy()
         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
     {
         answer(app, (n, ask, false));
         ctx.request_repaint();
-        return Err("a goal operation is still running".into());
+        return Err("a Tickets review is still running".into());
     }
     // Old controls have their own receipts. Do not swallow a queued write;
-    // revoke goal authority before handling it instead.
+    // revoke review authority before handling it instead.
     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
     {
@@ -2273,6 +2280,45 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+        ("workItemsChangeUndo", "ui.work_items_change_undo"),
+        ("workItemsChangeRestore", "ui.work_items_change_restore"),
+        ("workItemsChangeClose", "ui.work_items_change_close"),
+        ("workItemsChangePreviewRestore", "ui.work_items_change_preview_restore"),
+        ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
+        ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
+        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
+        ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
+        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
+        ("workItemsChangeVersion", "ui.work_items_change_version"),
+        ("workItemsChangeChooseVersion", "ui.work_items_change_choose_version"),
+        ("workItemsChangeDeliveryVersion", "ui.work_items_change_delivery_version"),
+        ("workItemsChangeParentVersion", "ui.work_items_change_parent_version"),
+        ("workItemsChangePath", "ui.work_items_change_path"),
+        ("workItemsChangePathTooLong", "ui.work_items_change_path_too_long"),
+        ("workItemsChangeTip", "ui.work_items_change_tip"),
+        ("workItemsChangeParents", "ui.work_items_change_parents"),
+        ("workItemsChangeParent", "ui.work_items_change_parent"),
+        ("workItemsChangeMainline", "ui.work_items_change_mainline"),
+        ("workItemsChangeChooseMainline", "ui.work_items_change_choose_mainline"),
+        ("workItemsChangeExclusive", "ui.work_items_change_exclusive"),
+        ("workItemsChangeReading", "ui.work_items_change_reading"),
+        ("workItemsChangeReady", "ui.work_items_change_ready"),
+        ("workItemsChangePreparing", "ui.work_items_change_preparing"),
+        ("workItemsChangeRecorded", "ui.work_items_change_recorded"),
+        ("workItemsChangeCommit", "ui.work_items_change_commit"),
+        ("workItemsChangeNoChange", "ui.work_items_change_no_change"),
+        ("workItemsChangeConflict", "ui.work_items_change_conflict"),
+        ("workItemsChangeStale", "ui.work_items_change_stale"),
+        ("workItemsChangeLimited", "ui.work_items_change_limited"),
+        ("workItemsChangeRefused", "ui.work_items_change_refused"),
+        ("workItemsChangeUncertain", "ui.work_items_change_uncertain"),
+        ("workItemsChangeCheckout", "ui.work_items_change_checkout"),
+        ("workItemsChangeDetached", "ui.work_items_change_detached"),
+        ("workItemsChangeCheckoutTip", "ui.work_items_change_checkout_tip"),
+        ("workItemsChangePaths", "ui.work_items_change_paths"),
+        ("workItemsChangeBefore", "ui.work_items_change_before"),
+        ("workItemsChangeAfter", "ui.work_items_change_after"),
+        ("workItemsChangeActualSource", "ui.work_items_change_actual_source"),
         ("workItemsGoalReview", "ui.work_items_goal_review"),
         ("workItemsGoalHeading", "ui.work_items_goal_heading"),
         ("workItemsGoalClose", "ui.work_items_goal_close"),

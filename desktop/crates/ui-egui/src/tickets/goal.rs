@@ -1,7 +1,9 @@
-//! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
+//! Tickets-only review workers. Goal and delivery changes share one owner,
+//! request scope, and post-layout publication gate.
 use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use intcad_project::work_items::panel::{
+    DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
 use serde::Serialize;
@@ -22,10 +24,11 @@ pub(super) struct State {
     checkout: Option<PathBuf>,
     worker: Option<Worker>,
     accepted: BTreeSet<String>,
-    pub(super) reply: Option<Reply>,
+    reply: Option<Reply>,
     // Keep a hold even if the person leaves this checkout and returns in the
     // same desktop session. History is read-only and never lifts the hold.
     uncertain: BTreeMap<(PathBuf, String), Uncertain>,
+    delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -59,6 +62,15 @@ impl State {
         self.hold(item)
     }
 
+    pub(super) fn reply(&self, delivery: bool) -> Option<&Reply> {
+        self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
+    }
+
+    pub(super) fn delivery_hold(&self, snapshot: &Value) -> Option<&DeliveryChangeOutcome> {
+        let target = snapshot["history"]["target"].as_str()?;
+        self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
+    }
+
     fn hold(&self, item: &str) -> Option<&Uncertain> {
         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
     }
@@ -71,6 +83,12 @@ struct Request {
     tip: String,
     request: String,
     operation: &'static str,
+}
+
+impl Request {
+    fn delivery(&self) -> bool {
+        self.operation.starts_with("delivery_")
+    }
 }
 
 #[derive(Serialize)]
@@ -88,6 +106,8 @@ enum Outcome {
     Ready { review: GoalReviewView, stale: bool },
     History { closures: Vec<GoalClosure> },
     Publication { publication: GoalPublication },
+    DeliveryReady { review: DeliveryChangePreview },
+    DeliveryResult { result: DeliveryChangeOutcome },
     Stale,
     Failed { error: String },
 }
@@ -96,6 +116,8 @@ enum Completion {
     Review(GoalReviewCompletion),
     Confirm(GoalConfirmCompletion),
     History(Result<Vec<GoalClosure>, String>),
+    DeliveryPreview(DeliveryChangePreviewCompletion),
+    DeliveryConfirm(DeliveryChangeConfirmCompletion),
 }
 
 struct Worker {
@@ -106,7 +128,9 @@ struct Worker {
 }
 
 fn dismiss(state: &mut super::State) {
-    state.work_items.cancel_goal_review(&state.work_items.context());
+    let context = state.work_items.context();
+    state.work_items.cancel_goal_review(&context);
+    state.work_items.cancel_delivery_change(&context);
     state.work_items_goal.reply = None;
 }
 
@@ -125,6 +149,10 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 /// permanently revoke confirmation when Refresh observes a different pin.
 pub(super) fn after_refresh(state: &mut super::State) {
     let Some(reply) = &state.work_items_goal.reply else { return };
+    if reply.request.delivery() {
+        invalidate(state);
+        return;
+    }
     if matches!(reply.outcome, Outcome::Publication { .. } | Outcome::Stale | Outcome::Failed { .. })
         || pin_is_selected(state, &reply.request)
     {
@@ -241,7 +269,7 @@ fn complete(state: &mut super::State, worker: Worker) {
     let host = live_host(state);
     let Ok(completion) = worker.result.try_recv() else {
         dismiss(state);
-        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the goal worker stopped".into() } });
+        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
         return;
     };
     let outcome = match completion {
@@ -267,6 +295,19 @@ fn complete(state: &mut super::State, worker: Worker) {
             Ok(closures) => Outcome::History { closures },
             Err(error) => Outcome::Failed { error },
         },
+        Completion::DeliveryPreview(result) => match state.work_items.complete_delivery_change_preview(&host, result) {
+            Ok(review) => Outcome::DeliveryReady { review },
+            Err(result) => Outcome::DeliveryResult { result },
+        },
+        Completion::DeliveryConfirm(completion) => {
+            let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
+            if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
+                && let Some(root) = &state.work_items_goal.checkout
+            {
+                state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
+            }
+            Outcome::DeliveryResult { result }
+        }
     };
     state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
 }
@@ -277,7 +318,7 @@ fn spawn(
 ) {
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
-    let thread = thread::Builder::new().name("work-item-goal".into()).spawn(move || {
+    let thread = thread::Builder::new().name("work-item-review".into()).spawn(move || {
         let _ = send.send(run());
         repaint.request_repaint();
     });
@@ -287,7 +328,7 @@ fn spawn(
         Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
         Err(_) => {
             dismiss(state);
-            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the goal worker could not start".into() } });
+            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the Tickets worker could not start".into() } });
         }
     }
 }
@@ -298,7 +339,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
         "confirm" => "confirm",
         "history" => "history",
         "close" => "close",
-        _ => return Err("unknown goal action".into()),
+        "delivery_preview" => "delivery_preview",
+        "delivery_confirm" => "delivery_confirm",
+        "delivery_close" => "delivery_close",
+        _ => return Err("unknown Tickets review action".into()),
     };
     observe(app);
     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -311,12 +355,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
     };
     if request.request.is_empty() || request.request.len() > 128 {
-        return Err("invalid goal request ID".into());
+        return Err("invalid Tickets request ID".into());
     }
-    if operation == "close" {
+    if matches!(operation, "close" | "delivery_close") {
         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
             reply.request.request == request.request && reply.request.context == request.context
                 && reply.request.item == request.item && reply.request.tip == request.tip
+                && reply.request.delivery() == request.delivery()
         }) {
             dismiss(state);
         }
@@ -327,7 +372,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
         return Ok(());
     }
     if accepted.len() == MAX_REQUESTS_PER_GENERATION {
-        return Err("Tickets goal request limit reached; close and reopen Tickets".into());
+        return Err("Tickets review request limit reached; close and reopen Tickets".into());
     }
     accepted.insert(request.request.clone());
     if state.work_items_goal.busy() || state.work_items_history.is_some()
@@ -343,6 +388,54 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, 
     let host = live_host(state);
     let held = state.work_items_goal.hold(&request.item).is_some();
     let outcome = match operation {
+        "delivery_preview" => {
+            let change: DeliveryChange = serde_json::from_value(action["change"].clone())
+                .map_err(|_| "invalid delivery change")?;
+            let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
+                let history = &view["history"];
+                [("item", request.item.as_str()), ("context", request.context.as_str()), ("tip", request.tip.as_str()),
+                    ("target", field("target")), ("generation", field("generation"))]
+                    .into_iter().all(|(key, value)| history[key].as_str() == Some(value))
+            });
+            if !selected {
+                return Ok(()); // An obsolete selection may not displace a live review.
+            }
+            dismiss(state);
+            match state.work_items.begin_delivery_change_preview(
+                &host, &request.context, field("generation"), field("commit"), field("receiptPath"), change,
+            ) {
+                Ok(job) => {
+                    spawn(state, request, ctx, || Completion::DeliveryPreview(job.run()));
+                    return Ok(());
+                }
+                Err(result) => Outcome::DeliveryResult { result },
+            }
+        }
+        "delivery_confirm" => {
+            if !state.work_items_goal.reply(true).is_some_and(|reply| {
+                reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
+                    && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
+            }) {
+                return Ok(()); // No exact live review; do not consume another review.
+            }
+            let mainline = match &action["mainline"] {
+                Value::Null => None,
+                Value::Number(value) if value.as_u64() == Some(1) => Some(1),
+                _ => return Err("invalid delivery mainline".into()),
+            };
+            match state.work_items.begin_delivery_change_confirmation(
+                &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
+            ) {
+                Ok(job) => {
+                    spawn(state, request, ctx, || Completion::DeliveryConfirm(job.run()));
+                    return Ok(());
+                }
+                Err(result) => {
+                    dismiss(state);
+                    Outcome::DeliveryResult { result }
+                }
+            }
+        }
         "review" if !held => {
             dismiss(state);
             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {

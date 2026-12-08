@@ -117,6 +117,7 @@ export function Tickets({ state }: { state: TicketsState }) {
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }

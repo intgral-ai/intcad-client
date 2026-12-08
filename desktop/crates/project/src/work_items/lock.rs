@@ -66,6 +66,24 @@ struct OwnerRecord {
     guard_identity: Option<[u64; 2]>,
 }
 
+// Valid guard tokens are IDs (at most 128 ASCII bytes). The owner record
+// written below is much smaller than its separate diagnostic budget.
+const MAX_GUARD_BYTES: u64 = 128;
+const MAX_OWNER_BYTES: u64 = 4096;
+
+fn read_lock_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "existing writer lock data exceeds its size limit"));
+    }
+    Ok(bytes)
+}
+
+fn read_owner_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_lock_bytes(File::open(path)?, MAX_OWNER_BYTES)
+}
+
 /// A kernel-locked guard and a diagnostic owner record. Never unlink the guard.
 /// The local filesystem must support file locks and hard links.
 #[derive(Debug)]
@@ -154,8 +172,9 @@ impl Lock {
         };
         #[cfg(not(unix))]
         let identity = None;
-        let mut token = String::new();
-        guard.0.read_to_string(&mut token).map_err(guard_io)?;
+        let token = read_lock_bytes(&mut guard.0, MAX_GUARD_BYTES).map_err(guard_io)?;
+        let token = String::from_utf8(token)
+            .map_err(|error| guard_io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
         super::format::safe_id(&token).map_err(|_| LockError::Io {
             path: guard_path.clone(), message: "the existing writer guard has no valid token; repair the guard before retrying".into(),
         })?;
@@ -181,7 +200,7 @@ impl Lock {
         if recover {
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => {
-                    let record = std::fs::read(&path).ok()
+                    let record = read_owner_bytes(&path).ok()
                         .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok())
                         .filter(|record| identity.is_some() && record.guard_identity == identity
                             && record.guard_token.as_deref() == Some(token.as_str()))
@@ -253,7 +272,7 @@ impl Lock {
 
 fn busy(path: &Path) -> LockError {
     let pid = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
-        std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
+        read_owner_bytes(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
     } else { None };
     LockError::Busy { pid, path: path.to_path_buf() }
 }
@@ -263,8 +282,8 @@ impl Drop for Lock {
         // Only the lock this process made is removed; a replaced lock belongs to another writer.
         if self.retire_marker
             && std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
-            && let Ok(text) = std::fs::read_to_string(&self.path)
-            && let Ok(found) = serde_json::from_str::<OwnerRecord>(&text)
+            && let Ok(bytes) = read_owner_bytes(&self.path)
+            && let Ok(found) = serde_json::from_slice::<OwnerRecord>(&bytes)
             && found.pid == self.held.pid
             && found.started_unix_nanos == self.held.started_unix_nanos
             && found.guard_token.as_deref() == Some(self.token.as_str())
@@ -351,6 +370,20 @@ mod tests {
         assert!(Lock::acquire(&git).is_err());
         assert!(std::fs::read(&file).unwrap().is_empty());
         assert!(!dir.join("writer.lock").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_delivery_acquisition_caps_an_existing_guard_before_decoding_its_contents() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let guard = git.private("lock").unwrap().join("writer.guard");
+        let mut bytes = vec![b'a'; 4096];
+        bytes.push(0xff);
+        std::fs::write(&guard, &bytes).unwrap();
+        let result = Lock::acquire(&git);
+        assert!(result.unwrap_err().to_string().contains("size limit"));
+        assert_eq!(std::fs::read(guard).unwrap(), bytes);
         std::fs::remove_dir_all(root).unwrap();
     }
 
