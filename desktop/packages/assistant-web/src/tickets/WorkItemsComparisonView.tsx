@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { post } from '../host';
-import type { TicketsState, WorkItemsComparison } from '../host';
+import type { TicketsState, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 
-export function WorkItemsComparisonView({ view, context, words, canChoose, error }: {
+export function WorkItemsComparisonView({ view, context, words, canChoose, error, thirdEditor, thirdBusy, thirdRetained }: {
   view: WorkItemsComparison; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
+  thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison });
@@ -16,12 +17,12 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        post({ type: 'ticket_work_items_compare_cancel', context, comparison });
+        if (!thirdEditor) post({ type: 'ticket_work_items_compare_cancel', context, comparison });
       }
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [context, comparison]);
+  }, [context, comparison, thirdEditor]);
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
@@ -38,8 +39,8 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           <p className="break-all text-xs text-muted-foreground">{view.sourceRef.replace(/^refs\/heads\//, '')} → {view.targetRef.replace(/^refs\/heads\//, '')}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={cancel}>{words.cancel}</Button>
-          <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate}
+          <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>{words.cancel}</Button>
+          <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate || !!thirdEditor}
             onClick={() => post({ type: 'ticket_work_items_compare_prepare', context, comparison })}>
             {words.workItemsPrepare}
           </Button>
@@ -49,6 +50,17 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
         {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
+        {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
+        {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <p role="status" className="text-sm">{thirdEditor === 'running' ? words.workItemsThirdRunning
+            : thirdEditor === 'ready' ? words.workItemsThirdReady : words.workItemsThirdFailed}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={thirdEditor !== 'ready' || !canChoose}
+              onClick={() => post({ type: 'ticket_work_items_third_import', context, comparison })}>{words.workItemsThirdImport}</Button>
+            <Button size="sm" variant="ghost" disabled={thirdEditor === 'running'}
+              onClick={() => post({ type: 'ticket_work_items_third_cancel', context, comparison })}>{words.workItemsThirdCancel}</Button>
+          </div>
+        </div>}
         <div className="grid gap-2 sm:grid-cols-3">
           {sides.map(side => <div key={side.stage} className="min-w-0 space-y-1 rounded-lg border border-border bg-card p-3">
             <h2 className="text-sm font-semibold">{side.name}</h2>
@@ -66,7 +78,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="min-w-0 flex-1 break-all text-sm font-semibold">{path.path}</h2>
             <Badge variant="neutral" emphasis="subtle" size="sm">{path.choice
-              ? path.choice === 'current' ? words.workItemsKeepCurrent : words.workItemsTakeIncoming
+              ? path.choice === 'current' ? words.workItemsKeepCurrent : path.choice === 'incoming' ? words.workItemsTakeIncoming : words.workItemsThirdChoice
               : words.workItemsUnresolved}</Badge>
           </div>
           <div className="grid gap-2 sm:grid-cols-3">
@@ -87,6 +99,11 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
                   </Button>
                 )}
                 {stage?.canPreview === false && <p className="text-xs text-muted-foreground">{words.workItemsPreviewUnavailable}</p>}
+                {stage?.canPreview && side.stage !== 1 && canChoose && !view.choicesLocked &&
+                  <Button size="sm" variant="ghost" disabled={thirdBusy} aria-label={`${words.workItemsThirdOpen}: ${label}`}
+                    onClick={() => post({ type: 'ticket_work_items_third_open', context, comparison, path: path.path, stage: side.stage })}>
+                    {words.workItemsThirdOpen}
+                  </Button>}
                 {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
                   src={`data:image/png;base64,${image.png}`} alt={label} />}
               </div>;
@@ -94,7 +111,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           </div>
           <div className="flex flex-wrap gap-2">
             {(['current', 'incoming'] as const).map(choice => (
-              <button type="button" key={choice} aria-pressed={path.choice === choice} disabled={!canChoose || view.choicesLocked}
+              <button type="button" key={choice} aria-pressed={path.choice === choice} disabled={!canChoose || view.choicesLocked || !!thirdEditor}
                 className="rounded border border-border px-2 py-1 text-xs hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
                 onClick={() => post({ type: 'ticket_work_items_compare_choose', context, comparison, path: path.path, choice })}>
                 {choice === 'current' ? words.workItemsKeepCurrent : words.workItemsTakeIncoming}

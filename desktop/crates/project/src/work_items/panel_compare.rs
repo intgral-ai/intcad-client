@@ -119,6 +119,11 @@ impl Comparison {
         self.third_edit.is_some()
     }
 
+    pub(super) fn third_editor_storage(&self, root: &Path) -> Result<PathBuf, String> {
+        let git = Git::open(root).map_err(|error| error.to_string())?;
+        self.third_edit.as_ref().ok_or("no third-result editor is open")?.make_storage(&git)
+    }
+
     pub(super) fn begin_third_edit(&mut self, root: &Path, pin: ComparisonPreviewJob, actor: &str) -> Result<PathBuf, String> {
         if self.choices_locked || self.has_third_editor() {
             return Err("close the third-result editor or reopen the comparison before starting another edit".into());
@@ -178,6 +183,9 @@ impl Comparison {
     pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {
         if self.choices_locked {
             return Err(IntegrationError::Invalid("the choices are fixed once preparation starts; cancel and reopen to change them".into()));
+        }
+        if self.has_third_editor() {
+            return Err(IntegrationError::Invalid("finish or cancel the third-result editor before changing file choices".into()));
         }
         let side = match choice {
             "current" => Side::Current,

@@ -1326,7 +1326,7 @@ enum Outcome {
 
 /// The AI features are on (the master switch in Settings → AI) and this is the desktop app.
 pub fn shown(app: &SolveApp) -> bool {
-    app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
+    app.work_item_editor.is_none() && app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
 }
 
 /// The Assistant button in the application bar is shown (honours the existing preference).

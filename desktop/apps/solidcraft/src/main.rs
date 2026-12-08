@@ -50,6 +50,7 @@ mod runtime_assent;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod space_mouse;
 mod startup;
+mod work_item_editor;
 #[cfg(any(target_os = "windows", test))]
 mod window_fit;
 
@@ -219,6 +220,7 @@ fn changes_settings(event: &egui::Event) -> bool {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        solidcraft_ui_egui::tickets::poll_third_editor(&mut self.solve, ctx);
         // Explicit account actions run before any paint, network or controlled dispatch this
         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
         // old session's commit authority before the control queue is read below.
@@ -1138,16 +1140,21 @@ fn main() -> eframe::Result {
     }
     // SOLIDCRAFT_PROFILE=1: the profiler records from the start (diagnostics.profile reads it).
     solidcraft_engine::timing::profile_from_env();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let third_file = work_item_editor::launch(&args,
+        std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").as_deref(), std::env::var_os("SOLIDCRAFT_RECOVERY_DIR").as_deref())
+        .map_err(|error| eframe::Error::AppCreation(std::io::Error::other(error).into()))?;
+    let third_mode = third_file.is_some();
     // Validate before legacy adoption, crash markers or any user preference read.
     let settings = settings_dir().map_err(|error| eframe::Error::AppCreation(error.into()))?;
     let mut safe_mode = startup::env_on(std::env::var(startup::SAFE_MODE_ENV).ok().as_deref());
     let mut control_port: Option<u16> = solidcraft_engine::geom::env::var("CONTROL_PORT").and_then(|p| p.parse().ok());
-    let mut files = Vec::new();
+    let mut files: Vec<_> = third_file.iter().cloned().collect();
     let mut sample = false;
     // `--theme-file PATH`: follow that theme file for this run without saving it (#7573).
     let mut theme_file: Option<String> = None;
     let mut max_file_size = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = if third_mode { control_port = None; Vec::new() } else { args }.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
@@ -1212,15 +1219,17 @@ fn main() -> eframe::Result {
     // folder: creating the account ledger first makes the folder look non-fresh and silently
     // drops the previous release's app.ron. The probe and ledger open still happen before the
     // window exists, off the UI thread.
-    let account_runtime = prepare_account_runtime(
+    let account = (!third_mode).then(|| prepare_account_runtime(
         || {
             if std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").is_none() {
                 adopt_legacy_settings();
             }
         },
         account::AccountRuntime::desktop,
-    );
-    let account_startup = account_runtime.startup();
+    )).map(|runtime| {
+        let startup = runtime.startup();
+        (runtime, startup)
+    });
     // `--max-file-size 2GB`: the largest files this run reads, over Preferences, never saved (#4086).
     if let Some(value) = max_file_size {
         let applied = startup::max_file_size(value.as_deref()).and_then(|bytes| solidcraft_engine::io::limits::set_override(Some(bytes)));
@@ -1368,7 +1377,8 @@ fn main() -> eframe::Result {
             // now, so the answer is there when a file is opened (#10159).
             #[cfg(target_os = "linux")]
             desktop_chooser::start(&cc.egui_ctx);
-            let mut app = SolveApp::new(startup_session(), services(cc, &dialog_folder));
+            let app_services = if third_mode { Services::default() } else { services(cc, &dialog_folder) };
+            let mut app = SolveApp::new(startup_session(), app_services);
             app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
             app.custom_titlebar = custom_titlebar;
             #[cfg(target_os = "windows")]
@@ -1393,7 +1403,12 @@ fn main() -> eframe::Result {
             // The single account composition root: UI port, durable ledger and, only when a
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
-            account::install(&mut app, account_runtime, account_startup);
+            if let Some((account_runtime, account_startup)) = account {
+                account::install(&mut app, account_runtime, account_startup);
+            }
+            if let Some(path) = third_file {
+                app.bind_work_item_editor(path);
+            }
             if let Some(path) = &theme_file
                 && let Err(e) = solidcraft_ui_egui::prefs::follow_theme_file_for_run(&mut app, path)
             {
@@ -1402,7 +1417,7 @@ fn main() -> eframe::Result {
             mark("app state and prefs");
             let gpu = cc.wgpu_render_state.as_ref().map(|rs| LostWatch {
                 lost: rs.device_lost.clone(),
-                restart_on_software: device_lost::restart_on_software(after_loss, cpu_renderer),
+                restart_on_software: !third_mode && device_lost::restart_on_software(after_loss, cpu_renderer),
                 lost_at: None,
                 reason: String::new(),
             });
@@ -1448,14 +1463,16 @@ fn main() -> eframe::Result {
             mark("viewport pipelines");
             // `--control`/the environment name a port; otherwise the preference (on by default)
             // opens the default one (docs/control-protocol.md).
-            if let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
+            if !third_mode && let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
                 let rx = control_server::start(listen_on, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
             // The agent chat's MCP bridge reaches the app through an endpoint of its own, started
             // on a free port the first time the chat connects (docs/agent-chat.md).
-            let ctx = cc.egui_ctx.clone();
-            app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
+            if !third_mode {
+                let ctx = cc.egui_ctx.clone();
+                app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
+            }
             if sample {
                 if let Err(e) = app.session.run_script(&solidcraft_engine::sample::script()) {
                     app.set_status(format!("sample: {e}"), true);
@@ -1517,7 +1534,7 @@ fn main() -> eframe::Result {
                 let every = if app.autosave_minutes > 0.0 { app.autosave_minutes * 60.0 } else { f64::MAX / 4.0 };
                 solidcraft_ui_egui::recovery_ui::start(&mut app, dir, std::time::Duration::from_secs_f64(every.min(1e9)));
                 // Safe mode keeps autosaving but offers nothing: the entries wait for a normal start.
-                if safe_mode {
+                if safe_mode || third_mode {
                     app.recoverable.clear();
                 }
             }

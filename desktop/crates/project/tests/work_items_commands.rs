@@ -12,6 +12,44 @@ use solidcraft_engine::Session;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+#[test]
+#[ignore = "subprocess fixture owned by the editor exit regression"]
+fn third_editor_child_waits_for_eof() {
+    std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+    if std::env::var_os("INTCAD_TEST_EDITOR_FAILED").is_some() {
+        std::process::exit(2);
+    }
+}
+
+#[test]
+fn third_editor_exit_never_admits_a_live_or_stale_process() {
+    use intcad_project::work_items::panel::{ThirdEditorProcess, ThirdEditorStatus};
+    use std::{process::Stdio, time::{Duration, Instant}};
+    for failed in [false, true] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "third_editor_child_waits_for_eof", "--ignored"])
+            .stdin(Stdio::piped()).stdout(Stdio::null());
+        if failed { command.env("INTCAD_TEST_EDITOR_FAILED", "1"); }
+        let mut child = command.spawn().unwrap();
+        let release = child.stdin.take();
+        let mut editor = ThirdEditorProcess::track(child, "checkout-a", "compare-a", PathBuf::from("Result.sc"));
+        assert_eq!(editor.status().unwrap(), ThirdEditorStatus::Running);
+        assert!(editor.require_exit("checkout-a", "compare-a", false).is_err());
+        assert!(editor.require_exit("checkout-a", "compare-a", true).is_err());
+        drop(release);
+        let until = Instant::now() + Duration::from_secs(5);
+        while editor.status().unwrap() == ThirdEditorStatus::Running {
+            assert!(Instant::now() < until, "test editor did not exit");
+            std::thread::yield_now();
+        }
+        assert_eq!(editor.status().unwrap(), if failed { ThirdEditorStatus::Failed } else { ThirdEditorStatus::Ready });
+        assert!(editor.require_exit("checkout-a", "compare-a", false).is_ok());
+        assert_eq!(editor.require_exit("checkout-a", "compare-a", true).is_ok(), !failed);
+        assert!(editor.require_exit("checkout-b", "compare-a", false).is_err());
+        assert!(editor.require_exit("checkout-a", "compare-b", true).is_err());
+    }
+}
+
 fn project() -> (PathBuf, Session) {
     let path = std::env::temp_dir().join(format!(
         "intcad-wi-cmd-{}-{}-{}",
@@ -282,6 +320,28 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     assert!(panel.begin_third_edit(&host, &context, cmp, "Bracket.sc", 3).is_err());
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), compare_worktrees);
     panel.cancel_comparison(&context, cmp).unwrap();
+    panel.start_comparison(&host, &context, &source, &bad_seed).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    let stale_file = panel.begin_third_edit(&host, &context, cmp, "Bracket.sc", 2).unwrap();
+    #[cfg(unix)]
+    {
+        let storage_parent = git.git_dir().join("intcad-work-items/editor-state");
+        std::os::unix::fs::symlink(&root, &storage_parent).unwrap();
+        assert!(panel.third_editor_storage(&context, cmp).is_err());
+        assert!(!root.join(stale_file.parent().unwrap().file_name().unwrap()).exists());
+        std::fs::remove_file(storage_parent).unwrap();
+    }
+    let storage = panel.third_editor_storage(&context, cmp).unwrap();
+    assert!(storage.is_dir() && !storage.starts_with(stale_file.parent().unwrap()));
+    panel.observe(None);
+    panel.observe(Some(&root));
+    assert_ne!(panel.context(), context);
+    assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
+    assert!(panel.cancel_third_edit(&context, cmp).is_err());
+    assert!(stale_file.is_file());
+    assert_eq!(git.resolve(&source).unwrap(), bad_seed);
+    assert_eq!(git.resolve("HEAD").unwrap(), checkout);
     std::fs::remove_dir_all(root).unwrap();
 }
 

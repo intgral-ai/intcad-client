@@ -29,7 +29,15 @@
     "ui.work_items_no_conflicts": "No conflicting files",
     "ui.work_items_preview_geometry": "Preview geometry",
     "ui.work_items_preview_unavailable": "This stage cannot be matched to a file at the same path in its pinned commit.",
-    "ui.work_items_preview_pending": "Preparing geometry preview…"
+    "ui.work_items_preview_pending": "Preparing geometry preview…",
+    "ui.work_items_third_open": "Edit third result",
+    "ui.work_items_third_import": "Import saved result",
+    "ui.work_items_third_cancel": "Discard scratch",
+    "ui.work_items_third_running": "Save in the separate editor and close it before importing or discarding.",
+    "ui.work_items_third_ready": "Editor closed. Import the saved model or discard the scratch.",
+    "ui.work_items_third_failed": "Editor exited unsuccessfully. No result was imported.",
+    "ui.work_items_third_retained": "The previous comparison's scratch was kept at:",
+    "ui.work_items_third_choice": "Use edited model"
   },
   "zh": {
     "ui.work_items_title": "工作项",
@@ -61,6 +69,14 @@
     "ui.work_items_no_conflicts": "没有冲突文件",
     "ui.work_items_preview_geometry": "预览几何",
     "ui.work_items_preview_unavailable": "无法在此版本的固定提交中找到同一路径的匹配文件。",
-    "ui.work_items_preview_pending": "正在生成几何预览…"
+    "ui.work_items_preview_pending": "正在生成几何预览…",
+    "ui.work_items_third_open": "编辑第三结果",
+    "ui.work_items_third_import": "导入保存的结果",
+    "ui.work_items_third_cancel": "丢弃编辑副本",
+    "ui.work_items_third_running": "请在独立编辑器中保存并关闭它，然后再导入或丢弃副本。",
+    "ui.work_items_third_ready": "编辑器已关闭。可以导入保存的模型或丢弃副本。",
+    "ui.work_items_third_failed": "编辑器异常退出，未导入结果。",
+    "ui.work_items_third_retained": "上一次对比的编辑副本保留在：",
+    "ui.work_items_third_choice": "使用编辑后的模型"
   }
 }

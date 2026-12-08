@@ -269,7 +269,15 @@ pub fn begin(app: &mut SolveApp, path: &str, insert: bool) {
 }
 
 /// Queue a file operation; on the web (no threads) it runs now.
-pub fn begin_request(app: &mut SolveApp, request: Request) -> Result<(), String> {
+pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), String> {
+    if let Some(path) = &app.work_item_editor {
+        if !matches!(request.kind, Kind::Open) || request.path != *path {
+            let error = "the third-result editor can only open its assigned scratch model".to_string();
+            request.answer(Err(error.clone()));
+            return Err(error);
+        }
+        request.scope = app.work_item_editor_scope();
+    }
     if crate::control::chat_turn_cancelled(request.chat_turn.as_deref()) {
         request.answer(Err("the agent chat turn ended".into()));
         return Ok(());
@@ -1103,7 +1111,8 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                 crate::frame_watch::step(app, "adopt the design");
                 // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
                 // picture is drawn once they all are.
-                crate::open_meshing::start(app, (request.kind == Kind::Open && made.thumbnail).then(|| request.path.clone()));
+                let thumbnail = app.work_item_editor.is_none() && request.kind == Kind::Open && made.thumbnail;
+                crate::open_meshing::start(app, thumbnail.then(|| request.path.clone()));
                 crate::frame_watch::step(app, "start meshing and frame");
                 // A caller that said which way is up has been answered: no offer to stand the part up.
                 if (request.kind == Kind::Open || request.insert()) && !request.options.contains_key("up") {

@@ -54,6 +54,20 @@ impl ThirdEdit {
         self.worktree.join(FILE)
     }
 
+    pub(super) fn make_storage(&self, git: &Git) -> Result<PathBuf, String> {
+        self.verify(git)?;
+        let parent = git.private_path("editor-state");
+        match fs::create_dir(&parent) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&parent).is_ok_and(|info| info.is_dir()) => {}
+            Err(error) => return Err(format!("could not create private editor state: {error}")),
+        }
+        let storage = parent.join(&self.owner);
+        fs::create_dir(&storage).map_err(|error| error.to_string())?;
+        Ok(storage)
+    }
+
     fn index(worktree: &std::path::Path) -> Result<String, String> {
         run_text(worktree, &["ls-files", "--stage", "-v", "-z"]).map_err(|error| error.to_string())
     }

@@ -1,14 +1,17 @@
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { post } from '../host';
-import type { TicketsState, WorkItemsSnapshot } from '../host';
+import type { TicketsState, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 
-export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean }) {
+export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
+  view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+  thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+}) {
   const { context, detail, items } = view;
   const byId = new Map(items.map(row => [row.id, row]));
   const prefixCounts = new Map<string, number>();
@@ -68,7 +71,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     }
   }, [view.comparison?.id]);
   if (view.comparison) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
-    canChoose={canComment} error={view.comparisonError} />;
+    canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
   return (
@@ -85,6 +88,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {view.comparisonError && <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>}
         {reply?.status === 'recorded' && (
           <div role="status" className="mb-3 text-sm">

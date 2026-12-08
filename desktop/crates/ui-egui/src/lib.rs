@@ -553,6 +553,8 @@ pub struct SolveApp {
     /// ribbon, browser, timeline and properties stay, and the host reads and replaces the
     /// design through `document.export` / `document.import`.
     pub embed_editor: bool,
+    /// A separate desktop editor whose only open/save target is its scratch model.
+    pub(crate) work_item_editor: Option<String>,
     pub session: Session,
     pub ui: UiState,
     pub(crate) shell: shell::State,
@@ -886,6 +888,7 @@ impl SolveApp {
         solidcraft_engine::slicer_files::clean_old();
         let tree = browser::TreeState::for_session(session.uid);
         let mut app = SolveApp {
+            work_item_editor: None,
             panel_runtime: None,
             viewport_status: Default::default(),
             blur: Default::default(),
@@ -1419,11 +1422,54 @@ impl SolveApp {
         self
     }
 
+    /// Bind the isolated desktop process before opening its only document.
+    pub fn bind_work_item_editor(&mut self, path: String) {
+        self.work_item_editor = Some(path);
+        self.preferences.ai_features = false;
+        self.preferences.part_tickets = false;
+        self.preferences.right_rail = false;
+    }
+
+    pub(crate) fn work_item_editor_scope(&self) -> Option<solidcraft_engine::io::vfs::PathScope> {
+        self.work_item_editor.as_deref().map(|path| {
+            solidcraft_engine::io::vfs::PathScope::new(std::path::Path::new(path).parent().map(std::path::Path::to_path_buf))
+        })
+    }
+
+    pub(crate) fn guard_work_item_save(&self, command: &str, params: &mut Value) -> Result<(), String> {
+        let Some(path) = self.work_item_editor.as_deref() else { return Ok(()) };
+        if command != "file.save" || self.session.path.as_deref() != Some(path)
+            || params.get("path").is_some_and(|value| value.as_str() != Some(path))
+            || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+            || !(params.is_object() || params.is_null())
+        {
+            return Err("the third-result editor can only save its assigned scratch model".into());
+        }
+        params["cache"] = false.into();
+        params["preview"] = false.into();
+        Ok(())
+    }
+
     /// Run a command programmatically (JSON parameters, no dialogs).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // One spelling for every caller (menus, control channel, tests): the comparisons below
         // and the engine execute the registered id, whatever case the caller used.
         let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
+        if let Some(path) = self.work_item_editor.as_deref() {
+            let mut params = params;
+            if id.starts_with("file.") {
+                self.guard_work_item_save(id, &mut params)?;
+            }
+            if id == "doc.open" && params.get("path").and_then(Value::as_str) != Some(path) {
+                return Err("the third-result editor can only open its assigned scratch model".into());
+            }
+            let scope = self.work_item_editor_scope();
+            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(id, params));
+        }
+        self.run_resolved(id, params)
+    }
+
+    fn run_resolved(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if solidcraft_engine::panels::commands::is_command(id) {
             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
         }

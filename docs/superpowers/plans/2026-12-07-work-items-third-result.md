@@ -36,6 +36,10 @@
 
 ### Task 2: Native editor process and Tickets admission
 
-- [ ] Add a native-only launcher for the normal editor with per-worktree document and recovery scope; keep Assistant/MCP out of the scratch editor.
-- [ ] Wire Tickets buttons to launch, cancel, and explicitly import only after the editor exits. Scope replies and preserved scratch recovery to the original comparison.
-- [ ] Verify browser interactions and real Linux/Windows save, close, import and cancellation; record exact revisions in #98.
+- [x] Add a real subprocess regression for running, clean exit, failed exit and a stale context. The process's exit code permits an explicit import; its exit never triggers a write.
+- [x] Add a native-only `--work-item-editor` mode for the normal editor with a fixed document and private settings/recovery folder. Do not install the account runtime, Assistant bridge, or MCP/control server in the scratch editor. Do not detach an untracked replacement process.
+- [x] Wire Tickets buttons to launch, cancel, and explicitly import only after the editor exits. Scope replies to checkout activation and comparison ID, and retain the original scratch path when the view goes stale.
+- [x] Exercise browser controls for running, normal/failed exit and a retained stale draft.
+- [x] Type-check the native desktop executable and run the standalone startup-policy test.
+- [ ] Close independent review, push and record exact revisions in #98.
+- [ ] Verify real Linux/Windows save, close, import and cancellation. Keep this evidence separate from the subprocess gate and browser fixture.

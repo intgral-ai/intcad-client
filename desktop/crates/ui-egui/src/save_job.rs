@@ -17,7 +17,11 @@ pub struct Saving {
 /// Run `file.save` or `file.save_as` with `params`. On the desktop it runs on a worker and is
 /// taken up by [`tick`] (true: it is under way); in the browser, or when no thread can start, it
 /// runs here and is finished on return (false).
-pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
+pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bool {
+    if let Err(error) = app.guard_work_item_save(command, &mut params) {
+        app.set_status(error, true);
+        return false;
+    }
     // An assembly reading its links for a part edited in place takes them up when the read is
     // done: a save before then would record a design that is about to change as saved.
     if let Some(name) = crate::edit_in_place::refreshing_assembly(app) {
@@ -31,8 +35,9 @@ pub fn start(app: &mut SolveApp, command: &'static str, params: Value) -> bool {
         copy.path.clone_from(&app.session.path);
         let (tx, rx) = std::sync::mpsc::channel();
         let given = params.clone();
+        let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
-            let r = copy.execute(command, &given).map_err(|e| e.to_string());
+            let r = solidcraft_engine::io::vfs::scoped(scope, || copy.execute(command, &given)).map_err(|e| e.to_string());
             let _ = tx.send((copy, r));
         });
         if job.is_ok() {

@@ -39,6 +39,10 @@ pub struct State {
     work_items: intcad_project::work_items::panel::Panel,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_picture: Option<WorkItemsPicture>,
+    #[cfg(not(target_arch = "wasm32"))]
+    third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+    #[cfg(not(target_arch = "wasm32"))]
+    third_retained: Option<String>,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -214,6 +218,84 @@ fn observe_work_items(app: &mut SolveApp) {
         let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
         app.tickets.work_items_picture = None;
     }
+}
+
+/// Reap closed scratch editors even when Tickets is hidden. Switching the
+/// checkout never imports or removes the old result.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
+    use intcad_project::work_items::panel::ThirdEditorStatus;
+    if app.tickets.third_editor.is_none() {
+        return;
+    }
+    observe_work_items(app);
+    if let Some(editor) = &mut app.tickets.third_editor {
+        let current = app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison()));
+        if !current {
+            app.tickets.third_retained = Some(editor.file().display().to_string());
+        }
+        match editor.status() {
+            Ok(ThirdEditorStatus::Running) | Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
+            Ok(_) if !current => app.tickets.third_editor = None,
+            Ok(_) => {}
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn begin_third_editor(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+    use intcad_project::work_items::panel::ThirdEditorProcess;
+    if app.tickets.third_editor.is_some() || !app.account.is_installed() {
+        return Err("finish the existing editor and sign in before editing a third result".into());
+    }
+    pass_host(app);
+    let panel = &mut app.tickets.work_items;
+    let file = panel.begin_third_edit(&app.tickets.host, context, id, path, stage)?;
+    let launch = (|| {
+        let storage = panel.third_editor_storage(context, id)?;
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        file.to_str().ok_or("the editor model path is not UTF-8")?;
+        storage.to_str().ok_or("the editor storage path is not UTF-8")?;
+        std::process::Command::new(exe).arg("--work-item-editor").arg(&file).arg(&storage)
+            .current_dir(file.parent().ok_or("the editor has no worktree")?)
+            .env("SOLIDCRAFT_SETTINGS_DIR", &storage)
+            .env("SOLIDCRAFT_RECOVERY_DIR", storage.join("recovery"))
+            .spawn().map_err(|error| format!("could not start the third-result editor: {error}"))
+    })();
+    match launch {
+        Ok(child) => {
+            app.tickets.third_editor = Some(ThirdEditorProcess::track(child, context, id, file));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            Ok(())
+        }
+        Err(error) => {
+            if let Err(cleanup) = panel.cancel_third_edit(context, id) {
+                app.tickets.third_retained = Some(file.display().to_string());
+                return Err(format!("{error}; {cleanup}"));
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_third_editor(app: &mut SolveApp, context: &str, id: &str, import: bool) -> Result<(), String> {
+    if !app.tickets.work_items.comparison_matches(context, Some(id)) {
+        return Err("the third-result comparison is no longer current".into());
+    }
+    app.tickets.third_editor.as_mut().ok_or("there is no running or saved third-result editor")?
+        .require_exit(context, id, import)?;
+    if import {
+        if !app.account.is_installed() {
+            return Err("sign in with the initiating account before importing".into());
+        }
+        pass_host(app);
+        app.tickets.work_items.accept_third_edit(&app.tickets.host, context, id)?;
+    } else {
+        app.tickets.work_items.cancel_third_edit(context, id)?;
+    }
+    app.tickets.third_editor = None;
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1075,6 +1157,9 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
 pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
     observe_work_items(app);
+    let third_editor = app.tickets.third_editor.as_mut()
+        .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+        .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
     if let Some(work_items) = app.tickets.work_items.snapshot() {
         return serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
@@ -1082,6 +1167,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "expanded": app.tickets.work_items.has_open_comparison(),
+            "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+            "workItemsThirdBusy": app.tickets.third_editor.is_some(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
         }).to_string();
     }
@@ -1363,6 +1450,22 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_third_open" | "ticket_work_items_third_import" | "ticket_work_items_third_cancel" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let id = field("comparison");
+            let result = if kind == "ticket_work_items_third_open" {
+                let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+                    .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
+                begin_third_editor(app, ctx, context, id, field("path"), stage)
+            } else {
+                finish_third_editor(app, context, id, kind == "ticket_work_items_third_import")
+            };
+            if app.tickets.work_items.comparison_matches(context, Some(id)) {
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+            }
+            result
+        }
         "ticket_work_items_compare_preview" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
@@ -1907,6 +2010,14 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
         ("workItemsPreviewPending", "ui.work_items_preview_pending"),
+        ("workItemsThirdOpen", "ui.work_items_third_open"),
+        ("workItemsThirdImport", "ui.work_items_third_import"),
+        ("workItemsThirdCancel", "ui.work_items_third_cancel"),
+        ("workItemsThirdRunning", "ui.work_items_third_running"),
+        ("workItemsThirdReady", "ui.work_items_third_ready"),
+        ("workItemsThirdFailed", "ui.work_items_third_failed"),
+        ("workItemsThirdRetained", "ui.work_items_third_retained"),
+        ("workItemsThirdChoice", "ui.work_items_third_choice"),
         ("title", "ui.tickets_title"),
         ("newTicket", "ui.tickets_new"),
         ("empty", "ui.tickets_empty"),

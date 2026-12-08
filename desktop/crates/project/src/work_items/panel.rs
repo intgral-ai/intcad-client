@@ -9,6 +9,7 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 use super::panel_compare::{Branch, Comparison, contributions};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +100,12 @@ impl Panel {
         let pin = self.comparison_preview_job(context, id, path, stage)?;
         let root = self.root.clone().ok_or("the project closed")?;
         self.active_comparison(context, id)?.begin_third_edit(&root, pin, actor)
+    }
+
+    /// Per-launch preferences and recovery, outside the single-file worktree.
+    pub fn third_editor_storage(&mut self, context: &str, id: &str) -> Result<PathBuf, String> {
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.third_editor_storage(&root)
     }
 
     /// Reopen the saved copy after the native editor process has stopped.

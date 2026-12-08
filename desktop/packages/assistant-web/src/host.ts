@@ -496,7 +496,11 @@ export type TicketStringKey =
   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
   | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
-  | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending';
+  | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+  | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+  | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
+
+export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -531,7 +535,7 @@ export interface WorkItemsComparison {
   targetTip: string;
   targetAuthor: string | null;
   base: string;
-  conflicts: { path: string; stages: { stage: number; mode: string; object: string; canPreview: boolean | null }[]; choice: 'current' | 'incoming' | null }[];
+  conflicts: { path: string; stages: { stage: number; mode: string; object: string; canPreview: boolean | null }[]; choice: 'current' | 'incoming' | 'third' | null }[];
   choicesLocked: boolean;
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   previewPending?: boolean;
@@ -546,6 +550,8 @@ type WorkItemsPanelAction =
   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
+  | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
+  | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
 
 export interface TicketsState {
@@ -559,6 +565,9 @@ export interface TicketsState {
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  workItemsThirdEditor?: WorkItemsThirdEditor | null;
+  workItemsThirdBusy?: boolean;
+  workItemsThirdRetained?: string | null;
   tickets: Ticket[];
   /** The ticket whose page is open, and its record, oldest first. */
   selected: string | null;
