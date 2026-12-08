@@ -2260,7 +2260,7 @@ class ControllerAllowlistTests(unittest.TestCase):
 
 
 class SandboxBuildCacheTests(unittest.TestCase):
-    def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0"):
+    def run_build(self, probe_fails=False, probe_output=b"sccache 0.18.0", stats_output=b"{}"):
         from contextlib import nullcontext
 
         class FakeSandbox:
@@ -2283,6 +2283,7 @@ class SandboxBuildCacheTests(unittest.TestCase):
                     self.release.mkdir(parents=True)
                     for name in build.policy.BINARIES:
                         (self.release / name).write_bytes(b"trusted fixture")
+                    return stats_output
                 if phase == "cargo metadata":
                     return b'{"version": "1"}'
                 return b"{}"
@@ -2344,6 +2345,29 @@ class SandboxBuildCacheTests(unittest.TestCase):
         self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
         self.assertIn("/sccache-data", calls["desktop build"][1]["writable"].values())
         self.assertNotIn("/sccache-data", calls["dependency fetch"][1].get("writable", {}).values())
+
+    def test_reports_only_bounded_counts_from_the_cached_build(self):
+        stats = {"stats": {
+            "compile_requests": 23,
+            "cache_hits": {"counts": {"Rust": 17, "C/C++": 2}, "adv_counts": {"ignored": 19}},
+            "cache_misses": {"counts": {"Rust": 4}},
+            "cache_errors": {"counts": {}},
+        }, "cache_location": "::warning::do not forward"}
+        for raw, expected in (
+            (json.dumps(stats).encode(), {"status": "observed", "requests": 23, "hits": 19, "misses": 4, "errors": 0}),
+            (b'{"stats":{"compile_requests":true}}', {"status": "unavailable"}),
+            (b"x" * 65537, {"status": "unavailable"}),
+        ):
+            with self.subTest(expected=expected), redirect_stdout(io.StringIO()) as stdout:
+                sandbox = self.run_build(stats_output=raw)
+                _, argv, _ = next(call for call in sandbox.calls if call[0] == "desktop build")
+                self.assertEqual(tuple(argv[-len(build.policy.DESKTOP_RELEASE_ARGV):]), build.policy.DESKTOP_RELEASE_ARGV)
+                self.assertIn('"$@"', argv[2])
+                self.assertIn("--show-stats", argv[2])
+                prefix = "INTCAD_SCCACHE_BUILD_STATS "
+                result, = [json.loads(line[len(prefix):]) for line in stdout.getvalue().splitlines() if line.startswith(prefix)]
+                self.assertEqual(expected, result)
+                self.assertNotIn("do not forward", stdout.getvalue())
 
     def test_failed_probe_runs_the_build_without_any_cache_environment(self):
         for failed, output, reason in (
