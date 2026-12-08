@@ -21,7 +21,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const detailId = detail?.id ?? null;
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
-  const [submitted, setSubmitted] = useState<{ id: string; request: string } | null>(null);
+  const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const reply = submitted?.request === view.comment?.request ? view.comment : null;
   const waiting = submitted !== null && !reply;
@@ -30,7 +30,8 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
   useEffect(() => {
     if (submitted && reply?.status === 'recorded') {
-      setDrafts(current => new Map(current).set(submitted.id, ''));
+      setDrafts(current => current.get(submitted.id) === submitted.text
+        ? new Map(current).set(submitted.id, '') : current);
     }
   }, [submitted, reply?.status]);
   useEffect(() => {
@@ -48,7 +49,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     if (!canComment || !detailId || !tip || waiting || refreshing
       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    setSubmitted({ id: detailId, request });
+    setSubmitted({ id: detailId, request, text: draft });
     post({ type: 'ticket_work_items_comment', context, id: detailId, tip, request, text: draft });
   };
   useEffect(() => {
