@@ -182,17 +182,24 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     let target_ref = format!("refs/heads/task/{id}");
     let source_ref = format!("refs/heads/work/{id}/bob");
     let initial = git.resolve(&target_ref).unwrap();
+    let tree = git.tree_from(Some(&initial), &[
+        (".gitattributes".into(), Some(b"Bracket.sc text eol=lf\n".to_vec())),
+    ]).unwrap();
+    let fixture = git.commit_object(&tree, &[initial.clone()], "fixture attributes\n").unwrap();
     let revision = |parent: &str, bytes: &[u8]| {
-        let tree = git.tree_from(Some(parent), &[("Bracket.sc".into(), Some(bytes.to_vec())),
-            ("Part.sc".into(), Some(bytes.to_vec()))]).unwrap();
+        let tree = git.tree_from(Some(parent), &[
+            ("Bracket.sc".into(), Some(bytes.to_vec())),
+            ("Part.sc".into(), Some(bytes.to_vec())),
+            ("Notes.txt".into(), Some(bytes.iter().copied().filter(|byte| *byte != b'\r').collect())),
+        ]).unwrap();
         git.commit_object(&tree, &[parent.into()], "fixture version\n").unwrap()
     };
     // Git's normal text driver could merge these independent lines. CAD files
     // still require a whole-file decision on both paths.
     let before_bytes = b"{\n\"hole\": 1,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": false\n}\n";
-    let target_bytes = b"{\n\"hole\": 2,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": false\n}\n";
+    let target_bytes = b"{\r\n\"hole\": 2,\r\n\"width\": 10,\r\n\"height\": 20,\r\n\"units\": \"mm\",\r\n\"rib\": false\r\n}\r\n";
     let source_bytes = b"{\n\"hole\": 1,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": true\n}\n";
-    let base = revision(&initial, before_bytes);
+    let base = revision(&fixture, before_bytes);
     let target = revision(&base, target_bytes);
     let source = revision(&base, source_bytes);
     git.text(&["update-ref", &target_ref, &target, &initial]).unwrap();
@@ -264,8 +271,13 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
     assert_eq!(git.parents(candidate).unwrap(), [target.clone(), source.clone()]);
+    let entry = |rev: &str, path: &str| git.text(&["ls-tree", rev, "--", path]).unwrap();
+    assert_eq!(entry(candidate, "Bracket.sc"), entry(&target, "Bracket.sc"));
+    assert_eq!(entry(candidate, "Part.sc"), entry(&source, "Part.sc"));
     assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), target_bytes);
     assert_eq!(git.blob(candidate, "Part.sc").unwrap().unwrap(), source_bytes);
+    assert_eq!(git.blob(candidate, "Notes.txt").unwrap().unwrap(),
+        b"{\n\"hole\": 2,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": true\n}\n");
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
     panel.cancel_comparison(&context, id).unwrap();
 
@@ -278,7 +290,8 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
 
     let attrs = git.tree_from(Some(&base), &[(".gitattributes".into(), Some(b"*.sc merge=text\n".to_vec()))]).unwrap();
     let attrs_base = git.commit_object(&attrs, &[base], "force text merge\n").unwrap();
-    let attrs_target = revision(&attrs_base, target_bytes);
+    let text_target: Vec<_> = target_bytes.iter().copied().filter(|byte| *byte != b'\r').collect();
+    let attrs_target = revision(&attrs_base, &text_target);
     let attrs_source = revision(&attrs_base, source_bytes);
     git.text(&["update-ref", &target_ref, &attrs_target, &target]).unwrap();
     git.text(&["update-ref", &source_ref, &attrs_source, &source]).unwrap();

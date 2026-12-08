@@ -304,10 +304,12 @@ impl Integration {
         require_safe_scratch_config(&integration.worktree)?;
         run_text(&integration.worktree, &["read-tree", "--reset", "-u", "HEAD"])?;
         let mut merge_args = Vec::new();
+        let attributes;
         if expected.is_some() {
-            // Use whole-file choices by default in the panel. Tracked attributes can
-            // override the default; the native-file postflight below fails closed.
-            merge_args.extend(["-c", "merge.default=binary"]);
+            attributes = comparison_attributes(&admin)?;
+            // Tracked attributes have higher precedence. The postflight rejects
+            // a protected path if those attributes silently resolved it.
+            merge_args.extend(["-c", "merge.default=text", "-c", attributes.as_str()]);
         }
         merge_args.extend(["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip]);
         let merge = run_in(&integration.worktree, &merge_args)?;
@@ -533,7 +535,7 @@ impl Integration {
                 } else {
                     (3, "--theirs")
                 };
-                if !conflict.stages.iter().any(|entry| entry.stage == stage) {
+                let Some(entry) = conflict.stages.iter().find(|entry| entry.stage == stage) else {
                     let remove = run_in(&self.worktree, &["--literal-pathspecs", "rm", "-f", "--", path])?;
                     if !remove.status.success() {
                         return Err(IntegrationError::Git(GitError::Failed {
@@ -544,7 +546,7 @@ impl Integration {
                     }
                     self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
                     return self.conflicts();
-                }
+                };
                 let checkout = run_in(&self.worktree, &["--literal-pathspecs", "checkout", flag, "--", path])?;
                 if !checkout.status.success() {
                     return Err(IntegrationError::Invalid(format!(
@@ -552,6 +554,12 @@ impl Integration {
                         String::from_utf8_lossy(&checkout.stderr).trim()
                     )));
                 }
+                // Checkout materializes the chosen file for inspection, but
+                // `git add` could normalize it. Index the pinned mode and blob.
+                let cacheinfo = format!("{},{},{path}", entry.mode, entry.object);
+                run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &cacheinfo])?;
+                self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+                return self.conflicts();
             }
             Choice::Third(bytes) => {
                 if let Some(parent) = destination.parent() {
@@ -837,6 +845,33 @@ fn resolve_exact_ref(git: &Git, name: &str) -> Result<(String, String), Integrat
     Err(IntegrationError::Missing(name.into()))
 }
 
+const WHOLE_FILE_EXTS: &[&str] = &["json", "zip", "7z", "tar", "gz"];
+
+fn whole_file_extensions() -> impl Iterator<Item = &'static str> {
+    solidcraft_io::DESIGN_EXTS.into_iter().chain([solidcraft_io::DRAWING_EXT]).chain(WHOLE_FILE_EXTS.iter().copied())
+}
+
+fn comparison_attributes(admin: &Path) -> Result<String, IntegrationError> {
+    let path = admin.join("intcad-comparison-attributes");
+    let mut rules = String::new();
+    for ext in whole_file_extensions() {
+        rules.push_str("*.");
+        for letter in ext.chars() {
+            if letter.is_ascii_alphabetic() {
+                rules.extend(['[', letter, letter.to_ascii_uppercase(), ']']);
+            } else {
+                rules.push(letter);
+            }
+        }
+        rules.push_str(" -merge\n");
+    }
+    // Work Item JSON records are not CAD model serializations.
+    rules.push_str(".intcad/work-items/** merge\n");
+    std::fs::write(&path, rules).map_err(|error| IntegrationError::Io(error.to_string()))?;
+    let path = path.to_str().ok_or_else(|| IntegrationError::Invalid("the comparison attributes path is not UTF-8".into()))?;
+    Ok(format!("core.attributesFile={path}"))
+}
+
 fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, conflicts: &[Conflict]) -> Result<(), IntegrationError> {
     let paths = |tip: &str| -> Result<Vec<String>, IntegrationError> {
         let result = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tip])?;
@@ -848,9 +883,9 @@ fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, confli
     };
     let source_paths: std::collections::BTreeSet<_> = paths(source)?.into_iter().collect();
     for path in paths(target)? {
-        let design = Path::new(&path).extension().and_then(|ext| ext.to_str())
-            .is_some_and(|ext| solidcraft_io::is_design_ext(ext) || ext.eq_ignore_ascii_case("json"));
-        if design && source_paths.contains(&path)
+        let protected = !path.starts_with(".intcad/work-items/") && Path::new(&path).extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| whole_file_extensions().any(|known| known.eq_ignore_ascii_case(ext)));
+        if protected && source_paths.contains(&path)
             && git.tree_entry(target, &path)? != git.tree_entry(source, &path)?
             && !conflicts.iter().any(|conflict| conflict.path == path)
         {
