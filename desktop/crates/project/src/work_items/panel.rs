@@ -190,6 +190,13 @@ impl Panel {
         self.active_comparison(context, id)?.prepare(&root).map_err(|error| error.to_string())
     }
 
+    /// Explicit native Tickets action: advance only the unchecked-out local task.
+    pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.publish(&root, shown_commit).map_err(|error| error.to_string())
+    }
+
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
         let root = self.root.clone().ok_or("the project closed")?;
         if self.active_comparison(context, id)?.has_third_editor() {

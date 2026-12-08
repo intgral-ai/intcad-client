@@ -1083,6 +1083,96 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
 }
 
 #[test]
+fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+    use intcad_project::work_items::{Git, panel::Panel};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "fixture".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    let item = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Publish this contribution"})).unwrap().unwrap();
+    let item = item["item"]["id"].as_str().unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let work = format!("refs/heads/work/{item}/fixture");
+    let target = git.resolve(&task).unwrap();
+    let tree = git.tree_from(Some(&target), &[("note.txt".into(), Some(b"contribution\n".to_vec()))]).unwrap();
+    let source = git.commit_object(&tree, &[target.clone()], "local contribution\n").unwrap();
+    git.text(&["update-ref", &work, &source]).unwrap();
+    let old_head = git.resolve("HEAD").unwrap();
+    let old_status = git.status().unwrap();
+    let shared_refs = git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, item));
+    panel.start_comparison(&host, &context, &work, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let comparison = view["comparison"]["id"].as_str().unwrap();
+    assert!(panel.publish_comparison(&host, &context, comparison, &source).is_err());
+    panel.prepare_comparison(&host, &context, comparison).unwrap();
+    assert_eq!(git.resolve(&task).unwrap(), target, "Prepare must never publish");
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
+    let reviewed_tree = view["comparison"]["candidate"]["tree"].as_str().unwrap();
+    let candidate_ref = git.text(&["for-each-ref", "--format=%(refname)", "refs/intcad/candidates"]).unwrap();
+    let review = candidate_ref.rsplit('/').next().unwrap();
+    let record_path = git.git_dir().join("intcad-work-items/reviews").join(format!("{review}.json"));
+    let publish = |panel: &mut Panel| panel.publish_comparison(&host, &context, comparison, candidate);
+
+    assert!(panel.publish_comparison(&Host::default(), &context, comparison, candidate).is_err());
+    assert!(panel.publish_comparison(&host, "former-checkout", comparison, candidate).is_err());
+    assert!(panel.publish_comparison(&host, &context, comparison, &source).is_err());
+    git.text(&["update-ref", &task, &source, &target]).unwrap();
+    assert!(publish(&mut panel).is_err());
+    git.text(&["update-ref", &task, &target, &source]).unwrap();
+    git.text(&["update-ref", &work, &target, &source]).unwrap();
+    assert!(publish(&mut panel).is_err());
+    git.text(&["update-ref", &work, &source, &target]).unwrap();
+    git.text(&["update-ref", &candidate_ref, &source, candidate]).unwrap();
+    assert!(publish(&mut panel).is_err());
+
+    let original = std::fs::read(&record_path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let substitute = git.commit_object(reviewed_tree, &[target.clone(), source.clone()], "not shown in Tickets\n").unwrap();
+    record["commit"] = json!(substitute);
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    git.text(&["update-ref", &candidate_ref, &substitute, &source]).unwrap();
+    assert!(publish(&mut panel).is_err(), "a self-consistent replacement is not the displayed candidate");
+    std::fs::write(&record_path, original).unwrap();
+    git.text(&["update-ref", &candidate_ref, candidate, &substitute]).unwrap();
+
+    let alias = "refs/heads/test-alias";
+    git.text(&["update-ref", alias, &source]).unwrap();
+    git.text(&["symbolic-ref", &work, alias]).unwrap();
+    assert!(publish(&mut panel).is_err(), "an alias to the same commit is not the reviewed branch");
+    git.text(&["symbolic-ref", "--delete", &work]).unwrap();
+    git.text(&["update-ref", &work, &source]).unwrap();
+    git.text(&["update-ref", "-d", alias, &source]).unwrap();
+
+    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+    assert!(publish(&mut panel).is_err());
+    assert_eq!(git.resolve("HEAD").unwrap(), target);
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let linked = git.private("test-publish").unwrap().join("task-checkout");
+    git.text(&["worktree", "add", "--quiet", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+    assert!(publish(&mut panel).is_err());
+    assert_eq!(Git::open(&linked).unwrap().resolve("HEAD").unwrap(), target);
+    git.worktree_remove(&linked).unwrap();
+    assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(), shared_refs);
+    publish(&mut panel).unwrap();
+    publish(&mut panel).unwrap();
+    assert_eq!(git.resolve(&task).unwrap(), candidate);
+    assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(),
+        shared_refs.replace(&format!("{task} {target}"), &format!("{task} {candidate}")));
+    assert_eq!(git.resolve("HEAD").unwrap(), old_head);
+    assert_eq!(git.status().unwrap(), old_status);
+    assert_eq!(git.commit_tree(candidate).unwrap(), reviewed_tree, "no delivery receipt or extra files");
+    assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["published"], true);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
     let (path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };

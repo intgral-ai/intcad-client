@@ -496,6 +496,7 @@ export type TicketStringKey =
   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
   | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
+  | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
@@ -541,6 +542,7 @@ export interface WorkItemsComparison {
   previewPending?: boolean;
   previewError?: string | null;
   candidate: { commit: string; tree: string } | null;
+  published?: boolean;
 }
 
 type WorkItemsPanelAction =
@@ -550,6 +552,7 @@ type WorkItemsPanelAction =
   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
+  | { type: 'ticket_work_items_compare_publish'; context: string; comparison: string; candidate: string }
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };

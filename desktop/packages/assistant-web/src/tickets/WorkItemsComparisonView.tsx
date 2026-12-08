@@ -10,6 +10,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
+  const candidate = view.candidate;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison });
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -39,7 +40,9 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           <p className="break-all text-xs text-muted-foreground">{view.sourceRef.replace(/^refs\/heads\//, '')} → {view.targetRef.replace(/^refs\/heads\//, '')}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>{words.cancel}</Button>
+          <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>
+            {view.published ? words.workItemsCloseComparison : words.cancel}
+          </Button>
           <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate || !!thirdEditor}
             onClick={() => post({ type: 'ticket_work_items_compare_prepare', context, comparison })}>
             {words.workItemsPrepare}
@@ -70,9 +73,16 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           </div>)}
         </div>
         <p aria-live="polite" className="text-sm">{view.conflicts.length ? `${words.workItemsUnresolved}: ${unresolved}` : words.workItemsNoConflicts}</p>
-        {view.candidate && <div role="status" className="space-y-1 rounded-lg border border-border bg-card p-3">
-          <h2 className="text-sm font-semibold">{words.workItemsCandidate}</h2>
-          <p className="break-all font-mono text-xs">{view.candidate.commit}</p>
+        {candidate && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <h2 role="status" className="text-sm font-semibold">{view.published ? words.workItemsTaskPublished : words.workItemsCandidate}</h2>
+          <p className="break-all font-mono text-xs">{candidate.commit}</p>
+          {!view.published && <>
+            <p className="text-xs text-muted-foreground">{words.workItemsPublishScope}</p>
+            <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
+              onClick={() => post({ type: 'ticket_work_items_compare_publish', context, comparison, candidate: candidate.commit })}>
+              {words.workItemsPublishTask}
+            </Button>
+          </>}
         </div>}
         {view.conflicts.map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
           <div className="flex flex-wrap items-center gap-2">

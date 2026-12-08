@@ -120,7 +120,7 @@ pub struct Candidate {
 }
 
 /// Local record of the refs and object IDs presented for review.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
@@ -143,14 +143,30 @@ pub struct TaskPublication {
 
 /// Apply a frozen integration without recording a formal delivery or pushing a remote.
 pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, item, review_id, expected_target, None)
+}
+
+/// Apply the desktop comparison only if all of its trusted pins match the
+/// on-disk review while holding the writer lock.
+pub(super) fn publish_panel_task(root: &Path, item: &str, review_id: &str, shown: &FrozenReview) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, item, review_id, &shown.target, Some(shown))
+}
+
+fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_target: &str, shown: Option<&FrozenReview>) -> Result<TaskPublication, IntegrationError> {
     format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
-    let git = Git::open(root)?;
+    let git = Git::open(root)?.exact_local_objects();
+    if git.is_partial_clone()? {
+        return Err(IntegrationError::Invalid("publication needs a complete local repository".into()));
+    }
     let _lock = Lock::acquire(&git)?;
     let candidate_ref = format!("refs/intcad/candidates/{review_id}");
     let path = git.git_dir().join("intcad-work-items/reviews").join(format!("{review_id}.json"));
     let review: FrozenReview = serde_json::from_slice(&read_regular(&path)?)
         .map_err(|error| IntegrationError::Invalid(format!("invalid frozen review: {error}")))?;
+    if shown.is_some_and(|pins| pins != &review) {
+        return Err(IntegrationError::Invalid("the stored review no longer matches the fixed comparison shown in Tickets".into()));
+    }
     let target_ref = format!("refs/heads/task/{item}");
     if review.item.as_deref() != Some(item) || review.target_ref != target_ref {
         return Err(IntegrationError::Invalid("the review does not belong to the named task branch".into()));
@@ -168,6 +184,9 @@ pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &
         (review.source_ref.as_str(), review.source.as_str()),
         (candidate_ref.as_str(), review.commit.as_str()),
     ] {
+        if git.output(&["symbolic-ref", "--quiet", reference])?.status.code() != Some(1) {
+            return Err(IntegrationError::Invalid(format!("`{reference}` is not a direct ref; open a new review")));
+        }
         if git.ref_target(reference)?.as_deref() != Some(pinned) {
             return Err(IntegrationError::Invalid(format!("`{reference}` moved or is missing; open a new review")));
         }
@@ -189,7 +208,8 @@ pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &
     if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
         return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
     }
-    publish_target(
+    let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
+    publish(
         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
         &[(&review.source_ref, &review.source), (&candidate_ref, &review.commit)],
     )?;

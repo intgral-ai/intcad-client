@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{Choice, Git, Integration, IntegrationError, Lock, WorkItems, format};
+use super::integrate::{FrozenReview, publish_panel_task};
 use super::panel_preview::{ComparisonPicture, ComparisonPreviewJob, is_preview_file};
 use super::panel_third::ThirdEdit;
 
@@ -36,6 +37,7 @@ pub(super) struct Comparison {
     conflicts: Vec<PathChoice>,
     choices_locked: bool,
     candidate: Option<Frozen>,
+    published: bool,
     pub(super) preview: Option<ComparisonPicture>,
     pub(super) preview_pending: bool,
     pub(super) preview_error: Option<String>,
@@ -75,6 +77,8 @@ enum Side {
 struct Frozen {
     commit: String,
     tree: String,
+    #[serde(skip)]
+    review: String,
 }
 
 impl Comparison {
@@ -110,7 +114,7 @@ impl Comparison {
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
-            target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None,
+            target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
             preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), third_edit: None,
         })
     }
@@ -230,7 +234,7 @@ impl Comparison {
         })();
         match result {
             Ok(result) => {
-                self.candidate = Some(Frozen { commit: result.commit, tree: result.tree });
+                self.candidate = Some(Frozen { commit: result.commit, tree: result.tree, review: result.review });
                 self.checkpoint = None;
                 Ok(())
             }
@@ -240,6 +244,24 @@ impl Comparison {
                 Err(error)
             }
         }
+    }
+
+    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
+        let candidate = self.candidate.as_ref().filter(|candidate| candidate.commit == seen)
+            .ok_or_else(|| IntegrationError::Invalid("publish only the candidate shown in this comparison".into()))?;
+        if self.published {
+            // Duplicate delivery of this UI action is only a replay of its receipt.
+            return Ok(());
+        }
+        let shown = FrozenReview {
+            item: Some(self.item.clone()), source_ref: self.source_ref.clone(), source: self.source_tip.clone(),
+            target_ref: self.target_ref.clone(), target: self.target_tip.clone(),
+            commit: candidate.commit.clone(), tree: candidate.tree.clone(),
+            parents: vec![self.target_tip.clone(), self.source_tip.clone()],
+        };
+        publish_panel_task(root, &self.item, &candidate.review, &shown)?;
+        self.published = true;
+        Ok(())
     }
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {

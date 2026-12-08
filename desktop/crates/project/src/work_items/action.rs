@@ -512,6 +512,18 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
     }
 }
 
+/// The desktop panel has no live-session reconciliation authority. Even its
+/// own checkout must not have the task checked out when it takes this route.
+pub(super) fn publish_unchecked_out_target(git: &Git, update: RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
+    require_no_unfinished_action(git)?;
+    require_no_publication_hooks(git)?;
+    ensure_target_checkout(git, &update.name)?;
+    if current_ref(git, &update.name) {
+        return Err(ActionError::Verification("switch off the task branch before publishing from Tickets".into()));
+    }
+    git.update_refs_guarded(&[update], expected).map_err(Into::into)
+}
+
 /// Publish an existing commit to this checked-out branch. The caller holds the writer lock.
 pub(super) fn publish_checked_out(git: &Git, update: &RefUpdate, expected: &[(&str, &str)]) -> Result<(), ActionError> {
     publish_checkout(git, update, expected, None, || Ok(()))
