@@ -497,6 +497,9 @@ export type TicketStringKey =
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
   | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
   | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
+  | 'workItemsDeliveryTarget' | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
+  | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
+  | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
@@ -514,6 +517,7 @@ export interface WorkItemsSnapshot {
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
     contributions?: { reference: string; tip: string }[];
+    deliveryTargets?: { reference: string; tip: string }[];
     error: string | null;
   } | null;
   error: string | null;
@@ -541,8 +545,11 @@ export interface WorkItemsComparison {
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   previewPending?: boolean;
   previewError?: string | null;
-  candidate: { commit: string; tree: string } | null;
+  candidate: { commit: string; tree: string; files?: { path: string; mode: string; object: string | null; canPreview: boolean }[] | null } | null;
   published?: boolean;
+  formalDelivery?: boolean;
+  delivery?: { commit: string; receipt: string } | null;
+  deliveryBlocked?: boolean;
 }
 
 type WorkItemsPanelAction =
@@ -553,6 +560,8 @@ type WorkItemsPanelAction =
   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_compare_publish'; context: string; comparison: string; candidate: string }
+  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string }
+  | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };

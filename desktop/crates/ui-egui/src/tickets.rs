@@ -1451,6 +1451,29 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     app.tickets.error = None;
     app.tickets.refusal = None;
     let done = match kind {
+        "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            let opening = kind == "ticket_work_items_delivery_open";
+            let id = field("comparison");
+            let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
+            let result = if app.account.is_installed() {
+                pass_host(app);
+                let host = &app.tickets.host;
+                let panel = &mut app.tickets.work_items;
+                if opening {
+                    panel.start_delivery(host, context, field("target"), field("targetTip"))
+                } else {
+                    panel.confirm_delivery(host, context, id, field("targetTip"), field("tree"))
+                }
+            } else {
+                Err("sign in to review a formal delivery".into())
+            };
+            if response_current {
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+            }
+            result
+        }
         "ticket_work_items_third_open" | "ticket_work_items_third_import" | "ticket_work_items_third_cancel" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
@@ -2012,6 +2035,17 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsTaskPublished", "ui.work_items_task_published"),
         ("workItemsPublishScope", "ui.work_items_publish_scope"),
         ("workItemsCloseComparison", "ui.work_items_close_comparison"),
+        ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+        ("workItemsDeliverySource", "ui.work_items_delivery_source"),
+        ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
+        ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
+        ("workItemsDeliveryPrepare", "ui.work_items_delivery_prepare"),
+        ("workItemsDeliveryFrozen", "ui.work_items_delivery_frozen"),
+        ("workItemsDeliveryScope", "ui.work_items_delivery_scope"),
+        ("workItemsDeliveryConfirm", "ui.work_items_delivery_confirm"),
+        ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded"),
+        ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
+        ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),

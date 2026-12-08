@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -128,11 +129,24 @@ pub fn deliver(
     actor: &str,
     decision: &str,
 ) -> Result<Delivery, DeliveryError> {
+    deliver_with_review(root, confirm, actor, decision, None)
+}
+
+pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
+    deliver_with_review(root, confirm, actor, "approved", Some(shown))
+}
+
+fn deliver_with_review(
+    root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
+) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if decision != "approved" {
         return Err(DeliveryError::Invalid("delivery requires an affirmative `approved` decision".into()));
     }
-    let git = Git::open(root)?;
+    let git = Git::open(root)?.exact_local_objects();
+    if git.is_partial_clone()? {
+        return Err(DeliveryError::Invalid("delivery needs a complete local repository".into()));
+    }
     let _lock = Lock::acquire(&git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
     if !unsafe_configuration.is_empty() {
@@ -145,6 +159,9 @@ pub fn deliver(
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
     ensure_target_checkout(&git, &target_ref)?;
+    if shown.is_some() && (current_ref(&git, &target_ref) || !is_panel_destination(&target_ref)) {
+        return Err(DeliveryError::Invalid("choose a local delivery branch that is not checked out; a task or contribution branch is not a destination".into()));
+    }
     let target_tip = git.ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     if target_tip != confirm.target {
@@ -155,6 +172,16 @@ pub fn deliver(
         });
     }
     let frozen = read_review(&git, confirm, &target_ref)?;
+    if let Some(shown) = shown {
+        if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
+            return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));
+        }
+        for reference in [&target_ref, &frozen.source_ref, &format!("refs/intcad/candidates/{}", confirm.review)] {
+            if git.output(&["symbolic-ref", "--quiet", reference])?.status.code() != Some(1) {
+                return Err(DeliveryError::Invalid(format!("`{reference}` is no longer a direct ref")));
+            }
+        }
+    }
     let current_source = git.ref_target(&frozen.source_ref)?;
     if current_source.as_deref() != Some(frozen.source.as_str()) {
         return Err(DeliveryError::Stale {
@@ -164,13 +191,16 @@ pub fn deliver(
         });
     }
     for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
-        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str())
-            && (receipt.undone || !receipt.present)
-        {
-            let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
-            return Err(DeliveryError::Invalid(format!(
-                "this source was delivered before but {reason}; revert the undo or review a new change"
-            )));
+        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
+            if receipt.undone || !receipt.present {
+                let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
+                return Err(DeliveryError::Invalid(format!(
+                    "this source was delivered before but {reason}; revert the undo or review a new change"
+                )));
+            }
+            if shown.is_some() {
+                return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
+            }
         }
     }
     let event_id = format::new_id();
@@ -210,7 +240,8 @@ pub fn deliver(
         )));
     }
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
-    publish_target(
+    let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
+    publish(
         &git, RefUpdate { name: target_ref, new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, &frozen.source),
@@ -225,16 +256,32 @@ pub fn deliver(
     })
 }
 
+pub(super) fn is_panel_destination(reference: &str) -> bool {
+    reference.starts_with("refs/heads/") && !reference.starts_with("refs/heads/task/")
+        && !reference.starts_with("refs/heads/work/")
+}
+
 fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenReview, DeliveryError> {
     format::safe_id(&confirm.review).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let record = git.git_dir().join("intcad-work-items/reviews").join(format!("{}.json", confirm.review));
-    let bytes = std::fs::read(record).map_err(|error| {
+    let open_error = |error: std::io::Error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             DeliveryError::MissingCandidate(confirm.review.clone())
         } else {
             DeliveryError::Io(error.to_string())
         }
-    })?;
+    };
+    const MAX_REVIEW_BYTES: u64 = 64 * 1024;
+    let info = std::fs::symlink_metadata(&record).map_err(open_error)?;
+    if !info.is_file() || info.len() > MAX_REVIEW_BYTES {
+        return Err(DeliveryError::Invalid("expected a bounded regular frozen review file".into()));
+    }
+    let file = std::fs::File::open(&record).map_err(open_error)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_REVIEW_BYTES + 1).read_to_end(&mut bytes).map_err(open_error)?;
+    if bytes.len() as u64 > MAX_REVIEW_BYTES {
+        return Err(DeliveryError::Invalid("the frozen review exceeds its size limit".into()));
+    }
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let reference = format!("refs/intcad/candidates/{}", confirm.review);
     if review.item.as_deref() != Some(confirm.item.as_str()) || !target_ref.starts_with("refs/heads/")

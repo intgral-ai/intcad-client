@@ -500,9 +500,14 @@ impl Integration {
 
     fn check_scratch_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
         let head = read_regular(&admin.join("HEAD"))?;
-        let merge_head = read_regular(&admin.join("MERGE_HEAD"))?;
+        let merge_path = admin.join("MERGE_HEAD");
+        let merge_matches = if self.base == self.source_tip {
+            matches!(std::fs::symlink_metadata(&merge_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        } else {
+            read_regular(&merge_path)?.strip_suffix(b"\n") == Some(self.source_tip.as_bytes())
+        };
         if head.strip_suffix(b"\n") != Some(self.target_tip.as_bytes())
-            || merge_head.strip_suffix(b"\n") != Some(self.source_tip.as_bytes())
+            || !merge_matches
             || self.git.text(&["merge-base", &self.target_tip, &self.source_tip])? != self.base
         {
             return Err(IntegrationError::Invalid("the pending integration parents or merge state changed".into()));

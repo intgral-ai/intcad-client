@@ -1083,6 +1083,98 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
 }
 
 #[test]
+fn panel_delivery_requires_the_reviewed_target_and_human() {
+    use intcad_project::work_items::{Git, deliver, panel::Panel};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "reviewer".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    let item = command::execute(&mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Shipping review"})).unwrap().unwrap();
+    let item = item["item"]["id"].as_str().unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let task_start = git.resolve(&task).unwrap();
+    let mut design = Session::default();
+    design.execute("solid.box", &json!({"length":2,"width":3,"height":4})).unwrap();
+    let tree = git.tree_from(Some(&task_start), &[("Bracket.sc".into(), Some(solidcraft_io::write_design(&design.doc)))]).unwrap();
+    let source = git.commit_object(&tree, &[task_start.clone()], "reviewed model\n").unwrap();
+    git.text(&["update-ref", &task, &source, &task_start]).unwrap();
+    let target = "refs/heads/release";
+    let old = git.resolve("HEAD").unwrap();
+    git.text(&["update-ref", target, &old]).unwrap();
+    let mut panel = Panel::default();
+    panel.observe(Some(&root));
+    let context = panel.context();
+    assert!(panel.open(&context, item));
+    assert!(panel.start_delivery(&host, &context, &task, &source).is_err());
+    panel.start_delivery(&host, &context, target, &old).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    assert!(panel.confirm_delivery(&host, &context, cmp, &old, &old).is_err());
+    panel.prepare_comparison(&host, &context, cmp).unwrap();
+    let frozen = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let c = frozen["comparison"]["candidate"]["tree"].as_str().unwrap();
+    assert!(frozen["comparison"]["candidate"]["files"].as_array().unwrap().iter()
+        .any(|file| file["path"] == format!(".intcad/work-items/{item}/item.json")));
+    let geometry = panel.comparison_geometry(&context, cmp, "Bracket.sc", 4).unwrap();
+    assert_eq!(geometry.revision, frozen["comparison"]["candidate"]["commit"]);
+    assert_eq!(geometry.object, git.resolve(&format!("{c}:Bracket.sc")).unwrap());
+    assert!(!geometry.scene.meshes.is_empty());
+    assert_eq!(git.resolve(target).unwrap(), old);
+    let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+        account: "another-account".into(), name: "Pat".into(),
+    }), ..Default::default() };
+    assert!(panel.publish_comparison(&host, &context, cmp, frozen["comparison"]["candidate"]["commit"].as_str().unwrap()).is_err());
+    assert!(panel.confirm_delivery(&other, &context, cmp, &old, c).is_err());
+    assert!(panel.confirm_delivery(&host, "former-checkout", cmp, &old, c).is_err());
+    assert!(panel.confirm_delivery(&host, &context, cmp, &old, &source).is_err());
+    let moved_tree = git.tree_from(Some(&old), &[("target.txt".into(), Some(b"new target\n".to_vec()))]).unwrap();
+    let moved = git.commit_object(&moved_tree, &[old.clone()], "target advanced\n").unwrap();
+    git.text(&["update-ref", target, &moved, &old]).unwrap();
+    assert!(panel.confirm_delivery(&host, &context, cmp, &old, c).unwrap_err().contains("moved"));
+    assert_eq!(git.resolve(target).unwrap(), moved);
+    assert!(deliver::history(&root, item, target, &moved).unwrap().receipts.is_empty());
+    git.text(&["update-ref", target, &old, &moved]).unwrap();
+    assert!(panel.confirm_delivery(&host, &context, cmp, &old, c).is_err(), "a rejected approval cannot be reused");
+    git.text(&["update-ref", target, &moved, &old]).unwrap();
+
+    panel.cancel_comparison(&context, cmp).unwrap();
+    assert!(panel.refresh(&context));
+    panel.start_delivery(&host, &context, target, &moved).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    panel.prepare_comparison(&host, &context, cmp).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let c = view["comparison"]["candidate"]["tree"].as_str().unwrap();
+    panel.confirm_delivery(&host, &context, cmp, &moved, c).unwrap();
+    let recorded = git.resolve(target).unwrap();
+    panel.confirm_delivery(&host, &context, cmp, &moved, c).unwrap();
+    assert_eq!(git.resolve(target).unwrap(), recorded);
+    let history = deliver::history(&root, item, target, &recorded).unwrap();
+    assert_eq!(history.receipts.len(), 1);
+    let receipt = &history.receipts[0];
+    assert_eq!(receipt.event.actor, "reviewer");
+    assert_eq!(receipt.event.extra["target"], moved);
+    assert_eq!(receipt.event.extra["candidate"], c);
+    assert_eq!(git.tree_from(Some(&recorded), &[(receipt.path.clone(), None)]).unwrap(), c);
+    assert_eq!(git.resolve(&task).unwrap(), source);
+    assert_eq!(git.resolve("HEAD").unwrap(), old);
+    assert!(git.status().unwrap().is_empty());
+    panel.cancel_comparison(&context, cmp).unwrap();
+    panel.start_delivery(&host, &context, target, &recorded).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let cmp = view["comparison"]["id"].as_str().unwrap();
+    panel.prepare_comparison(&host, &context, cmp).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let repeated = &view["comparison"]["candidate"];
+    assert_eq!(git.parents(repeated["commit"].as_str().unwrap()).unwrap(), [recorded.clone()]);
+    assert!(panel.confirm_delivery(&host, &context, cmp, &recorded, repeated["tree"].as_str().unwrap()).is_err());
+    assert_eq!(git.resolve(target).unwrap(), recorded);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();

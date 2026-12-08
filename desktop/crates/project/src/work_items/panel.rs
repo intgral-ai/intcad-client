@@ -8,6 +8,7 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
 use super::panel_compare::{Branch, Comparison, contributions};
+use super::deliver::is_panel_destination;
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 
@@ -77,6 +78,7 @@ struct Detail {
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Branch>,
+    delivery_targets: Vec<Branch>,
     error: Option<String>,
 }
 
@@ -173,7 +175,29 @@ impl Panel {
             .ok_or("choose a listed local contribution")?;
         let task = format!("refs/heads/task/{}", detail.id);
         let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
-        let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip)).map_err(|error| error.to_string())?;
+        let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+        view.comparison_error = None;
+        view.comparison = Some(comparison);
+        Ok(())
+    }
+
+    /// Start a distinct review from the owning task into a listed local destination.
+    pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), String> {
+        comparison_authorized(host)?;
+        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+        if view.comparison.is_some() {
+            return Err("close the open comparison first".into());
+        }
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
+        let destination = detail.delivery_targets.iter().find(|branch| branch.reference == target && branch.tip == expected)
+            .ok_or("choose a listed local delivery branch")?;
+        let task = format!("refs/heads/task/{}", detail.id);
+        let source = detail.locations.iter().find(|location| location.reference == task)
+            .ok_or("the item has no local task branch")?;
+        let branch = Branch { reference: task, tip: source.tip.clone() };
+        let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
+            .map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
         Ok(())
@@ -185,9 +209,16 @@ impl Panel {
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
+        let actor = comparison_account(host)?;
         let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.prepare(&root).map_err(|error| error.to_string())
+        self.active_comparison(context, id)?.prepare(&root, actor).map_err(|error| error.to_string())
+    }
+
+    /// Explicit approval from the signed-in native Tickets surface.
+    pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
+        let actor = comparison_account(host)?;
+        let root = self.root.clone().ok_or("the project closed")?;
+        self.active_comparison(context, id)?.confirm_delivery(&root, target_tip, tree, actor)
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
@@ -599,7 +630,7 @@ impl From<&Discovery> for Row {
 fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, events: Vec::new(),
-        locations: locations(discovery), contributions: Vec::new(), error: None,
+        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
         && let Some(found) = discovery.found.first()
@@ -617,6 +648,9 @@ fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
         }
         view.definition = found.item.clone();
         view.contributions = contributions(store, &discovery.id).unwrap_or_default();
+        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+            .filter(|(reference, _)| is_panel_destination(reference))
+            .map(|(reference, tip)| Branch { reference, tip }).collect();
         match store.events_at(&discovery.id, &found.tip) {
             Ok(mut events) => {
                 for event in &mut events {

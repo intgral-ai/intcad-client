@@ -25,6 +25,10 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const compareButtons = useRef(new Map<string, HTMLButtonElement>());
   const returnToComparison = useRef<string | null>(null);
+  const returnToDelivery = useRef(false);
+  const deliveryButton = useRef<HTMLButtonElement>(null);
+  const [deliveryRef, setDeliveryRef] = useState('');
+  const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
   const detailId = detail?.id ?? null;
   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
@@ -64,7 +68,12 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
     previous.current = detailId;
   }, [detailId]);
   useEffect(() => {
-    if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
+    if (view.comparison?.formalDelivery) returnToDelivery.current = true;
+    else if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
+    else if (returnToDelivery.current) {
+      deliveryButton.current?.focus();
+      returnToDelivery.current = false;
+    }
     else if (returnToComparison.current) {
       compareButtons.current.get(returnToComparison.current)?.focus();
       returnToComparison.current = null;
@@ -135,6 +144,24 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
             </h1>
             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+            {canComment && !!detail.deliveryTargets?.length && (
+              <div className="space-y-2 rounded-md border border-border p-2">
+                <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
+                <select id="work-item-delivery-target" value={deliveryRef} onChange={event => setDeliveryRef(event.target.value)}
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+                  <option value="">—</option>
+                  {detail.deliveryTargets.map(branch => (
+                    <option value={branch.reference} key={branch.reference}>{branch.reference.replace(/^refs\/heads\//, '')}</option>
+                  ))}
+                </select>
+                {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
+                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || waiting || reply?.status === 'uncertain'}
+                  className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
+                  onClick={() => deliveryTarget && post({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
+                  {words.workItemsDeliveryOpen}
+                </button>
+              </div>
+            )}
             {canComment && detail.contributions?.map(branch => (
               <div key={branch.reference} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
                 <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>

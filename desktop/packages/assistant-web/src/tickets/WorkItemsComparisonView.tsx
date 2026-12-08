@@ -11,6 +11,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
 }) {
   const comparison = view.id;
   const candidate = view.candidate;
+  const formalDelivery = view.formalDelivery === true;
   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison });
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -27,25 +28,25 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
-    { stage: 2, name: words.workItemsCurrent, ref: view.targetRef, revision: view.targetTip, author: view.targetAuthor },
-    { stage: 3, name: words.workItemsIncoming, ref: view.sourceRef, revision: view.sourceTip, author: view.sourceAuthor },
+    { stage: 2, name: formalDelivery ? words.workItemsDeliveryTarget : words.workItemsCurrent, ref: view.targetRef, revision: view.targetTip, author: view.targetAuthor },
+    { stage: 3, name: formalDelivery ? words.workItemsDeliverySource : words.workItemsIncoming, ref: view.sourceRef, revision: view.sourceTip, author: view.sourceAuthor },
   ];
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-            {words.workItemsCompare}
+            {formalDelivery ? words.workItemsDeliveryHeading : words.workItemsCompare}
           </h1>
           <p className="break-all text-xs text-muted-foreground">{view.sourceRef.replace(/^refs\/heads\//, '')} → {view.targetRef.replace(/^refs\/heads\//, '')}</p>
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>
-            {view.published ? words.workItemsCloseComparison : words.cancel}
+            {view.published || view.delivery ? words.workItemsCloseComparison : words.cancel}
           </Button>
           <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate || !!thirdEditor}
             onClick={() => post({ type: 'ticket_work_items_compare_prepare', context, comparison })}>
-            {words.workItemsPrepare}
+            {formalDelivery ? words.workItemsDeliveryPrepare : words.workItemsPrepare}
           </Button>
         </div>
       </header>
@@ -73,7 +74,42 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           </div>)}
         </div>
         <p aria-live="polite" className="text-sm">{view.conflicts.length ? `${words.workItemsUnresolved}: ${unresolved}` : words.workItemsNoConflicts}</p>
-        {candidate && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+        {formalDelivery && candidate && <section className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <h2 className="text-sm font-semibold">{words.workItemsDeliveryFrozen}</h2>
+          <p className="break-all font-mono text-xs">{candidate.tree}</p>
+          {candidate.files?.length === 0 && <p className="text-xs">{words.workItemsDeliveryNoChanges}</p>}
+          <ul className="space-y-2 text-xs">
+            {candidate.files?.map(file => {
+              const image = view.preview;
+              const showImage = image?.stage === 4 && image.path === file.path && image.revision === candidate.commit && image.object === file.object;
+              return <li key={file.path} className="space-y-1 border-t border-border pt-2">
+                <p className="break-all font-medium">{file.path}</p>
+                <p className="break-all font-mono text-muted-foreground">{file.object ?? words.workItemsFileAbsent}</p>
+                {file.canPreview && <Button size="sm" variant="ghost" disabled={view.previewPending}
+                  aria-label={`${words.workItemsPreviewGeometry}: ${file.path}`}
+                  onClick={() => post({ type: 'ticket_work_items_compare_preview', context, comparison, path: file.path, stage: 4 })}>
+                  {words.workItemsPreviewGeometry}
+                </Button>}
+                {showImage && <img width={320} height={240} className="block h-auto max-w-full rounded"
+                  src={`data:image/png;base64,${image.png}`} alt={file.path} />}
+              </li>;
+            })}
+          </ul>
+          {view.delivery ? <div role="status" className="space-y-1">
+            <h3 className="text-sm font-semibold">{words.workItemsDeliveryRecorded}</h3>
+            <p className="break-all font-mono text-xs">{view.delivery.commit}</p>
+            <p className="break-all font-mono text-xs">{view.delivery.receipt}</p>
+          </div> : <>
+            <p className="text-xs text-muted-foreground">{words.workItemsDeliveryScope}</p>
+            {view.deliveryBlocked
+              ? <p role="status" className="text-xs">{words.workItemsDeliveryBlocked}</p>
+              : candidate.files && <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}
+                onClick={() => post({ type: 'ticket_work_items_delivery_confirm', context, comparison, targetTip: view.targetTip, tree: candidate.tree })}>
+                {words.workItemsDeliveryConfirm}
+              </Button>}
+          </>}
+        </section>}
+        {!formalDelivery && candidate && <div className="space-y-2 rounded-lg border border-border bg-card p-3">
           <h2 role="status" className="text-sm font-semibold">{view.published ? words.workItemsTaskPublished : words.workItemsCandidate}</h2>
           <p className="break-all font-mono text-xs">{candidate.commit}</p>
           {!view.published && <>

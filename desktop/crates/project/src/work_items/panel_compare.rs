@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{Choice, Git, Integration, IntegrationError, Lock, WorkItems, format};
+use super::deliver::{self, Confirm, Delivery};
 use super::integrate::{FrozenReview, publish_panel_task};
+use super::panel_delivery::{self, ReviewFile};
 use super::panel_preview::{ComparisonPicture, ComparisonPreviewJob, is_preview_file};
 use super::panel_third::ThirdEdit;
 
@@ -38,6 +40,9 @@ pub(super) struct Comparison {
     choices_locked: bool,
     candidate: Option<Frozen>,
     published: bool,
+    formal_delivery: bool,
+    delivery: Option<Delivery>,
+    delivery_blocked: bool,
     pub(super) preview: Option<ComparisonPicture>,
     pub(super) preview_pending: bool,
     pub(super) preview_error: Option<String>,
@@ -77,16 +82,21 @@ enum Side {
 struct Frozen {
     commit: String,
     tree: String,
+    files: Option<Vec<ReviewFile>>,
     #[serde(skip)]
     review: String,
+    #[serde(skip)]
+    parents: Vec<String>,
+    #[serde(skip)]
+    reviewer: String,
 }
 
 impl Comparison {
     pub(super) fn start(
-        store: &WorkItems, item: &str, source: &Branch, target: (&str, &str),
+        store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
     ) -> Result<Self, IntegrationError> {
         let mut integration = Integration::start_pinned(store.root(), (&source.reference, &source.tip), target)?;
-        if integration.base_commit() == integration.source_tip() {
+        if !formal_delivery && integration.base_commit() == integration.source_tip() {
             return Err(IntegrationError::Invalid("the contribution is already part of this task".into()));
         }
         integration.bind_review_item(Some(item))?;
@@ -115,6 +125,7 @@ impl Comparison {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
             target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, published: false,
+            formal_delivery, delivery: None, delivery_blocked: false,
             preview: None, preview_pending: false, preview_error: None, checkpoint: Some(checkpoint), third_edit: None,
         })
     }
@@ -168,6 +179,14 @@ impl Comparison {
     }
 
     pub(super) fn preview_job(&self, store: &WorkItems, path: &str, stage: u8) -> Result<ComparisonPreviewJob, String> {
+        if stage == 4 && self.formal_delivery {
+            let candidate = self.candidate.as_ref().ok_or("prepare a delivery candidate first")?;
+            let file = candidate.files.as_ref().and_then(|files| files.iter().find(|file| file.path == path && file.can_preview))
+                .ok_or("this candidate path has no native geometry preview")?;
+            let object = file.object.as_ref().ok_or("the candidate removed this file")?;
+            return Ok(ComparisonPreviewJob { git: store.git().clone(), revision: candidate.commit.clone(),
+                path: path.into(), stage, mode: file.mode.clone(), object: object.clone() });
+        }
         let revision = match stage {
             1 => &self.base,
             2 => &self.target_tip,
@@ -203,7 +222,7 @@ impl Comparison {
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self, root: &Path) -> Result<(), IntegrationError> {
+    pub(super) fn prepare(&mut self, root: &Path, actor: &str) -> Result<(), IntegrationError> {
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
         }
@@ -234,8 +253,21 @@ impl Comparison {
         })();
         match result {
             Ok(result) => {
-                self.candidate = Some(Frozen { commit: result.commit, tree: result.tree, review: result.review });
                 self.checkpoint = None;
+                let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
+                    parents: result.parents, reviewer: actor.into(), files: None };
+                if self.formal_delivery {
+                    let files = Git::open(root).map_err(IntegrationError::from).and_then(|git|
+                        panel_delivery::changes(&git.exact_local_objects(), &self.target_tip, &candidate.tree));
+                    match files {
+                        Ok(files) => candidate.files = Some(files),
+                        Err(error) => {
+                            self.candidate = Some(candidate);
+                            return Err(error);
+                        }
+                    }
+                }
+                self.candidate = Some(candidate);
                 Ok(())
             }
             Err(error) => {
@@ -247,25 +279,56 @@ impl Comparison {
     }
 
     pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
+        if self.formal_delivery {
+            return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
+        }
         let candidate = self.candidate.as_ref().filter(|candidate| candidate.commit == seen)
             .ok_or_else(|| IntegrationError::Invalid("publish only the candidate shown in this comparison".into()))?;
         if self.published {
             // Duplicate delivery of this UI action is only a replay of its receipt.
             return Ok(());
         }
-        let shown = FrozenReview {
-            item: Some(self.item.clone()), source_ref: self.source_ref.clone(), source: self.source_tip.clone(),
-            target_ref: self.target_ref.clone(), target: self.target_tip.clone(),
-            commit: candidate.commit.clone(), tree: candidate.tree.clone(),
-            parents: vec![self.target_tip.clone(), self.source_tip.clone()],
-        };
+        let shown = self.review(candidate);
         publish_panel_task(root, &self.item, &candidate.review, &shown)?;
         self.published = true;
         Ok(())
     }
 
+    fn review(&self, candidate: &Frozen) -> FrozenReview {
+        FrozenReview {
+            item: Some(self.item.clone()), source_ref: self.source_ref.clone(), source: self.source_tip.clone(),
+            target_ref: self.target_ref.clone(), target: self.target_tip.clone(),
+            commit: candidate.commit.clone(), tree: candidate.tree.clone(),
+            parents: candidate.parents.clone(),
+        }
+    }
+
+    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), String> {
+        let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
+            && candidate.files.is_some() && candidate.tree == tree && self.target_tip == expected)
+            .ok_or("confirm only the frozen delivery and target version shown in this comparison")?;
+        if candidate.reviewer != actor {
+            return Err("sign in with the account that prepared this delivery review".into());
+        }
+        if self.delivery.is_some() {
+            return Ok(()); // A replay must not write another receipt.
+        }
+        if self.delivery_blocked {
+            return Err("this delivery review is no longer eligible; close it and review again".into());
+        }
+        let shown = self.review(candidate);
+        let confirm = Confirm { review: candidate.review.clone(), item: self.item.clone(),
+            source: self.source_tip.clone(), target_ref: self.target_ref.clone(), target: self.target_tip.clone(),
+            candidate: candidate.tree.clone() };
+        // Any failed attempt requires a fresh review, even if a branch later
+        // returns to its previous OID. Do not rebase or retry the old approval.
+        self.delivery_blocked = true;
+        self.delivery = Some(deliver::deliver_panel(root, &confirm, &shown, actor).map_err(|error| error.to_string())?);
+        Ok(())
+    }
+
     pub(super) fn was_published(&self) -> bool {
-        self.published
+        self.published || self.delivery.is_some()
     }
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
