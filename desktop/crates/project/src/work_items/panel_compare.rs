@@ -32,6 +32,7 @@ pub(super) struct Comparison {
     target_author: Option<String>,
     base: String,
     conflicts: Vec<PathChoice>,
+    choices_locked: bool,
     candidate: Option<Frozen>,
     #[serde(skip)]
     checkpoint: Option<String>,
@@ -49,7 +50,6 @@ struct StagePreview {
     stage: u8,
     mode: String,
     object: String,
-    text: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -78,10 +78,8 @@ impl Comparison {
             .ok().filter(|name| !name.is_empty());
         let conflicts = integration.conflicts()?.into_iter().map(|conflict| PathChoice {
             path: conflict.path,
-            stages: conflict.stages.into_iter().map(|stage| {
-                let text = std::str::from_utf8(&stage.bytes).ok().filter(|text| !text.contains('\0'))
-                    .map(|text| text.chars().take(600).collect());
-                StagePreview { stage: stage.stage, mode: stage.mode, object: stage.object, text }
+            stages: conflict.stages.into_iter().map(|stage| StagePreview {
+                stage: stage.stage, mode: stage.mode, object: stage.object,
             }).collect(),
             choice: None,
         }).collect();
@@ -90,13 +88,13 @@ impl Comparison {
         Ok(Self {
             id: format::new_id(), item: item.into(), source_ref: source.reference.clone(), source_tip: source.tip.clone(),
             source_author: author(&source.tip), target_ref: target.0.into(), target_tip: target.1.into(),
-            target_author: author(target.1), base, conflicts, candidate: None, checkpoint: Some(checkpoint),
+            target_author: author(target.1), base, conflicts, choices_locked: false, candidate: None, checkpoint: Some(checkpoint),
         })
     }
 
     pub(super) fn choose(&mut self, path: &str, choice: &str) -> Result<(), IntegrationError> {
-        if self.candidate.is_some() {
-            return Err(IntegrationError::Invalid("the result is already frozen".into()));
+        if self.choices_locked {
+            return Err(IntegrationError::Invalid("the choices are fixed once preparation starts; cancel and reopen to change them".into()));
         }
         let side = match choice {
             "current" => Side::Current,
@@ -117,6 +115,7 @@ impl Comparison {
         }
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
+        self.choices_locked = true;
         let result = (|| {
             for conflict in integration.conflicts()? {
                 let side = self.conflicts.iter().find(|path| path.path == conflict.path).and_then(|path| path.choice)
@@ -141,7 +140,9 @@ impl Comparison {
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {
         if let Some(checkpoint) = &self.checkpoint {
-            Integration::resume(root, checkpoint)?.cancel()?;
+            Integration::cancel_checkpoint(root, checkpoint).map_err(|error| IntegrationError::Invalid(
+                format!("{error}; private comparison checkpoint `{checkpoint}` was preserved"),
+            ))?;
             self.checkpoint = None;
         }
         Ok(())

@@ -1534,16 +1534,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1880414,
-      "sha256": "d23bae046b00a8bd3da6152faf0362a216671efb2a928a202e033085094f1f3b"
+      "bytes": 1880261,
+      "sha256": "47000800b4bc20593d6581ff8f0025c4882dace64ff576a07c5bbd425f26b805"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 367568,
-      "sha256": "c10cbf504f21ccf91452ab44dd86b373bc7c61bc5957a09c5d1fcd889b8768d9"
+      "bytes": 367521,
+      "sha256": "4b6ea99b23ff60b4329446423576e4d55e4b05c58910772ad4e4ef94702fc566"
     }
   }
 }

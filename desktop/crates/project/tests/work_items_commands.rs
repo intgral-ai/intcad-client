@@ -187,20 +187,38 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
             ("Part.sc".into(), Some(bytes.to_vec()))]).unwrap();
         git.commit_object(&tree, &[parent.into()], "fixture version\n").unwrap()
     };
-    let base = revision(&initial, b"base\n");
-    let target = revision(&base, b"current\n");
-    let source = revision(&base, b"incoming\n");
+    // Git's normal text driver could merge these independent lines. CAD files
+    // still require a whole-file decision on both paths.
+    let before_bytes = b"{\n\"hole\": 1,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": false\n}\n";
+    let target_bytes = b"{\n\"hole\": 2,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": false\n}\n";
+    let source_bytes = b"{\n\"hole\": 1,\n\"width\": 10,\n\"height\": 20,\n\"units\": \"mm\",\n\"rib\": true\n}\n";
+    let base = revision(&initial, before_bytes);
+    let target = revision(&base, target_bytes);
+    let source = revision(&base, source_bytes);
     git.text(&["update-ref", &target_ref, &target, &initial]).unwrap();
     git.text(&["update-ref", &source_ref, &source]).unwrap();
     let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
     let head_worktrees = git.text(&["worktree", "list", "--porcelain"]).unwrap();
     let head = git.resolve("HEAD").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = git.git_dir().join("hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\ntouch unexpected-checkout-hook\n").unwrap();
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut panel = Panel::default();
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
     assert!(panel.start_comparison(&Host::default(), &context, &source_ref, &source).is_err());
     assert!(panel.start_comparison(&host, &context, &source_ref, &base).is_err());
+    let alternate = format!("refs/heads/{source_ref}");
+    git.text(&["update-ref", &alternate, &source]).unwrap();
+    git.text(&["update-ref", "-d", &source_ref, &source]).unwrap();
+    assert!(panel.start_comparison(&host, &context, &source_ref, &source).is_err(), "a literal ref must not resolve to another namespace");
+    git.text(&["update-ref", &source_ref, &source]).unwrap();
+    git.text(&["update-ref", "-d", &alternate, &source]).unwrap();
     panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = &view["comparison"];
@@ -209,6 +227,11 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     assert_eq!(comparison["sourceTip"], source);
     assert_eq!(comparison["base"], base);
     assert_eq!(comparison["conflicts"].as_array().unwrap().len(), 2);
+    assert!(comparison["conflicts"][0]["stages"][0].get("text").is_none());
+    let scratch_listing = git.text(&["worktree", "list", "--porcelain"]).unwrap();
+    let scratch = scratch_listing.lines().filter_map(|line| line.strip_prefix("worktree "))
+        .find(|path| path.contains("intcad-work-items")).unwrap();
+    assert!(!std::path::Path::new(scratch).join("unexpected-checkout-hook").exists());
     assert!(panel.prepare_comparison(&host, &context, comparison_id).is_err());
     panel.choose_comparison(&host, &context, comparison_id, "Bracket.sc", "current").unwrap();
     assert!(panel.prepare_comparison(&host, &context, comparison_id).is_err());
@@ -222,15 +245,47 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let id = view["comparison"]["id"].as_str().unwrap();
+    git.text(&["update-ref", &source_ref, &base, &source]).unwrap();
+    panel.cancel_comparison(&context, id).unwrap();
+    assert_eq!(git.resolve(&source_ref).unwrap(), base);
+    assert_eq!(git.resolve(&target_ref).unwrap(), target);
+    assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
+    git.text(&["update-ref", &source_ref, &source, &base]).unwrap();
+    panel.start_comparison(&host, &context, &source_ref, &source).unwrap();
+    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+    let id = view["comparison"]["id"].as_str().unwrap();
     panel.choose_comparison(&host, &context, id, "Bracket.sc", "current").unwrap();
     panel.choose_comparison(&host, &context, id, "Part.sc", "incoming").unwrap();
+    git.text(&["config", "user.name", ""]).unwrap();
+    assert!(panel.prepare_comparison(&host, &context, id).is_err());
+    assert!(panel.choose_comparison(&host, &context, id, "Bracket.sc", "incoming").is_err());
+    git.text(&["config", "user.name", "IntCAD Test"]).unwrap();
     panel.prepare_comparison(&host, &context, id).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
-    assert_eq!(git.parents(candidate).unwrap(), [target, source]);
-    assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), b"current\n");
-    assert_eq!(git.blob(candidate, "Part.sc").unwrap().unwrap(), b"incoming\n");
+    assert_eq!(git.parents(candidate).unwrap(), [target.clone(), source.clone()]);
+    assert_eq!(git.blob(candidate, "Bracket.sc").unwrap().unwrap(), target_bytes);
+    assert_eq!(git.blob(candidate, "Part.sc").unwrap().unwrap(), source_bytes);
     assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
+    panel.cancel_comparison(&context, id).unwrap();
+
+    let included = git.git_dir().join("comparison-included-config");
+    std::fs::write(&included, "[filter \"foreign\"]\nsmudge = false\n").unwrap();
+    git.text(&["config", "include.path", included.to_str().unwrap()]).unwrap();
+    let refused = panel.start_comparison(&host, &context, &source_ref, &source).unwrap_err();
+    assert!(refused.contains("executable Git filters"), "{refused}");
+    git.text(&["config", "--unset", "include.path"]).unwrap();
+
+    let attrs = git.tree_from(Some(&base), &[(".gitattributes".into(), Some(b"*.sc merge=text\n".to_vec()))]).unwrap();
+    let attrs_base = git.commit_object(&attrs, &[base], "force text merge\n").unwrap();
+    let attrs_target = revision(&attrs_base, target_bytes);
+    let attrs_source = revision(&attrs_base, source_bytes);
+    git.text(&["update-ref", &target_ref, &attrs_target, &target]).unwrap();
+    git.text(&["update-ref", &source_ref, &attrs_source, &source]).unwrap();
+    assert!(panel.refresh(&context));
+    let refused = panel.start_comparison(&host, &context, &source_ref, &attrs_source).unwrap_err();
+    assert!(refused.contains("whole file"), "{refused}");
+    assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -512,7 +512,7 @@ export interface WorkItemsSnapshot {
   } | null;
   error: string | null;
   comparison?: WorkItemsComparison | null;
-  comparison_error?: string | null;
+  comparisonError?: string | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
@@ -530,7 +530,8 @@ export interface WorkItemsComparison {
   targetTip: string;
   targetAuthor: string | null;
   base: string;
-  conflicts: { path: string; stages: { stage: number; mode: string; object: string; text: string | null }[]; choice: 'current' | 'incoming' | null }[];
+  conflicts: { path: string; stages: { stage: number; mode: string; object: string }[]; choice: 'current' | 'incoming' | null }[];
+  choicesLocked: boolean;
   candidate: { commit: string; tree: string } | null;
 }
 

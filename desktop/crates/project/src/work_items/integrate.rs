@@ -261,8 +261,10 @@ impl Integration {
                 unsafe_configuration.join("; ")
             )));
         }
-        let (source, source_tip) = resolve_ref(&git, source)?;
-        let (target, target_tip) = resolve_ref(&git, target)?;
+        require_safe_scratch_config(root)?;
+        let resolve = |reference| if expected.is_some() { resolve_exact_ref(&git, reference) } else { resolve_ref(&git, reference) };
+        let (source, source_tip) = resolve(source)?;
+        let (target, target_tip) = resolve(target)?;
         if expected.is_some_and(|pair| pair != (source_tip.as_str(), target_tip.as_str())) {
             return Err(IntegrationError::Invalid("a branch changed; refresh before opening a new comparison".into()));
         }
@@ -277,7 +279,7 @@ impl Integration {
             })?;
         let id = format::new_id();
         let worktree = git.private("worktrees")?.join(&id);
-        git.worktree_add(&worktree, &target_tip)?;
+        git.worktree_add_unpopulated(&worktree, &target_tip)?;
         let mut integration = Self {
             git,
             id,
@@ -299,10 +301,16 @@ impl Integration {
         std::fs::write(admin.join("intcad-integration-owner"), &registration)
             .map_err(|error| IntegrationError::Io(error.to_string()))?;
         integration.registration = Some(registration);
-        let merge = run_in(
-            &integration.worktree,
-            &["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip],
-        )?;
+        require_safe_scratch_config(&integration.worktree)?;
+        run_text(&integration.worktree, &["read-tree", "--reset", "-u", "HEAD"])?;
+        let mut merge_args = Vec::new();
+        if expected.is_some() {
+            // Use whole-file choices by default in the panel. Tracked attributes can
+            // override the default; the native-file postflight below fails closed.
+            merge_args.extend(["-c", "merge.default=binary"]);
+        }
+        merge_args.extend(["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip]);
+        let merge = run_in(&integration.worktree, &merge_args)?;
         let conflicts = integration.conflicts()?;
         if !merge.status.success() && conflicts.is_empty() {
             let message = String::from_utf8_lossy(&merge.stderr).trim().to_string();
@@ -311,6 +319,9 @@ impl Integration {
                 status: merge.status.code(),
                 stderr: message,
             }));
+        }
+        if expected.is_some() {
+            require_whole_files(&integration.git, &integration.base, &integration.target_tip, &integration.source_tip, &conflicts)?;
         }
         integration.last_snapshot = Some(snapshot(&integration.worktree, &admin)?);
         Ok(integration)
@@ -356,6 +367,16 @@ impl Integration {
 
     /// Reopen the owned detached worktree without running another merge.
     pub fn resume(root: &Path, id: &str) -> Result<Self, IntegrationError> {
+        Self::resume_checked(root, id, true)
+    }
+
+    pub(super) fn cancel_checkpoint(root: &Path, id: &str) -> Result<(), IntegrationError> {
+        // Removing a private scratch needs its exact registration and contents,
+        // not a guarantee that the shared branches still have their old tips.
+        Self::resume_checked(root, id, false)?.close()
+    }
+
+    fn resume_checked(root: &Path, id: &str, check_live_refs: bool) -> Result<Self, IntegrationError> {
         format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
         let git = Git::open(root)?.exact_local_objects();
         if git.is_partial_clone()? {
@@ -369,6 +390,7 @@ impl Integration {
         let worktree = parent.join(id);
         let record_path = parent.join(format!("{id}.json"));
         let admin = owned_worktree(&git, &worktree)?;
+        require_safe_scratch_config(&worktree)?;
         let bytes = read_regular(&record_path)?;
         let record: Checkpoint = serde_json::from_slice(&bytes)
             .map_err(|error| IntegrationError::Invalid(format!("invalid integration checkpoint `{id}`: {error}")))?;
@@ -382,7 +404,11 @@ impl Integration {
             registration: Some(record.registration), last_snapshot: Some(record.snapshot),
         };
         integration.verify_registration()?;
-        integration.check_parents(&admin)?;
+        if check_live_refs {
+            integration.check_parents(&admin)?;
+        } else {
+            integration.check_scratch_parents(&admin)?;
+        }
         integration.verify_snapshot(&admin)?;
         integration.conflicts()?;
         Ok(integration)
@@ -447,6 +473,10 @@ impl Integration {
 
     fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
         self.check_refs()?;
+        self.check_scratch_parents(admin)
+    }
+
+    fn check_scratch_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
         let head = read_regular(&admin.join("HEAD"))?;
         let merge_head = read_regular(&admin.join("MERGE_HEAD"))?;
         if head.strip_suffix(b"\n") != Some(self.target_tip.as_bytes())
@@ -556,7 +586,7 @@ impl Integration {
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
     pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
         self.bind_review_item(item)?;
-        self.verify_before_edit()?;
+        let admin = self.verify_before_edit()?;
         let item = self.item.as_deref();
         if let Some(item) = item {
             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
@@ -571,6 +601,9 @@ impl Integration {
             ));
         }
         let tree = run_text(&self.worktree, &["write-tree"])?;
+        // Git can update its index's cache-tree extension while writing a tree.
+        // Preserve this exact index if commit creation or review publication fails.
+        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
         if let Some(item) = item {
             let definition = format::Item::path(item);
             let bytes = self.git.blob(&tree, &definition)?
@@ -795,6 +828,46 @@ fn resolve_ref(git: &Git, name: &str) -> Result<(String, String), IntegrationErr
     Err(IntegrationError::Missing(name.into()))
 }
 
+fn resolve_exact_ref(git: &Git, name: &str) -> Result<(String, String), IntegrationError> {
+    if (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+        && let Some(tip) = git.ref_target(name)?
+    {
+        return Ok((name.into(), tip));
+    }
+    Err(IntegrationError::Missing(name.into()))
+}
+
+fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, conflicts: &[Conflict]) -> Result<(), IntegrationError> {
+    let paths = |tip: &str| -> Result<Vec<String>, IntegrationError> {
+        let result = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tip])?;
+        if !result.status.success() {
+            return Err(IntegrationError::Invalid("could not verify CAD merge paths".into()));
+        }
+        let names = String::from_utf8(result.stdout).map_err(|_| IntegrationError::Invalid("a merge path is not UTF-8".into()))?;
+        Ok(names.split_terminator('\0').map(str::to_owned).collect())
+    };
+    let source_paths: std::collections::BTreeSet<_> = paths(source)?.into_iter().collect();
+    for path in paths(target)? {
+        let design = Path::new(&path).extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| solidcraft_io::is_design_ext(ext) || ext.eq_ignore_ascii_case("json"));
+        if design && source_paths.contains(&path)
+            && git.tree_entry(target, &path)? != git.tree_entry(source, &path)?
+            && !conflicts.iter().any(|conflict| conflict.path == path)
+        {
+            return Err(IntegrationError::Invalid(format!("`{path}` changed on both sides; configure Git to merge it as a whole file and reopen the comparison")));
+        }
+    }
+    Ok(())
+}
+
+fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
+    let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
+    if result.status.code() != Some(1) {
+        return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
+    }
+    Ok(())
+}
+
 fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, IntegrationError> {
     let output = run_in(worktree, &["ls-files", "-u", "-z"])?;
     if !output.status.success() {
@@ -845,9 +918,12 @@ fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, Integration
 }
 
 fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, IntegrationError> {
+    let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
+    no_hooks.push(directory.join(".git").join("intcad-no-hooks"));
     std::process::Command::new("git")
         .current_dir(directory)
-        .args(["-c", "core.quotepath=false", "--no-pager"])
+        .arg("-c").arg(no_hooks)
+        .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")

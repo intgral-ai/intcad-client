@@ -72,16 +72,14 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
               const stage = path.stages.find(entry => entry.stage === side.stage);
               return <div key={side.stage} className="min-w-0 space-y-1 rounded border border-border bg-card p-2">
                 <h3 className="text-xs font-semibold">{side.name}</h3>
-                {stage ? <>
-                  <p className="break-all font-mono text-xs text-muted-foreground">{stage.object} · {stage.mode}</p>
-                  {stage.text && <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all text-xs">{stage.text}</pre>}
-                </> : <p className="text-xs">{words.workItemsFileAbsent}</p>}
+                {stage ? <p className="break-all font-mono text-xs text-muted-foreground">{stage.object} · {stage.mode}</p>
+                  : <p className="text-xs">{words.workItemsFileAbsent}</p>}
               </div>;
             })}
           </div>
           <div className="flex flex-wrap gap-2">
             {(['current', 'incoming'] as const).map(choice => (
-              <button type="button" key={choice} aria-pressed={path.choice === choice} disabled={!canChoose || !!view.candidate}
+              <button type="button" key={choice} aria-pressed={path.choice === choice} disabled={!canChoose || view.choicesLocked}
                 className="rounded border border-border px-2 py-1 text-xs hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
                 onClick={() => post({ type: 'ticket_work_items_compare_choose', context, comparison, path: path.path, choice })}>
                 {choice === 'current' ? words.workItemsKeepCurrent : words.workItemsTakeIncoming}

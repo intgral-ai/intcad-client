@@ -134,7 +134,11 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if app.tickets.work_items.has_open_comparison() {
+    if app.tickets.work_items.has_open_comparison()
+        && app.shell.right_rail_panel.is_some()
+        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+        && app.tickets.web_host == Some(true)
+    {
         return true;
     }
     app.tickets.expanded && (app.tickets.selected.is_some() || app.tickets.goal.is_some())
@@ -1316,6 +1320,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
+            let response_current = app.tickets.work_items.comparison_matches(context,
+                (kind != "ticket_work_items_compare").then_some(id));
             let result = if kind == "ticket_work_items_compare_cancel" {
                 app.tickets.work_items.cancel_comparison(context, id)
             } else if app.account.is_installed() {
@@ -1330,7 +1336,9 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             } else {
                 Err("sign in to prepare a local comparison".into())
             };
-            app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+            if response_current {
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+            }
             result
         }
         "ticket_work_items_comment" if app.account.is_installed() => {

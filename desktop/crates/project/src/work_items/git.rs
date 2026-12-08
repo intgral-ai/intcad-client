@@ -653,13 +653,25 @@ impl Git {
 
     /// Add a detached worktree at a private path, based on `revision`.
     pub fn worktree_add(&self, path: &Path, revision: &str) -> Result<(), GitError> {
+        self.worktree_add_with_checkout(path, revision, true)
+    }
+
+    pub(super) fn worktree_add_unpopulated(&self, path: &Path, revision: &str) -> Result<(), GitError> {
+        self.worktree_add_with_checkout(path, revision, false)
+    }
+
+    fn worktree_add_with_checkout(&self, path: &Path, revision: &str, checkout: bool) -> Result<(), GitError> {
         let mut args: Vec<OsString> = vec![
+            "-c".into(), self.no_hooks_option(),
             "worktree".into(),
             "add".into(),
             "--detach".into(),
             "--quiet".into(),
-            path.as_os_str().into(),
         ];
+        if !checkout {
+            args.push("--no-checkout".into());
+        }
+        args.push(path.as_os_str().into());
         args.push(revision.into());
         let output = self.output(&args)?;
         if !output.status.success() {

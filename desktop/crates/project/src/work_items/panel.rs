@@ -138,6 +138,11 @@ impl Panel {
         }
     }
 
+    pub fn comparison_matches(&self, context: &str, id: Option<&str>) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.context == context
+            && view.comparison.as_ref().map(|comparison| comparison.id.as_str()) == id)
+    }
+
     fn active_comparison(&mut self, context: &str, id: &str) -> Result<&mut Comparison, String> {
         self.snapshot.as_mut().filter(|view| view.context == context)
             .and_then(|view| view.comparison.as_mut()).filter(|comparison| comparison.id == id)

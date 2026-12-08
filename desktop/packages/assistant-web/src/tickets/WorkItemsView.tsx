@@ -68,7 +68,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     }
   }, [view.comparison?.id]);
   if (view.comparison) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
-    canChoose={canComment} error={view.comparison_error} />;
+    canChoose={canComment} error={view.comparisonError} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
   return (
@@ -85,7 +85,7 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
-        {view.comparison_error && <Notice variant="destructive"><Notice.Message>{view.comparison_error}</Notice.Message></Notice>}
+        {view.comparisonError && <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>}
         {reply?.status === 'recorded' && (
           <div role="status" className="mb-3 text-sm">
             <p>{words.workItemsCommentRecorded}</p>
