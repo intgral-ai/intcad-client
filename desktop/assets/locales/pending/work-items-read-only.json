@@ -11,7 +11,11 @@
     "ui.work_items_submit_comment": "Submit comment",
     "ui.work_items_comment_stale": "The local work item changed. Refresh and submit again; your draft is still here.",
     "ui.work_items_comment_recorded": "Recorded locally",
-    "ui.work_items_comment_recording": "Recording…"
+    "ui.work_items_comment_recording": "Recording…",
+    "ui.work_items_comment_recovery": "The comment is saved. Recover the checkout before making another change.",
+    "ui.work_items_comment_uncertain": "Could not verify whether the comment was saved. Keep the draft and check the local branch before retrying.",
+    "ui.work_items_orphan_draft": "Unsubmitted comment — item not found",
+    "ui.work_items_copy_draft": "Copy draft"
   },
   "zh": {
     "ui.work_items_title": "工作项",
@@ -25,6 +29,10 @@
     "ui.work_items_submit_comment": "提交评论",
     "ui.work_items_comment_stale": "本地工作项已更新。草稿仍在，请刷新后重新提交。",
     "ui.work_items_comment_recorded": "已记录到本地",
-    "ui.work_items_comment_recording": "正在记录…"
+    "ui.work_items_comment_recording": "正在记录…",
+    "ui.work_items_comment_recovery": "评论已保存。请先恢复工作区，再进行下一次修改。",
+    "ui.work_items_comment_uncertain": "无法确认评论是否已保存。请保留草稿，先检查本地分支再重试。",
+    "ui.work_items_orphan_draft": "评论未提交：找不到工单",
+    "ui.work_items_copy_draft": "复制草稿"
   }
 }

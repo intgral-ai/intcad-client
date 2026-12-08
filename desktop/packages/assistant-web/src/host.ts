@@ -491,7 +491,8 @@ export type TicketStringKey =
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
-  | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording';
+  | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
+  | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft';
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -507,9 +508,10 @@ export interface WorkItemsSnapshot {
   } | null;
   error: string | null;
   comment?: ({ request: string } & (
-    | { status: 'recorded'; commit: string }
+    | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
     | { status: 'refused'; error: string }
+    | { status: 'uncertain'; error: string }
   )) | null;
 }
 

@@ -206,6 +206,11 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(saved.actor, "Pat");
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     assert_eq!(git.resolve(&reference).unwrap(), commit, "duplicate click must not record another event");
+    assert_eq!(result(&panel)["status"], "recorded", "transport replay cannot erase the original receipt");
+    assert_eq!(result(&panel)["commit"], commit);
+    assert!(panel.refresh(&context));
+    panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
+    assert_eq!(result(&panel)["commit"], commit, "local refresh cannot forget a published request");
     panel.observe(None);
     panel.observe(Some(&root));
     panel.submit_comment(&host, &context, id, &commit, "late", "Must not be recorded");

@@ -1,6 +1,6 @@
 //! Local, read-only snapshots for the existing Tickets view.
 
-use std::path::{Path, PathBuf};
+use std::{collections::{BTreeSet, VecDeque}, path::{Path, PathBuf}};
 
 use serde::Serialize;
 
@@ -18,17 +18,18 @@ pub struct Snapshot {
     comment: Option<CommentReply>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct CommentReply {
     request: String,
     #[serde(flatten)]
     result: CommentResult,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum CommentResult {
-    Recorded { commit: String },
+    Recorded { commit: String, needs_recovery: bool },
+    Uncertain { error: String },
     Stale,
     Refused { error: String },
 }
@@ -68,18 +69,28 @@ pub struct Panel {
     snapshot: Option<Snapshot>,
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
+    comment_receipts: VecDeque<CommentReply>,
+    uncertain_items: BTreeSet<String>,
 }
 
 impl Panel {
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
-        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
             return;
         }
+        if let Some(receipt) = self.comment_receipts.iter().find(|receipt| receipt.request == request) {
+            if view.comment.as_ref().is_none_or(|latest| latest.request == request) {
+                view.comment = Some(receipt.clone());
+            }
+            return;
+        }
         let refuse = |error: &str| CommentResult::Refused { error: error.into() };
-        let result = if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
+        let result = if self.uncertain_items.contains(id) {
+            CommentResult::Uncertain { error: "check the local branch and recover the previous write before retrying".into() }
+        } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
@@ -94,11 +105,21 @@ impl Panel {
         } else {
             refuse("sign in to submit a Work Items comment")
         };
-        if matches!(result, CommentResult::Recorded { .. }) {
+        let reply = CommentReply { request: request.into(), result };
+        if matches!(reply.result, CommentResult::Uncertain { .. }) {
+            self.uncertain_items.insert(id.into());
+        }
+        if matches!(reply.result, CommentResult::Recorded { .. }) {
             self.read(Some(id));
         }
+        if matches!(reply.result, CommentResult::Recorded { .. } | CommentResult::Uncertain { .. }) {
+            if self.comment_receipts.len() == 32 {
+                self.comment_receipts.pop_front();
+            }
+            self.comment_receipts.push_back(reply.clone());
+        }
         if let Some(view) = self.snapshot.as_mut() {
-            view.comment = Some(CommentReply { request: request.into(), result });
+            view.comment = Some(reply);
         }
     }
 
@@ -109,6 +130,8 @@ impl Panel {
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
+        self.comment_receipts.clear();
+        self.uncertain_items.clear();
         self.read(None);
     }
 
@@ -214,8 +237,8 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
         let update = RefUpdate { name: reference.into(), new: commit.clone(), old: seen.into() };
         // A checked-out task must be installed with its index and work tree;
         // another checkout owns its own branch publication.
-        action::publish_target(git, update, &[])?;
-        Ok(CommentResult::Recorded { commit })
+        Ok(finish_comment_publication(git, update, &path, &bytes,
+            |git, update| action::publish_target(git, update, &[])))
     };
     match write() {
         Ok(result) => result,
@@ -228,6 +251,60 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
                 CommentResult::Refused { error: error.to_string() }
             }
         }
+    }
+}
+
+fn finish_comment_publication(
+    git: &super::Git,
+    update: RefUpdate,
+    path: &str,
+    bytes: &[u8],
+    publish: impl FnOnce(&super::Git, RefUpdate) -> Result<(), super::ActionError>,
+) -> CommentResult {
+    let commit = update.new.clone();
+    if let Err(error) = publish(git, update.clone()) {
+        // Publishing a checked-out branch can fail *after* advancing its ref.
+        // Check the exact event bytes at the current ref before offering retry.
+        let original_error = error.to_string();
+        match git.ref_target(&update.name) {
+            Ok(Some(tip)) if tip == commit => return CommentResult::Recorded { commit, needs_recovery: true },
+            Ok(Some(tip)) => match git.tree_entry(&tip, path) {
+                Ok(Some((mode, blob))) if mode == "100644" && git.hash_blob(bytes).is_ok_and(|expected| expected == blob) => {
+                    return CommentResult::Recorded { commit, needs_recovery: true };
+                }
+                Ok(None) if tip != update.old => return CommentResult::Stale,
+                Ok(None) => {}
+                _ => return CommentResult::Uncertain { error: original_error },
+            },
+            _ => return CommentResult::Uncertain { error: original_error },
+        }
+        return CommentResult::Refused { error: original_error };
+    }
+    CommentResult::Recorded { commit, needs_recovery: false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_items::{Git, test_support::scratch_repo};
+
+    #[test]
+    fn comment_published_before_cleanup_failure_gets_a_recovery_receipt() {
+        let root = scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let path = Item::event_path("t01", "comment-fixture");
+        let bytes = format::event_bytes(&Event::new("comment", "Pat".into(), Some("Saved".into()))).unwrap();
+        let tree = git.tree_from(Some(&base), &[(path.clone(), Some(bytes.clone()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "comment\n").unwrap();
+        let update = RefUpdate { name: "refs/heads/main".into(), old: base, new: commit.clone() };
+        let receipt = finish_comment_publication(&git, update, &path, &bytes, |git, update| {
+            git.update_ref(&update)?;
+            Err(super::super::ActionError::Verification("cleanup interrupted".into()))
+        });
+        assert!(matches!(receipt, CommentResult::Recorded { ref commit, needs_recovery: true } if commit == &git.resolve("HEAD").unwrap()));
+        assert_eq!(git.blob("HEAD", &path).unwrap().unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

@@ -45,7 +45,8 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
     post({ type: 'ticket_work_items_refresh', context });
   };
   const submit = () => {
-    if (!canComment || !detailId || !tip || waiting || refreshing || reply?.status === 'stale' || !draft.trim()) return;
+    if (!canComment || !detailId || !tip || waiting || refreshing
+      || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSubmitted({ id: detailId, request });
     post({ type: 'ticket_work_items_comment', context, id: detailId, tip, request, text: draft });
@@ -71,7 +72,20 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
-        {reply?.status === 'recorded' && <p role="status" className="mb-3 text-sm">{words.workItemsCommentRecorded}</p>}
+        {reply?.status === 'recorded' && (
+          <div role="status" className="mb-3 text-sm">
+            <p>{words.workItemsCommentRecorded}</p>
+            {reply.needs_recovery && <p>{words.workItemsCommentRecovery}</p>}
+          </div>
+        )}
+        {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
+          <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
+            <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
+            <p className="break-all font-mono text-xs text-muted-foreground">{id}</p>
+            <Textarea data-recovery-draft aria-label={words.workItemsOrphanDraft} readOnly rows={3} value={text} />
+            <Button size="sm" variant="ghost" onClick={() => post({ type: 'copy', text })}>{words.workItemsCopyDraft}</Button>
+          </section>
+        ))}
         {!detail ? (
           <ul className="divide-y divide-border">
             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
@@ -133,8 +147,9 @@ export function WorkItemsView({ view, words, canComment }: { view: WorkItemsSnap
                 onChange={event => updateDraft(detail.id, event.target.value)} />
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+              {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
-              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale'}>
+              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}
               </Button>
             </form>}
