@@ -1054,7 +1054,9 @@ class ColdStartTests(unittest.TestCase):
                     directory = Path(local["SCCACHE_DIR"])
                     self.assertEqual(list(directory.iterdir()), [])
                     (directory / "compiler-entry").write_bytes(b"first-build-output")
-                    self.assertTrue(cache.package_from_environment(env | local))
+                    self.assertTrue(cache.package_from_environment(env | local | {
+                        "INTCAD_CACHE_RECEIPT": read_output(out)["materialization"],
+                    }))
                     save_env = env | {"INTCAD_CACHE_ARTIFACT": read_output(out)["path"],
                                       "INTCAD_CACHE_RESTORE_STATE": facts["available"]}
                     put = FakeConnection(FakeResponse(200, b"", {}))
@@ -1671,10 +1673,34 @@ class PackageTests(unittest.TestCase):
             "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
             "INTCAD_DESKTOP_CACHE_LINUX": "true",
         }
+        if cache_dir.is_relative_to(root):
+            wrapper = fake_wrapper(root)
+            receipt, _ = cache._materialization("linux-x64", root, wrapper, cache_dir)
+            environ.update(RUSTC_WRAPPER=str(wrapper), INTCAD_CACHE_RECEIPT=receipt)
         environ.update(overrides)
         with redirect_stdout(io.StringIO()) as stdout:
             result = cache.package_from_environment(environ, "linux-x64")
         return result, read_output(output), stdout.getvalue()
+
+    def test_linux_package_requires_receipt_even_for_a_cache_inside_runner_temp(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, output, _ = self.package(root, make_cache(root), INTCAD_CACHE_RECEIPT="")
+            self.assertFalse(result)
+            self.assertEqual(output, {"packed": "false"})
+
+    def test_archive_watchdog_runs_inside_the_unprivileged_launcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "cache"
+            directory.mkdir()
+            with patch.object(cache.subprocess, "run") as launch:
+                cache._linux_snapshot_worker("pack", directory, stdout=io.BytesIO())
+            command = launch.call_args.args[0]
+            self.assertEqual(tuple(command[:5]), cache.LINUX_SNAPSHOT_LAUNCHER)
+            self.assertEqual(command[5:9], [
+                "/usr/bin/timeout", "--foreground", "--kill-after=5s", f"{cache.SNAPSHOT_WALL_SECONDS}s",
+            ])
+            self.assertNotIn("timeout", launch.call_args.kwargs)
 
     def test_package_writes_one_valid_bounded_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary:

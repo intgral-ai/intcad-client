@@ -1459,13 +1459,18 @@ def _linux_snapshot_worker(operation, directory, *, stdin=None, stdout=None):
         shutil.copyfile(Path(__file__), helper)
         helper.chmod(0o444)
         work.chmod(0o711)
+        # Time the worker under its own identity. Killing only sudo would
+        # not prove that the worker stopped using the private descriptors.
+        # The worker never spawns children; foreground timeout can reap it
+        # even if it needs to escalate to KILL. The job bounds launcher setup.
         subprocess.run(
-            [*LINUX_SNAPSHOT_LAUNCHER, "/usr/bin/python3", "-I", "-B", os.fspath(helper),
+            [*LINUX_SNAPSHOT_LAUNCHER, "/usr/bin/timeout", "--foreground", "--kill-after=5s",
+             f"{SNAPSHOT_WALL_SECONDS}s", "/usr/bin/python3", "-I", "-B", os.fspath(helper),
              "_linux-snapshot-worker", operation, os.fspath(directory)],
             cwd="/", env={"PATH": "/usr/bin:/bin"},
             stdin=subprocess.DEVNULL if stdin is None else stdin,
             stdout=subprocess.DEVNULL if stdout is None else stdout,
-            stderr=subprocess.DEVNULL, check=True, timeout=SNAPSHOT_WALL_SECONDS,
+            stderr=subprocess.DEVNULL, check=True,
         )
 
 
@@ -1630,9 +1635,10 @@ def package_from_environment(environ=None, platform=None):
             return False
         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
         cache, runner_temp = _valid_cache(environ, platform)
-        if runner_temp not in cache.parents:
+        if platform == "linux-x64":
             _require(approved_local_cache(environ, platform, environ.get("INTCAD_CACHE_RECEIPT")) is not None,
                      "Linux sandbox cache does not match the materialization receipt")
+        if runner_temp not in cache.parents:
             snapshot = _pack_linux_sandbox_cache(cache, runner_temp)
         else:
             snapshot = create_snapshot(cache, runner_temp)
