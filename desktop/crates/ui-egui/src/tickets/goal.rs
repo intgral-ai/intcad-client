@@ -66,6 +66,15 @@ impl State {
         self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
     }
 
+    /// A review that still owns the page: a worker is preparing, or an
+    /// actionable review is shown. Terminal history, publication and delivery
+    /// outcomes keep their text but do not block the read-only result view.
+    pub(super) fn blocking_review(&self) -> bool {
+        self.busy()
+            || matches!(self.reply(false).map(|reply| &reply.outcome), Some(Outcome::Pending | Outcome::Ready { .. }))
+            || matches!(self.reply(true).map(|reply| &reply.outcome), Some(Outcome::Pending | Outcome::DeliveryReady { .. }))
+    }
+
     pub(super) fn delivery_hold(&self, snapshot: &Value) -> Option<&DeliveryChangeOutcome> {
         let target = snapshot["history"]["target"].as_str()?;
         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))

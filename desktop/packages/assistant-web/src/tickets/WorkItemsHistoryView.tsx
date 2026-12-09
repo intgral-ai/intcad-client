@@ -82,8 +82,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
   const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
   const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
-  const active = signedIn && page && history?.status === 'receipts' && review?.page === page
-    && review.generation === history.generation ? review : null;
+  // A recorded change is a finished read-only outcome. Keep it (and the
+  // resulting-version entry) visible if the account signs out afterwards.
+  const recordedTerminal = nativeReply?.status === 'delivery_result' && nativeReply.result.status === 'recorded'
+    && nativeReply.context === context && nativeReply.item === item && nativeReply.tip === pin?.tip;
+  const active = page && history?.status === 'receipts' && review?.page === page
+    && review.generation === history.generation && (signedIn || recordedTerminal) ? review : null;
   const activeSnapshot = page && history?.status === 'receipts' && snapshot?.page === page
     && snapshot.generation === history.generation && !pinExpired
     && history.receipts.some(receipt => receipt.commit === snapshot.commit && receipt.path === snapshot.receiptPath) ? snapshot : null;
@@ -144,7 +148,9 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
           setSnapshot(null);
         }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
-        busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
+        busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired}
+        snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals}
+        snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy} onClose={() => {
           returnFromReview.current = true;
           setReview(null);
         }} /> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
@@ -188,11 +194,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
                 if (element instanceof HTMLButtonElement) snapshotButtons.current.set(key, element);
                 else snapshotButtons.current.delete(key);
               }} onClick={() => {
-                const attempt = { page, context, item, generation: history.generation, commit: receipt.commit,
+                const attempt = { kind: 'snapshot' as const, page, context, item, generation: history.generation, commit: receipt.commit,
                   receiptPath: receipt.path, request: snapshotRequestId() };
                 snapshotFocus.current = `${receipt.commit}/${receipt.path}`;
                 setSnapshot(attempt);
-                post({ type: 'ticket_work_items_snapshot_open', ...attempt });
+                post({ type: 'ticket_work_items_snapshot_open', page, context, item,
+                  generation: attempt.generation, commit: attempt.commit, receiptPath: attempt.receiptPath, request: attempt.request });
               }}>{words.workItemsSnapshotOpen}</Button>
               {signedIn && (['undo', 'restore'] as const).map(operation => {
                 const key = `${receipt.commit}/${receipt.path}/${operation}`;

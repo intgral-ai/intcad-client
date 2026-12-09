@@ -517,7 +517,7 @@ export type TicketStringKey =
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
-  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString;
+  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString;
 
 type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
   | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
@@ -529,6 +529,13 @@ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Clo
   | 'Path' | 'PathTooLong' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Ready' | 'Preparing'
   | 'Recorded' | 'Commit' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
   | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
+
+type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
+  | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
+  | 'Evidence' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'Definition' | 'Activity' | 'NoActivity'
+  | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'EvidenceStale' | 'EvidenceUnverified'
+  | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete' | 'Unsupported'
+  | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Model' | 'Choose' | 'Path'}`;
 
 type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Confirm' | 'History' | 'HistoryHeading'
   | 'HistoryClose' | 'HistoryStale' | 'Reading' | 'Confirming' | 'HistoryReading' | 'Pass' | 'Miss' | 'Uncovered' | 'Stale' | 'Refused' | 'Recorded'
@@ -604,12 +611,17 @@ type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_delivery_change_close' }
 );
 export type DeliveredSnapshotPin = { id: string; context: string; generation: string; item: string; commit: string; receiptPath: string };
+export type DeliveredResultRequest = {
+  id: string; context: string; generation: string; item: string; target: string; receiptPath: string;
+  parent: string; commit: string;
+} & ({ operation: 'undo' } | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string });
 export type DeliveredModel = { path: string; mode: string; object: string };
 type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
   { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
-export type DeliveredSnapshotRefusal = { page: string; request: string; snapshot: string | null } &
+export type DeliveredSnapshotRefusal = { page: string; request: string; kind?: 'snapshot' | 'result'; snapshot: string | null } &
   (DeliveredSnapshotError | { status: 'request_limit' });
-type DeliveredModelPin = { id: string; snapshot: DeliveredSnapshotPin; model: DeliveredModel };
+type DeliveredModelPin = { id: string; model: DeliveredModel } & (
+  { snapshot: DeliveredSnapshotPin } | { result: DeliveredResultRequest });
 type DeliveredModelReply = { request: string; pin: DeliveredModelPin } & (
   | { status: 'pending' }
   | { status: 'ready'; png: string }
@@ -624,15 +636,51 @@ interface DeliveredSnapshotView {
   notices: { path: string; status: 'limited' | 'unclassified'; reason: 'json_blob_size' | 'json_parser_limit' | 'json_unreadable' }[];
   noticesOverflow: boolean;
 }
-export type DeliveredSnapshotReply = { page: string; request: string; model?: DeliveredModelReply | null } & (
+export type DeliveredResultApplicability =
+  | { status: 'locally_recomputed'; check: WorkItemsGoalCheck }
+  | { status: 'stale'; reasons: string[] }
+  | { status: 'reported_unverified'; reasons: string[] };
+export interface DeliveredResultEvidence {
+  path: string;
+  kind: string;
+  actor: string;
+  actorProvenance: 'reported_unverified';
+  candidate: string | null;
+  requirement: string | null;
+  applicability: DeliveredResultApplicability;
+}
+export type DeliveredResultHeader = ({ operation: 'undo' } | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string })
+  & { partial: boolean; parent: string; commit: string; paths: string[] };
+export interface DeliveredResultView {
+  request: DeliveredResultRequest;
+  header: DeliveredResultHeader;
+  definition: DeliveredSnapshotView['definition'] | null;
+  activity: DeliveredSnapshotView['activity'];
+  models: DeliveredModel[];
+  notices: DeliveredSnapshotView['notices'];
+  noticesOverflow: boolean;
+  evidence: DeliveredResultEvidence[];
+}
+export type DeliveredSnapshotReply = { page: string; request: string; kind?: 'snapshot'; model?: DeliveredModelReply | null } & (
   | { status: 'pending'; pin: DeliveredSnapshotPin }
   | { status: 'ready'; view: DeliveredSnapshotView }
   | DeliveredSnapshotError
 );
+export type DeliveredResultReply = { page: string; request: string; kind: 'result'; model?: DeliveredModelReply | null } & (
+  | { status: 'pending'; pin: DeliveredResultRequest }
+  | { status: 'ready'; view: DeliveredResultView }
+  | DeliveredSnapshotError
+);
+export type DeliveredViewReply = DeliveredSnapshotReply | DeliveredResultReply;
 type DeliveredSnapshotAction = { page: string; context: string } & (
   | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
   | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
   | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
+);
+type DeliveredResultAction = { page: string; context: string } & (
+  | { type: 'ticket_work_items_result_open'; request: string; generation: string; commit: string }
+  | { type: 'ticket_work_items_result_model'; request: string; result: string; path: string }
+  | { type: 'ticket_work_items_result_close'; result: string }
 );
 type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
 export type WorkItemsHistoryTargets =
@@ -726,7 +774,8 @@ export type WorkItemsComparisonOpen =
   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
 
 type WorkItemsPanelAction = (
-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | DeliveredSnapshotAction
+  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+  | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
@@ -760,7 +809,7 @@ export interface TicketsState {
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
-  workItemsSnapshot?: DeliveredSnapshotReply | null;
+  workItemsSnapshot?: DeliveredViewReply | null;
   workItemsSnapshotRefusals?: DeliveredSnapshotRefusal[];
   workItemsSnapshotRefusalOverflow?: boolean;
   workItemsSnapshotBusy?: boolean;

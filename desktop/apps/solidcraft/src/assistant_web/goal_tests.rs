@@ -763,6 +763,160 @@ fn settle_snapshot(fixture: &mut Goal) {
     }
 }
 
+fn recorded_delivery(fixture: &mut Goal, history: &Value) -> String {
+    let preview = delivery_preview(fixture, history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
+    let confirm = delivery_confirm(&preview, &view);
+    fixture.post(confirm);
+    fixture.ready();
+    fixture.frame(vec![], false, |_| {});
+    let state = fixture.state();
+    let result = state["workItemsDeliveryChange"]["result"].clone();
+    assert_eq!(result["status"], "recorded", "{state}");
+    result["commit"].as_str().unwrap().to_owned()
+}
+
+fn result_open(fixture: &mut Goal, history: &Value, commit: &str, request: &str) -> Value {
+    json!({"type":"ticket_work_items_result_open", "page":fixture.state()["workItemsGoalPage"],
+        "context":history["context"], "generation":history["generation"], "commit":commit, "request":request})
+}
+
+fn assert_view_refusal(state: &Value, action: &Value, kind: &str, status: &str) -> Value {
+    state["workItemsSnapshotRefusals"].as_array().unwrap().iter()
+        .find(|reply| reply["request"] == action["request"]).cloned()
+        .map(|reply| {
+            assert_eq!(reply["page"], action["page"]);
+            assert_eq!(reply["kind"], kind, "{reply}");
+            assert_eq!(reply["status"], status, "{reply}");
+            reply
+        }).expect("correlated read-only view refusal")
+}
+
+#[test]
+fn tickets_result_host_inspects_recorded_result_before_refresh_and_refuses_after() {
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    let open = result_open(&mut fixture, &history, &commit, "result");
+    fixture.post(open.clone());
+    let pending = fixture.state();
+    assert_eq!(pending["workItemsSnapshot"]["kind"], "result", "{pending}");
+    assert_eq!(pending["workItemsSnapshot"]["status"], "pending", "{pending}");
+    assert_eq!(pending["workItemsSnapshotBusy"], true);
+    settle_snapshot(&mut fixture);
+    let ready = fixture.state();
+    let result = &ready["workItemsSnapshot"];
+    assert_eq!(result["kind"], "result");
+    assert_eq!(result["status"], "ready");
+    assert_eq!(result["view"]["header"]["commit"], commit);
+    assert_eq!(result["view"]["header"]["parent"], history["tip"]);
+    assert_eq!(result["view"]["header"]["partial"], false);
+    assert_eq!(result["view"]["header"]["operation"], "undo");
+    assert!(result["view"]["definition"].is_null(), "undo of a first delivery restored a tree before the definition");
+    assert!(result["view"]["models"].as_array().unwrap().iter().any(|model| model["path"] == "Box.sc"));
+    assert_eq!(result["view"]["request"]["commit"], commit);
+
+    // Refresh is an explicit separate action and retires the retained result pin.
+    fixture.post(json!({"type":"ticket_work_items_refresh","context":history["context"],"ask":1}));
+    let refreshed = fixture.state();
+    assert!(refreshed["workItemsSnapshot"].is_null(), "Refresh kept the result view");
+    assert_eq!(refreshed["workItemsSnapshotBusy"], false);
+    assert!(refreshed["workItems"]["history"].is_null());
+    let stale = result_open(&mut fixture, &history, &commit, "after-refresh");
+    fixture.post(stale.clone());
+    let refused = fixture.state();
+    assert!(refused["workItemsSnapshot"].is_null(), "a stale result became ownership");
+    assert_view_refusal(&refused, &stale, "result", "stale");
+    fixture.post(open);
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "a retired open replayed after Refresh");
+}
+
+#[test]
+fn tickets_result_host_shares_snapshot_worker_and_review_ownership() {
+    let (mut fixture, history) = delivered_history();
+    let snapshot = snapshot_open(&mut fixture, &history, "snapshot-owner");
+    fixture.post(snapshot.clone());
+    settle_snapshot(&mut fixture);
+    let owner = fixture.state()["workItemsSnapshot"].clone();
+    assert_eq!(owner["status"], "ready");
+    let receipt_commit = history["receipts"][0]["commit"].as_str().unwrap().to_owned();
+    let result = result_open(&mut fixture, &history, &receipt_commit, "result-busy");
+    fixture.post(result.clone());
+    let refused = fixture.state();
+    assert_view_refusal(&refused, &result, "result", "busy");
+    assert_eq!(refused["workItemsSnapshot"], owner, "a refused result took snapshot ownership");
+    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":snapshot["page"],
+        "context":snapshot["context"],"snapshot":snapshot["request"]}));
+    assert!(fixture.state()["workItemsSnapshot"].is_null());
+
+    let commit = recorded_delivery(&mut fixture, &history);
+    let open = result_open(&mut fixture, &history, &commit, "result-owner");
+    fixture.post(open.clone());
+    settle_snapshot(&mut fixture);
+    let result_owner = fixture.state()["workItemsSnapshot"].clone();
+    assert_eq!(result_owner["kind"], "result");
+    assert_eq!(result_owner["status"], "ready");
+    let late_snapshot = snapshot_open(&mut fixture, &history, "late-snapshot");
+    fixture.post(late_snapshot.clone());
+    let refused = fixture.state();
+    assert_view_refusal(&refused, &late_snapshot, "snapshot", "busy");
+    assert_eq!(refused["workItemsSnapshot"], result_owner, "a late snapshot replaced the ready result");
+    // A result view blocks an actionable goal review through the same ownership rule.
+    let review = fixture.request("review", "late-goal");
+    fixture.post(review);
+    let refused = fixture.state();
+    assert!(refused["workItemsGoal"].is_null(), "a late review displaced the result view");
+    assert_eq!(refused["workItemsGoalBusy"], false);
+    assert_eq!(refused["workItemsSnapshot"], result_owner);
+    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],"context":open["context"],"result":open["request"]}));
+    assert!(fixture.state()["workItemsSnapshot"].is_null());
+}
+
+#[test]
+fn tickets_result_host_close_before_complete_drops_the_completion_and_keeps_the_slot() {
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    let open = result_open(&mut fixture, &history, &commit, "result-close");
+    fixture.post(open.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],
+        "context":open["context"],"result":open["request"]}));
+    let closed = fixture.state();
+    assert!(closed["workItemsSnapshot"].is_null());
+    assert_eq!(closed["workItemsSnapshotBusy"], true, "Close must not free a still-owned result worker");
+    fixture.post(open.clone());
+    assert!(fixture.state()["workItemsSnapshot"].is_null(), "a closed request restarted a worker");
+    settle_snapshot(&mut fixture);
+    let settled = fixture.state();
+    assert!(settled["workItemsSnapshot"].is_null(), "a late result completion revived the closed view");
+    assert_eq!(settled["workItemsSnapshotBusy"], false);
+
+    let fresh = result_open(&mut fixture, &history, &commit, "result-fresh");
+    fixture.post(fresh.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_result_host_late_result_cannot_take_ownership_from_a_ready_delivery_review() {
+    let (mut fixture, history) = delivered_history();
+    let preview = delivery_preview(&mut fixture, &history);
+    fixture.post(preview.clone());
+    fixture.settle();
+    let ready = fixture.state()["workItemsDeliveryChange"].clone();
+    assert_eq!(ready["status"], "delivery_ready");
+    let commit = history["receipts"][0]["commit"].as_str().unwrap().to_owned();
+    let open = result_open(&mut fixture, &history, &commit, "late-result");
+    fixture.post(open.clone());
+    let refused = fixture.state();
+    assert_view_refusal(&refused, &open, "result", "busy");
+    assert_eq!(refused["workItemsDeliveryChange"], ready, "a refused result took the delivery review");
+    assert!(refused["workItemsSnapshot"].is_null());
+    assert_eq!(refused["workItemsSnapshotBusy"], false);
+}
+
 #[test]
 fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
     let mut release = None;

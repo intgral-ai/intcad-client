@@ -4,6 +4,8 @@ import { post } from '../host';
 import type {
   TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsHistoryReceipt,
 } from '../host';
+import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import type { ResultAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
 type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['version'];
@@ -17,15 +19,22 @@ const pathEncoder = new TextEncoder();
 const MAX_RESTORE_PATH_BYTES = 1024;
 
 export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation,
-  busy, words, nativeReply, onClose, onPinExpired }: {
+  busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired }: {
   context: string; page: string; generation: string; item: string; target: string; tip: string;
   receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
-  nativeReply: TicketsState['workItemsDeliveryChange']; onClose: () => void; onPinExpired: () => void;
+  nativeReply: TicketsState['workItemsDeliveryChange'];
+  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
+  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+  onClose: () => void; onPinExpired: () => void;
 }) {
   const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [inspection, setInspection] = useState<ResultAttempt | null>(null);
+  const [inspectionRetired, setInspectionRetired] = useState(false);
   const requestInFlight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const status = useRef<HTMLDivElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
+  const returnToInspect = useRef(false);
   const pathErrorId = useId();
   const [version, setVersion] = useState<Version | ''>('');
   const [path, setPath] = useState('');
@@ -49,6 +58,13 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
   const ready = reply?.status === 'delivery_ready' && !!review && exactVersion;
   const failed = reply?.status === 'failed' ? reply.error : reply?.status === 'delivery_ready' && (!review || !exactVersion) ? '' : null;
   const invalidPin = result?.status === 'stale' || result?.status === 'recorded';
+  const recordedCommit = result?.status === 'recorded' ? result.commit : null;
+  const inspectionRefusal = inspection && snapshotRefusals?.find(refusal =>
+    refusal.page === inspection.page && (refusal.kind ?? 'snapshot') === 'result' && refusal.request === inspection.request);
+  const inspectionReply = inspection && snapshotReply?.page === inspection.page && snapshotReply.request === inspection.request
+    && snapshotReply.kind === 'result' ? snapshotReply : null;
+  const inspectionTerminal = inspectionRefusal?.status === 'stale' || inspectionRefusal?.status === 'refused'
+    || inspectionRefusal?.status === 'request_limit' || inspectionReply?.status === 'stale';
   const pathTooLong = pathEncoder.encode(path).length > MAX_RESTORE_PATH_BYTES;
   const canPreviewRestore = !!version && path.length > 0 && !pathTooLong && !busy;
 
@@ -71,6 +87,19 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
   useLayoutEffect(() => {
     if (ready || result?.status || failed !== null) status.current?.focus();
   }, [ready, result?.status, failed]);
+  useLayoutEffect(() => {
+    if (inspectionTerminal) setInspectionRetired(true);
+  }, [inspectionTerminal]);
+  useLayoutEffect(() => {
+    setInspectionRetired(false);
+  }, [recordedCommit]);
+  useLayoutEffect(() => {
+    if (inspection || !returnToInspect.current) return;
+    const button = inspectButton.current;
+    if (button && !button.disabled) button.focus();
+    else status.current?.focus();
+    returnToInspect.current = false;
+  }, [inspection, snapshotBusy, inspectionRetired]);
 
   const close = () => {
     if (attempt) post({ type: 'ticket_work_items_delivery_change_close', page, context, item, tip, request: attempt.request });
@@ -85,6 +114,20 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
     post({ type: 'ticket_work_items_delivery_change_confirm', page, context, item, tip, request, review: review.id,
       mainline: mergeUndo ? 1 : undefined, exclusive: true });
   };
+  const inspect = () => {
+    if (result?.status !== 'recorded' || snapshotBusy || inspectionRetired) return;
+    const next = { kind: 'result' as const, page, request: snapshotRequestId(), context, generation, commit: result.commit };
+    setInspection(next);
+    post({ type: 'ticket_work_items_result_open', page: next.page, context: next.context,
+      generation: next.generation, commit: next.commit, request: next.request });
+  };
+  if (inspection) return <WorkItemsSnapshotView key={inspection.request} attempt={inspection} busy={snapshotBusy}
+    words={words} nativeReply={snapshotReply} refusals={snapshotRefusals} refusalOverflow={snapshotRefusalOverflow}
+    onClose={() => {
+      post({ type: 'ticket_work_items_result_close', page: inspection.page, context: inspection.context, result: inspection.request });
+      returnToInspect.current = true;
+      setInspection(null);
+    }} />;
   return (
     <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
       <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
@@ -102,6 +145,13 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <p className="break-all">{failed}</p>}</>}
         </div>
       </div>
+      {recordedCommit && <div className="space-y-1">
+        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || inspectionRetired} onClick={inspect}>
+          {words.workItemsResultInspect}
+        </Button>
+        {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}
+        {inspectionRetired && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
+      </div>}
       <dl className="space-y-2 text-xs">
         <Pin label={words.workItemsHistoryBranch} value={target} />
         <Pin label={words.workItemsChangeTip} value={tip} />

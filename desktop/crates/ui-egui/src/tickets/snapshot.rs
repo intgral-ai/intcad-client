@@ -3,7 +3,8 @@
 use std::{collections::BTreeSet, sync::mpsc, thread, time::Duration};
 
 use intcad_project::work_items::panel::{
-    DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotModelCompletion,
+    DeliveryResultCompletion, DeliveryResultModelCompletion, DeliveryResultModelRequest, DeliveryResultRequest,
+    DeliveryResultView, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotModelCompletion,
     DeliverySnapshotModelRequest, DeliverySnapshotRequest, DeliverySnapshotView,
 };
 use serde::{Deserialize, Serialize};
@@ -32,11 +33,11 @@ impl State {
     pub(super) fn refusal_overflow(&self) -> bool { self.refusal_overflow }
 
     // Admission responses cannot replace a live view or occupy its worker slot.
-    fn refuse(&mut self, page: String, request: String, snapshot: Option<String>, reason: RefusalReason) {
-        self.refusals.push(Refusal { page, request, snapshot, reason });
+    fn refuse(&mut self, page: String, request: String, kind: &'static str, view: Option<String>, reason: RefusalReason) {
+        self.refusals.push(Refusal { page, request, kind, snapshot: view, reason });
     }
 
-    fn admit(&mut self, page: &str, request: &str, snapshot: Option<&str>) -> Result<bool, String> {
+    fn admit(&mut self, page: &str, request: &str, kind: &'static str, view: Option<&str>) -> Result<bool, String> {
         if request.is_empty() || request.len() > 128 {
             return Err("invalid delivery snapshot request ID".into());
         }
@@ -51,7 +52,7 @@ impl State {
             }
             if self.capacity_refusals < MAX_CAPACITY_REFUSALS {
                 self.capacity_refusals += 1;
-                self.refuse(page.into(), request.into(), snapshot.map(str::to_owned), RefusalReason::RequestLimit);
+                self.refuse(page.into(), request.into(), kind, view.map(str::to_owned), RefusalReason::RequestLimit);
             } else {
                 // No new request can run on this page; uncached attempts can
                 // still show recovery instead of waiting for a receipt.
@@ -89,12 +90,22 @@ enum Operation {
     Model { request: String, snapshot: String, path: String },
     #[serde(rename = "ticket_work_items_snapshot_close")]
     Close { snapshot: String },
+    #[serde(rename = "ticket_work_items_result_open")]
+    ResultOpen { request: String, generation: String, commit: String },
+    #[serde(rename = "ticket_work_items_result_model")]
+    ResultModel { request: String, result: String, path: String },
+    #[serde(rename = "ticket_work_items_result_close")]
+    ResultClose { result: String },
 }
+
+const SNAPSHOT_KIND: &str = "snapshot";
+const RESULT_KIND: &str = "result";
 
 #[derive(Serialize)]
 pub(super) struct Reply {
     page: String,
     request: String,
+    kind: &'static str,
     #[serde(flatten)]
     inventory: Inventory,
     model: Option<ModelReply>,
@@ -104,7 +115,8 @@ pub(super) struct Reply {
 pub(super) struct Refusal {
     page: String,
     request: String,
-    // A model refusal also names the native inventory, not just the page.
+    kind: &'static str,
+    // A model refusal also names the native view (snapshot or result), not just the page.
     snapshot: Option<String>,
     #[serde(flatten)]
     reason: RefusalReason,
@@ -121,23 +133,31 @@ enum RefusalReason {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Inventory {
-    Read(InventoryRead),
+    Snapshot(InventoryRead<DeliverySnapshotRequest, DeliverySnapshotView>),
+    Result(InventoryRead<DeliveryResultRequest, DeliveryResultView>),
     Failed(DeliverySnapshotError),
 }
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum InventoryRead {
-    Pending { pin: DeliverySnapshotRequest },
-    Ready { view: Box<DeliverySnapshotView> },
+enum InventoryRead<P: Serialize, V: Serialize> {
+    Pending { pin: P },
+    Ready { view: Box<V> },
 }
 
 #[derive(Serialize)]
-struct ModelReply {
+pub(super) struct ModelReply {
     request: String,
-    pin: DeliverySnapshotModelRequest,
+    pin: ModelPin,
     #[serde(flatten)]
     outcome: ModelOutcome,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ModelPin {
+    Snapshot(DeliverySnapshotModelRequest),
+    Result(DeliveryResultModelRequest),
 }
 
 #[derive(Serialize)]
@@ -156,8 +176,10 @@ enum ModelRead {
 }
 
 enum Completion {
-    Inventory(DeliverySnapshotCompletion),
-    Model(DeliverySnapshotModelCompletion),
+    Snapshot(DeliverySnapshotCompletion),
+    SnapshotModel(DeliverySnapshotModelCompletion),
+    Result(DeliveryResultCompletion),
+    ResultModel(DeliveryResultModelCompletion),
 }
 
 struct Worker {
@@ -173,6 +195,7 @@ struct Worker {
 pub(super) fn dismiss(state: &mut super::State) {
     let context = state.work_items.context();
     state.work_items.close_delivery_snapshot(&context);
+    state.work_items.close_delivery_result(&context);
     state.work_items_snapshot.reply = None;
 }
 
@@ -212,16 +235,33 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, shown: bool, settled
 fn complete(state: &mut super::State, result: Completion) {
     let Some(reply) = &mut state.work_items_snapshot.reply else { return };
     match result {
-        Completion::Inventory(result) => {
+        Completion::Snapshot(result) => {
             reply.inventory = match state.work_items.complete_delivery_snapshot(result) {
-                Ok(view) => Inventory::Read(InventoryRead::Ready { view: Box::new(view) }),
+                Ok(view) => Inventory::Snapshot(InventoryRead::Ready { view: Box::new(view) }),
                 Err(error) => Inventory::Failed(error),
             };
         }
-        Completion::Model(result) => {
+        Completion::SnapshotModel(result) => {
             let Some(model) = &mut reply.model else { return };
             model.outcome = match state.work_items.complete_delivery_snapshot_model(result) {
-                Ok(geometry) if geometry.request == model.pin => match geometry.picture() {
+                Ok(geometry) if matches!(&model.pin, ModelPin::Snapshot(pin) if *pin == geometry.request) => match geometry.picture() {
+                    Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
+                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
+                },
+                Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
+                Err(error) => ModelOutcome::Failed(error),
+            };
+        }
+        Completion::Result(result) => {
+            reply.inventory = match state.work_items.complete_delivery_result(result) {
+                Ok(view) => Inventory::Result(InventoryRead::Ready { view: Box::new(view) }),
+                Err(error) => Inventory::Failed(error),
+            };
+        }
+        Completion::ResultModel(result) => {
+            let Some(model) = &mut reply.model else { return };
+            model.outcome = match state.work_items.complete_delivery_result_model(result) {
+                Ok(geometry) if matches!(&model.pin, ModelPin::Result(pin) if *pin == geometry.request) => match geometry.picture() {
                     Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
                     Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
                 },
@@ -256,7 +296,17 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
         return Ok(());
     }
     if let Operation::Close { snapshot } = &operation {
-        if state.work_items_snapshot.reply.as_ref().is_some_and(|reply| reply.request == *snapshot) {
+        if state.work_items_snapshot.reply.as_ref()
+            .is_some_and(|reply| reply.kind == SNAPSHOT_KIND && reply.request == *snapshot)
+        {
+            dismiss(state);
+        }
+        return Ok(());
+    }
+    if let Operation::ResultClose { result } = &operation {
+        if state.work_items_snapshot.reply.as_ref()
+            .is_some_and(|reply| reply.kind == RESULT_KIND && reply.request == *result)
+        {
             dismiss(state);
         }
         return Ok(());
@@ -265,13 +315,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
         return Ok(());
     }
     let state = &mut app.tickets;
-    let blocked = state.work_items_goal.busy() || state.work_items_goal.reply(true).is_some()
-        || state.work_items_goal.reply(false).is_some() || state.work_items_history.is_some() || state.third_editor.is_some()
-        || state.work_items_picture.is_some() || state.work_items.has_open_comparison();
+    let blocked = state.work_items_goal.blocking_review() || state.work_items_history.is_some()
+        || state.third_editor.is_some() || state.work_items_picture.is_some() || state.work_items.has_open_comparison();
     let snapshot = &mut state.work_items_snapshot;
     match operation {
         Operation::Open { request, receipt } => {
-            if !snapshot.admit(&page, &request, None)? {
+            if !snapshot.admit(&page, &request, SNAPSHOT_KIND, None)? {
                 return Ok(());
             }
             let result = if blocked || snapshot.busy() || snapshot.open() {
@@ -288,17 +337,21 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
             match result {
                 Ok(job) => {
                     let pin = job.request().clone();
-                    let unavailable = Completion::Inventory(pin.clone().unavailable());
-                    snapshot.reply = Some(Reply { page, request, inventory: Inventory::Read(InventoryRead::Pending { pin }), model: None });
-                    spawn(state, ctx, unavailable, || Completion::Inventory(job.run()));
+                    let unavailable = Completion::Snapshot(pin.clone().unavailable());
+                    snapshot.reply = Some(Reply {
+                        page, request, kind: SNAPSHOT_KIND,
+                        inventory: Inventory::Snapshot(InventoryRead::Pending { pin }), model: None,
+                    });
+                    spawn(state, ctx, unavailable, || Completion::Snapshot(job.run()));
                 }
-                Err(error) => snapshot.refuse(page, request, None, RefusalReason::Native(error)),
+                Err(error) => snapshot.refuse(page, request, SNAPSHOT_KIND, None, RefusalReason::Native(error)),
             }
         }
         Operation::Model { request, snapshot: id, path } => {
             if !snapshot.reply.as_ref().is_some_and(|reply| {
-                matches!(&reply.inventory, Inventory::Read(InventoryRead::Ready { view }) if view.request.id == id)
-            }) || !snapshot.admit(&page, &request, Some(&id))? {
+                reply.kind == SNAPSHOT_KIND
+                    && matches!(&reply.inventory, Inventory::Snapshot(InventoryRead::Ready { view }) if view.request.id == id)
+            }) || !snapshot.admit(&page, &request, SNAPSHOT_KIND, Some(&id))? {
                 return Ok(());
             }
             match if blocked || snapshot.busy() {
@@ -308,15 +361,59 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) ->
             } {
                 Ok(job) => {
                     let pin = job.request().clone();
-                    let unavailable = Completion::Model(pin.clone().unavailable());
+                    let unavailable = Completion::SnapshotModel(pin.clone().unavailable());
                     let reply = snapshot.reply.as_mut().expect("live delivery snapshot");
-                    reply.model = Some(ModelReply { request, pin, outcome: ModelOutcome::Read(ModelRead::Pending) });
-                    spawn(state, ctx, unavailable, || Completion::Model(job.run()));
+                    reply.model = Some(ModelReply { request, pin: ModelPin::Snapshot(pin), outcome: ModelOutcome::Read(ModelRead::Pending) });
+                    spawn(state, ctx, unavailable, || Completion::SnapshotModel(job.run()));
                 }
-                Err(error) => snapshot.refuse(page, request, Some(id), RefusalReason::Native(error)),
+                Err(error) => snapshot.refuse(page, request, SNAPSHOT_KIND, Some(id), RefusalReason::Native(error)),
             }
         }
-        Operation::Close { .. } => unreachable!(),
+        Operation::ResultOpen { request, generation, commit } => {
+            if !snapshot.admit(&page, &request, RESULT_KIND, None)? {
+                return Ok(());
+            }
+            let result = if blocked || snapshot.busy() || snapshot.open() {
+                Err(DeliverySnapshotError::Busy)
+            } else {
+                state.work_items.begin_delivery_result(&context, &generation, &commit)
+            };
+            match result {
+                Ok(job) => {
+                    let pin = job.request().clone();
+                    let unavailable = Completion::Result(pin.clone().unavailable());
+                    snapshot.reply = Some(Reply {
+                        page, request, kind: RESULT_KIND,
+                        inventory: Inventory::Result(InventoryRead::Pending { pin }), model: None,
+                    });
+                    spawn(state, ctx, unavailable, || Completion::Result(job.run()));
+                }
+                Err(error) => snapshot.refuse(page, request, RESULT_KIND, None, RefusalReason::Native(error)),
+            }
+        }
+        Operation::ResultModel { request, result: id, path } => {
+            if !snapshot.reply.as_ref().is_some_and(|reply| {
+                reply.kind == RESULT_KIND
+                    && matches!(&reply.inventory, Inventory::Result(InventoryRead::Ready { view }) if view.request.id == id)
+            }) || !snapshot.admit(&page, &request, RESULT_KIND, Some(&id))? {
+                return Ok(());
+            }
+            match if blocked || snapshot.busy() {
+                Err(DeliverySnapshotError::Busy)
+            } else {
+                state.work_items.begin_delivery_result_model(&context, &id, &path)
+            } {
+                Ok(job) => {
+                    let pin = job.request().clone();
+                    let unavailable = Completion::ResultModel(pin.clone().unavailable());
+                    let reply = snapshot.reply.as_mut().expect("live delivery result");
+                    reply.model = Some(ModelReply { request, pin: ModelPin::Result(pin), outcome: ModelOutcome::Read(ModelRead::Pending) });
+                    spawn(state, ctx, unavailable, || Completion::ResultModel(job.run()));
+                }
+                Err(error) => snapshot.refuse(page, request, RESULT_KIND, Some(id), RefusalReason::Native(error)),
+            }
+        }
+        Operation::Close { .. } | Operation::ResultClose { .. } => unreachable!(),
     }
     Ok(())
 }
