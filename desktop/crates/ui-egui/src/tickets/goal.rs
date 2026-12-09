@@ -31,7 +31,7 @@ pub(super) struct State {
     delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Live {
     context: String,
     design: Option<String>,
@@ -155,6 +155,31 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
     state.work_items_goal.ready = ready;
 }
 
+/// An account transition keeps only a finished, read-only delivery outcome and
+/// any open result inspection. Every actionable review, confirmation, pending
+/// worker reply and snapshot receipt view is revoked exactly as before.
+fn account_transition(state: &mut super::State) {
+    let context = state.work_items.context();
+    state.work_items.cancel_goal_review(&context);
+    state.work_items.cancel_delivery_change(&context);
+    let keep_delivery = state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+        reply.request.delivery()
+            && matches!(&reply.outcome, Outcome::DeliveryResult { result: DeliveryChangeOutcome::Recorded { .. } })
+    });
+    if !keep_delivery {
+        state.work_items_goal.reply = None;
+    }
+    if !state.work_items_snapshot.result_open() {
+        snapshot::invalidate(state);
+    }
+    // The page generation is kept only while a terminal Recorded outcome or an
+    // open result inspection needs it; accepted IDs stay retired either way.
+    if !keep_delivery && !state.work_items_snapshot.result_open() {
+        state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
+        state.work_items_goal.accepted.clear();
+    }
+}
+
 /// Refresh is allowed with a displayed review. Keep its old evidence but
 /// permanently revoke confirmation when Refresh observes a different pin.
 pub(super) fn after_refresh(state: &mut super::State) {
@@ -196,8 +221,16 @@ pub(super) fn observe(app: &mut SolveApp) {
         None
     };
     let live = Live { context: app.tickets.work_items.context(), design: app.session.path.clone(), actor };
-    if app.tickets.work_items_goal.live.as_ref() != Some(&live) {
-        invalidate(&mut app.tickets);
+    let previous = app.tickets.work_items_goal.live.clone();
+    if previous.as_ref() != Some(&live) {
+        let account_only = previous.as_ref().is_some_and(|old| {
+            old.context == live.context && old.design == live.design && old.actor != live.actor
+        });
+        if account_only {
+            account_transition(&mut app.tickets);
+        } else {
+            invalidate(&mut app.tickets);
+        }
         app.tickets.work_items_goal.live = Some(live);
         app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
     }

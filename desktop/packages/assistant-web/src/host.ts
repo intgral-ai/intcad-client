@@ -532,8 +532,8 @@ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Clo
 
 type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
   | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
-  | 'Evidence' | 'EvidenceOverflow' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'Definition' | 'Activity' | 'NoActivity'
-  | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'EvidenceStale' | 'EvidenceUnverified'
+  | 'Evidence' | 'EvidenceOverflow' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'DefinitionAbsentRestore' | 'Definition' | 'Activity' | 'NoActivity'
+  | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'RecomputedUnmeasured' | 'EvidenceStale' | 'EvidenceUnverified'
   | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete' | 'Unsupported'
   | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Model' | 'Choose' | 'Path'}`;
 

@@ -161,7 +161,9 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       </>}
       {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition} />}
       {resultView && !resultView.definition &&
-        <p className="rounded-md border border-border p-3 text-sm">{words.workItemsResultDefinitionAbsent}</p>}
+        <p className="rounded-md border border-border p-3 text-sm">
+          {resultView.header.partial ? words.workItemsResultDefinitionAbsentRestore : words.workItemsResultDefinitionAbsent}
+        </p>}
       {details && <Definition details={details} title={words.workItemsSnapshotDefinition} />}
       {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
         <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">
@@ -222,7 +224,7 @@ function Applicability({ applicability, words }: { applicability: DeliveredResul
   if (applicability.status === 'locally_recomputed') {
     const result = applicability.check.result;
     return <p>{result === 'pass' ? words.workItemsResultRecomputedPass
-      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsGoalUncovered}</p>;
+      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>;
   }
   if (applicability.status === 'stale') {
     return <p className="break-words">{words.workItemsResultEvidenceStale}: {applicability.reasons.join(' ')}</p>;

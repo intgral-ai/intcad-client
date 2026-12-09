@@ -12,6 +12,7 @@ type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['versi
 type Attempt =
   | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
   | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
+type InspectionRetired = { kind: 'stale' | 'request_limit' } | { kind: 'refused'; error: string | null };
 
 const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
 const pathEncoder = new TextEncoder();
@@ -29,7 +30,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
 }) {
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [inspection, setInspection] = useState<ResultAttempt | null>(null);
-  const [inspectionRetired, setInspectionRetired] = useState(false);
+  const [inspectionRetired, setInspectionRetired] = useState<InspectionRetired | null>(null);
   const requestInFlight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const status = useRef<HTMLDivElement>(null);
@@ -63,8 +64,13 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
     refusal.page === inspection.page && (refusal.kind ?? 'snapshot') === 'result' && refusal.request === inspection.request);
   const inspectionReply = inspection && snapshotReply?.page === inspection.page && snapshotReply.request === inspection.request
     && snapshotReply.kind === 'result' ? snapshotReply : null;
-  const inspectionTerminal = inspectionRefusal?.status === 'stale' || inspectionRefusal?.status === 'refused'
-    || inspectionRefusal?.status === 'request_limit' || inspectionReply?.status === 'stale';
+  const retiredKind: InspectionRetired['kind'] | null = inspectionRefusal?.status === 'stale'
+      || inspectionReply?.status === 'stale' ? 'stale'
+    : inspectionRefusal?.status === 'request_limit' ? 'request_limit'
+    : inspectionRefusal?.status === 'refused' ? 'refused'
+    : inspectionReply?.status === 'refused' ? 'refused' : null;
+  const retiredError = inspectionRefusal?.status === 'refused' ? inspectionRefusal.error
+    : inspectionReply?.status === 'refused' ? inspectionReply.error : null;
   const pathTooLong = pathEncoder.encode(path).length > MAX_RESTORE_PATH_BYTES;
   const canPreviewRestore = !!version && path.length > 0 && !pathTooLong && !busy;
 
@@ -88,10 +94,11 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
     if (ready || result?.status || failed !== null) status.current?.focus();
   }, [ready, result?.status, failed]);
   useLayoutEffect(() => {
-    if (inspectionTerminal) setInspectionRetired(true);
-  }, [inspectionTerminal]);
+    if (!retiredKind) return;
+    setInspectionRetired(retiredKind === 'refused' ? { kind: 'refused', error: retiredError } : { kind: retiredKind });
+  }, [retiredKind, retiredError]);
   useLayoutEffect(() => {
-    setInspectionRetired(false);
+    setInspectionRetired(null);
   }, [recordedCommit]);
   useLayoutEffect(() => {
     if (inspection || !returnToInspect.current) return;
@@ -146,11 +153,16 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         </div>
       </div>
       {recordedCommit && <div className="space-y-1">
-        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || inspectionRetired} onClick={inspect}>
+        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
           {words.workItemsResultInspect}
         </Button>
         {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}
-        {inspectionRetired && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
+        {inspectionRetired?.kind === 'stale' && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
+        {inspectionRetired?.kind === 'request_limit' && <p role="status" className="text-sm">{words.workItemsResultRequestLimit}</p>}
+        {inspectionRetired?.kind === 'refused' && <>
+          <p role="status" className="text-sm">{words.workItemsResultRefused}</p>
+          {inspectionRetired.error && <p role="status" className="break-all text-xs">{inspectionRetired.error}</p>}
+        </>}
       </div>}
       <dl className="space-y-2 text-xs">
         <Pin label={words.workItemsHistoryBranch} value={target} />

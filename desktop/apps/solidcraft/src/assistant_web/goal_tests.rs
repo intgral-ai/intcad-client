@@ -10,10 +10,10 @@ use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
 
-struct Account;
+struct Account(&'static str);
 impl AccountPort for Account {
     fn view(&self) -> AccountView {
-        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
+        AccountView { signed_in: true, account_label: Some(self.0.into()), ..AccountView::signed_out() }
     }
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
@@ -67,7 +67,7 @@ impl Goal {
         session.path = Some(path.to_string_lossy().into_owned());
         session.mark_saved();
         let mut app = SolveApp::new(session, Default::default());
-        app.account = ui::account::State::with_port(Box::new(Account));
+        app.account = ui::account::State::with_port(Box::new(Account("alice")));
         app.home.open = false;
         app.preferences.right_rail = true;
         app.preferences.part_tickets = true;
@@ -915,6 +915,100 @@ fn tickets_result_host_late_result_cannot_take_ownership_from_a_ready_delivery_r
     assert_eq!(refused["workItemsDeliveryChange"], ready, "a refused result took the delivery review");
     assert!(refused["workItemsSnapshot"].is_null());
     assert_eq!(refused["workItemsSnapshotBusy"], false);
+}
+
+#[test]
+fn tickets_result_host_keeps_recorded_result_across_account_transitions() {
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    // Sign-out is an account transition, not a checkout change. The terminal
+    // Recorded outcome stays visible; every actionable review is gone.
+    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
+    let signed_out = fixture.state();
+    assert_eq!(signed_out["workItemsCanComment"], false);
+    assert_eq!(signed_out["workItemsDeliveryChange"]["result"]["status"], "recorded", "{signed_out}");
+    assert_eq!(signed_out["workItemsDeliveryChange"]["result"]["commit"], commit);
+    let open = result_open(&mut fixture, &history, &commit, "after-sign-out");
+    fixture.post(open.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["kind"], "result");
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+    assert_eq!(fixture.state()["workItemsSnapshot"]["view"]["header"]["commit"], commit);
+
+    // A switch to a different account keeps an open result inspection and the
+    // recorded outcome, then still admits a fresh inspection.
+    fixture.frame(vec![], false, |app| {
+        app.account = ui::account::State::with_port(Box::new(Account("bob")));
+    });
+    let switched = fixture.state();
+    assert_eq!(switched["workItemsSnapshot"]["status"], "ready", "{switched}");
+    assert_eq!(switched["workItemsSnapshot"]["view"]["request"]["commit"], commit);
+    assert_eq!(switched["workItemsDeliveryChange"]["result"]["status"], "recorded");
+    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],
+        "context":open["context"],"result":open["request"]}));
+    assert!(fixture.state()["workItemsSnapshot"].is_null());
+    let again = result_open(&mut fixture, &history, &commit, "after-switch");
+    fixture.post(again);
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_result_host_keeps_recorded_result_across_a_direct_account_switch() {
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    fixture.frame(vec![], false, |app| {
+        app.account = ui::account::State::with_port(Box::new(Account("bob")));
+    });
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
+    let open = result_open(&mut fixture, &history, &commit, "after-direct-switch");
+    fixture.post(open);
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_result_host_account_transition_drops_a_pending_confirmation() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
+    let state = fixture.state();
+    assert!(state["workItemsDeliveryChange"].is_null(), "a pending confirmation survived sign-out");
+    assert_eq!(state["workItemsGoalBusy"], false);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+#[test]
+fn tickets_result_host_models_the_recorded_result_with_correlated_errors() {
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    let open = result_open(&mut fixture, &history, &commit, "result-model");
+    fixture.post(open.clone());
+    settle_snapshot(&mut fixture);
+    let ready = fixture.state()["workItemsSnapshot"].clone();
+    let result_id = ready["view"]["request"]["id"].clone();
+    let invalid = json!({"type":"ticket_work_items_result_model","page":open["page"],"context":open["context"],
+        "request":"result-model-invalid","result":result_id,"path":"not-listed.sc"});
+    fixture.post(invalid.clone());
+    let refused = fixture.state();
+    let reply = assert_view_refusal(&refused, &invalid, "result", "refused");
+    assert_eq!(reply["snapshot"], result_id);
+    assert!(refused["workItemsSnapshot"]["model"].is_null());
+    let model = json!({"type":"ticket_work_items_result_model","page":open["page"],"context":open["context"],
+        "request":"result-model-valid","result":result_id,"path":"Box.sc"});
+    fixture.post(model.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["status"], "pending");
+    settle_snapshot(&mut fixture);
+    let shown = fixture.state();
+    let reply = shown["workItemsSnapshot"]["model"].clone();
+    assert_eq!(reply["request"], model["request"]);
+    assert_eq!(reply["pin"]["result"], ready["view"]["request"]);
+    assert_eq!(reply["pin"]["model"]["path"], "Box.sc");
+    assert!(matches!(reply["status"].as_str(), Some("ready" | "render_failed")), "{reply}");
+    if reply["status"] == "ready" {
+        assert!(reply["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+    }
 }
 
 #[test]

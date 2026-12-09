@@ -28,6 +28,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn busy(&self) -> bool { self.worker.is_some() }
     pub(super) fn open(&self) -> bool { self.reply.is_some() }
+    pub(super) fn result_open(&self) -> bool { self.reply.as_ref().is_some_and(|reply| reply.kind == RESULT_KIND) }
     pub(super) fn reply(&self) -> Option<&Reply> { self.reply.as_ref() }
     pub(super) fn refusals(&self) -> &[Refusal] { &self.refusals }
     pub(super) fn refusal_overflow(&self) -> bool { self.refusal_overflow }
