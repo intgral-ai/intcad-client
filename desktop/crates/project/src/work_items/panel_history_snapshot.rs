@@ -1,16 +1,23 @@
 //! Immutable delivery snapshots. Jobs have no live document or publication authority.
 
-use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{Arc, Weak}, time::{Duration, Instant}};
 
 use serde::Serialize;
 use solidcraft_engine::render::{Camera, Scene};
 
-use super::{Event, Git, GitError, Item, format, panel_preview};
+use super::{Event, Git, GitError, Item, check, format, panel_goal, panel_preview};
+use super::panel_history_change::DeliveryChange;
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_MODELS: usize = 64;
 const MAX_NOTICES: usize = 64;
 const MAX_ACTIVITY: usize = 128;
+const MAX_RESULT_EVIDENCE: usize = 32;
+// Each evidence row gets its own fresh read budget so the declared evidence
+// bound is reachable. Exhausting that row budget is reported for that row, not
+// for the whole result view.
+const EVIDENCE_ROW_COMMANDS: usize = 256;
+const EVIDENCE_ROW_SECONDS: u64 = 5;
 const MAX_RECORD_BYTES: u64 = 128 * 1024;
 const MAX_RECORD_TOTAL: usize = 1024 * 1024;
 // The existing bounded exact-object reader has a 1 MiB per-command output cap.
@@ -100,6 +107,93 @@ pub struct DeliverySnapshotView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryResultRequest {
+    pub id: String,
+    pub context: String,
+    pub generation: String,
+    pub item: String,
+    pub target: String,
+    pub receipt_path: String,
+    #[serde(flatten)]
+    pub operation: DeliveryChange,
+    /// The reviewed tip this result was prepared against.
+    pub parent: String,
+    /// The exact recorded result commit; never a ref, tag or live tip.
+    pub commit: String,
+}
+
+/// The reviewed change, not the current tree. A one-file restore is labelled
+/// partial so the view cannot present it as a whole undo.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryResultHeader {
+    #[serde(flatten)]
+    pub operation: DeliveryChange,
+    pub partial: bool,
+    pub parent: String,
+    pub commit: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryResultEvidence {
+    pub path: String,
+    pub kind: String,
+    pub actor: String,
+    pub actor_provenance: &'static str,
+    pub candidate: Option<String>,
+    pub requirement: Option<String>,
+    pub applicability: check::VolumeVerification,
+}
+
+#[derive(Serialize)]
+pub struct DeliveryResultView {
+    pub request: DeliveryResultRequest,
+    pub header: DeliveryResultHeader,
+    /// Absent when an undo restored a tree from before the item existed.
+    pub definition: Option<Item>,
+    pub activity: Vec<DeliverySnapshotActivity>,
+    pub models: Vec<DeliverySnapshotModel>,
+    pub notices: Vec<DeliverySnapshotNotice>,
+    /// Additional notices were omitted; the model inventory was not truncated.
+    #[serde(rename = "noticesOverflow")]
+    pub notices_overflow: bool,
+    /// Only recorded portable volume checks and goal closures are interpreted.
+    pub evidence: Vec<DeliveryResultEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryResultModelRequest {
+    pub id: String,
+    pub result: DeliveryResultRequest,
+    pub model: DeliverySnapshotModel,
+}
+
+/// A view-owned camera and scene; no writable Engine session or document path.
+pub struct DeliveryResultGeometry {
+    pub request: DeliveryResultModelRequest,
+    pub camera: Camera,
+    pub scene: Scene,
+}
+
+#[derive(Serialize)]
+pub struct DeliveryResultPicture {
+    pub request: DeliveryResultModelRequest,
+    pub png: String,
+}
+
+impl DeliveryResultGeometry {
+    /// Capture using the installed renderer. Call on the renderer's owning thread.
+    pub fn picture(self) -> std::result::Result<DeliveryResultPicture, String> {
+        let png = panel_preview::capture_picture(&self.scene, &self.camera)?;
+        Ok(DeliveryResultPicture { request: self.request, png })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeliverySnapshotModelRequest {
     pub id: String,
     pub snapshot: DeliverySnapshotRequest,
@@ -139,6 +233,21 @@ impl SnapshotState {
     pub(super) fn clear(&mut self) -> bool {
         let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
         // Closing the view revokes a completion, but does not free a still-running worker.
+        open
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ResultState {
+    pub(super) flight: Weak<()>,
+    pub(super) pending: Option<DeliveryResultRequest>,
+    pub(super) inventory: Option<(DeliveryResultRequest, Vec<DeliverySnapshotModel>)>,
+    pub(super) selected: Option<DeliveryResultModelRequest>,
+}
+
+impl ResultState {
+    pub(super) fn clear(&mut self) -> bool {
+        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
         open
     }
 }
@@ -195,6 +304,59 @@ impl DeliverySnapshotModelJob {
     }
 }
 
+pub struct DeliveryResultJob {
+    pub(super) git: Git,
+    pub(super) request: DeliveryResultRequest,
+    pub(super) _flight: Arc<()>,
+}
+
+pub struct DeliveryResultCompletion {
+    pub(super) request: DeliveryResultRequest,
+    pub(super) result: Result<DeliveryResultView>,
+}
+
+impl DeliveryResultRequest {
+    pub fn unavailable(self) -> DeliveryResultCompletion {
+        DeliveryResultCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery result worker is unavailable")) }
+    }
+}
+
+impl DeliveryResultJob {
+    pub fn request(&self) -> &DeliveryResultRequest { &self.request }
+
+    pub fn run(self) -> DeliveryResultCompletion {
+        let result = local_read(&self.git).and_then(|git| result_inventory(&git, &self.request));
+        DeliveryResultCompletion { request: self.request, result }
+    }
+}
+
+pub struct DeliveryResultModelJob {
+    pub(super) git: Git,
+    pub(super) request: DeliveryResultModelRequest,
+    pub(super) _flight: Arc<()>,
+}
+
+pub struct DeliveryResultModelCompletion {
+    pub(super) request: DeliveryResultModelRequest,
+    pub(super) result: Result<DeliveryResultGeometry>,
+}
+
+impl DeliveryResultModelRequest {
+    pub fn unavailable(self) -> DeliveryResultModelCompletion {
+        DeliveryResultModelCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery result model worker is unavailable")) }
+    }
+}
+
+impl DeliveryResultModelJob {
+    pub fn request(&self) -> &DeliveryResultModelRequest { &self.request }
+
+    pub fn run(self) -> DeliveryResultModelCompletion {
+        let result = local_read(&self.git).and_then(|git| model_geometry_at(&git, &self.request.result.commit, &self.request.model)
+            .map(|(camera, scene)| DeliveryResultGeometry { request: self.request.clone(), camera, scene }));
+        DeliveryResultModelCompletion { request: self.request, result }
+    }
+}
+
 fn local_read(git: &Git) -> Result<Git> {
     let git = git.bounded_history(false);
     if git.is_partial_clone()? {
@@ -203,16 +365,44 @@ fn local_read(git: &Git) -> Result<Git> {
     Ok(git)
 }
 
+struct SnapshotInventory {
+    // A recorded undo can restore a tree before the item's definition existed.
+    // The receipt view still requires it; the result view reports the absence.
+    definition: Option<Item>,
+    activity: Vec<DeliverySnapshotActivity>,
+    models: Vec<DeliverySnapshotModel>,
+    notices: Vec<DeliverySnapshotNotice>,
+    notices_overflow: bool,
+}
+
 fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySnapshotView> {
+    let inventory = read_inventory(git, &request.item, &request.commit, Some(&request.receipt_path))?;
+    let definition = inventory.definition
+        .ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
+    Ok(DeliverySnapshotView {
+        request: request.clone(),
+        definition,
+        activity: inventory.activity,
+        models: inventory.models,
+        notices: inventory.notices,
+        notices_overflow: inventory.notices_overflow,
+    })
+}
+
+/// The one exact pinned tree reader for receipts and recorded results. Both
+/// callers use the same entry, model, activity and byte bounds.
+fn read_inventory(
+    git: &Git, item_id: &str, commit: &str, receipt_path: Option<&str>,
+) -> Result<SnapshotInventory> {
     let incomplete = || DeliverySnapshotError::incomplete("could not read the pinned delivery tree");
-    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", &request.commit])?;
+    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", commit])?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(incomplete());
     }
     let tree = std::str::from_utf8(&output.stdout).map_err(|_| incomplete())?;
     if !tree.is_empty() && !tree.ends_with('\0') { return Err(incomplete()); }
-    let definition_path = Item::path(&request.item);
-    let event_dir = Item::event_dir(&request.item);
+    let definition_path = Item::path(item_id);
+    let event_dir = Item::event_dir(item_id);
     let event_prefix = format!("{event_dir}/");
     let mut definition = None;
     let mut activity = Vec::new();
@@ -227,7 +417,7 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
         let mut fields = metadata.split_whitespace();
         let (Some(mode), Some(kind), Some(object), None) = (fields.next(), fields.next(), fields.next(), fields.next())
             else { return Err(incomplete()); };
-        if path.is_empty() || !seen.insert(path) || object.len() != request.commit.len()
+        if path.is_empty() || !seen.insert(path) || object.len() != commit.len()
             || !object.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(incomplete());
@@ -246,13 +436,13 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
             if record_total > MAX_RECORD_TOTAL { return Err(DeliverySnapshotError::limited("the pinned Work Item records exceed the total byte limit")); }
             if path == definition_path {
                 let item = format::parse_item(&bytes).map_err(record_error)?;
-                if item.id != request.item { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
+                if item.id != item_id { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
                 if item.v != format::SCHEMA_VERSION || !format::KINDS.contains(&item.kind.as_str()) {
                     return Err(DeliverySnapshotError::unsupported("the pinned Work Item definition uses an unsupported schema or kind"));
                 }
                 definition = Some(item);
             } else {
-                let event_id = format::event_id(path, &request.item).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
+                let event_id = format::event_id(path, item_id).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
                 format::safe_id(&event_id).map_err(record_error)?;
                 let event = format::parse_event(&bytes).map_err(record_error)?;
                 if event.v != format::SCHEMA_VERSION { return Err(DeliverySnapshotError::unsupported("the pinned activity uses an unsupported schema")); }
@@ -285,11 +475,244 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
             }
         }
     }
-    let definition = definition.ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
-    if !activity.iter().any(|row| row.path == request.receipt_path && row.event.kind == "delivery") {
+    if let Some(receipt_path) = receipt_path
+        && !activity.iter().any(|row| row.path == receipt_path && row.event.kind == "delivery")
+    {
         return Err(DeliverySnapshotError::incomplete("the selected receipt is missing from the pinned activity"));
     }
-    Ok(DeliverySnapshotView { request: request.clone(), definition, activity, models, notices, notices_overflow })
+    Ok(SnapshotInventory { definition, activity, models, notices, notices_overflow })
+}
+
+fn result_inventory(git: &Git, request: &DeliveryResultRequest) -> Result<DeliveryResultView> {
+    let commit = check::exact_commit(git, &request.commit).map_err(result_check_error)?;
+    if git.parents(&commit)? != [request.parent.clone()] {
+        return Err(DeliverySnapshotError::incomplete(
+            "the recorded result is not a single-parent change from the reviewed tip",
+        ));
+    }
+    let changes = super::panel_history_change::delta(git, &request.parent, &commit)
+        .map_err(DeliverySnapshotError::from)?;
+    match &request.operation {
+        DeliveryChange::Undo if changes.is_empty() => {
+            return Err(DeliverySnapshotError::incomplete("the recorded undo has no changed paths"));
+        }
+        DeliveryChange::Restore { path, .. }
+            if changes.len() != 1 || &changes[0].path != path =>
+        {
+            return Err(DeliverySnapshotError::incomplete(
+                "the recorded one-file restore did not change exactly the selected path",
+            ));
+        }
+        DeliveryChange::Undo | DeliveryChange::Restore { .. } => {}
+    }
+    let inventory = read_inventory(git, &request.item, &commit, None)?;
+    let evidence = result_evidence(git, request, &inventory.activity)?;
+    Ok(DeliveryResultView {
+        request: request.clone(),
+        header: DeliveryResultHeader {
+            operation: request.operation.clone(),
+            partial: matches!(request.operation, DeliveryChange::Restore { .. }),
+            parent: request.parent.clone(),
+            commit,
+            paths: changes.into_iter().map(|change| change.path).collect(),
+        },
+        definition: inventory.definition,
+        activity: inventory.activity,
+        models: inventory.models,
+        notices: inventory.notices,
+        notices_overflow: inventory.notices_overflow,
+        evidence,
+    })
+}
+
+fn result_check_error(error: check::CheckError) -> DeliverySnapshotError {
+    match error {
+        check::CheckError::Git(GitError::ReadLimited) => {
+            DeliverySnapshotError::limited("the recorded result exceeded its Git read budget")
+        }
+        check::CheckError::Git(error) => error.into(),
+        check::CheckError::Action(error) => DeliverySnapshotError::incomplete(error.to_string()),
+        check::CheckError::Format(message) | check::CheckError::Missing(message) => {
+            DeliverySnapshotError::incomplete(message)
+        }
+    }
+}
+
+fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
+    check::VolumeVerification::ReportedUnverified { reasons: vec![reason.into()] }
+}
+
+/// Each evidence row gets a fresh bounded read budget. A row that exhausts it
+/// becomes reported_unverified for that row; the inventory and header keep
+/// their strict whole-view limits.
+fn evidence_row_git(git: &Git) -> Git {
+    git.bounded_reads(
+        Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS),
+        EVIDENCE_ROW_COMMANDS,
+    )
+}
+
+fn evidence_row(
+    row: &DeliverySnapshotActivity, candidate: Option<String>, requirement: Option<String>,
+    applicability: check::VolumeVerification,
+) -> DeliveryResultEvidence {
+    DeliveryResultEvidence {
+        path: row.path.clone(), kind: row.event.kind.clone(), actor: row.event.actor.clone(),
+        actor_provenance: "reported_unverified",
+        candidate, requirement, applicability,
+    }
+}
+
+fn claimed_check(event: &Event) -> Option<String> {
+    let review: check::Review = serde_json::from_value(event.extra.get("review")?.clone()).ok()?;
+    format::safe_id(&review.check).ok()?;
+    Some(review.check)
+}
+
+/// Interpret only recorded portable volume checks and goal closures. Other
+/// activity is displayed by the shared inventory and never scored here.
+fn result_evidence(
+    git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
+) -> Result<Vec<DeliveryResultEvidence>> {
+    let closures: Vec<_> = activity.iter().filter(|row| row.event.kind == "goal_closure").collect();
+    if closures.len() > MAX_RESULT_EVIDENCE {
+        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
+    }
+    let mut closure_rows = BTreeMap::new();
+    let mut claimed = BTreeSet::new();
+    for row in closures {
+        let row_git = evidence_row_git(git);
+        let (evidence, verified) = goal_evidence(&row_git, request, row)?;
+        if verified && let Some(check_id) = claimed_check(&row.event) {
+            claimed.insert(check_id);
+        }
+        closure_rows.insert(row.path.clone(), evidence);
+    }
+    let checks = activity.iter().filter(|row| {
+        row.event.kind == "check_measurement"
+            && format::event_id(&row.path, &request.item).is_some_and(|id| !claimed.contains(&id))
+    }).count();
+    if closure_rows.len() + checks > MAX_RESULT_EVIDENCE {
+        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
+    }
+    let mut evidence = Vec::with_capacity(closure_rows.len() + checks);
+    for row in activity {
+        if row.event.kind == "goal_closure" {
+            evidence.push(closure_rows.remove(&row.path).expect("precomputed goal closure"));
+        } else if row.event.kind == "check_measurement"
+            && let Some(event_id) = format::event_id(&row.path, &request.item)
+            && !claimed.contains(&event_id)
+        {
+            let row_git = evidence_row_git(git);
+            evidence.push(measurement_evidence(&row_git, request, row, &event_id)?);
+        }
+    }
+    Ok(evidence)
+}
+
+fn measurement_evidence(
+    git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity, event_id: &str,
+) -> Result<DeliveryResultEvidence> {
+    let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
+    let check = row.event.extra.get("check").cloned()
+        .and_then(|value| serde_json::from_value::<check::Check>(value).ok());
+    let requirement = check.as_ref().and_then(|check| {
+        let [pin] = check.inputs.requirements.as_slice() else { return None };
+        format::safe_id(&pin.id).ok().map(|_| pin.id.clone())
+    });
+    let Some(requirement) = requirement else {
+        return Ok(evidence_row(
+            row, candidate, None,
+            unverified("the recorded measurement does not identify exactly one volume requirement"),
+        ));
+    };
+    let evidence = match git.ref_target(&format!("refs/intcad/checks/{event_id}")) {
+        Ok(Some(evidence)) => evidence,
+        Ok(None) => return Ok(evidence_row(
+            row, candidate, Some(requirement),
+            unverified("no local evidence commit is retained for this measurement"),
+        )),
+        Err(GitError::ReadLimited) => return Ok(evidence_row(
+            row, candidate, Some(requirement),
+            unverified("this measurement exceeded its row read budget"),
+        )),
+        Err(error) => return Err(error.into()),
+    };
+    let result_blob = match git.tree_entry(&request.commit, &row.path) {
+        Ok(blob) => blob,
+        Err(GitError::ReadLimited) => return Ok(evidence_row(
+            row, candidate, Some(requirement),
+            unverified("this measurement exceeded its row read budget"),
+        )),
+        Err(error) => return Err(error.into()),
+    };
+    let evidence_blob = match git.tree_entry(&evidence, &row.path) {
+        Ok(blob) => blob,
+        Err(GitError::ReadLimited) => return Ok(evidence_row(
+            row, candidate, Some(requirement),
+            unverified("this measurement exceeded its row read budget"),
+        )),
+        Err(error) => return Err(error.into()),
+    };
+    let applicability = if result_blob.is_none() || result_blob != evidence_blob {
+        unverified("the activity record differs from its local measurement evidence")
+    } else {
+        match check::verify_volume_at(git, &request.commit, &evidence, &request.item, event_id, &requirement) {
+            Ok(verification) => verification,
+            Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => unverified(reason),
+            Err(check::CheckError::Git(GitError::ReadLimited)) => {
+                unverified("this measurement exceeded its row read budget")
+            }
+            Err(error) => return Err(result_check_error(error)),
+        }
+    };
+    Ok(evidence_row(row, candidate, Some(requirement), applicability))
+}
+
+fn goal_evidence(
+    git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity,
+) -> Result<(DeliveryResultEvidence, bool)> {
+    let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
+    let requirement = row.event.extra.get("review").cloned()
+        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
+        .and_then(|review| serde_json::from_value::<check::Inputs>(review.inputs).ok())
+        .and_then(|inputs| {
+            let [pin] = inputs.requirements.as_slice() else { return None };
+            Some(pin.id.clone())
+        });
+    let commit = match panel_goal::verified_closure_commit(
+        git, &request.commit, &request.item, &row.path, &row.event,
+    ) {
+        Ok(commit) => commit,
+        Err(check::CheckError::Git(GitError::ReadLimited)) => {
+            return Ok((evidence_row(
+                row, candidate, requirement,
+                unverified("this goal closure exceeded its row read budget"),
+            ), false));
+        }
+        Err(error) => return Err(result_check_error(error)),
+    };
+    let Some(commit) = commit else {
+        return Ok((evidence_row(
+            row, candidate, requirement,
+            unverified("the goal closure does not have an exact verified addition commit"),
+        ), false));
+    };
+    match panel_goal::verify_closure_claim_at(
+        git, &request.commit, &request.item, &commit, &row.path, row.event.clone(),
+    ) {
+        Ok((verified, applicability)) => {
+            Ok((evidence_row(row, candidate, requirement, applicability), verified))
+        }
+        Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => {
+            Ok((evidence_row(row, candidate, requirement, unverified(reason)), false))
+        }
+        Err(check::CheckError::Git(GitError::ReadLimited)) => Ok((evidence_row(
+            row, candidate, requirement,
+            unverified("this goal closure exceeded its row read budget"),
+        ), false)),
+        Err(error) => Err(result_check_error(error)),
+    }
 }
 
 enum InventoryRow {
@@ -345,17 +768,48 @@ fn read_sized_blob(git: &Git, object: &str, size: u64) -> Result<Vec<u8>> {
 }
 
 fn model_geometry(git: &Git, request: &DeliverySnapshotModelRequest) -> Result<DeliverySnapshotGeometry> {
-    let model = &request.model;
+    let (camera, scene) = model_geometry_at(git, &request.snapshot.commit, &request.model)?;
+    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
+}
+
+fn model_geometry_at(
+    git: &Git, commit: &str, model: &DeliverySnapshotModel,
+) -> Result<(Camera, Scene)> {
     if !panel_preview::is_preview_file(&model.path, &model.mode) {
         return Err(DeliverySnapshotError::unsupported("only regular self-contained native CAD designs can be previewed"));
     }
-    if !panel_preview::matches_tree_entry(git, &request.snapshot.commit, &model.path, &model.mode, &model.object)? {
+    if !panel_preview::matches_tree_entry(git, commit, &model.path, &model.mode, &model.object)? {
         return Err(DeliverySnapshotError::incomplete("the selected model does not match its pinned tree entry"));
     }
     let bytes = read_blob(git, &model.object, MAX_MODEL_BYTES)?;
-    let (camera, scene) = panel_preview::historical_geometry(&bytes).map_err(|error| match error {
+    panel_preview::historical_geometry(&bytes).map_err(|error| match error {
         panel_preview::PreviewError::Limited(error) => DeliverySnapshotError::limited(error),
         panel_preview::PreviewError::Unsupported(error) => DeliverySnapshotError::unsupported(error),
-    })?;
-    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_delivery_result_fix_requires_the_reviewed_parent() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let parent = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&parent), &[("x".into(), Some(b"x".to_vec()))]).unwrap();
+        let child = git.commit_object(&tree, &[parent], "child").unwrap();
+        let request = DeliveryResultRequest {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
+            parent: child.clone(), commit: child,
+        };
+        let error = match result_inventory(&git.bounded_history(false), &request) {
+            Ok(_) => panic!("a result must have the reviewed tip as its parent"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
+            if error.contains("single-parent")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

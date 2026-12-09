@@ -938,3 +938,156 @@ fn read_closure(
         applicable: false,
     }))
 }
+
+/// Resolve the exact addition commit that proves a recorded goal closure and
+/// whose bytes are still present at `result`. A closure can be deleted and
+/// re-added by a revert of the undo, so inspect the bounded set of addition
+/// commits newest first. Only a commit whose tree carries the result's exact
+/// closure and check bytes and whose single parent lacks the closure path is
+/// eligible; the closure must then verify at its recorded candidate.
+pub(super) fn verified_closure_commit(
+    git: &Git, result: &str, item: &str, path: &str, event: &Event,
+) -> Result<Option<String>, CheckError> {
+    let Some(result_entry) = git.tree_entry(result, path)? else { return Ok(None) };
+    let output = git.output(&[
+        "log", "--full-history", "--topo-order", "--diff-filter=A", "--max-count=8",
+        "--format=%H", result, "--", path,
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(invalid("could not read the exact goal closure history").into());
+    }
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|_| CheckError::Format("invalid goal closure history output".into()))?;
+    let check_path = event.extra.get("review").cloned()
+        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
+        .filter(|review| format::safe_id(&review.check).is_ok())
+        .map(|review| Item::event_path(item, &review.check));
+    for commit in text.lines() {
+        if commit.len() != result.len() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        if git.tree_entry(commit, path)? != Some(result_entry.clone()) {
+            continue;
+        }
+        let parents = git.parents(commit)?;
+        let [parent] = parents.as_slice() else { continue };
+        if git.tree_entry(parent, path)?.is_some() {
+            continue;
+        }
+        if let Some(check_path) = &check_path
+            && git.tree_entry(commit, check_path)? != git.tree_entry(result, check_path)?
+        {
+            continue;
+        }
+        match read_closure(git, result, item, commit, path, event.clone()) {
+            Ok(Some(_)) => return Ok(Some(commit.to_owned())),
+            Ok(None) => continue,
+            Err(CheckError::Format(_) | CheckError::Missing(_)) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+/// Recompute a recorded goal closure against another exact local tree. The
+/// bool says whether the closure proved itself at its recorded candidate; it is
+/// true even when the result no longer satisfies the recorded inputs. Only a
+/// verified closure may own its measurement event in the result evidence list.
+pub(super) fn verify_closure_claim_at(
+    git: &Git, current: &str, item: &str, commit: &str, path: &str, event: Event,
+) -> Result<(bool, check::VolumeVerification), CheckError> {
+    let Some(closure) = read_closure(git, current, item, commit, path, event)? else {
+        return Ok((false, check::VolumeVerification::ReportedUnverified {
+            reasons: vec!["the goal closure does not match its recorded candidate and measurement".into()],
+        }));
+    };
+    let (fresh, _) = match measure(git, current, item) {
+        Ok(fresh) => fresh,
+        Err(CheckError::Format(reason) | CheckError::Missing(reason)) => {
+            return Ok((true, check::VolumeVerification::Stale { reasons: vec![reason] }));
+        }
+        Err(error) => return Err(error),
+    };
+    let reasons = check::stale_reasons(&closure.check.inputs, &fresh.inputs);
+    if !reasons.is_empty() {
+        return Ok((true, check::VolumeVerification::Stale { reasons }));
+    }
+    if closure.check.result != fresh.result
+        || closure.check.measured != fresh.measured
+        || closure.check.uncovered != fresh.uncovered
+    {
+        return Ok((true, check::VolumeVerification::ReportedUnverified {
+            reasons: vec!["the recorded closure result does not match the local Engine recomputation".into()],
+        }));
+    }
+    Ok((true, check::VolumeVerification::LocallyRecomputed { check: fresh }))
+}
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn panel_delivery_result_goal_closure_recomputes_then_stales() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link {
+            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
+        });
+        let tree = git.tree_from(Some(&head), &[
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, &[head], "goal candidate").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let (check, limit) = check::recompute_goal_volume(&git, &tip, "goal", "volume").unwrap();
+        assert_eq!(check.result, CheckResult::Pass);
+        let check_id = format::new_id();
+        let check_path = Item::event_path("goal", &check_id);
+        let closure_path = Item::event_path("goal", &format::new_id());
+        let mut measurement = Event::new(MEASUREMENT.into(), "intcad.engine".into(), None);
+        measurement.extra.insert("candidate".into(), json!(tip));
+        measurement.extra.insert("max_mm3".into(), json!(limit));
+        measurement.extra.insert("check".into(), json!(check));
+        let mut decision = Event::new(CLOSURE.into(), "alice".into(), None);
+        decision.extra.insert("actor_provenance".into(), json!(UNVERIFIED));
+        decision.extra.insert("goal_ref".into(), json!("refs/heads/task/goal"));
+        decision.extra.insert("candidate".into(), json!(tip));
+        decision.extra.insert("candidate_tree".into(), json!(git.commit_tree(&tip).unwrap()));
+        decision.extra.insert("review".into(), json!(check::Review {
+            check: check_id,
+            decision: "closed".into(),
+            inputs: json!(check.inputs),
+        }));
+        let tree = git.tree_from(Some(&tip), &[
+            (check_path, Some(format::event_bytes(&measurement).unwrap())),
+            (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
+        ]).unwrap();
+        let closure = git.commit_object(&tree, &[tip.clone()], "closure").unwrap();
+        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone())
+            .unwrap().is_some());
+        let current = verify_closure_claim_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap().1;
+        assert!(matches!(current, check::VolumeVerification::LocallyRecomputed { check }
+            if check.result == CheckResult::Pass && check.measured == Some(8.0)));
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &json!({"length":4,"width":3,"height":4})).unwrap();
+        let tree = git.tree_from(Some(&tip), &[
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&changed.doc))),
+        ]).unwrap();
+        let changed = git.commit_object(&tree, &[tip], "changed model").unwrap();
+        let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
+        assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
+            if reasons.iter().any(|reason| reason.contains("blobs"))));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -403,14 +403,29 @@ pub fn verify_volume(
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
     let git = open_local_evidence(root)?;
-    let current = exact_commit(&git, current)?;
-    let evidence = exact_commit(&git, evidence)?;
+    verify_volume_at(&git, current, evidence, item, event_id, requirement)
+}
+
+/// The shared read-only verification behind `verify_volume`, for a caller that
+/// already holds an exact-local, bounded Git handle. It never writes.
+///
+/// `item`, `event_id` and `requirement` must already be safe path IDs. The
+/// public `verify_volume` validates them; the result reader validates the
+/// activity path and the recorded requirement before calling this helper.
+pub(super) fn verify_volume_at(
+    git: &Git, current: &str, evidence: &str, item: &str, event_id: &str, requirement: &str,
+) -> Result<VolumeVerification, CheckError> {
+    debug_assert!(format::safe_id(item).is_ok());
+    debug_assert!(format::safe_id(event_id).is_ok());
+    debug_assert!(format::safe_id(requirement).is_ok());
+    let current = exact_commit(git, current)?;
+    let evidence = exact_commit(git, evidence)?;
     let path = format::Item::event_path(item, event_id);
     let bytes = git.blob(&evidence, &path)?
         .ok_or_else(|| CheckError::Missing("the named measurement event is not in the evidence commit".into()))?;
     let stored = format::parse_event(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
     let unverified = |message: &str| VolumeVerification::ReportedUnverified { reasons: vec![message.into()] };
-    let parents = raw_commit_parents(&git, &evidence)?;
+    let parents = raw_commit_parents(git, &evidence)?;
     if stored.kind != "check_measurement" || !matches!(parents.as_slice(), [parent]
         if stored.extra.get("candidate").and_then(Value::as_str) == Some(parent.as_str())) {
         return Ok(unverified("the stored event does not identify its measured candidate"));
@@ -418,7 +433,7 @@ pub fn verify_volume(
     let Some(recorded) = stored.extra.get("check").cloned().and_then(|check| serde_json::from_value::<Check>(check).ok()) else {
         return Ok(unverified("the stored event does not contain a typed measurement claim"));
     };
-    let (fresh, limit) = match recompute_volume(&git, &current, item, requirement) {
+    let (fresh, limit) = match recompute_volume(git, &current, item, requirement) {
         Ok(fresh) => fresh,
         Err(CheckError::Missing(reason)) => return Ok(VolumeVerification::Stale { reasons: vec![reason] }),
         Err(error) => return Err(error),

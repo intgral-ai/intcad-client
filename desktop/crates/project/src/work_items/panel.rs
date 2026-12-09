@@ -23,10 +23,13 @@ pub use super::panel_history_change::{
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
 };
 pub use super::panel_history_snapshot::{
-    DeliverySnapshotActivity, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry,
-    DeliverySnapshotJob, DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob,
-    DeliverySnapshotModelRequest, DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture,
-    DeliverySnapshotRequest, DeliverySnapshotView,
+    DeliveryResultCompletion, DeliveryResultEvidence, DeliveryResultGeometry, DeliveryResultHeader,
+    DeliveryResultJob, DeliveryResultModelCompletion, DeliveryResultModelJob, DeliveryResultModelRequest,
+    DeliveryResultPicture, DeliveryResultRequest, DeliveryResultView, DeliverySnapshotActivity,
+    DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry, DeliverySnapshotJob,
+    DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob, DeliverySnapshotModelRequest,
+    DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture, DeliverySnapshotRequest,
+    DeliverySnapshotView,
 };
 
 #[derive(Serialize)]
@@ -283,10 +286,39 @@ pub struct Panel {
     pending_delivery_confirmation: Option<delivery_change::Request>,
     uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
     delivery_snapshot: delivery_snapshot::SnapshotState,
+    delivery_results: VecDeque<RecordedDeliveryResult>,
+    delivery_result: delivery_snapshot::ResultState,
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
 const MAX_DEFINITION_REQUESTS: usize = 512;
+// Bounded retained results. Only a native Recorded outcome can enter this list.
+const MAX_DELIVERY_RESULTS: usize = 32;
+
+#[derive(Clone)]
+struct RecordedDeliveryResult {
+    context: String,
+    generation: String,
+    item: String,
+    target: String,
+    receipt_path: String,
+    operation: DeliveryChange,
+    tip: String,
+    commit: String,
+}
+
+impl RecordedDeliveryResult {
+    fn matches(&self, request: &delivery_snapshot::DeliveryResultRequest) -> bool {
+        self.context == request.context
+            && self.generation == request.generation
+            && self.item == request.item
+            && self.target == request.target
+            && self.receipt_path == request.receipt_path
+            && self.operation == request.operation
+            && self.tip == request.parent
+            && self.commit == request.commit
+    }
+}
 
 impl Panel {
     /// Accept an exact receipt from the displayed history, with no account or
@@ -297,7 +329,7 @@ impl Panel {
         let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
             .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
-        if self.delivery_snapshot.flight.upgrade().is_some() {
+        if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
         let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
@@ -306,6 +338,7 @@ impl Panel {
             item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
         };
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.delivery_snapshot.pending = Some(request.clone());
         let flight = Arc::new(());
         self.delivery_snapshot.flight = Arc::downgrade(&flight);
@@ -336,7 +369,7 @@ impl Panel {
             .ok_or(DeliverySnapshotError::Stale)?;
         let model = models.iter().find(|model| model.path == path)
             .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
-        if self.delivery_snapshot.flight.upgrade().is_some() {
+        if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
         let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
@@ -365,6 +398,104 @@ impl Panel {
     fn delivery_snapshot_live(&self, request: &DeliverySnapshotRequest) -> bool {
         self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history_receipt(history, &request.commit, &request.receipt_path).is_some()
+        })
+    }
+
+    /// Inspect the exact commit of a result this panel recorded from a native
+    /// delivery change. The caller supplies only a commit; item, target,
+    /// operation and reviewed parent come from the retained native outcome.
+    pub fn begin_delivery_result(
+        &mut self, context: &str, generation: &str, commit: &str,
+    ) -> Result<DeliveryResultJob, DeliverySnapshotError> {
+        let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
+        let (item, target, tip) = (
+            history.request.item.clone(), history.request.target.clone(), history.request.tip.clone(),
+        );
+        let pin = self.delivery_results.iter().rev().find(|pin| {
+            pin.context == context && pin.generation == generation
+                && pin.item == item && pin.target == target && pin.commit == commit && pin.tip == tip
+        }).cloned().ok_or_else(|| {
+            DeliverySnapshotError::refused("choose the recorded result of a delivery change confirmed in this displayed history")
+        })?;
+        if self.delivery_inspection_busy() {
+            return Err(DeliverySnapshotError::Busy);
+        }
+        let git = self.store.as_ref()
+            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let request = DeliveryResultRequest {
+            id: format::new_id(), context: context.into(), generation: generation.into(),
+            item: pin.item, target: pin.target, receipt_path: pin.receipt_path,
+            operation: pin.operation, parent: pin.tip, commit: pin.commit,
+        };
+        self.delivery_snapshot.clear();
+        self.delivery_result.clear();
+        self.delivery_result.pending = Some(request.clone());
+        let flight = Arc::new(());
+        self.delivery_result.flight = Arc::downgrade(&flight);
+        Ok(DeliveryResultJob { git, request, _flight: flight })
+    }
+
+    /// Observe the live checkout and displayed history before accepting the
+    /// result. A discarded worker never replaces the displayed view.
+    pub fn complete_delivery_result(
+        &mut self, completion: DeliveryResultCompletion,
+    ) -> Result<DeliveryResultView, DeliverySnapshotError> {
+        let request = &completion.request;
+        if self.delivery_result.pending.as_ref() != Some(request) || !self.delivery_result_live(request) {
+            return Err(DeliverySnapshotError::Stale);
+        }
+        self.delivery_result.pending = None;
+        let view = completion.result?;
+        self.delivery_result.inventory = Some((view.request.clone(), view.models.clone()));
+        Ok(view)
+    }
+
+    /// A model selection supplies a path; the exact result commit is retained
+    /// by the panel, never accepted from the view.
+    pub fn begin_delivery_result_model(
+        &mut self, context: &str, result_id: &str, path: &str,
+    ) -> Result<DeliveryResultModelJob, DeliverySnapshotError> {
+        let (result, models) = self.delivery_result.inventory.as_ref()
+            .filter(|(result, _)| result.context == context && result.id == result_id && self.delivery_result_live(result))
+            .ok_or(DeliverySnapshotError::Stale)?;
+        let model = models.iter().find(|model| model.path == path)
+            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned result inventory"))?;
+        if self.delivery_inspection_busy() {
+            return Err(DeliverySnapshotError::Busy);
+        }
+        let git = self.store.as_ref()
+            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let request = DeliveryResultModelRequest { id: format::new_id(), result: result.clone(), model: model.clone() };
+        self.delivery_result.selected = Some(request.clone());
+        let flight = Arc::new(());
+        self.delivery_result.flight = Arc::downgrade(&flight);
+        Ok(DeliveryResultModelJob { git, request, _flight: flight })
+    }
+
+    pub fn complete_delivery_result_model(
+        &mut self, completion: DeliveryResultModelCompletion,
+    ) -> Result<DeliveryResultGeometry, DeliverySnapshotError> {
+        let request = &completion.request;
+        if self.delivery_result.selected.as_ref() != Some(request) || !self.delivery_result_live(&request.result) {
+            return Err(DeliverySnapshotError::Stale);
+        }
+        self.delivery_result.selected = None;
+        completion.result
+    }
+
+    pub fn close_delivery_result(&mut self, context: &str) -> bool {
+        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.delivery_result.clear()
+    }
+
+    fn delivery_inspection_busy(&self) -> bool {
+        self.delivery_snapshot.flight.upgrade().is_some() || self.delivery_result.flight.upgrade().is_some()
+    }
+
+    fn delivery_result_live(&self, request: &DeliveryResultRequest) -> bool {
+        self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
+            history.request.item == request.item && history.request.target == request.target
+                && history.request.tip == request.parent
+                && self.delivery_results.iter().any(|pin| pin.matches(request))
         })
     }
 
@@ -450,22 +581,54 @@ impl Panel {
     pub fn complete_delivery_change_confirmation(
         &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
     ) -> DeliveryChangeOutcome {
-        if self.pending_delivery_confirmation.as_ref() != Some(&completion.request) {
+        let request = completion.request;
+        if self.pending_delivery_confirmation.as_ref() != Some(&request) {
             return DeliveryChangeOutcome::Stale;
         }
         self.pending_delivery_confirmation = None;
-        if let Err(outcome) = self.delivery_change_live(host, &completion.request) {
+        if let Err(outcome) = self.delivery_change_live(host, &request) {
             return outcome;
         }
         let Some(store) = &self.store else { return delivery_change::refused("the local project is unavailable") };
+        let root = store.git().root().to_owned();
         let result = match completion.result {
             Ok(prepared) => delivery_change::publish(store.git(), prepared),
             Err(outcome) => outcome,
         };
+        self.record_delivery_outcome(&request, &result);
         if matches!(result, DeliveryChangeOutcome::Uncertain { .. }) {
-            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), completion.request.target));
+            self.uncertain_delivery_targets.insert((root, request.target));
         }
         result
+    }
+
+    /// Only a native Recorded outcome names an inspectable result commit. An
+    /// Uncertain, Stale, NoChange, Limited, Conflict or Refused outcome never
+    /// becomes a result view, even if it names a prepared commit.
+    fn record_delivery_outcome(
+        &mut self, request: &delivery_change::Request, outcome: &DeliveryChangeOutcome,
+    ) {
+        if let DeliveryChangeOutcome::Recorded { target, commit } = outcome {
+            self.retain_delivery_result(request, target, commit);
+        }
+    }
+
+    fn retain_delivery_result(
+        &mut self, request: &delivery_change::Request, target: &str, commit: &str,
+    ) {
+        let pin = RecordedDeliveryResult {
+            context: request.context.clone(), generation: request.generation.clone(),
+            item: request.item.clone(), target: target.into(), receipt_path: request.receipt_path.clone(),
+            operation: request.operation.clone(), tip: request.tip.clone(), commit: commit.into(),
+        };
+        self.delivery_results.retain(|entry| {
+            !(entry.context == pin.context && entry.generation == pin.generation
+                && entry.item == pin.item && entry.target == pin.target)
+        });
+        if self.delivery_results.len() == MAX_DELIVERY_RESULTS {
+            self.delivery_results.pop_front();
+        }
+        self.delivery_results.push_back(pin);
     }
 
     /// Revocation does not stop a worker already preparing unreachable objects.
@@ -650,6 +813,7 @@ impl Panel {
         view.history = None;
         let job = HistoryTargetsJob { git: git.clone(), request };
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
         Ok(job)
     }
@@ -686,6 +850,7 @@ impl Panel {
         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
         let job = HistoryJob { git: git.clone(), request };
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
         Ok(job)
     }
@@ -715,6 +880,7 @@ impl Panel {
             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
         }
         closed |= self.delivery_snapshot.clear();
+        closed |= self.delivery_result.clear();
         self.clear_delivery_change() || closed
     }
 
@@ -801,6 +967,7 @@ impl Panel {
         view.comparison_error = None;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
         Ok(())
     }
@@ -825,6 +992,7 @@ impl Panel {
         view.comparison_error = None;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
         Ok(())
     }
@@ -1018,6 +1186,8 @@ impl Panel {
         self.discard_open_comparison();
         self.clear_goal_review();
         self.uncertain_goals.clear();
+        self.delivery_results.clear();
+        self.delivery_result.clear();
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
@@ -1049,6 +1219,7 @@ impl Panel {
         let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
             return false;
         };
+        self.delivery_results.clear();
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
             return false;
         };
@@ -1056,6 +1227,7 @@ impl Panel {
         view.history = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
         true
     }
@@ -1118,13 +1290,17 @@ impl Panel {
         view.history = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
+        self.delivery_results.clear();
         true
     }
 
     fn read(&mut self, id: Option<&str>) {
         self.delivery_snapshot.clear();
+        self.delivery_result.clear();
         self.clear_delivery_change();
+        self.delivery_results.clear();
         self.store = None;
         self.discovered.clear();
         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
@@ -1279,6 +1455,93 @@ impl CommentPublication {
 mod tests {
     use super::*;
     use crate::work_items::{Git, test_support::scratch_repo};
+
+    #[test]
+    fn panel_delivery_result_only_accepts_a_recorded_outcome() {
+        let mut panel = Panel::default();
+        let request = delivery_change::Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        for outcome in [
+            DeliveryChangeOutcome::NoChange,
+            DeliveryChangeOutcome::Stale,
+            DeliveryChangeOutcome::Limited,
+            DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
+            DeliveryChangeOutcome::Refused { error: "no".into() },
+            DeliveryChangeOutcome::Uncertain {
+                target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
+            },
+        ] {
+            panel.record_delivery_outcome(&request, &outcome);
+            assert!(panel.delivery_results.is_empty(), "{outcome:?} offered an inspection");
+        }
+        panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
+            target: "refs/heads/main".into(), commit: "c".into(),
+        });
+        assert_eq!(panel.delivery_results.len(), 1);
+        assert_eq!(panel.delivery_results[0].commit, "c");
+    }
+
+    #[test]
+    fn panel_delivery_result_fix_clears_pins_on_read_and_close() {
+        let mut panel = Panel::default();
+        let request = delivery_change::Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        let recorded = DeliveryChangeOutcome::Recorded {
+            target: "refs/heads/main".into(), commit: "c".into(),
+        };
+        panel.record_delivery_outcome(&request, &recorded);
+        assert_eq!(panel.delivery_results.len(), 1);
+        panel.read(None);
+        assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
+        panel.record_delivery_outcome(&request, &recorded);
+        panel.snapshot = Some(Snapshot {
+            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
+            definition_admission_error: None, definition_receipt: None, comment: None,
+            comparison: None, comparison_error: None, history: None,
+        });
+        assert!(panel.close("1"));
+        assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
+        panel.record_delivery_outcome(&request, &recorded);
+        assert!(!panel.open("1", "missing"), "the fixture has no store for a successful open");
+        assert!(panel.delivery_results.is_empty(), "open must drop retained pins");
+        panel.record_delivery_outcome(&request, &recorded);
+        assert!(panel.refresh("1"));
+        assert!(panel.delivery_results.is_empty(), "refresh must drop retained pins");
+    }
+
+    #[test]
+    fn panel_delivery_result_retention_is_bounded_and_keeps_the_last_per_key() {
+        let mut panel = Panel::default();
+        let request = |generation: &str| delivery_change::Request {
+            id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
+            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        for index in 0..MAX_DELIVERY_RESULTS + 4 {
+            panel.retain_delivery_result(
+                &request(&index.to_string()), "refs/heads/main", &format!("{index:040x}"),
+            );
+        }
+        assert_eq!(panel.delivery_results.len(), MAX_DELIVERY_RESULTS);
+        let last = MAX_DELIVERY_RESULTS + 3;
+        assert_eq!(panel.delivery_results.back().unwrap().generation, last.to_string());
+        let replacement = request("last");
+        panel.retain_delivery_result(&replacement, "refs/heads/main", "a");
+        let length = panel.delivery_results.len();
+        panel.retain_delivery_result(&replacement, "refs/heads/main", "b");
+        assert_eq!(panel.delivery_results.len(), length);
+        assert_eq!(panel.delivery_results.back().unwrap().commit, "b");
+        assert_eq!(panel.delivery_results.iter().filter(|pin| pin.generation == "last").count(), 1);
+    }
 
     #[test]
     fn goal_ack_loss_reports_uncertain_and_never_replays_the_consumed_confirmation() {

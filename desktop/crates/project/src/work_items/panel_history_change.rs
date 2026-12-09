@@ -402,7 +402,7 @@ fn regular_file(git: &Git, commit: &str, path: &str) -> Result<Option<DeliveryFi
     }
 }
 
-fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
+pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
     let args = [
         "diff-tree",
         "--no-commit-id",
