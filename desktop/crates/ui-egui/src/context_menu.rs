@@ -131,6 +131,9 @@ pub struct Item {
     pub children: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swatch: Option<[u8; 3]>,
+    /// Why a disabled entry is disabled, shown when the pointer rests on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl Item {
@@ -148,6 +151,7 @@ impl Item {
             params: None,
             children: Vec::new(),
             swatch: None,
+            reason: None,
         }
     }
     pub(crate) fn heading(label: &str) -> Item {
@@ -160,6 +164,7 @@ impl Item {
             params: None,
             children: Vec::new(),
             swatch: None,
+            reason: None,
         }
     }
     fn is_sep(&self) -> bool {
@@ -177,6 +182,14 @@ impl Item {
     }
     pub(crate) fn on(mut self, enabled: bool) -> Item {
         self.enabled &= enabled;
+        self
+    }
+    /// Disabled when `reason` is given, which the entry then shows on hover.
+    pub(crate) fn unless(mut self, reason: Option<&str>) -> Item {
+        if let Some(reason) = reason {
+            self.enabled = false;
+            self.reason = Some(reason.to_string());
+        }
         self
     }
     pub fn key(mut self, k: &str) -> Item {
@@ -202,6 +215,7 @@ pub(crate) fn cmd(app: &SolveApp, id: &str, label: &str) -> Item {
         params: None,
         children: Vec::new(),
         swatch: None,
+        reason: None,
     }
 }
 
@@ -216,6 +230,7 @@ pub(crate) fn act(id: &str, label: &str, icon: &str) -> Item {
         params: None,
         children: Vec::new(),
         swatch: None,
+        reason: None,
     }
 }
 
@@ -812,6 +827,12 @@ fn body_items(app: &SolveApp, bodies: &[String], browser: bool) -> Vec<Item> {
         act("ui.lock", if locked { "Unlock" } else { "Lock" }, "ground").with(json!({ "bodies": names })),
         act("ui.isolate", "Isolate", "body").with(json!({ "bodies": names })),
     ];
+    // The part the bodies belong to, when they all belong to one: its material (BM-6).
+    if let Some(component) = crate::part_record::owner_of(app, bodies)
+        && let Some(at) = v.iter().position(|item| item.id == "ui.material")
+    {
+        v.insert(at + 1, part_material_item(app, component));
+    }
     if one {
         let b = bodies.first().cloned().unwrap_or_default();
         if let Some(component) = crate::dialogs_part_size::component_for_bodies(app, bodies) {
@@ -1026,6 +1047,22 @@ fn bodies_hidden(app: &SolveApp) -> bool {
         || s.visibility.hidden_folders.iter().any(|k| k.ends_with("/bodies") || groups.iter().any(|g| k.ends_with(g.as_str())))
 }
 
+/// Part Material (BM-6): what the part's bodies are made of. Disabled, saying why, for a part
+/// whose material comes from its linked design.
+fn part_material_item(app: &SolveApp, component: u64) -> Item {
+    act("ui.partMaterial", "Part Material", "material")
+        .with(json!({ "component": component }))
+        .unless(crate::part_record::material_refusal(&app.session.doc, component).map(crate::i18n::tr))
+}
+
+/// Declared Mass (BM-11): what a bought part weighs as its supplier says. Disabled, saying why,
+/// for a made part, the design itself and a part of a linked design.
+fn declared_mass_item(app: &SolveApp, component: u64) -> Item {
+    act("ui.declaredMass", "Declared Mass", "measure")
+        .with(json!({ "component": component }))
+        .unless(crate::part_record::mass_refusal(&app.session.doc, component).map(crate::i18n::tr))
+}
+
 /// A category row whose entries open in a flyout.
 fn group(label: &str, icon: &str, children: Vec<Item>) -> Item {
     let mut item = act(&format!("ui.group.{}", label.to_lowercase()), label, icon).on(children.iter().any(|c| c.enabled));
@@ -1099,6 +1136,8 @@ fn component_items(app: &SolveApp, id: u64) -> Vec<Item> {
             .on(id != 0 || !bodies.is_empty()),
     );
     own.push(act("ui.material", "Physical Material", "material").with(json!({ "bodies": names })).on(!bodies.is_empty()));
+    own.push(part_material_item(app, id));
+    own.push(declared_mass_item(app, id));
     if id != 0 {
         own.push(cmd(app, "component.cycle_color", "Cycle Component Color").with(json!({"component": id})));
     }
@@ -1871,6 +1910,16 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
             let _ = app.run("select.set", json!({ "items": items }));
             app.start("material.assign");
         }
+        "ui.partMaterial" => {
+            if let Some(component) = id_of(&p, "component") {
+                crate::part_record::open_material(app, component);
+            }
+        }
+        "ui.declaredMass" => {
+            if let Some(component) = id_of(&p, "component") {
+                crate::part_record::open_mass(app, component);
+            }
+        }
         "ui.saveMesh" | "ui.sendToSlicer" => {
             let items: Vec<Value> = bodies.iter().map(|b| json!({"type": "body", "name": b})).collect();
             let _ = app.run("select.set", json!({ "items": items }));
@@ -2316,7 +2365,10 @@ pub fn pick(app: &mut SolveApp, key: &str) -> Result<Value, String> {
     let item =
         all.into_iter().find(|i| !i.is_sep() && !i.is_heading() && (i.id == key || i.label == key)).ok_or_else(|| format!("no menu item `{key}`"))?;
     if !item.enabled {
-        return Err(format!("`{}` is disabled", item.label));
+        return Err(match &item.reason {
+            Some(reason) => format!("`{}` is disabled: {reason}", item.label),
+            None => format!("`{}` is disabled", item.label),
+        });
     }
     if !runs_itself(&item) {
         return Err(format!("`{}` only opens a flyout: pick one of its entries", item.label));
@@ -2684,7 +2736,12 @@ fn level_rows(
         if depth > 0 {
             kit.id = &handle;
         }
-        let row = kit.show(ui);
+        let mut row = kit.show(ui);
+        if !item.enabled
+            && let Some(reason) = &item.reason
+        {
+            row = crate::ui_kit::BackingTooltipExt::backing_on_hover_text(row, reason.as_str());
+        }
         if item.children.is_empty() {
             if row.clicked() && item.enabled {
                 *picked = Some(item.clone());

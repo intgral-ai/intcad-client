@@ -22,6 +22,7 @@ use solidcraft_engine::doc::progress::Progress;
 
 use crate::SolveApp;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
 /// Longest preview of another tool's value in the list.
@@ -203,6 +204,22 @@ pub fn open_object(app: &mut SolveApp, command: &str, params: &Value, fallback: 
 pub fn close_object(app: &mut SolveApp) {
     app.menu.props = None;
     app.menu.props_measuring = None;
+    app.part_record.entry = None;
+}
+
+/// Measure the Properties card's object again after a change to what it shows (a declared mass,
+/// a part material): the same placement, component or bodies. Nothing when it is closed.
+pub(crate) fn refresh_object(app: &mut SolveApp) {
+    let Some((title, v)) = app.menu.props.clone() else { return };
+    let (command, params) = if let Some(occurrence) = v.get("occurrence").filter(|o| o.is_u64()) {
+        ("occurrence.properties", json!({"occurrence": occurrence, "path": v["path"]}))
+    } else if let Some(component) = v.get("component").filter(|c| c.is_u64()) {
+        ("component.properties", json!({"component": component}))
+    } else {
+        let bodies: Vec<&str> = v["bodies"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).collect();
+        ("inspect.measure", json!({"bodies": bodies}))
+    };
+    open_object(app, command, &params, title);
 }
 
 /// A Properties measurement running beside the window (#5203): the card's title when the reply
@@ -430,21 +447,79 @@ pub fn show_object(app: &mut SolveApp, ctx: &egui::Context) {
     // includes it: Unknown, not NaN. Weighed at the default density instead (the old behaviour,
     // `unassigned_material_mass`), the mass says it is assumed.
     let unknown = app.tr("ui.properties.unknown").to_string();
-    let assumed =
-        |text: String, x: &Value| if x["mass_status"] == "assumed" { format!("{text} ({})", app.tr("ui.properties.assumed")) } else { text };
+    // BM-11: a declared mass is marked so, with its source when it is this part's own; a total
+    // that includes other parts' declared masses says that, and lists them below.
+    let component = crate::part_record::reply_component(app, &v);
+    let declared: Vec<Value> = v["declared"].as_array().cloned().unwrap_or_default();
+    let own_source = match (component, declared.as_slice()) {
+        (Some(c), [d]) if d["component"].as_u64() == Some(c) => d["source"].as_str().map(str::to_string),
+        _ => None,
+    };
+    let assumed = |text: String, x: &Value| match x["mass_status"].as_str() {
+        Some("assumed") => format!("{text} ({})", app.tr("ui.properties.assumed")),
+        Some("declared") => match &own_source {
+            Some(source) => crate::i18n::format("ui.properties.declared_from", &[("mass", &text), ("source", source)]),
+            None if declared.is_empty() => format!("{text} ({})", app.tr("ui.properties.declared")),
+            None => crate::i18n::format("ui.properties.includes_declared", &[("mass", &text)]),
+        },
+        _ => text,
+    };
+    // BM-6: a part's material and the bodies that keep their own; for one body, where its
+    // material comes from.
+    let mut captions: Vec<(&str, String)> = Vec::new();
+    if let Some(c) = component {
+        let material = app.session.doc.part_material(c).map_or_else(|| app.tr("ui.part_material.none").to_string(), str::to_string);
+        rows.push(("ui.properties.part_material", material));
+        let own = crate::part_record::overrides(app, c);
+        if !own.is_empty() {
+            captions.push(("ui.properties.part_material", crate::i18n::format("ui.properties.part_material_overrides", &[("bodies", &own.join(", "))])));
+        }
+    }
     if let [b] = bodies.as_slice()
         && b["closed"] == true
     {
         let material = b["material"].as_str().filter(|_| b["mass_status"] != "assumed");
         rows.push(("Material", material.map_or_else(|| app.tr("ui.properties.no_material").to_string(), str::to_string)));
+        if component.is_none()
+            && let Some(origin) = b["name"].as_str().and_then(|name| crate::part_record::body_material_origin(app, name))
+        {
+            captions.push(("Material", origin));
+        }
         rows.push(("Density", b["density_g_cm3"].as_f64().map_or_else(|| unknown.clone(), |d| format!("{d:.3} g/cm³"))));
     }
     if !bodies.is_empty() && skipped == bodies.len() as u64 {
         rows.push(("", crate::i18n::tr_label("Open surface — no volume").to_string()));
     } else {
         rows.push(("Mass", total["mass_g"].as_f64().map_or_else(|| unknown.clone(), |m| assumed(format!("{m:.3} g"), total))));
+        if own_source.is_none() && !declared.is_empty() {
+            let each: Vec<String> = declared
+                .iter()
+                .map(|d| format!("{} {:.3} g ({})", d["name"].as_str().unwrap_or_default(), number(d, "mass_g"), d["source"].as_str().unwrap_or_default()))
+                .collect();
+            rows.push(("ui.properties.declared_masses", each.join("; ")));
+        }
         rows.push(("Volume", crate::prefs::show_mm(app, number(total, "volume_mm3"), 3)));
     }
+    // The mass readers' `mass_declared_*` warnings, in words; the engine's text on hover.
+    let declared_warnings: Vec<(String, String)> = v["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|w| crate::part_record::declared_warning(w).map(|text| (text, w.to_string())))
+        .collect();
+    // T29: a bought part's declared mass, typed in here.
+    let declarable = component.filter(|c| crate::part_record::mass_refusal(&app.session.doc, *c).is_none());
+    let mut entry = app.part_record.entry.take().filter(|e| Some(e.component) == declarable);
+    if entry.is_none()
+        && let Some(c) = declarable
+    {
+        entry = Some(crate::part_record::MassEntry::new(&app.session.doc, c));
+    }
+    let has_declared = declarable.is_some_and(|c| app.session.doc.saved_declared_mass(c).is_some());
+    let (declared_heading, declare_label, remove_label) =
+        (app.tr("ui.properties.declared_heading").to_string(), app.tr("ui.properties.declare").to_string(), app.tr("ui.declared_mass.clear").to_string());
+    let (mut declare, mut remove) = (false, false);
     if skipped > 0 && skipped < bodies.len() as u64 {
         rows.push(("Open bodies (no volume)", skipped.to_string()));
     }
@@ -485,6 +560,31 @@ pub fn show_object(app: &mut SolveApp, ctx: &egui::Context) {
     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_props"), "settings", &heading).actions("", "Close", None).show(ctx, true, |ui| {
         for (label, value) in &rows {
             ui_kit::row(ui, crate::i18n::tr_label(label), |ui| ui_kit::text(ui, value, ui_kit::Text::Cell));
+            for (_, caption) in captions.iter().filter(|(of, _)| of == label) {
+                ui_kit::caption(ui, crate::i18n::tr_label(label), caption);
+            }
+        }
+        for (text, engine) in &declared_warnings {
+            ui_kit::text(ui, text, ui_kit::Text::Report("mass_declared", false)).backing_on_hover_text(engine.as_str());
+        }
+        if let Some(entry) = entry.as_mut() {
+            ui_kit::section(ui, "sc_props_declared", &declared_heading, true, |ui| {
+                crate::part_record::mass_fields(ui, "properties:declared", entry);
+                ui.horizontal_wrapped(|ui| {
+                    let ready = crate::part_record::mass_params(entry).is_ok();
+                    let button = ui_kit::button(ui, &declare_label, ui_kit::Button::Enabled(ready));
+                    crate::scenario::publish_handle("properties:declare", button.rect.center());
+                    declare = button.clicked();
+                    if has_declared {
+                        let button = ui_kit::button(ui, &remove_label, ui_kit::Button::Normal);
+                        crate::scenario::publish_handle("properties:declare_remove", button.rect.center());
+                        remove = button.clicked();
+                    }
+                });
+                if let Some(error) = &entry.error {
+                    ui_kit::text(ui, error, ui_kit::Text::Report("properties_declare_error", true));
+                }
+            });
         }
         if let Some(first) = &first {
             ui_kit::row(ui, &first_label, |ui| ui_kit::text(ui, first, ui_kit::Text::Cell));
@@ -522,7 +622,24 @@ pub fn show_object(app: &mut SolveApp, ctx: &egui::Context) {
     });
     if closed || action == ui_kit::Action::Cancel {
         close_object(app);
+        return;
     }
+    let outcome = match entry.as_ref() {
+        Some(e) if remove => Some(crate::part_record::set_mass(app, json!({"component": e.component, "mass_g": null}))),
+        Some(e) if declare => Some(crate::part_record::mass_params(e).and_then(|p| crate::part_record::set_mass(app, p))),
+        _ => None,
+    };
+    match outcome {
+        // Filled again from the value now saved.
+        Some(Ok(())) => entry = None,
+        Some(Err(error)) => {
+            if let Some(e) = entry.as_mut() {
+                e.error = Some(error);
+            }
+        }
+        None => {}
+    }
+    app.part_record.entry = entry;
 }
 
 /// The first time a design opens here with bodies whose mass is unknown because they have no
@@ -931,5 +1048,62 @@ mod tests {
         assert_eq!(crate::control::open_windows(&h.app), ["component.metadata"]);
         super::open(&mut h.app);
         assert_eq!(crate::control::open_windows(&h.app), ["document.metadata"]);
+    }
+
+    /// T29 (BM-11): a bought part's declared mass is typed in the Properties window, which then
+    /// marks the mass declared, with its source; the bill of materials follows.
+    #[test]
+    fn a_bought_parts_declared_mass_is_typed_in_the_properties_window() {
+        let mut h = Harness::new();
+        let bolt = h.app.run("component.create", json!({"name": "Bolt"})).unwrap()["component"].as_u64().unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 30, "body_name": "BoltBody"})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        h.app.run("component.metadata.set", json!({"component": bolt, "bom_type": "purchased"})).unwrap();
+        let measured = h.app.run("component.properties", json!({"component": bolt})).unwrap();
+        h.app.menu.props = Some(("Bolt".into(), measured));
+        h.frames(2);
+        assert!(h.widget_near("Unknown", "Mass").is_some(), "no material and nothing declared yet");
+        assert!(h.widget("Declared mass (bought part)").is_some());
+        let entry = h.app.part_record.entry.as_mut().expect("the fields of a bought part");
+        entry.mass = "12.5".into();
+        entry.source = "Supplier datasheet".into();
+        h.frames(2);
+        let undo = h.app.session.undo.len();
+        h.step(&json!({"widget": "Set declared mass"})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+        assert!(h.widget_near("12.500 g (declared: Supplier datasheet)", "Mass").is_some());
+        let bom = h.app.session.execute("assembly.bom", &json!({})).unwrap();
+        let row = bom["rows"].as_array().unwrap().iter().find(|r| r["definition"] == "Bolt").unwrap().clone();
+        assert_eq!((&row["mass_g"], &row["mass_status"], &row["mass_source"]), (&json!(12.5), &json!("declared"), &json!("Supplier datasheet")));
+    }
+
+    /// A made part has no declared-mass fields; BM-6: its part material shows, with the bodies
+    /// that keep a material of their own.
+    #[test]
+    fn a_parts_properties_show_its_material_and_the_bodies_that_keep_their_own() {
+        let mut h = Harness::new();
+        let plate = h.app.run("component.create", json!({"name": "Plate"})).unwrap()["component"].as_u64().unwrap();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3, "body_name": "A"})).unwrap();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "B"})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        h.app.run("component.material.set", json!({"component": plate, "material": "Steel"})).unwrap();
+        h.app.run("material.assign", json!({"bodies": ["B"], "material": "Aluminum"})).unwrap();
+        let measured = h.app.run("component.properties", json!({"component": plate})).unwrap();
+        h.app.menu.props = Some(("Plate".into(), measured));
+        h.frames(2);
+        assert!(h.widget_near("Steel", "Part material").is_some());
+        // A row's caption is painted text, not a widget.
+        let painted: Vec<&str> = h
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(painted.contains(&"Overridden by B (Aluminum)"), "the caption names the body with its own material: {painted:?}");
+        assert!(h.widget("Declared mass (bought part)").is_none(), "a made part declares no mass");
+        assert!(h.app.part_record.entry.is_none());
     }
 }
