@@ -1457,6 +1457,41 @@ mod tests {
     use crate::work_items::{Git, test_support::scratch_repo};
 
     #[test]
+    fn panel_delivery_result_edge_successful_open_clears_pins() {
+        let root = scratch_repo();
+        let design = root.join("Bracket.sc");
+        std::fs::write(&design, b"").unwrap();
+        crate::project::attach(&design).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let item = Item::new("t01".into(), "ticket", "Same item".into());
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("t01"), Some(format::item_bytes(&item).unwrap())),
+        ]).unwrap();
+        let commit = git.commit_object(&tree, &[head], "task item").unwrap();
+        git.text(&["update-ref", "refs/heads/task/t01", &commit]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let request = delivery_change::Request {
+            id: "id".into(), context: context.clone(), generation: "1".into(), item: "t01".into(),
+            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
+            target: "refs/heads/main".into(), commit: "c".into(),
+        });
+        assert_eq!(panel.delivery_results.len(), 1);
+        assert!(panel.open(&context, "t01"));
+        assert!(panel.delivery_results.is_empty(), "a successful same-item open must drop retained pins");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_delivery_result_only_accepts_a_recorded_outcome() {
         let mut panel = Panel::default();
         let request = delivery_change::Request {

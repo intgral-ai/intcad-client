@@ -2339,6 +2339,127 @@ fn panel_delivery_result_recomputes_a_recorded_goal_closure() {
 }
 
 #[test]
+fn panel_delivery_result_edge_stale_closure_keeps_its_locally_recomputed_check() {
+    use intcad_project::work_items::{Event, Item, Link, check, format,
+        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
+    let mut f = DeliveryChangeFixture::with_change(
+        CHANGE_FILE, &[], b"old\n", b"delivered\n", false, Vec::new(),
+    );
+    let mut goal = Item::new(f.item.clone(), "goal", "Read delivery history".into());
+    goal.links.push(Link {
+        rel: "requires".into(), id: CHECK_REQUIREMENT.into(), extra: Default::default(),
+    });
+    let mut rule = Item::new(CHECK_REQUIREMENT.into(), "requirement", "Volume limit".into());
+    rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
+    let tree = f.git.tree_from(Some(&f.tip), &[
+        (Item::path(&f.item), Some(format::item_bytes(&goal).unwrap())),
+        (Item::path(CHECK_REQUIREMENT), Some(format::item_bytes(&rule).unwrap())),
+        ("Bracket.sc".into(), Some(delivered_box(2, false))),
+    ]).unwrap();
+    let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
+    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
+    let check_id = format::new_id();
+    let check_path = Item::event_path(&f.item, &check_id);
+    let closure_path = Item::event_path(&f.item, &format::new_id());
+    let inputs = check.inputs.clone();
+    let mut measurement = Event::new("check_measurement", "intcad.engine".into(), None);
+    measurement.extra.insert("candidate".into(), json!(candidate));
+    measurement.extra.insert("max_mm3".into(), json!(20.0));
+    measurement.extra.insert("check".into(), json!(check));
+    let measurement_bytes = format::event_bytes(&measurement).unwrap();
+    let evidence_tree = f.git.tree_from(Some(&candidate), &[
+        (check_path.clone(), Some(measurement_bytes.clone())),
+    ]).unwrap();
+    let evidence = f.git.commit_object(&evidence_tree, &[candidate.clone()], "check evidence").unwrap();
+    f.git.text(&["update-ref", &format!("refs/intcad/checks/{check_id}"), &evidence]).unwrap();
+    let mut decision = Event::new("goal_closure", "alice".into(), None);
+    decision.extra.insert("actor_provenance".into(), json!("reported_unverified"));
+    decision.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
+    decision.extra.insert("candidate".into(), json!(candidate));
+    decision.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&candidate).unwrap()));
+    decision.extra.insert("review".into(), json!(check::Review {
+        check: check_id,
+        decision: "closed".into(),
+        inputs: json!(inputs),
+    }));
+    let tree = f.git.tree_from(Some(&candidate), &[
+        (check_path, Some(measurement_bytes)),
+        (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
+    ]).unwrap();
+    let closure = f.git.commit_object(&tree, &[candidate], "closure").unwrap();
+    let mut malformed = goal;
+    malformed.description = "Manual review changed the closure scope".into();
+    let tree = f.git.tree_from(Some(&closure), &[
+        (Item::path(&f.item), Some(format::item_bytes(&malformed).unwrap())),
+    ]).unwrap();
+    let changed = f.git.commit_object(&tree, &[closure], "malformed goal definition").unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &changed]).unwrap();
+    f.tip = changed;
+    f.reload();
+    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(operation).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
+    else { panic!("expected a recorded restore") };
+    let result = completed_delivery_result(&mut f, &commit).unwrap();
+    assert_eq!(result.evidence.len(), 2, "a stale closure must not hide its check");
+    let closure_row = result.evidence.iter().find(|row| row.path == closure_path).unwrap();
+    let check_row = result.evidence.iter().find(|row| row.kind == "check_measurement").unwrap();
+    let closure_shown = serde_json::to_value(closure_row).unwrap();
+    let check_shown = serde_json::to_value(check_row).unwrap();
+    assert_eq!(closure_shown["applicability"]["status"], "stale", "{closure_shown}");
+    assert_eq!(check_shown["applicability"]["status"], "locally_recomputed", "{check_shown}");
+    assert_eq!(check_shown["applicability"]["check"]["result"], "pass");
+}
+
+#[test]
+fn panel_delivery_result_edge_forged_closure_cannot_consume_the_bound() {
+    use intcad_project::work_items::{Event, Item, check, format,
+        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
+    let mut f = DeliveryChangeFixture::with_check(
+        CHANGE_FILE, &[], b"old\n", b"delivered\n",
+        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
+    );
+    let mut records = Vec::new();
+    let mut check_id = None;
+    for _ in 0..32 {
+        let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
+        let bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
+        check_id.get_or_insert(format::event_id(&run.event_path, &f.item).unwrap());
+        records.push((run.event_path, Some(bytes)));
+    }
+    let closure_path = Item::event_path(&f.item, "forged-closure");
+    let mut forged = Event::new("goal_closure", "mallory".into(), None);
+    forged.extra.insert("actor_provenance".into(), json!("reported_unverified"));
+    forged.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
+    forged.extra.insert("candidate".into(), json!(f.commit));
+    forged.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&f.commit).unwrap()));
+    forged.extra.insert("review".into(), json!(check::Review {
+        check: check_id.unwrap(),
+        decision: "closed".into(),
+        inputs: json!({}),
+    }));
+    records.push((closure_path.clone(), Some(format::event_bytes(&forged).unwrap())));
+    let tree = f.git.tree_from(Some(&f.tip), &records).unwrap();
+    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "32 checks plus a forged closure").unwrap();
+    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
+    f.tip = tip;
+    f.reload();
+    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
+    let view = f.preview(operation).unwrap();
+    let completion = f.confirm(&view.id, None, true).unwrap().run();
+    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
+    else { panic!("expected a recorded restore") };
+    let result = completed_delivery_result(&mut f, &commit).unwrap();
+    assert_eq!(result.evidence.len(), 32);
+    assert!(result.evidence.iter().all(|row| row.kind == "check_measurement"));
+    assert!(result.evidence.iter().all(|row| matches!(
+        &row.applicability, check::VolumeVerification::LocallyRecomputed { .. })));
+    let shown = serde_json::to_value(&result).unwrap();
+    assert_eq!(shown["evidenceOverflow"], true, "the forged closure must be reported as overflow");
+}
+
+#[test]
 fn panel_delivery_result_discards_late_close_refresh_and_checkout_completions() {
     use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
     let mut f = DeliveryChangeFixture::with_records(

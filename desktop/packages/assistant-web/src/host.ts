@@ -532,7 +532,7 @@ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Clo
 
 type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
   | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
-  | 'Evidence' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'Definition' | 'Activity' | 'NoActivity'
+  | 'Evidence' | 'EvidenceOverflow' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'Definition' | 'Activity' | 'NoActivity'
   | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'EvidenceStale' | 'EvidenceUnverified'
   | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete' | 'Unsupported'
   | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Model' | 'Choose' | 'Path'}`;
@@ -660,6 +660,7 @@ export interface DeliveredResultView {
   notices: DeliveredSnapshotView['notices'];
   noticesOverflow: boolean;
   evidence: DeliveredResultEvidence[];
+  evidenceOverflow: boolean;
 }
 export type DeliveredSnapshotReply = { page: string; request: string; kind?: 'snapshot'; model?: DeliveredModelReply | null } & (
   | { status: 'pending'; pin: DeliveredSnapshotPin }

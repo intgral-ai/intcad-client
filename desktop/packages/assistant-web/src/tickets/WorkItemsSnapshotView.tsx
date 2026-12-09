@@ -174,7 +174,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
           {event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
         </li>)}</ul> : <p className="text-sm">{kind === 'result' ? words.workItemsResultNoActivity : words.workItemsSnapshotNoActivity}</p>}
       </section>}
-      {resultView && <Evidence evidence={resultView.evidence} words={words} />}
+      {resultView && <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />}
       {view && (view.notices.length > 0 || view.noticesOverflow) &&
         <section className="space-y-2 rounded-md border border-border p-3" aria-labelledby="work-items-snapshot-notices">
           <h2 id="work-items-snapshot-notices" className="text-sm font-semibold">{words.workItemsSnapshotNotices}</h2>
@@ -202,7 +202,7 @@ function Definition({ details, title }: {
   </section>;
 }
 
-function Evidence({ evidence, words }: { evidence: DeliveredResultEvidence[]; words: Words }) {
+function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvidence[]; overflow: boolean; words: Words }) {
   return <section aria-labelledby="work-items-result-evidence" className="space-y-2 rounded-md border border-border p-3">
     <h2 id="work-items-result-evidence" className="text-sm font-semibold">{words.workItemsResultEvidence}</h2>
     <p className="text-xs text-muted-foreground">{words.workItemsResultActorNote}</p>
@@ -214,6 +214,7 @@ function Evidence({ evidence, words }: { evidence: DeliveredResultEvidence[]; wo
       {entry.requirement && <dl><Field label={words.workItemsGoalRequirement} value={entry.requirement} /></dl>}
       <Applicability applicability={entry.applicability} words={words} />
     </li>)}</ul> : <p className="text-sm">{words.workItemsResultNoEvidence}</p>}
+    {overflow && <p className="text-sm">{words.workItemsResultEvidenceOverflow}</p>}
   </section>;
 }
 

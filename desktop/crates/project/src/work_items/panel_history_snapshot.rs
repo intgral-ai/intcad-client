@@ -1,6 +1,6 @@
 //! Immutable delivery snapshots. Jobs have no live document or publication authority.
 
-use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{Arc, Weak}, time::{Duration, Instant}};
+use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}, time::{Duration, Instant}};
 
 use serde::Serialize;
 use solidcraft_engine::render::{Camera, Scene};
@@ -162,6 +162,10 @@ pub struct DeliveryResultView {
     pub notices_overflow: bool,
     /// Only recorded portable volume checks and goal closures are interpreted.
     pub evidence: Vec<DeliveryResultEvidence>,
+    /// Additional evidence rows were omitted; the shown rows are the most
+    /// applicable within the bound. The model list is unaffected.
+    #[serde(rename = "evidenceOverflow")]
+    pub evidence_overflow: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -506,7 +510,7 @@ fn result_inventory(git: &Git, request: &DeliveryResultRequest) -> Result<Delive
         DeliveryChange::Undo | DeliveryChange::Restore { .. } => {}
     }
     let inventory = read_inventory(git, &request.item, &commit, None)?;
-    let evidence = result_evidence(git, request, &inventory.activity)?;
+    let (evidence, evidence_overflow) = result_evidence(git, request, &inventory.activity)?;
     Ok(DeliveryResultView {
         request: request.clone(),
         header: DeliveryResultHeader {
@@ -522,6 +526,7 @@ fn result_inventory(git: &Git, request: &DeliveryResultRequest) -> Result<Delive
         notices: inventory.notices,
         notices_overflow: inventory.notices_overflow,
         evidence,
+        evidence_overflow,
     })
 }
 
@@ -571,43 +576,60 @@ fn claimed_check(event: &Event) -> Option<String> {
 
 /// Interpret only recorded portable volume checks and goal closures. Other
 /// activity is displayed by the shared inventory and never scored here.
+///
+/// The shared inventory caps activity at `MAX_ACTIVITY`, so this pass has a
+/// hard upper bound on Engine and Git work. It then returns at most
+/// `MAX_RESULT_EVIDENCE` rows and reports the rest with `evidenceOverflow`.
+/// Order is verified closures, checks, then unverified closures; within each
+/// group `locally_recomputed` rows come first so a limit never hides one in
+/// favor of an unverified row. A closure suppresses its check only when the
+/// closure itself is `locally_recomputed`.
 fn result_evidence(
     git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
-) -> Result<Vec<DeliveryResultEvidence>> {
-    let closures: Vec<_> = activity.iter().filter(|row| row.event.kind == "goal_closure").collect();
-    if closures.len() > MAX_RESULT_EVIDENCE {
-        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
-    }
-    let mut closure_rows = BTreeMap::new();
+) -> Result<(Vec<DeliveryResultEvidence>, bool)> {
+    let mut closure_rows = Vec::new();
     let mut claimed = BTreeSet::new();
-    for row in closures {
+    for row in activity.iter().filter(|row| row.event.kind == "goal_closure") {
         let row_git = evidence_row_git(git);
         let (evidence, verified) = goal_evidence(&row_git, request, row)?;
-        if verified && let Some(check_id) = claimed_check(&row.event) {
+        if verified
+            && matches!(&evidence.applicability, check::VolumeVerification::LocallyRecomputed { .. })
+            && let Some(check_id) = claimed_check(&row.event)
+        {
             claimed.insert(check_id);
         }
-        closure_rows.insert(row.path.clone(), evidence);
+        closure_rows.push((verified, evidence));
     }
-    let checks = activity.iter().filter(|row| {
+    let mut check_rows = Vec::new();
+    for row in activity.iter().filter(|row| {
         row.event.kind == "check_measurement"
             && format::event_id(&row.path, &request.item).is_some_and(|id| !claimed.contains(&id))
-    }).count();
-    if closure_rows.len() + checks > MAX_RESULT_EVIDENCE {
-        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
+    }) {
+        let Some(event_id) = format::event_id(&row.path, &request.item) else { continue };
+        let row_git = evidence_row_git(git);
+        check_rows.push(measurement_evidence(&row_git, request, row, &event_id)?);
     }
-    let mut evidence = Vec::with_capacity(closure_rows.len() + checks);
-    for row in activity {
-        if row.event.kind == "goal_closure" {
-            evidence.push(closure_rows.remove(&row.path).expect("precomputed goal closure"));
-        } else if row.event.kind == "check_measurement"
-            && let Some(event_id) = format::event_id(&row.path, &request.item)
-            && !claimed.contains(&event_id)
-        {
-            let row_git = evidence_row_git(git);
-            evidence.push(measurement_evidence(&row_git, request, row, &event_id)?);
-        }
+    let mut rows = Vec::with_capacity(closure_rows.len() + check_rows.len());
+    for (verified, evidence) in closure_rows {
+        let group = match (&evidence.applicability, verified) {
+            (check::VolumeVerification::LocallyRecomputed { .. }, true) => 0,
+            (_, true) => 1,
+            (_, false) => 4,
+        };
+        rows.push((group, evidence));
     }
-    Ok(evidence)
+    for evidence in check_rows {
+        let group = match &evidence.applicability {
+            check::VolumeVerification::LocallyRecomputed { .. } => 2,
+            _ => 3,
+        };
+        rows.push((group, evidence));
+    }
+    rows.sort_by_key(|(group, _)| *group);
+    let overflow = rows.len() > MAX_RESULT_EVIDENCE;
+    let bounded = rows.into_iter().take(MAX_RESULT_EVIDENCE)
+        .map(|(_, evidence)| evidence).collect();
+    Ok((bounded, overflow))
 }
 
 fn measurement_evidence(
@@ -810,6 +832,37 @@ mod tests {
         };
         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
             if error.contains("single-parent")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_delivery_result_edge_row_read_limit_reports_unverified() {
+        use std::time::{Duration, Instant};
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap()
+            .bounded_reads(Instant::now() + Duration::from_secs(1), 0);
+        let check = check::Check {
+            inputs: check::Inputs {
+                paths: Vec::new(),
+                requirements: vec![check::RequirementPin {
+                    id: "requirement".into(), blob: "a".repeat(40),
+                }],
+                selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
+                units: "mm3".into(),
+            },
+            measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Miss,
+        };
+        let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
+        event.extra.insert("check".into(), serde_json::json!(check));
+        let row = DeliverySnapshotActivity { path: Item::event_path("item", "check"), event };
+        let request = DeliveryResultRequest {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
+            parent: "a".repeat(40), commit: "b".repeat(40),
+        };
+        let evidence = measurement_evidence(&git, &request, &row, "check").unwrap();
+        assert!(matches!(evidence.applicability, check::VolumeVerification::ReportedUnverified { reasons }
+            if reasons.iter().any(|reason| reason.contains("row read budget"))));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
