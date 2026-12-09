@@ -1,7 +1,8 @@
 //! The Design Properties window (#1015): the design's project, part number, revision, author,
 //! organization, description, process, finish and licence, and a read-only list of the data other
 //! tools keep in the design. OK applies the edited fields through one `document.metadata.set` (one
-//! undo step);
+//! undo step); for a component (its menu's Part Properties) the same fields are its part
+//! properties, applied through one `component.metadata.set`;
 //! Cancel and the close button change nothing. File → Design Properties…, the Browser's
 //! Document Settings, the root component's menu and `ui.start` of `document.metadata` or
 //! `document.metadata.set` open it. [`show_object`] draws the Properties card (mass, volume, area,
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use egui::{Align2, FontId, Stroke};
 use serde_json::{Map, Value, json};
 use solidcore_record::Vec3;
-use solidcraft_engine::doc::metadata::{DESCRIPTION, Owner, keys};
+use solidcraft_engine::doc::metadata::{DESCRIPTION, Metadata, Owner, keys};
 use solidcraft_engine::doc::progress::Progress;
 
 use crate::SolveApp;
@@ -30,8 +31,10 @@ const OTHERS_ROWS: f32 = 6.0;
 
 /// What is being typed; the properties themselves live in the document.
 pub struct DesignProperties {
-    /// Each of SolidCraft's design properties' text when the window opened, in
-    /// `keys(Owner::Design)` order.
+    /// The component whose part properties these are; `None`: the design's own.
+    pub component: Option<u64>,
+    /// Each of SolidCraft's design (or part) properties' text when the window opened, in
+    /// `keys(owner)` order.
     pub opened: Vec<String>,
     /// The fields as edited.
     pub fields: Vec<String>,
@@ -41,19 +44,37 @@ pub struct DesignProperties {
 
 impl DesignProperties {
     pub fn new(app: &SolveApp) -> Self {
-        let m = &app.session.doc.metadata;
-        let opened: Vec<String> = keys(Owner::Design).map(|k| m.text(k.name).unwrap_or_default().to_string()).collect();
-        DesignProperties { fields: opened.clone(), opened, error: None }
+        Self::of(app, None)
     }
 
-    /// The fields that differ from what the window opened with, as `document.metadata.set`
-    /// takes them (empty text removes the key).
+    /// The window for `component`'s part properties, or (`None`) the design's.
+    pub fn of(app: &SolveApp, component: Option<u64>) -> Self {
+        let m = metadata_of(app, component);
+        let opened: Vec<String> = keys(owner(component)).map(|k| m.and_then(|m| m.text(k.name)).unwrap_or_default().to_string()).collect();
+        DesignProperties { component, fields: opened.clone(), opened, error: None }
+    }
+
+    /// The fields that differ from what the window opened with, as `document.metadata.set` and
+    /// `component.metadata.set` take them (empty text removes the key).
     pub fn changes(&self) -> Map<String, Value> {
-        keys(Owner::Design)
+        keys(owner(self.component))
             .zip(self.opened.iter().zip(&self.fields))
             .filter(|(_, (was, now))| was != now)
             .map(|(k, (_, now))| (k.name.to_string(), Value::String(now.clone())))
             .collect()
+    }
+}
+
+/// Whose properties: a component's part properties, or the design's.
+fn owner(component: Option<u64>) -> Owner {
+    if component.is_some() { Owner::Component } else { Owner::Design }
+}
+
+/// The properties as the document keeps them; `None` for a component that is gone.
+fn metadata_of(app: &SolveApp, component: Option<u64>) -> Option<&Metadata> {
+    match component {
+        None => Some(&app.session.doc.metadata),
+        Some(id) => app.session.doc.components.iter().find(|c| c.id == id).map(|c| &c.metadata),
     }
 }
 
@@ -62,13 +83,24 @@ pub fn open(app: &mut SolveApp) {
     app.design_properties = Some(DesignProperties::new(app));
 }
 
+/// Open the window on a component's part properties (finish and process among them: #58).
+pub fn open_component(app: &mut SolveApp, component: u64) {
+    app.design_properties = Some(DesignProperties::of(app, Some(component)));
+}
+
 /// Apply the edits; the window stays open with the reason when they are refused.
 fn apply(app: &mut SolveApp, d: &mut DesignProperties) -> bool {
     let values = d.changes();
     if values.is_empty() {
         return true;
     }
-    match app.run("document.metadata.set", serde_json::json!({ "values": values })) {
+    // Under `values`, which takes every part property; the command reads only the bill of
+    // materials' keys at the top level.
+    let applied = match d.component {
+        Some(id) => app.run("component.metadata.set", json!({ "component": id, "values": values })),
+        None => app.run("document.metadata.set", json!({ "values": values })),
+    };
+    match applied {
         Ok(_) => true,
         Err(e) => {
             d.error = Some(e);
@@ -86,10 +118,15 @@ fn preview(v: &Value) -> String {
 /// Draw the window when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut d) = app.design_properties.take() else { return };
-    let metadata = app.session.doc.metadata.clone();
-    let title = crate::i18n::tr_label("Design Properties");
-    let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_design_properties"), "settings", title).fields().show(ctx, true, |ui| {
-        for (i, k) in keys(Owner::Design).enumerate() {
+    // A component deleted while its window was open closes the window.
+    let Some(metadata) = metadata_of(app, d.component).cloned() else { return };
+    let title = match d.component.and_then(|id| app.session.doc.components.iter().find(|c| c.id == id)) {
+        Some(c) => format!("{} — {}", c.name, crate::i18n::tr_label("Part Properties")),
+        None => crate::i18n::tr_label("Design Properties").to_string(),
+    };
+    let design = d.component.is_none();
+    let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_design_properties"), "settings", &title).fields().show(ctx, true, |ui| {
+        for (i, k) in keys(owner(d.component)).enumerate() {
             let (key, label) = (k.name, crate::i18n::tr(k.label));
             let Some(field) = d.fields.get_mut(i) else { continue };
             if key == DESCRIPTION {
@@ -102,7 +139,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 ui_kit::caption(ui, label, crate::i18n::tr("ui.design_properties.not_text"));
             }
         }
-        ui_kit::text(ui, crate::i18n::tr("ui.design_properties.exports"), ui_kit::Text::Note("exports"));
+        if design {
+            ui_kit::text(ui, crate::i18n::tr("ui.design_properties.exports"), ui_kit::Text::Note("exports"));
+        }
         let others: Vec<(&String, &Value)> = metadata.others().collect();
         if !others.is_empty() {
             let heading = format!("{} ({})", crate::i18n::tr("ui.design_properties.others"), others.len());
@@ -809,5 +848,88 @@ mod tests {
         h.step(&json!({"click": {"chevron": "Document Settings"}})).unwrap();
         h.step(&json!({"click": {"browser": "Design Properties"}})).unwrap();
         assert!(h.app.design_properties.is_some());
+    }
+
+    /// #58: a component's menu opens its part properties, finish and process among them, and OK
+    /// writes the edited ones to the component in one undo step, not to the design.
+    #[test]
+    fn a_components_part_properties_edit_its_finish_and_process() {
+        use solidcraft_engine::doc::metadata::{FINISH, Owner, PROCESS, keys};
+        let mut h = Harness::new();
+        h.app.run("component.create", json!({"name": "Plate"})).unwrap();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        h.app.run("component.metadata.set", json!({"component": "Plate", "part_number": "PL-100"})).unwrap();
+        let id = h.app.session.doc.find_component("Plate").unwrap();
+        let items = crate::context_menu::entries(&h.app, &crate::context_menu::Target::Component { id });
+        let item = items.iter().find(|i| i.id == "ui.partProperties").expect("the component's Part Properties item");
+        crate::context_menu::run_item(&mut h.app, item, egui::pos2(0.0, 0.0));
+        let at = |name: &str| keys(Owner::Component).position(|k| k.name == name).unwrap();
+        let d = h.app.design_properties.as_mut().expect("the window is open");
+        assert_eq!((d.component, d.opened[at("part_number")].as_str()), (Some(id), "PL-100"));
+        d.fields[at(FINISH)] = "anodised".into();
+        d.fields[at(PROCESS)] = "CNC milling".into();
+        let undo = h.app.session.undo.len();
+        h.frames(2);
+        h.step(&json!({"widget": "OK"})).unwrap();
+        assert!(h.app.design_properties.is_none(), "OK closes the window");
+        let m = h.app.session.execute("component.metadata", &json!({"component": "Plate"})).unwrap();
+        assert_eq!((&m["finish"], &m["process"], &m["part_number"]), (&json!("anodised"), &json!("CNC milling"), &json!("PL-100")), "{m}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+        assert!(h.app.session.doc.metadata.get(FINISH).is_none(), "the design's own properties are untouched");
+    }
+
+    /// Every part property the window edits reaches the component, not only the bill of
+    /// materials' keys: the author alone, then the project, organization and licence with the
+    /// finish in one undo step.
+    #[test]
+    fn a_components_part_properties_save_every_edited_key() {
+        use solidcraft_engine::doc::metadata::{AUTHOR, FINISH, LICENSE, ORGANIZATION, Owner, PROJECT, keys};
+        fn open(h: &mut Harness, id: u64) {
+            let items = crate::context_menu::entries(&h.app, &crate::context_menu::Target::Component { id });
+            let item = items.iter().find(|i| i.id == "ui.partProperties").expect("the component's Part Properties item");
+            crate::context_menu::run_item(&mut h.app, item, egui::pos2(0.0, 0.0));
+        }
+        let mut h = Harness::new();
+        h.app.run("component.create", json!({"name": "Plate"})).unwrap();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        let id = h.app.session.doc.find_component("Plate").unwrap();
+        let at = |name: &str| keys(Owner::Component).position(|k| k.name == name).unwrap();
+        let ok = |h: &mut Harness| {
+            h.frames(2);
+            h.step(&json!({"widget": "OK"})).unwrap();
+            assert!(h.app.design_properties.is_none(), "OK closes the window: {:?}", h.app.design_properties.as_ref().map(|d| &d.error));
+            h.app.session.execute("component.metadata", &json!({"component": "Plate"})).unwrap()
+        };
+        open(&mut h, id);
+        h.app.design_properties.as_mut().expect("the window is open").fields[at(AUTHOR)] = "Ada".into();
+        let m = ok(&mut h);
+        assert_eq!(m["metadata"][AUTHOR], "Ada", "{m}");
+        open(&mut h, id);
+        let d = h.app.design_properties.as_mut().expect("the window is open");
+        for (key, value) in [(PROJECT, "Rover"), (ORGANIZATION, "Workshop"), (LICENSE, "CC-BY-4.0"), (FINISH, "anodised")] {
+            d.fields[at(key)] = value.into();
+        }
+        let undo = h.app.session.undo.len();
+        let m = ok(&mut h);
+        let saved: Vec<&serde_json::Value> = [AUTHOR, PROJECT, ORGANIZATION, LICENSE, FINISH].iter().map(|k| &m["metadata"][*k]).collect();
+        assert_eq!(saved, [&json!("Ada"), &json!("Rover"), &json!("Workshop"), &json!("CC-BY-4.0"), &json!("anodised")], "{m}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "one undo step");
+    }
+
+    /// The control channel names a component's Part Properties `component.metadata`, and the
+    /// design's own Design Properties `document.metadata`.
+    #[test]
+    fn the_control_channel_tells_part_properties_from_design_properties() {
+        let mut h = Harness::new();
+        h.app.run("component.create", json!({"name": "Plate"})).unwrap();
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3})).unwrap();
+        h.app.run("component.activate", json!({"component": 0})).unwrap();
+        let id = h.app.session.doc.find_component("Plate").unwrap();
+        super::open_component(&mut h.app, id);
+        assert_eq!(crate::control::open_windows(&h.app), ["component.metadata"]);
+        super::open(&mut h.app);
+        assert_eq!(crate::control::open_windows(&h.app), ["document.metadata"]);
     }
 }

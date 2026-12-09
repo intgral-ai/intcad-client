@@ -1107,6 +1107,8 @@ fn component_items(app: &SolveApp, id: u64) -> Vec<Item> {
     own.push(act("ui.properties", "Properties", "measure").with(json!({ "component": id })));
     if id == 0 {
         own.push(act("ui.designProperties", "Design Properties", "settings"));
+    } else {
+        own.push(act("ui.partProperties", "Part Properties", "settings").with(json!({ "component": id })));
     }
     v.push(group(if id == 0 { "Design" } else { "Component" }, "component", own));
     v.push(group(
@@ -1617,6 +1619,11 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
             crate::design_properties::open_object(app, command, &params, fallback);
         }
         "ui.designProperties" => app.start("document.metadata"),
+        "ui.partProperties" => {
+            if let Some(id) = id_of(&p, "component") {
+                crate::design_properties::open_component(app, id);
+            }
+        }
         "ui.insertOpenDesign" => {
             let (Some(path), name) = (p.get("path").and_then(Value::as_str), p.get("name").and_then(Value::as_str).unwrap_or_default()) else {
                 return;
