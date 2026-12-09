@@ -180,6 +180,12 @@ fn account_transition(state: &mut super::State) {
     }
 }
 
+/// An explicit sign-out or account switch drained from the account port. The
+/// same transition as `observe` sees, even when the account label is unchanged.
+pub(super) fn account_changed(state: &mut super::State) {
+    account_transition(state);
+}
+
 /// Refresh is allowed with a displayed review. Keep its old evidence but
 /// permanently revoke confirmation when Refresh observes a different pin.
 pub(super) fn after_refresh(state: &mut super::State) {

@@ -269,7 +269,7 @@ pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
 /// Explicit account transitions revoke even if the new sign-in has the same label.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_account_changed(app: &mut SolveApp) {
-    goal::invalidate(&mut app.tickets);
+    goal::account_changed(&mut app.tickets);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2340,6 +2340,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsResultCommit", "ui.work_items_result_commit"),
         ("workItemsResultChangedPaths", "ui.work_items_result_changed_paths"),
         ("workItemsResultEvidence", "ui.work_items_result_evidence"),
+        ("workItemsResultEvidenceOverflow", "ui.work_items_result_evidence_overflow"),
         ("workItemsResultNoEvidence", "ui.work_items_result_no_evidence"),
         ("workItemsResultActorNote", "ui.work_items_result_actor_note"),
         ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent"),

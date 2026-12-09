@@ -38,9 +38,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
     !!pin?.id && pin.context === context && pin.generation === attempt.generation && pin.commit === attempt.commit;
   const pinnedSnapshot = (pin: DeliveredSnapshotPin | null | undefined) => !!pin?.id && pinned(pin)
     && !!snapshot && pin.item === snapshot.item && pin.receiptPath === snapshot.receiptPath;
-  const exactInventory = kind === 'snapshot'
-    ? pinnedSnapshot(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current)
-    : pinned(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
+  const exactInventory = (kind === 'snapshot' ? pinnedSnapshot(inventoryPin) : pinned(inventoryPin))
+    && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
   const view = exactInventory && reply?.status === 'ready' ? reply.view : null;
   const resultView = view && 'header' in view ? view : null;
   const snapshotView = view && 'header' in view ? null : view;
@@ -223,8 +222,13 @@ function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvid
 function Applicability({ applicability, words }: { applicability: DeliveredResultEvidence['applicability']; words: Words }) {
   if (applicability.status === 'locally_recomputed') {
     const result = applicability.check.result;
-    return <p>{result === 'pass' ? words.workItemsResultRecomputedPass
-      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>;
+    const uncovered = applicability.check.uncovered ?? [];
+    return <>
+      <p>{result === 'pass' ? words.workItemsResultRecomputedPass
+        : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>
+      {result !== 'pass' && result !== 'miss' && uncovered.length > 0 &&
+        <p className="break-words text-xs text-muted-foreground">{uncovered.join(' ')}</p>}
+    </>;
   }
   if (applicability.status === 'stale') {
     return <p className="break-words">{words.workItemsResultEvidenceStale}: {applicability.reasons.join(' ')}</p>;

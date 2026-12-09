@@ -10,10 +10,17 @@ use super::{AssistantWeb, SolveApp};
 
 const GOAL_REF: &str = "refs/heads/task/goal";
 
-struct Account(&'static str);
+struct Account {
+    label: &'static str,
+    event: Option<ui::account::LifecycleEvent>,
+}
+impl Account {
+    fn signed_in(label: &'static str) -> Self { Self { label, event: None } }
+    fn lifecycle(label: &'static str, event: ui::account::LifecycleEvent) -> Self { Self { label, event: Some(event) } }
+}
 impl AccountPort for Account {
     fn view(&self) -> AccountView {
-        AccountView { signed_in: true, account_label: Some(self.0.into()), ..AccountView::signed_out() }
+        AccountView { signed_in: !self.label.is_empty(), account_label: (!self.label.is_empty()).then(|| self.label.into()), ..AccountView::signed_out() }
     }
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
@@ -22,6 +29,7 @@ impl AccountPort for Account {
     fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { self.event.take() }
 }
 
 struct Goal {
@@ -67,7 +75,7 @@ impl Goal {
         session.path = Some(path.to_string_lossy().into_owned());
         session.mark_saved();
         let mut app = SolveApp::new(session, Default::default());
-        app.account = ui::account::State::with_port(Box::new(Account("alice")));
+        app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
         app.home.open = false;
         app.preferences.right_rail = true;
         app.preferences.part_tickets = true;
@@ -938,7 +946,7 @@ fn tickets_result_host_keeps_recorded_result_across_account_transitions() {
     // A switch to a different account keeps an open result inspection and the
     // recorded outcome, then still admits a fresh inspection.
     fixture.frame(vec![], false, |app| {
-        app.account = ui::account::State::with_port(Box::new(Account("bob")));
+        app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     });
     let switched = fixture.state();
     assert_eq!(switched["workItemsSnapshot"]["status"], "ready", "{switched}");
@@ -958,7 +966,7 @@ fn tickets_result_host_keeps_recorded_result_across_a_direct_account_switch() {
     let (mut fixture, history) = delivered_history();
     let commit = recorded_delivery(&mut fixture, &history);
     fixture.frame(vec![], false, |app| {
-        app.account = ui::account::State::with_port(Box::new(Account("bob")));
+        app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
     });
     let state = fixture.state();
     assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
@@ -1008,6 +1016,113 @@ fn tickets_result_host_models_the_recorded_result_with_correlated_errors() {
     assert!(matches!(reply["status"].as_str(), Some("ready" | "render_failed")), "{reply}");
     if reply["status"] == "ready" {
         assert!(reply["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+    }
+}
+
+#[test]
+fn tickets_result_host_keeps_recorded_result_through_drained_sign_out() {
+    use ui::account::LifecycleEvent;
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    let open = result_open(&mut fixture, &history, &commit, "pending-before-sign-out");
+    fixture.post(open.clone());
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
+    // The production path: account::poll raises an event, drain_account_lifecycle
+    // ends the old session and revokes Tickets authority before the next paint.
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("", LifecycleEvent::SignedOut)));
+    fixture.app.drain_account_lifecycle();
+    let state = fixture.state();
+    assert_eq!(state["workItemsCanComment"], false);
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "drained sign-out lost the recorded result");
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
+    assert!(!state["workItemsSnapshot"].is_null(), "drained sign-out dismissed the pending result inspection");
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],
+        "context":open["context"],"result":open["request"]}));
+    let again = result_open(&mut fixture, &history, &commit, "after-drained-sign-out");
+    fixture.post(again);
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_result_host_keeps_recorded_result_through_drained_account_switch() {
+    use ui::account::LifecycleEvent;
+    let (mut fixture, history) = delivered_history();
+    let commit = recorded_delivery(&mut fixture, &history);
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("bob", LifecycleEvent::AccountSwitched)));
+    fixture.app.drain_account_lifecycle();
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "drained switch lost the recorded result");
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
+    let open = result_open(&mut fixture, &history, &commit, "after-drained-switch");
+    fixture.post(open);
+    settle_snapshot(&mut fixture);
+    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
+}
+
+#[test]
+fn tickets_result_host_drained_account_change_drops_pending_confirmation_and_late_reply() {
+    use ui::account::LifecycleEvent;
+    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("bob", LifecycleEvent::AccountSwitched)));
+    fixture.app.drain_account_lifecycle();
+    let state = fixture.state();
+    assert!(state["workItemsDeliveryChange"].is_null(), "a pending confirmation survived the drained switch");
+    assert_eq!(state["workItemsGoalBusy"], true, "a still-running confirmation keeps its worker slot");
+    fixture.ready();
+    fixture.frame(vec![], false, |_| {});
+    let late = fixture.state();
+    assert!(late["workItemsDeliveryChange"].is_null(), "a late completion took ownership after the account changed");
+    assert_eq!(late["workItemsGoalBusy"], false);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    fixture.post(confirm);
+    assert_eq!(fixture.state()["workItemsGoalBusy"], false, "the retired confirmation restarted a worker");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+}
+
+fn declared_ticket_keys(host: &str) -> std::collections::BTreeSet<String> {
+    let start = host.find("export type TicketStringKey =").expect("Tickets word type");
+    let union = &host[start..start + host[start..].find(';').expect("end of the Tickets word type")];
+    let mut keys = std::collections::BTreeSet::new();
+    // Literal members, in source order: 'title' | 'workItemsNew' | ...
+    for token in union.split('\'').skip(1).step_by(2) {
+        if !token.is_empty() && token.chars().all(|character| character.is_ascii_alphanumeric()) {
+            keys.insert(token.to_owned());
+        }
+    }
+    // Template-literal members: `workItemsResult${'Heading' | 'Close' | ...}`.
+    for prefix in ["WorkItemsSnapshotString", "WorkItemsDeliveryChangeString", "WorkItemsResultString", "WorkItemsGoalString"] {
+        let marker = format!("type {prefix} = `");
+        let start = host.find(&marker).unwrap_or_else(|| panic!("missing {prefix}"));
+        let template = &host[start + marker.len()..];
+        let open = template.find("${").expect("template member list");
+        let close = template.find('}').expect("template member list end");
+        let stem = &template[..open];
+        for name in template[open + 2..close].split('|') {
+            let name = name.trim().trim_matches('\'');
+            if !name.is_empty() {
+                keys.insert(format!("{stem}{name}"));
+            }
+        }
+    }
+    keys
+}
+
+#[test]
+fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese() {
+    let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/host.ts")).unwrap();
+    let keys = declared_ticket_keys(&host);
+    assert!(keys.len() > 150, "the page declares {} Tickets words", keys.len());
+    assert!(keys.contains("workItemsResultEvidenceOverflow"));
+    assert!(keys.contains("workItemsResultDefinitionAbsentRestore"));
+    let mut fixture = Goal::new();
+    for language in ["en", "zh"] {
+        fixture.app.preferences.language = language.into();
+        let strings = fixture.state()["strings"].clone();
+        let missing: Vec<_> = keys.iter().filter(|key| strings.get(*key).is_none()).collect();
+        assert!(missing.is_empty(), "{language} page_strings is missing {missing:?}");
     }
 }
 
