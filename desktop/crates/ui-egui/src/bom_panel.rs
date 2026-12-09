@@ -673,7 +673,8 @@ mod tests {
         h.app.session.doc_mut().metadata.0.insert("revision".into(), json!(3));
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         let d = h.app.bom.as_mut().unwrap();
         d.fields[4] = "zinc plated".into();
         h.frames(2);
@@ -917,7 +918,8 @@ mod tests {
         h.app.run("component.activate", json!({"component": 0})).unwrap();
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         h.app.bom.as_mut().unwrap().fields[0] = "PL-100".into();
         h.frames(2);
         h.step(&json!({"widget": "Apply"})).unwrap();
@@ -981,7 +983,8 @@ mod tests {
         h.app.run("component.activate", json!({"component": 0})).unwrap();
         h.step(&json!({"start": "assembly.bom"})).unwrap();
         h.frames(2);
-        h.step(&json!({"widget": "1"})).unwrap();
+        // The row's picker by its handle: its Qty cell shows "1" too.
+        h.step(&json!({"click": {"handle": "dialog:list:0"}})).unwrap();
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         // Held, the rows after the first Apply can't come in before the test has looked.
         let hold = super::HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
