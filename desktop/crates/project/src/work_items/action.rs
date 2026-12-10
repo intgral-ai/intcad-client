@@ -156,11 +156,7 @@ impl<'a> Writer<'a> {
         if !unsafe_configuration.is_empty() {
             return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
         }
-        let dirty: Vec<StatusEntry> = git
-            .status()?
-            .into_iter()
-            .filter(|entry| !git.runtime_only(&entry.path))
-            .collect();
+        let dirty: Vec<StatusEntry> = git.blocking_status()?;
         if !dirty.is_empty() {
             return Err(ActionError::Dirty(dirty));
         }
@@ -271,12 +267,7 @@ impl<'a> Writer<'a> {
         write_json(&journal_path, &journal)?;
 
         let outcome = (|| -> Result<ActionResult, ActionError> {
-            let dirty: Vec<_> = self
-                .git
-                .status()?
-                .into_iter()
-                .filter(|entry| !self.git.runtime_only(&entry.path))
-                .collect();
+            let dirty: Vec<_> = self.git.blocking_status()?;
             if !dirty.is_empty() {
                 return Err(ActionError::Dirty(dirty));
             }
@@ -730,9 +721,7 @@ fn publish_checkout(
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
         || !checkout_status_is_safe(git)?
         || git.text_without_hooks(&["write-tree"])? != tree
-        || git.status()?.iter().any(|entry| {
-            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
-        })
+        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
         || !checkout_matches_payload(git, &journal, &update.new)?
     {
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
@@ -760,7 +749,7 @@ pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str)
     if !checkout_status_is_safe(git)? {
         return Err(ActionError::Verification("the checkout cannot be inspected safely with its current Git configuration or index flags".into()));
     }
-    let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
+    let dirty: Vec<_> = git.blocking_status()?;
     if !dirty.is_empty() {
         return Err(ActionError::Dirty(dirty));
     }
@@ -983,9 +972,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
-        || git.status()?.iter().any(|entry| {
-            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
-        })
+        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
         || !checkout_matches_payload(git, journal, commit)?
         || !checkout_write_set(git, commit, &journal.base)?.iter().map(String::as_str)
             .eq(journal.paths.iter().map(|entry| entry.path.as_str()))
@@ -1017,7 +1004,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
     if journal.tree.as_deref() != Some(tree.as_str())
         || !checkout_status_is_safe(git)?
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
-        || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path))
+        || !git.blocking_status()?.is_empty()
     {
         return Ok(false);
     }
@@ -1835,6 +1822,41 @@ mod tests {
 
         assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
         drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checked_out_publication_admission_ignores_the_desktop_editors_own_local_artifacts() {
+        let root = crate::work_items::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+
+        std::fs::write(root.join(".~Bracket.sc.lock"), b"desktop editor lock").unwrap();
+        std::fs::write(root.join("Bracket.sc.bak"), b"desktop editor backup").unwrap();
+        require_publication_base(&git, "refs/heads/main", &head).unwrap();
+
+        std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
+        assert!(matches!(
+            require_publication_base(&git, "refs/heads/main", &head),
+            Err(ActionError::Dirty(_))
+        ));
+        std::fs::remove_file(root.join("unrelated.txt")).unwrap();
+
+        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+        assert!(matches!(
+            require_publication_base(&git, "refs/heads/main", &head),
+            Err(ActionError::Dirty(_))
+        ), "a tracked design change must still block");
+        git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
+
+        std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+        assert!(matches!(
+            require_publication_base(&git, "refs/heads/main", &head),
+            Err(ActionError::Dirty(_))
+        ), "a lock without a sibling design must still block");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

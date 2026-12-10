@@ -257,6 +257,7 @@ struct Detail {
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Branch>,
+    #[serde(rename = "deliveryTargets")]
     delivery_targets: Vec<Branch>,
     #[serde(rename = "historyTargets")]
     history_targets: HistoryTargets,
@@ -1455,6 +1456,83 @@ impl CommentPublication {
 mod tests {
     use super::*;
     use crate::work_items::{Git, test_support::scratch_repo};
+
+    /// The keys the page declares for one interface (optionally one nested
+    /// field object), parsed from the same host.ts the Tickets page ships.
+    fn host_declared_keys(interface: &str, field: Option<&str>) -> Vec<String> {
+        let host = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/host.ts"
+        )).unwrap();
+        let start = host.find(&format!("export interface {interface} {{")).unwrap();
+        let mut open = host[start..].find('{').unwrap() + start;
+        if let Some(field) = field {
+            open = host[open..].find(&format!("{field}: {{")).unwrap() + open + field.len() + 2;
+        }
+        let bytes = host.as_bytes();
+        let mut depth = 0usize;
+        let mut keys = Vec::new();
+        let mut index = open;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b'\n' if depth == 1 => {
+                    let line = host[index + 1..].lines().next().unwrap_or("");
+                    if let Some((name, _)) = line.trim_start().split_once(':') {
+                        let name = name.trim().trim_end_matches('?');
+                        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            keys.push(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
+        let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
+        let detail = Detail {
+            id: "t01".into(),
+            definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
+            edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
+            events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
+            locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
+            contributions: vec![branch("refs/heads/work/t01/one", &"c".repeat(40))],
+            delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
+            history_targets: HistoryTargets::Ready {
+                branches: vec![branch("refs/heads/release", &"b".repeat(40))],
+            },
+            error: None,
+        };
+        let value = serde_json::to_value(&detail).unwrap();
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
+        assert_eq!(value["deliveryTargets"], serde_json::json!([
+            {"reference": "refs/heads/release", "tip": "b".repeat(40)},
+        ]));
+    }
+
+    #[test]
+    fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
+        let snapshot = Snapshot {
+            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
+            definition_admission_error: None, definition_receipt: None, comment: None,
+            comparison: None, comparison_error: None, history: None,
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", None));
+    }
 
     #[test]
     fn panel_delivery_result_edge_successful_open_clears_pins() {

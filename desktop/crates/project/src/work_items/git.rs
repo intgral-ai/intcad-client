@@ -383,6 +383,40 @@ impl Git {
             || path == "cache"
     }
 
+    /// The status entries that block a Work Items write. The desktop editor's
+    /// own lock and backup files beside a design are local artifacts, not
+    /// checkout changes (`docs/future/work-items.md`, "Where the work lives"):
+    /// every gate that asks for a clean checkout uses this one filter.
+    pub fn blocking_status(&self) -> Result<Vec<StatusEntry>, GitError> {
+        Ok(self.status()?.into_iter()
+            .filter(|entry| !self.runtime_only(&entry.path) && !self.editor_local(entry))
+            .collect())
+    }
+
+    /// Only an untracked `.~<design>.lock` or `<design>.bak` whose design file
+    /// still sits beside it is the editor's own artifact. Anything else, and
+    /// every tracked change, still blocks.
+    fn editor_local(&self, entry: &StatusEntry) -> bool {
+        if entry.code != "??" {
+            return false;
+        }
+        let path = self.root.join(&entry.path);
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else { return false };
+        let design = if let Some(design) = name.strip_prefix(".~").and_then(|name| name.strip_suffix(".lock")) {
+            path.with_file_name(design)
+        } else if let Some(design) = name.strip_suffix(".bak") {
+            path.with_file_name(design)
+        } else {
+            return false;
+        };
+        // Reuse the Engine's exact naming: `solidcraft_io::design_lock::lock_path`
+        // and `solidcraft_io::safe_write::backup_path` write these beside a design.
+        (solidcraft_io::design_lock::lock_path(&design) == path
+            || solidcraft_io::safe_write::backup_path(&design) == path)
+            && design.is_file()
+            && design.to_str().is_some_and(solidcraft_io::is_design_path)
+    }
+
     /// Local configuration that would silently rewrite files or merge content. Work Items
     /// refuses mutation while any is configured; inspection stays available.
     pub fn unsafe_configuration(&self) -> Result<Vec<String>, GitError> {
@@ -1225,6 +1259,29 @@ mod tests {
         assert!(child.wait().unwrap().success());
         assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
         assert_eq!(git.ref_target(name).unwrap(), Some(base));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocking_status_ignores_only_the_editors_own_lock_and_backup_beside_a_design() {
+        let root = crate::work_items::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+
+        std::fs::write(root.join(".~Bracket.sc.lock"), b"lock").unwrap();
+        std::fs::write(root.join("Bracket.sc.bak"), b"backup").unwrap();
+        assert_eq!(git.status().unwrap().len(), 2, "raw status still reports the editor's files");
+        assert!(git.blocking_status().unwrap().is_empty());
+
+        for path in [".~other.lock", "missing.sc.bak", "notes.txt"] {
+            std::fs::write(root.join(path), b"blocking").unwrap();
+            assert!(!git.blocking_status().unwrap().is_empty(), "`{path}` must still block");
+            std::fs::remove_file(root.join(path)).unwrap();
+        }
+        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+        assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
         std::fs::remove_dir_all(root).unwrap();
     }
 

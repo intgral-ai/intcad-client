@@ -659,7 +659,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
 }
 
 fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
-    if git.resolve("HEAD")? != base || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path)) {
+    if git.resolve("HEAD")? != base || !git.blocking_status()?.is_empty() {
         return Err(ImportError::Changed("the project is not clean at the import baseline; save or set aside changes before importing".into()));
     }
     Ok(())

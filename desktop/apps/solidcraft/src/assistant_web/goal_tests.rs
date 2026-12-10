@@ -49,6 +49,10 @@ impl Drop for Goal {
 
 impl Goal {
     fn new() -> Self {
+        Self::with_branches(&[])
+    }
+
+    fn with_branches(branches: &[&str]) -> Self {
         let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
         std::fs::create_dir(&root).unwrap();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
@@ -64,6 +68,9 @@ impl Goal {
         git.text(&["add", "-A"]).unwrap();
         git.text(&["commit", "-qm", "checkout"]).unwrap();
         let head = git.resolve("HEAD").unwrap();
+        for branch in branches {
+            git.text(&["update-ref", &format!("refs/heads/{branch}"), &head]).unwrap();
+        }
         let mut goal = Item::new("goal".into(), "goal", "Bounded volume".into());
         goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
         let mut requirement = Item::new("limit".into(), "requirement", "Volume limit".into());
@@ -1124,6 +1131,47 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
         let missing: Vec<_> = keys.iter().filter(|key| strings.get(*key).is_none()).collect();
         assert!(missing.is_empty(), "{language} page_strings is missing {missing:?}");
     }
+}
+
+#[test]
+fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one() {
+    let mut goal = Goal::with_branches(&["release"]);
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let release = goal.git.resolve("refs/heads/release").unwrap();
+    assert_eq!(main, release, "both local destinations name the same checked-in design");
+    let state = goal.state();
+    assert_eq!(state["workItems"]["detail"]["deliveryTargets"], json!([
+        {"reference": "refs/heads/main", "tip": main},
+        {"reference": "refs/heads/release", "tip": release},
+    ]));
+    goal.post(json!({
+        "type": "ticket_work_items_delivery_open",
+        "context": state["workItemsContext"],
+        "target": "refs/heads/release",
+        "targetTip": release,
+    }));
+    let state = goal.state();
+    assert!(state["workItems"]["error"].is_null(), "{}", state["workItems"]);
+    let comparison = &state["workItems"]["comparison"];
+    assert_eq!(comparison["sourceRef"], "refs/heads/task/goal", "{}", state["workItems"]);
+    assert_eq!(comparison["targetRef"], "refs/heads/release");
+    assert_eq!(comparison["targetTip"], release);
+    assert_eq!(comparison["formalDelivery"], true);
+}
+
+#[test]
+fn tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_beside_the_design() {
+    let mut goal = Goal::new();
+    std::fs::write(goal.root.join(".~Box.sc.lock"), b"desktop editor lock").unwrap();
+    std::fs::write(goal.root.join("Box.sc.bak"), b"desktop editor backup").unwrap();
+    goal.frame(vec![], false, |_| {});
+    goal.prepare_confirmation();
+    goal.frame(vec![], false, |_| {});
+    let tip = goal.git.resolve(GOAL_REF).unwrap();
+    assert_ne!(tip, goal.tip, "the editor's own local files must not block a goal closure");
+    let publication = goal.state()["workItemsGoal"]["publication"].clone();
+    assert_eq!(publication["status"], "recorded", "{publication}");
+    assert_eq!(publication["receipt"]["commit"], tip);
 }
 
 #[test]

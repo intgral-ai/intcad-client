@@ -796,7 +796,7 @@ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
     action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
     require_unchecked(git, reference)?;
-    if !git.status()?.is_empty() {
+    if !git.blocking_status()?.is_empty() {
         return Err(invalid(
             "save or recover checkout changes before confirming goal closure",
         ));
@@ -1029,6 +1029,41 @@ pub(super) fn verify_closure_claim_at(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn goal_closure_admission_ignores_the_desktop_editors_own_local_artifacts() {
+        let root = super::super::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "Bracket.sc"]).unwrap();
+        git.text(&["commit", "-qm", "design"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = "refs/heads/task/goal";
+        git.text(&["update-ref", goal, &head]).unwrap();
+
+        // The Engine writes `.~Box.sc.lock` beside an open design and `Box.sc.bak`
+        // on a save. Both are local editor artifacts, not checkout changes.
+        std::fs::write(root.join(".~Bracket.sc.lock"), b"desktop editor lock").unwrap();
+        std::fs::write(root.join("Bracket.sc.bak"), b"desktop editor backup").unwrap();
+        write_admission(&git, goal).unwrap();
+
+        std::fs::write(root.join("notes.txt"), b"unrelated").unwrap();
+        let refusal = write_admission(&git, goal).unwrap_err().to_string();
+        assert!(refusal.contains("save or recover checkout changes"), "{refusal}");
+        std::fs::remove_file(root.join("notes.txt")).unwrap();
+
+        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+        assert!(write_admission(&git, goal).is_err(), "a tracked design change must still block");
+        git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
+
+        std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+        assert!(write_admission(&git, goal).is_err(), "a lock without a sibling design must still block");
+        std::fs::remove_file(root.join(".~other.lock")).unwrap();
+
+        std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
+        assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn panel_delivery_result_goal_closure_recomputes_then_stales() {

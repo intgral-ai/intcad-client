@@ -631,7 +631,9 @@ impl PrivateGit {
             _ => return Err(invalid("unsupported Git object format")),
         };
         let path = temp.join(format!("intcad-delivery-{}", format::new_id()));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

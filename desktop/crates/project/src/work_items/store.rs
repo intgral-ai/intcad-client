@@ -291,8 +291,8 @@ impl WorkItems {
                 Err(error) => return Err(error.into()),
             };
             let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
-            let pending = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path))
-                .map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+            let pending = git.blocking_status()?
+                .into_iter().map(|entry| format!("{} {}", entry.code, entry.path)).collect();
             (head, target_ref, tracked, pending)
         };
         let create_baseline = observed_head.is_none();
@@ -390,11 +390,7 @@ impl WorkItems {
             })?;
             git.text(&["read-tree", &tree])?;
         } else {
-            let dirty: Vec<_> = git
-                .status()?
-                .into_iter()
-                .filter(|entry| !git.runtime_only(&entry.path))
-                .collect();
+            let dirty: Vec<_> = git.blocking_status()?;
             if !dirty.is_empty() {
                 return Err(StoreError::Action(ActionError::Dirty(dirty)));
             }
