@@ -103,6 +103,52 @@ pub struct ActionResult {
     pub recorded: bool,
 }
 
+/// A saved design file, captured immediately after the Engine wrote it.
+///
+/// The blob is already present in the repository object database; nothing in the work tree
+/// or index has changed. The desktop save worker takes this snapshot before it reports the
+/// save as finished, then hands it to [`record_saved`] on a background job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSnapshot {
+    /// The canonical project root, which is also the Git top-level.
+    pub root: PathBuf,
+    /// The repository-relative path of the saved design.
+    pub path: String,
+    /// The Git blob of the bytes the save wrote.
+    pub blob: String,
+    /// The branch tip the save was made on.
+    pub base_commit: String,
+    /// The full local branch ref, such as `refs/heads/main`.
+    pub branch_ref: String,
+}
+
+/// What an adoption attempt did with one or more saved files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum RecordOutcome {
+    /// The saved bytes are now one local commit on the branch.
+    Recorded {
+        /// The new commit.
+        commit: String,
+        /// Its tree.
+        tree: String,
+        /// The repository-relative paths it changed.
+        paths: Vec<String>,
+    },
+    /// The saved bytes already match the branch tip; nothing was committed.
+    NoChange,
+    /// A newer write replaced the file after the snapshot; the newer save records it.
+    Superseded,
+    /// The save was not recorded, and the work tree was left as saved.
+    NotRecorded {
+        /// A person-readable explanation, including any other changed paths.
+        reason: String,
+        /// Whether taking a fresh snapshot and retrying can succeed.
+        retryable: bool,
+    },
+}
+
 /// One file in a write set, kept for recovery.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct JournalPath {
@@ -114,13 +160,35 @@ struct JournalPath {
     old_symlink: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     new_symlink: bool,
+    /// The Git blob an adoption records at this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object: Option<String>,
+    /// The Git blob the baseline holds at this path, if it held one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_object: Option<String>,
+    /// The baseline mode of a tracked adoption path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_mode: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool { !*value }
 
+/// Which writer produced a journal. Older journals have no kind and are installs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum JournalKind {
+    /// `Writer::commit`: the writer installs its own bytes, then commits.
+    #[default]
+    Install,
+    /// A saved design written by the Engine is adopted through the index only.
+    Adoption,
+}
+
 /// The record written before any destination is replaced.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Journal {
+    #[serde(default)]
+    kind: JournalKind,
     action: String,
     branch: String,
     base: String,
@@ -234,6 +302,9 @@ impl<'a> Writer<'a> {
                 old_exists: old.is_some(),
                 old_symlink: false,
                 new_symlink: false,
+                object: None,
+                old_object: None,
+                old_mode: None,
             });
             // The installation consumes its copy. Recovery still needs the full write set.
             let stage = if let Some(bytes) = bytes {
@@ -252,6 +323,7 @@ impl<'a> Writer<'a> {
         }
 
         let mut journal = Journal {
+            kind: JournalKind::Install,
             action: action.clone(),
             branch: self.branch.clone(),
             base: self.base.clone(),
@@ -676,6 +748,7 @@ fn publish_checkout(
         paths.push(JournalPath {
             path: path.into(), new_sha256: new.as_deref().map(sha256).unwrap_or_default(),
             old_exists: old.is_some(), old_sha256, old_symlink, new_symlink,
+            object: None, old_object: None, old_mode: None,
         });
         payloads.push((path, old, new));
     }
@@ -692,6 +765,7 @@ fn publish_checkout(
     }
     let journal_path = git.private("journal")?.join(format!("{action}.json"));
     let journal = Journal {
+        kind: JournalKind::Install,
         action,
         branch: branch.into(),
         base: update.old.clone(),
@@ -896,6 +970,721 @@ pub fn commit_on_ref(
     })
 }
 
+/// Capture a saved design for later adoption, or `None` when it is not in a usable Work Items
+/// project repository.
+///
+/// The project root must be the Git top-level, have a baseline commit, sit on an attached
+/// branch, and open as a Work Items project. This only reads the file and writes its blob
+/// object; the work tree and index are untouched. Call it from the save worker immediately
+/// after the save returns, before reporting completion, so no newer save can intervene.
+pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, ActionError> {
+    let Some(root) = crate::project::Project::locate(design_path) else {
+        return Ok(None);
+    };
+    // `WorkItems::open` also proves the project root is exactly the Git top-level, the project
+    // files are readable, and Git is new enough. Any failure means this design is not inside a
+    // usable Work Items repository, so a save records nothing.
+    let store = match super::WorkItems::open(&root) {
+        Ok(store) => store,
+        Err(_) => return Ok(None),
+    };
+    let git = store.git();
+    if !matches!(git.has_head(), Ok(true)) {
+        return Ok(None);
+    }
+    let Ok(branch) = git.branch() else {
+        return Ok(None);
+    };
+    let branch_ref = format!("refs/heads/{branch}");
+    let Ok(base_commit) = git.resolve(&branch_ref) else {
+        return Ok(None);
+    };
+    let canonical = std::fs::canonicalize(design_path).map_err(|error| {
+        ActionError::Io(format!(
+            "could not read the saved design `{}`: {error}",
+            design_path.display()
+        ))
+    })?;
+    if !canonical.is_file() {
+        return Ok(None);
+    }
+    let Ok(relative) = canonical.strip_prefix(git.root()) else {
+        return Ok(None);
+    };
+    let path = relative
+        .to_str()
+        .ok_or_else(|| ActionError::Path(design_path.display().to_string()))?;
+    // Git paths always use `/`; a literal backslash is refused rather than silently retargeted.
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    #[cfg(not(windows))]
+    let path = path.to_string();
+    safe_path(&path)?;
+    if git.runtime_only(&path) || !solidcraft_io::is_design_path(&path) {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&canonical).map_err(|error| {
+        ActionError::Io(format!(
+            "could not read the saved design `{}`: {error}",
+            design_path.display()
+        ))
+    })?;
+    let blob = git.write_blob(&bytes)?;
+    Ok(Some(SavedSnapshot {
+        root: git.root().to_path_buf(),
+        path,
+        blob,
+        base_commit,
+        branch_ref,
+    }))
+}
+
+/// Adopt the bytes a save already wrote into one local commit.
+///
+/// The writer never installs or rewrites the work-tree file. It stages exactly the snapshot
+/// path, verifies the blob and tree, and advances the captured branch with an expected-old
+/// ref update. On a changed branch the caller takes a fresh snapshot and retries.
+pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> RecordOutcome {
+    if git.root() != snapshot.root {
+        return not_recorded(
+            "the saved design belongs to a different project checkout; reopen it and save again",
+            false,
+        );
+    }
+    if let Err(error) = safe_path(&snapshot.path) {
+        return not_recorded(error.to_string(), false);
+    }
+    if git.runtime_only(&snapshot.path) {
+        return not_recorded(
+            format!("`{}` is runtime state, not project work", snapshot.path),
+            false,
+        );
+    }
+    if !is_object_id(&snapshot.blob) {
+        return not_recorded("the saved design snapshot has no valid Git blob", false);
+    }
+    if !snapshot.branch_ref.starts_with("refs/heads/") || !is_object_id(&snapshot.base_commit) {
+        return not_recorded("the saved design snapshot has no valid branch baseline", false);
+    }
+    record_adoption(
+        git,
+        Some((&snapshot.branch_ref, &snapshot.base_commit)),
+        vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
+        message,
+    )
+}
+
+/// Saved design changes left in the work tree with no unfinished adoption journal.
+///
+/// The desktop shows these as "Saved changes not recorded". New untracked files are listed
+/// only when they are design files; the editor's own lock, backup and temp files and cache
+/// paths are never listed. An active journal means explicit recovery is needed instead.
+pub fn unrecorded_changes(git: &Git) -> Vec<String> {
+    if active_journal_exists(git) {
+        return Vec::new();
+    }
+    let Ok(entries) = git.blocking_status() else {
+        return Vec::new();
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in entries {
+        if entry.code == "??" {
+            if solidcraft_io::is_design_path(&entry.path) {
+                paths.insert(entry.path);
+            }
+        } else if entry.code.as_bytes().get(1) == Some(&b'M') {
+            // A tracked file whose work tree differs from the index. A staged-only change is
+            // not a saved design awaiting adoption, so it is not offered as "Record now".
+            paths.insert(entry.path);
+        }
+    }
+    paths.into_iter().collect()
+}
+
+/// Adopt the current bytes of exactly these paths through the same path as [`record_saved`].
+///
+/// This is the "Record now" route for a saved change whose background record job failed or
+/// was interrupted. It snapshots the current bytes first, so a concurrent later save turns
+/// the attempt into [`RecordOutcome::Superseded`] rather than recording the wrong bytes.
+pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
+    if paths.is_empty() {
+        return not_recorded("there are no saved project files to record", false);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut requests = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Err(error) = safe_path(path) {
+            return not_recorded(error.to_string(), false);
+        }
+        if git.runtime_only(path) {
+            return not_recorded(
+                format!("`{path}` is runtime state, not project work"),
+                false,
+            );
+        }
+        if !seen.insert(path.as_str()) {
+            return not_recorded(format!("`{path}` was selected more than once"), false);
+        }
+        requests.push((path.clone(), None));
+    }
+    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
+}
+
+fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
+    RecordOutcome::NotRecorded {
+        reason: reason.into(),
+        retryable,
+    }
+}
+
+fn is_object_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+struct AdoptionPlan {
+    path: String,
+    blob: String,
+    bytes: Vec<u8>,
+    /// The baseline index entry: `(mode, object)` when the path was tracked.
+    old: Option<(String, String)>,
+}
+
+/// Adopt saved bytes that the Engine already wrote. With `expected`, the branch must still be
+/// the one the snapshot was taken on, at its captured baseline. A request without a blob
+/// snapshots the file's current bytes now ("Record now").
+fn record_adoption(
+    git: &Git,
+    expected: Option<(&str, &str)>,
+    requests: Vec<(String, Option<String>)>,
+    message: &str,
+) -> RecordOutcome {
+    let _lock = match Lock::acquire(git) {
+        Ok(lock) => lock,
+        Err(error) => return not_recorded(error.to_string(), true),
+    };
+    if let Err(error) = require_no_unfinished_action(git) {
+        return not_recorded(error.to_string(), true);
+    }
+    if !matches!(git.has_head(), Ok(true)) {
+        return not_recorded(
+            "the project has no baseline commit; commit its files before recording Work Items",
+            false,
+        );
+    }
+    match git.unsafe_configuration() {
+        Ok(found) if !found.is_empty() => {
+            return not_recorded(
+                ActionError::UnsafeConfiguration(found).to_string(),
+                false,
+            );
+        }
+        Ok(_) => {}
+        Err(error) => return not_recorded(error.to_string(), true),
+    }
+    match checkout_status_is_safe(git) {
+        Ok(true) => {}
+        Ok(false) => {
+            return not_recorded(
+                "the checkout cannot be inspected safely with its current Git configuration or index flags",
+                false,
+            );
+        }
+        Err(error) => return not_recorded(error.to_string(), true),
+    }
+    let (branch, base) = match git.branch_tip() {
+        Ok(tip) => tip,
+        Err(error) => return not_recorded(error.to_string(), false),
+    };
+    let branch_ref = format!("refs/heads/{branch}");
+    if let Some((wanted_ref, wanted_base)) = expected {
+        if branch_ref != wanted_ref {
+            return not_recorded(
+                "the checked-out branch changed since the save; retry the save on this branch",
+                true,
+            );
+        }
+        if base != wanted_base {
+            return not_recorded(
+                "the branch moved since the save was snapshotted; retry the save to record its new bytes",
+                true,
+            );
+        }
+    }
+    match git.identity() {
+        Ok(identities) if identities.iter().all(|identity| !identity.trim().is_empty()) => {}
+        Ok(_) => {
+            return not_recorded(
+                "Git has no author identity: configure user.name and user.email",
+                false,
+            );
+        }
+        Err(error) => {
+            return not_recorded(
+                format!("Git has no author identity: configure user.name and user.email ({error})"),
+                false,
+            );
+        }
+    }
+
+    // An adoption stages only its own paths, so another dirty path would not be committed.
+    // It is still refused: the person must inspect it, and the UI must not claim a clean record.
+    let blocking = match git.blocking_status() {
+        Ok(entries) => entries,
+        Err(error) => return not_recorded(error.to_string(), true),
+    };
+    let selected: std::collections::BTreeSet<&str> =
+        requests.iter().map(|(path, _)| path.as_str()).collect();
+    let mut others = Vec::new();
+    for entry in &blocking {
+        let allowed = selected.contains(entry.path.as_str())
+            && matches!(entry.code.as_str(), " M" | "??");
+        if !allowed {
+            others.push(format!("{} {}", entry.code, entry.path));
+        }
+    }
+    if !others.is_empty() {
+        return not_recorded(
+            format!(
+                "the project has changes outside the saved file(s) ({}); inspect, commit or recover them, then retry",
+                others.join(", ")
+            ),
+            true,
+        );
+    }
+
+    let mut plans: Vec<AdoptionPlan> = Vec::new();
+    for (path, wanted_blob) in requests {
+        if let Err(error) = safe_path(&path) {
+            return not_recorded(error.to_string(), false);
+        }
+        if git.runtime_only(&path) {
+            return not_recorded(
+                format!("`{path}` is runtime state, not project work"),
+                false,
+            );
+        }
+        let old = match git.tree_entry(&base, &path) {
+            Ok(Some((mode, object))) if matches!(mode.as_str(), "100644" | "100755") => {
+                Some((mode, object))
+            }
+            Ok(Some(_)) => {
+                return not_recorded(
+                    format!("`{path}` is not a regular project file"),
+                    false,
+                );
+            }
+            Ok(None) => None,
+            Err(error) => return not_recorded(error.to_string(), true),
+        };
+        if old.is_none() && !solidcraft_io::is_design_path(&path) {
+            return not_recorded(
+                format!("`{path}` is a new file that is not a design file"),
+                false,
+            );
+        }
+        let bytes = match std::fs::read(git.root().join(&path)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return not_recorded(
+                    format!("could not read `{path}`: {error}"),
+                    true,
+                );
+            }
+        };
+        let blob = match &wanted_blob {
+            Some(wanted) => match git.hash_blob(&bytes) {
+                Ok(current) if &current == wanted => wanted.clone(),
+                Ok(_) => return RecordOutcome::Superseded,
+                Err(error) => return not_recorded(error.to_string(), true),
+            },
+            None => match git.write_blob(&bytes) {
+                Ok(blob) => blob,
+                Err(error) => return not_recorded(error.to_string(), true),
+            },
+        };
+        // Bytes identical to the baseline are not a change, even if Git refreshed the stat
+        // cache and reports the path as modified.
+        if old
+            .as_ref()
+            .is_some_and(|(_, old_blob)| old_blob == &blob)
+        {
+            continue;
+        }
+        let entry = blocking.iter().find(|entry| entry.path == path);
+        match (entry.map(|entry| entry.code.as_str()), &old) {
+            (Some("??"), None) => {}
+            (Some(" M"), Some(_)) => {}
+            (Some(code), _) => {
+                return not_recorded(
+                    format!("`{path}` is not a plain saved modification (`{code}`)"),
+                    false,
+                );
+            }
+            (None, _) => {
+                return not_recorded(
+                    format!(
+                        "`{path}` is not a pending project change; it may be ignored or already committed"
+                    ),
+                    false,
+                );
+            }
+        }
+        plans.push(AdoptionPlan {
+            path,
+            blob,
+            bytes,
+            old,
+        });
+    }
+    if plans.is_empty() {
+        return RecordOutcome::NoChange;
+    }
+
+    let action = format::new_id();
+    let journal_path = match git.private("journal") {
+        Ok(directory) => directory.join(format!("{action}.json")),
+        Err(error) => return not_recorded(error.to_string(), true),
+    };
+    let mut journal = Journal {
+        kind: JournalKind::Adoption,
+        action: action.clone(),
+        branch: branch.clone(),
+        base: base.clone(),
+        commit: None,
+        tree: None,
+        paths: plans
+            .iter()
+            .map(|plan| JournalPath {
+                path: plan.path.clone(),
+                new_sha256: sha256(&plan.bytes),
+                old_sha256: None,
+                old_exists: plan.old.is_some(),
+                old_symlink: false,
+                new_symlink: false,
+                object: Some(plan.blob.clone()),
+                old_object: plan.old.as_ref().map(|(_, object)| object.clone()),
+                old_mode: plan.old.as_ref().map(|(mode, _)| mode.clone()),
+            })
+            .collect(),
+        import_refs: None,
+        started_unix_nanos: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0),
+    };
+    if let Err(error) = write_json(&journal_path, &journal) {
+        return not_recorded(error.to_string(), true);
+    }
+    #[cfg(test)]
+    tests::interrupt_at("adoption-journal");
+
+    let outcome = (|| -> Result<RecordOutcome, ActionError> {
+        let mut add_args: Vec<String> = vec!["add".into(), "--".into()];
+        for plan in &plans {
+            add_args.push(format!(":(literal){}", plan.path));
+        }
+        let output = git.output(&add_args)?;
+        if !output.status.success() {
+            return Err(ActionError::Io(format!(
+                "`git add` failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        for plan in &plans {
+            let entry = staged_entry(git, &plan.path)?;
+            match entry {
+                Some((mode, object, stage))
+                    if stage == 0
+                        && matches!(mode.as_str(), "100644" | "100755")
+                        && object == plan.blob => {}
+                Some(_) => {
+                    return Err(ActionError::Verification(format!(
+                        "the index did not stage exactly the saved bytes at `{}`",
+                        plan.path
+                    )));
+                }
+                None => {
+                    return Err(ActionError::Verification(format!(
+                        "the index has no entry for the saved path `{}`",
+                        plan.path
+                    )));
+                }
+            }
+        }
+        #[cfg(test)]
+        tests::interrupt_at("adoption-staged");
+        let tree = git.text(&["write-tree"])?;
+        let base_tree = git.commit_tree(&base)?;
+        if tree == base_tree {
+            return Ok(RecordOutcome::NoChange);
+        }
+        verify_adoption_tree(git, &base_tree, &tree, &plans)?;
+        let commit = git.commit_object(&tree, std::slice::from_ref(&base), message)?;
+        journal.commit = Some(commit.clone());
+        journal.tree = Some(tree.clone());
+        write_json(&journal_path, &journal)?;
+        verify_adoption_commit(git, &base, &commit, &plans)?;
+        git.update_ref(&RefUpdate {
+            name: branch_ref.clone(),
+            new: commit.clone(),
+            old: base.clone(),
+        })?;
+        #[cfg(test)]
+        tests::interrupt_at("adoption-ref");
+        if git.ref_target(&branch_ref)?.as_deref() != Some(commit.as_str()) {
+            return Err(ActionError::Verification(format!(
+                "the branch `{branch}` did not advance to {commit}"
+            )));
+        }
+        verify_adoption_commit(git, &base, &commit, &plans)?;
+        Ok(RecordOutcome::Recorded {
+            commit,
+            tree,
+            paths: plans.iter().map(|plan| plan.path.clone()).collect(),
+        })
+    })();
+
+    match outcome {
+        Ok(RecordOutcome::NoChange) => {
+            // A stat-dirty path can stage to the baseline tree. Restore the index entry so the
+            // checkout remains clean, then retire the journal.
+            if let Err(error) = restore_adoption_index(git, &plans) {
+                return not_recorded(error.to_string(), true);
+            }
+            let _ = std::fs::remove_file(&journal_path);
+            RecordOutcome::NoChange
+        }
+        Ok(result) => {
+            let _ = std::fs::remove_file(&journal_path);
+            result
+        }
+        Err(error) => {
+            // Only roll the index back when the branch did not advance. Once the commit landed
+            // the index must keep matching it; recovery cleans the journal and reports.
+            let published = journal.commit.as_deref().is_some_and(|commit| {
+                git.ref_target(&branch_ref)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(commit)
+            });
+            if !published && restore_adoption_index(git, &plans).is_ok() {
+                let _ = std::fs::remove_file(&journal_path);
+            }
+            not_recorded(error.to_string(), true)
+        }
+    }
+}
+
+/// The mode, object and stage of the index entry for one literal path.
+fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
+    let literal = format!(":(literal){path}");
+    let output = git.output(&["ls-files", "--stage", "-z", "--", &literal])?;
+    if !output.status.success() {
+        return Err(ActionError::Git(GitError::Repository(
+            "`git ls-files` failed".into(),
+        )));
+    }
+    let mut found = None;
+    for field in output.stdout.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let Some(tab) = field.iter().position(|byte| *byte == b'\t') else {
+            return Err(ActionError::Verification(
+                "could not decode the index entry".into(),
+            ));
+        };
+        if &field[tab + 1..] != path.as_bytes() {
+            continue;
+        }
+        let text = std::str::from_utf8(&field[..tab]).map_err(|_| {
+            ActionError::Verification("the index entry is not valid UTF-8".into())
+        })?;
+        let mut parts = text.split(' ');
+        let (Some(mode), Some(object), Some(stage), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(ActionError::Verification(
+                "could not decode the index entry".into(),
+            ));
+        };
+        if found.is_some() {
+            return Err(ActionError::Verification(format!(
+                "more than one index entry matches `{path}`"
+            )));
+        }
+        found = Some((
+            mode.to_string(),
+            object.to_string(),
+            stage.parse::<u32>().map_err(|_| {
+                ActionError::Verification("could not decode the index stage".into())
+            })?,
+        ));
+    }
+    Ok(found)
+}
+
+fn restore_adoption_index(git: &Git, plans: &[AdoptionPlan]) -> Result<(), ActionError> {
+    for plan in plans {
+        match &plan.old {
+            Some((mode, object)) => {
+                let args = [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    mode.as_str(),
+                    object.as_str(),
+                    plan.path.as_str(),
+                ];
+                git.text_without_hooks(&args)?;
+            }
+            None => {
+                let output = git.output(&[
+                    "update-index",
+                    "--force-remove",
+                    "--",
+                    plan.path.as_str(),
+                ])?;
+                if !output.status.success() {
+                    return Err(ActionError::Io(format!(
+                        "could not restore the index entry for `{}`: {}",
+                        plan.path,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn changed_paths(git: &Git, from: &str, to: &str) -> Result<Vec<String>, ActionError> {
+    let output = git.output(&[
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-only",
+        from,
+        to,
+    ])?;
+    if !output.status.success() {
+        return Err(ActionError::Verification(
+            "could not verify the adopted tree against its baseline".into(),
+        ));
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
+fn verify_adoption_tree(
+    git: &Git,
+    base_tree: &str,
+    tree: &str,
+    plans: &[AdoptionPlan],
+) -> Result<(), ActionError> {
+    let expected: std::collections::BTreeSet<&str> =
+        plans.iter().map(|plan| plan.path.as_str()).collect();
+    let changed: std::collections::BTreeSet<String> =
+        changed_paths(git, base_tree, tree)?.into_iter().collect();
+    if changed
+        != expected.iter().map(|path| (*path).to_string()).collect()
+    {
+        return Err(ActionError::Verification(
+            "the staged tree contains a change outside the saved paths".into(),
+        ));
+    }
+    for plan in plans {
+        match git.tree_entry(tree, &plan.path)? {
+            Some((mode, object))
+                if matches!(mode.as_str(), "100644" | "100755") && object == plan.blob => {}
+            _ => {
+                return Err(ActionError::Verification(format!(
+                    "the staged tree does not hold the saved blob at `{}`",
+                    plan.path
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_adoption_commit(
+    git: &Git,
+    base: &str,
+    commit: &str,
+    plans: &[AdoptionPlan],
+) -> Result<(), ActionError> {
+    if git.parents(commit)? != [base.to_string()] {
+        return Err(ActionError::Verification(
+            "the adopted commit does not have the captured baseline as its only parent".into(),
+        ));
+    }
+    let base_tree = git.commit_tree(base)?;
+    let tree = git.commit_tree(commit)?;
+    verify_adoption_tree(git, &base_tree, &tree, plans)
+}
+
+fn adoption_commit_matches(
+    git: &Git,
+    base: &str,
+    commit: &str,
+    entries: &[(String, String)],
+) -> Result<bool, ActionError> {
+    if !is_object_id(commit)
+        || git.object_kind(commit)?.as_deref() != Some("commit")
+        || git.parents(commit)? != [base.to_string()]
+    {
+        return Ok(false);
+    }
+    let base_tree = git.commit_tree(base)?;
+    let tree = git.commit_tree(commit)?;
+    let expected: std::collections::BTreeSet<&str> =
+        entries.iter().map(|(path, _)| path.as_str()).collect();
+    let changed: std::collections::BTreeSet<String> =
+        changed_paths(git, &base_tree, &tree)?.into_iter().collect();
+    if changed != expected.iter().map(|path| (*path).to_string()).collect() {
+        return Ok(false);
+    }
+    for (path, object) in entries {
+        match git.tree_entry(&tree, path)? {
+            Some((mode, found))
+                if matches!(mode.as_str(), "100644" | "100755") && &found == object => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+fn active_journal_exists(git: &Git) -> bool {
+    let directory = git.private_path("journal");
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The commit message "Record now" uses for a saved change it did not observe a save for.
+const RECORD_CURRENT_MESSAGE: &str = "Record saved design changes";
+
 /// What recovery did with one unfinished journal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recovery {
@@ -903,6 +1692,10 @@ pub enum Recovery {
     Cleaned(String),
     /// The action had not committed; the original work-tree bytes were already intact.
     OriginalIntact(String),
+    /// A saved adoption had not committed. The index entry is back at the baseline and the
+    /// work-tree bytes were left alone, so the UI can show "saved changes not recorded" and
+    /// offer Record now.
+    SavedNotRecorded { action: String, paths: Vec<String> },
     /// Neither the old nor the new state could be proven; both were preserved.
     Manual { action: String, directory: PathBuf },
 }
@@ -913,6 +1706,170 @@ pub fn recover(git: &Git) -> Result<Vec<Recovery>, ActionError> {
     let outcomes = recover_journals(git)?;
     lock.finish_recovery();
     Ok(outcomes)
+}
+
+/// Resolve an adoption journal. Classification:
+///
+/// * The journal's commit is the branch tip and has the captured baseline as its only parent,
+///   and its tree differs only at the journal paths with the saved blobs: the commit landed.
+///   Remove the journal and report `Cleaned`; never make a second commit.
+/// * Otherwise, when the journal branch is still attached and at the baseline, put the index
+///   entries back exactly as the baseline had them, leave the work-tree bytes untouched and
+///   remove the journal. Report `SavedNotRecorded`: the UI offers Record now, and the saved
+///   bytes remain (in the work tree, and as the journal's blob object). This is not `Manual`:
+///   the adoption never installed anything, so there is no old/new work-tree state to
+///   disambiguate even when a later external edit changed the file again.
+/// * Only an ambiguous branch or index state is `Manual`: the branch moved somewhere else, the
+///   checkout is detached from the journal branch, the baseline no longer exists, or the
+///   journal entries cannot be restored. Then keep the journal in `recovery/<action>/` and
+///   do not touch the index or the work tree.
+fn recover_adoption(
+    git: &Git,
+    journal: Journal,
+    journal_path: &Path,
+) -> Result<Recovery, ActionError> {
+    let mut entries = Vec::with_capacity(journal.paths.len());
+    for entry in &journal.paths {
+        safe_path(&entry.path)?;
+        let Some(object) = entry.object.as_deref() else {
+            return Err(ActionError::Verification(format!(
+                "the adoption journal for `{}` has no saved object",
+                entry.path
+            )));
+        };
+        if !is_object_id(object) {
+            return Err(ActionError::Verification(format!(
+                "the adoption journal for `{}` has an invalid saved object",
+                entry.path
+            )));
+        }
+        entries.push((entry.path.clone(), object.to_string()));
+    }
+    if entries.is_empty() {
+        return Err(ActionError::Verification(
+            "the adoption journal has no paths".into(),
+        ));
+    }
+    let branch_ref = format!("refs/heads/{}", journal.branch);
+    let landed = match journal.commit.as_deref() {
+        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit) => {
+            adoption_commit_matches(git, &journal.base, commit, &entries)?
+        }
+        _ => false,
+    };
+    if landed {
+        std::fs::remove_file(journal_path).map_err(|error| {
+            ActionError::Io(format!(
+                "could not remove the finished adoption journal `{}`: {error}",
+                journal_path.display()
+            ))
+        })?;
+        #[cfg(unix)]
+        sync_archive_parents(journal_path, git.git_dir())?;
+        return Ok(Recovery::Cleaned(journal.action));
+    }
+
+    let attached = git
+        .text(&["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .as_deref()
+        == Some(branch_ref.as_str());
+    let tip = git.ref_target(&branch_ref)?;
+    if !attached || tip.as_deref() != Some(journal.base.as_str()) {
+        let directory = archive_adoption_journal(git, &journal, journal_path)?;
+        return Ok(Recovery::Manual {
+            action: journal.action,
+            directory,
+        });
+    }
+
+    for entry in &journal.paths {
+        match (&entry.old_object, &entry.old_mode) {
+            (Some(object), Some(mode)) if matches!(mode.as_str(), "100644" | "100755") => {
+                let args = [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    mode.as_str(),
+                    object.as_str(),
+                    entry.path.as_str(),
+                ];
+                git.text_without_hooks(&args)?;
+            }
+            (None, None) => {
+                let output = git.output(&[
+                    "update-index",
+                    "--force-remove",
+                    "--",
+                    entry.path.as_str(),
+                ])?;
+                if !output.status.success() {
+                    return Err(ActionError::Io(format!(
+                        "could not restore the index entry for `{}`: {}",
+                        entry.path,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )));
+                }
+            }
+            _ => {
+                let directory = archive_adoption_journal(git, &journal, journal_path)?;
+                return Ok(Recovery::Manual {
+                    action: journal.action,
+                    directory,
+                });
+            }
+        }
+    }
+    let base_tree = git.commit_tree(&journal.base)?;
+    for entry in &journal.paths {
+        let expected = git.tree_entry(&base_tree, &entry.path)?;
+        let found = staged_entry(git, &entry.path)?;
+        let matches = match (expected, found) {
+            (None, None) => true,
+            (Some((mode, object)), Some((found_mode, found_object, 0))) => {
+                mode == found_mode && object == found_object
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(ActionError::Verification(format!(
+                "could not restore the index entry for `{}`; inspect the checkout before retrying recovery",
+                entry.path
+            )));
+        }
+    }
+    std::fs::remove_file(journal_path).map_err(|error| {
+        ActionError::Io(format!(
+            "could not remove the saved adoption journal `{}`: {error}",
+            journal_path.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    sync_archive_parents(journal_path, git.git_dir())?;
+    Ok(Recovery::SavedNotRecorded {
+        action: journal.action,
+        paths: entries.into_iter().map(|(path, _)| path).collect(),
+    })
+}
+
+fn archive_adoption_journal(
+    git: &Git,
+    journal: &Journal,
+    journal_path: &Path,
+) -> Result<PathBuf, ActionError> {
+    let directory = git.private(&format!("recovery/{}", journal.action))?;
+    let manifest = directory.join("action.json");
+    write_json(&manifest, journal)?;
+    sync_archive_parents(&manifest, git.git_dir())?;
+    std::fs::remove_file(journal_path).map_err(|error| {
+        ActionError::Io(format!(
+            "could not archive the adoption journal `{}`: {error}",
+            journal_path.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    sync_archive_parents(journal_path, git.git_dir())?;
+    Ok(directory)
 }
 
 fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
@@ -933,9 +1890,13 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
             .map_err(|error| ActionError::Io(format!("could not read recovery journal `{}`: {error}", path.display())))?;
         let journal: Journal = serde_json::from_slice(&bytes)
             .map_err(|error| ActionError::Verification(format!("could not parse recovery journal `{}`: {error}", path.display())))?;
+        format::safe_id(&journal.action)?;
+        if journal.kind == JournalKind::Adoption {
+            outcomes.push(recover_adoption(git, journal, &path)?);
+            continue;
+        }
         let exact = git.clone().exact_local_objects();
         let git = if journal.import_refs.is_some() { &exact } else { git };
-        format::safe_id(&journal.action)?;
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
         if published_checkout_matches(git, &journal)? {
@@ -1280,6 +2241,535 @@ mod tests {
             // Exit without unwinding the writer or unlinking its lock and journals.
             std::process::exit(77);
         }
+    }
+
+    /// A project made by the real project layer, placed at the root of its own Git repository
+    /// with one baseline commit. Returns the removable parent, the project root and the design.
+    fn scratch_project(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let parent = crate::work_items::test_support::Temp::new(label).keep();
+        let created = crate::project::create(&parent, "project", "Box").expect("a project is made");
+        let root = created.project.root().to_path_buf();
+        let design = created.design;
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", &root)
+                .env("LC_ALL", "C")
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main", "."]);
+        run(&["config", "user.name", "IntCAD Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["add", "--all"]);
+        run(&["commit", "-q", "-m", "baseline"]);
+        (parent, root, design)
+    }
+
+    fn commit_project_file(git: &Git, root: &Path, path: &str, bytes: &[u8], message: &str) -> String {
+        std::fs::write(root.join(path), bytes).unwrap();
+        git.text(&["add", "--", path]).unwrap();
+        git.text(&["commit", "-qm", message]).unwrap();
+        git.resolve("HEAD").unwrap()
+    }
+
+    fn only_adoption_journal(git: &Git) -> (PathBuf, Journal) {
+        let directory = git.private("journal").unwrap();
+        let entries: Vec<PathBuf> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+            .collect();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let journal: Journal = serde_json::from_slice(&std::fs::read(&entries[0]).unwrap()).unwrap();
+        (entries[0].clone(), journal)
+    }
+
+    #[test]
+    fn adoption_records_an_external_save_and_ignores_editor_artifacts() {
+        let (parent, root, design) = scratch_project("adopt-external");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"saved model bytes\n").unwrap();
+        std::fs::write(root.join(".~Box.sc.lock"), b"editor lock").unwrap();
+        std::fs::write(root.join("Box.sc.bak"), b"editor backup").unwrap();
+
+        let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
+        assert_eq!(snapshot.root, std::fs::canonicalize(&root).unwrap());
+        assert_eq!(snapshot.path, "Box.sc");
+        assert_eq!(snapshot.base_commit, base);
+        assert_eq!(snapshot.branch_ref, "refs/heads/main");
+        assert_eq!(snapshot.blob, git.hash_blob(b"saved model bytes\n").unwrap());
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert!(json.get("baseCommit").is_some(), "{json}");
+        assert!(json.get("branchRef").is_some(), "{json}");
+
+        let outcome = record_saved(&git, &snapshot, "Save Box.sc");
+        let RecordOutcome::Recorded { commit, tree, paths } = &outcome else { panic!("{outcome:?}") };
+        assert_eq!(paths, &vec!["Box.sc".to_string()]);
+        assert_eq!(git.resolve("HEAD").unwrap(), *commit);
+        assert_eq!(git.parents(commit).unwrap(), [base.clone()]);
+        assert_eq!(git.commit_tree(commit).unwrap(), *tree);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), *tree);
+        assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved model bytes\n");
+        assert_eq!(git.blob(commit, "Box.sc.bak").unwrap(), None);
+        assert_eq!(git.blob(commit, ".~Box.sc.lock").unwrap(), None);
+        assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &base, commit]).unwrap(), "Box.sc");
+        assert_eq!(git.text(&["log", "-1", "--format=%B", commit]).unwrap(), "Save Box.sc");
+        assert!(git.blocking_status().unwrap().is_empty());
+        assert_eq!(serde_json::to_value(&outcome).unwrap()["status"], "recorded");
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved model bytes\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_with_unchanged_bytes_is_a_no_change_with_a_clean_index() {
+        let (parent, root, design) = scratch_project("adopt-no-change");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"unchanged bytes\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let RecordOutcome::Recorded { commit, .. } = record_saved(&git, &snapshot, "Save") else {
+            panic!("the first save must record");
+        };
+
+        let again = snapshot_saved(&design).unwrap().unwrap();
+        let outcome = record_saved(&git, &again, "Save again");
+        assert_eq!(outcome, RecordOutcome::NoChange);
+        assert_eq!(git.resolve("HEAD").unwrap(), commit);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
+        let journal = git.private("journal").unwrap();
+        assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_refuses_unrelated_changes_without_staging_anything() {
+        let (parent, root, design) = scratch_project("adopt-unrelated");
+        let git = Git::open(&root).unwrap();
+        let base = commit_project_file(&git, &root, "Tracked.txt", b"one\n", "track");
+        std::fs::write(&design, b"saved design\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        std::fs::write(root.join("Tracked.txt"), b"two\n").unwrap();
+        std::fs::write(root.join("Untracked.txt"), b"new\n").unwrap();
+
+        let outcome = record_saved(&git, &snapshot, "Save");
+        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        assert!(*retryable);
+        assert!(reason.contains("Tracked.txt"), "{reason}");
+        assert!(reason.contains("Untracked.txt"), "{reason}");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        let journal = git.private("journal").unwrap();
+        assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
+        assert_eq!(std::fs::read(root.join("Tracked.txt")).unwrap(), b"two\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_refuses_a_moved_branch_and_a_fresh_snapshot_retries() {
+        let (parent, root, design) = scratch_project("adopt-moved");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"first bytes\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let moved = commit_project_file(&git, &root, "Other.txt", b"elsewhere\n", "move the branch");
+
+        let outcome = record_saved(&git, &snapshot, "Save");
+        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        assert!(*retryable);
+        assert!(reason.contains("branch moved"), "{reason}");
+        assert_eq!(git.resolve("HEAD").unwrap(), moved);
+
+        let fresh = snapshot_saved(&design).unwrap().unwrap();
+        assert_eq!(fresh.base_commit, moved);
+        let recorded = record_saved(&git, &fresh, "Save");
+        let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
+        assert_eq!(git.parents(commit).unwrap(), [moved]);
+        assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"first bytes\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_requires_a_configured_identity() {
+        let (parent, root, design) = scratch_project("adopt-identity");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        git.text(&["config", "--unset", "user.name"]).unwrap();
+        git.text(&["config", "--unset", "user.email"]).unwrap();
+        std::fs::write(&design, b"needs an identity\n").unwrap();
+        let home = parent.join("empty-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let outcome_path = parent.join("identity-outcome.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_identity_missing_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_AUTHOR_NAME")
+            .env_remove("GIT_AUTHOR_EMAIL")
+            .env_remove("GIT_COMMITTER_NAME")
+            .env_remove("GIT_COMMITTER_EMAIL")
+            .env_remove("EMAIL")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "notRecorded", "{value}");
+        assert_eq!(value["retryable"], false, "{value}");
+        let reason = value["reason"].as_str().unwrap();
+        assert!(reason.contains("identity") || reason.contains("user.name"), "{reason}");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by adoption_requires_a_configured_identity"]
+    fn adoption_identity_missing_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+        let design = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_DESIGN").unwrap());
+        let outcome_path = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_OUTCOME").unwrap());
+        let git = Git::open(&root).unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
+        let outcome = record_saved(&git, &snapshot, "Save");
+        std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn snapshot_refuses_a_project_that_is_not_a_usable_repository() {
+        let parent = crate::work_items::test_support::Temp::new("snapshot-plain").keep();
+        let created = crate::project::create(&parent, "plain", "Box").unwrap();
+        assert!(snapshot_saved(&created.design).unwrap().is_none());
+        std::fs::remove_dir_all(&parent).unwrap();
+
+        let parent = crate::work_items::test_support::Temp::new("snapshot-unborn").keep();
+        let created = crate::project::create(&parent, "unborn", "Box").unwrap();
+        let root = created.project.root().to_path_buf();
+        let output = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q", "-b", "main", "."])
+            .env("HOME", &root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(snapshot_saved(&created.design).unwrap().is_none());
+        std::fs::remove_dir_all(&parent).unwrap();
+
+        let (parent, root, design) = scratch_project("snapshot-detached");
+        let git = Git::open(&root).unwrap();
+        git.text(&["checkout", "--quiet", "--detach"]).unwrap();
+        assert!(snapshot_saved(&design).unwrap().is_none());
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let repository = crate::work_items::test_support::scratch_repo();
+        let nested = crate::project::create(&repository, "nested", "Box").unwrap();
+        assert!(snapshot_saved(&nested.design).unwrap().is_none(), "a project below the top level is ambiguous");
+        std::fs::remove_dir_all(repository).unwrap();
+
+        let outside = crate::work_items::test_support::Temp::new("snapshot-outside").keep();
+        std::fs::write(outside.join("Outside.sc"), b"not a project\n").unwrap();
+        assert!(snapshot_saved(&outside.join("Outside.sc")).unwrap().is_none());
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn adoption_reports_a_superseded_snapshot_without_committing() {
+        let (parent, root, design) = scratch_project("adopt-superseded");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"first save\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        std::fs::write(&design, b"second save\n").unwrap();
+
+        let outcome = record_saved(&git, &snapshot, "Save");
+        assert_eq!(outcome, RecordOutcome::Superseded);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(&design).unwrap(), b"second save\n");
+        let journal = git.private("journal").unwrap();
+        assert_eq!(std::fs::read_dir(journal).unwrap().count(), 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_records_a_new_untracked_design_as_an_addition() {
+        let (parent, root, _) = scratch_project("adopt-new-design");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let design = root.join("New.sc");
+        std::fs::write(&design, b"new design bytes\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("a new design is snapshotted");
+        assert_eq!(snapshot.path, "New.sc");
+
+        let outcome = record_saved(&git, &snapshot, "Add New.sc");
+        let RecordOutcome::Recorded { commit, paths, .. } = &outcome else { panic!("{outcome:?}") };
+        assert_eq!(paths, &vec!["New.sc".to_string()]);
+        assert_eq!(git.parents(commit).unwrap(), [base]);
+        assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), b"new design bytes\n");
+        assert!(git.blocking_status().unwrap().is_empty());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_recovery_keeps_saved_bytes_when_the_commit_did_not_land() {
+        let (parent, root, design) = scratch_project("adopt-crash-before");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"saved before the crash\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-journal")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        let (journal_path, journal) = only_adoption_journal(&git);
+        assert_eq!(journal.kind, JournalKind::Adoption);
+        assert_eq!(journal.commit, None);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved before the crash\n");
+        assert!(Writer::begin(&git).is_err(), "ordinary writes wait for explicit recovery");
+        let blocked = record_saved(&git, &snapshot, "Save");
+        assert!(matches!(blocked, RecordOutcome::NotRecorded { .. }), "{blocked:?}");
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::SavedNotRecorded { action, paths }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        assert!(!action.is_empty());
+        assert_eq!(paths, &vec!["Box.sc".to_string()]);
+        assert!(!journal_path.exists());
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved before the crash\n");
+        assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()]);
+
+        let recorded = record_current(&git, &["Box.sc".to_string()]);
+        let RecordOutcome::Recorded { commit, .. } = &recorded else { panic!("{recorded:?}") };
+        assert_eq!(git.parents(commit).unwrap(), [base]);
+        assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved before the crash\n");
+        assert_eq!(git.text(&["log", "-1", "--format=%B", commit]).unwrap(), RECORD_CURRENT_MESSAGE);
+        assert!(unrecorded_changes(&git).is_empty());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_recovery_restores_a_staged_index_before_commit() {
+        let (parent, root, design) = scratch_project("adopt-crash-staged");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let bytes = b"saved then staged before the crash\n";
+        std::fs::write(&design, bytes).unwrap();
+        let staged_tree = git
+            .tree_from(Some(&base), &[("Box.sc".into(), Some(bytes.to_vec()))])
+            .unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-staged")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        let (journal_path, journal) = only_adoption_journal(&git);
+        assert_eq!(journal.kind, JournalKind::Adoption);
+        assert_eq!(journal.commit, None);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(
+            git.text(&["write-tree"]).unwrap(),
+            staged_tree,
+            "the interrupted child staged the saved blob"
+        );
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::SavedNotRecorded { paths, .. }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(paths, &vec!["Box.sc".to_string()]);
+        assert!(!journal_path.exists());
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(&design).unwrap(), bytes);
+        assert_eq!(unrecorded_changes(&git), vec!["Box.sc".to_string()]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_recovery_removes_a_staged_new_design_from_the_index() {
+        let (parent, root, _) = scratch_project("adopt-crash-new-design");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let design = root.join("New.sc");
+        std::fs::write(&design, b"new design before the crash\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-staged")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        let (_journal_path, journal) = only_adoption_journal(&git);
+        assert_eq!(journal.commit, None);
+        assert_ne!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::SavedNotRecorded { paths, .. }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(paths, &vec!["New.sc".to_string()]);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+        assert_eq!(std::fs::read(&design).unwrap(), b"new design before the crash\n");
+        assert_eq!(unrecorded_changes(&git), vec!["New.sc".to_string()]);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by the adoption crash recovery tests"]
+    fn adoption_interrupt_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+        let design = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_DESIGN").unwrap());
+        let git = Git::open(&root).unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
+        let outcome = record_saved(&git, &snapshot, "Save interrupted");
+        panic!("the interrupt point was not reached: {outcome:?}");
+    }
+
+    #[test]
+    fn adoption_recovery_cleans_a_landed_commit_without_a_second_commit() {
+        let (parent, root, design) = scratch_project("adopt-crash-after-ref");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"saved after the ref update\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ACTION_STOP", "adoption-ref")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        let (journal_path, journal) = only_adoption_journal(&git);
+        assert_eq!(journal.kind, JournalKind::Adoption);
+        let commit = journal.commit.clone().expect("the ref was updated before the crash");
+        assert_eq!(git.resolve("HEAD").unwrap(), commit);
+        assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+        assert_eq!(journal.tree.as_deref(), Some(git.commit_tree(&commit).unwrap().as_str()));
+        assert_eq!(git.text(&["write-tree"]).unwrap(), journal.tree.clone().unwrap());
+        assert_eq!(git.blob(&commit, "Box.sc").unwrap().unwrap(), b"saved after the ref update\n");
+        assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+
+        let outcomes = recover(&git).unwrap();
+        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+        assert!(!journal_path.exists());
+        assert_eq!(git.resolve("HEAD").unwrap(), commit);
+        assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+        assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
+        assert!(recover(&git).unwrap().is_empty());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn unrecorded_changes_lists_saved_designs_and_record_current_commits_them_together() {
+        let (parent, root, design) = scratch_project("adopt-record-current");
+        let git = Git::open(&root).unwrap();
+        let base = commit_project_file(&git, &root, "Frame.sc", b"frame baseline\n", "frame baseline");
+        std::fs::write(&design, b"box edited\n").unwrap();
+        std::fs::write(root.join("Frame.sc"), b"frame edited\n").unwrap();
+        std::fs::write(root.join("New.sc"), b"new design\n").unwrap();
+        std::fs::write(root.join("notes.txt"), b"not a design\n").unwrap();
+        std::fs::write(root.join(".~Box.sc.lock"), b"editor lock").unwrap();
+        std::fs::write(root.join("Box.sc.bak"), b"editor backup").unwrap();
+
+        assert_eq!(
+            unrecorded_changes(&git),
+            vec!["Box.sc".to_string(), "Frame.sc".to_string(), "New.sc".to_string()]
+        );
+        std::fs::remove_file(root.join("notes.txt")).unwrap();
+        let outcome = record_current(&git, &[
+            "Box.sc".to_string(),
+            "Frame.sc".to_string(),
+            "New.sc".to_string(),
+        ]);
+        let RecordOutcome::Recorded { commit, paths, .. } = &outcome else { panic!("{outcome:?}") };
+        assert_eq!(paths, &vec!["Box.sc".to_string(), "Frame.sc".to_string(), "New.sc".to_string()]);
+        assert_eq!(git.parents(commit).unwrap(), [base]);
+        assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"box edited\n");
+        assert_eq!(git.blob(commit, "Frame.sc").unwrap().unwrap(), b"frame edited\n");
+        assert_eq!(git.blob(commit, "New.sc").unwrap().unwrap(), b"new design\n");
+        assert_eq!(git.blob(commit, ".~Box.sc.lock").unwrap(), None);
+        assert_eq!(git.blob(commit, "Box.sc.bak").unwrap(), None);
+        assert!(git.blocking_status().unwrap().is_empty());
+        assert!(unrecorded_changes(&git).is_empty());
+        assert_eq!(std::fs::read(&design).unwrap(), b"box edited\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_honors_the_writer_lock_and_the_unfinished_action_gate() {
+        let (parent, root, design) = scratch_project("adopt-lock");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"locked save\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let lock = Lock::acquire(&git).unwrap();
+        let held = record_saved(&git, &snapshot, "Save");
+        let RecordOutcome::NotRecorded { reason, retryable } = &held else { panic!("{held:?}") };
+        assert!(*retryable);
+        assert!(reason.contains("lock"), "{reason}");
+        drop(lock);
+        let recorded = record_saved(&git, &snapshot, "Save");
+        assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let (parent, root, design) = scratch_project("adopt-gate");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let (mode, old_blob) = git.tree_entry(&base, "Box.sc").unwrap().unwrap();
+        std::fs::write(&design, b"gated save\n").unwrap();
+        let new_blob = git.hash_blob(b"gated save\n").unwrap();
+        let action = "adoption-gate-fixture";
+        write_json(&git.private("journal").unwrap().join(format!("{action}.json")), &Journal {
+            kind: JournalKind::Adoption,
+            action: action.into(),
+            branch: "main".into(),
+            base: base.clone(),
+            commit: None,
+            tree: None,
+            paths: vec![JournalPath {
+                path: "Box.sc".into(),
+                new_sha256: sha256(b"gated save\n"),
+                old_sha256: None,
+                old_exists: true,
+                old_symlink: false,
+                new_symlink: false,
+                object: Some(new_blob),
+                old_object: Some(old_blob),
+                old_mode: Some(mode),
+            }],
+            import_refs: None,
+            started_unix_nanos: 0,
+        }).unwrap();
+        assert!(Writer::begin(&git).is_err(), "an adoption journal blocks ordinary writers");
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let blocked = record_saved(&git, &snapshot, "Save");
+        let RecordOutcome::NotRecorded { reason, .. } = &blocked else { panic!("{blocked:?}") };
+        assert!(reason.contains("unfinished action"), "{reason}");
+        std::fs::remove_file(git.private("journal").unwrap().join(format!("{action}.json"))).unwrap();
+        let recorded = record_saved(&git, &snapshot, "Save");
+        assert!(matches!(recorded, RecordOutcome::Recorded { .. }), "{recorded:?}");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
@@ -1765,11 +3255,13 @@ mod tests {
             write_synced(&backups.join("new.txt"), b"original\n").unwrap();
             let path = git.private("journal").unwrap().join(format!("{action}.json"));
             write_json(&path, &Journal {
+                kind: JournalKind::Install,
                 action: action.into(), branch: "main".into(), base,
                 commit: Some(result.commit.clone()), tree: Some(result.tree),
                 paths: vec![JournalPath { path: "new.txt".into(), new_sha256: sha256(b"saved\n"),
                     old_sha256: Some(sha256(b"original\n")), old_exists: true,
-                    old_symlink: false, new_symlink: false }],
+                    old_symlink: false, new_symlink: false,
+                    object: None, old_object: None, old_mode: None }],
                 import_refs: None, started_unix_nanos: 0,
             }).unwrap();
             match state {

@@ -30,7 +30,13 @@ pub mod transport;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use action::{ActionError, ActionResult, Writer, recover};
+/// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+/// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+/// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+pub use action::{
+    ActionError, ActionResult, RecordOutcome, SavedSnapshot, Writer, record_current, record_saved,
+    recover, snapshot_saved, unrecorded_changes,
+};
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
 pub use deliver::{Confirm, Delivery, History};
 pub use format::{Event, FormatError, Item, Link};
