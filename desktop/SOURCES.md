@@ -85,7 +85,7 @@ The Tickets view's page and its host request 139 `ui.tickets_*` ids that no
 restored catalog defined either; the held `assets/locales/pending/part-tickets.json`
 stays held. They are defined by the Client-authored pending overlay
 `assets/locales/pending/issue115-tickets.json` (SHA-256
-`ff1987479dec0e75e2ff7f834b2f328074b50dd1f4a20b19ffd01f123d11c841`) in the same six
+`535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
 catalogs, written the same way from the page and host source.
 
 The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those

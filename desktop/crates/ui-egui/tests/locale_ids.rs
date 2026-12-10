@@ -108,7 +108,7 @@ fn sources() -> Vec<String> {
     let mut files = Vec::new();
     for surface in SURFACES {
         let path = root.join(surface);
-        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where the account or rail UI moved");
+        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where the account UI, the right rail or the Tickets host moved");
         rust_files(&path, &mut files);
     }
     files.sort();
@@ -252,7 +252,7 @@ fn every_requested_id_is_defined_in_english_and_every_complete_catalog() {
 }
 
 #[test]
-fn every_formatted_account_message_keeps_the_values_it_is_given() {
+fn every_formatted_message_keeps_the_values_it_is_given() {
     let calls = formatted();
     let mut wrong = Vec::new();
     for locale in REQUIRED {
