@@ -80,7 +80,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing"),
     CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
         .doc_only()
-        .params("path? → recovered [{action, outcome, directory?}]; never overwrites ambiguous files"),
+        .params("path? → recovered [{action, outcome, directory?, paths?}]; saved_not_recorded lists paths, a manual recovery names its preserved directory, and ambiguous files are never overwritten"),
 ];
 
 fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
