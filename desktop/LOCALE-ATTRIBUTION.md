@@ -82,3 +82,9 @@ Frozen revision: `70e6855475aa55906128f8b7fd022259fbf062a4`. The UI build consum
 | `assets/locales/pending/snapshot-capture.json` | `4dd1b9d33647d789396e12ec33785771d913286b228f877ae4fd23e1f74419cf` |
 | `assets/locales/pending/update-verification.json` | `5705be87ff66b9cfa879c6d678a6d60be4c8ed815ac8c2fbe68a0c867bfc084a` |
 | `assets/locales/pending/validation-outcome.json` | `b25ad656928a94be7e7e04e3180a2da4c9db1a26b475751b51fd7fa0963f81aa` |
+
+The held files are not restored. The `account.*` and `rail.*` ids that the
+account UI and the right rail request are defined by the Client-authored overlay
+`assets/locales/pending/issue115-account-and-right-rail.json` in `en`, `ar`,
+`he`, `ja`, `vi` and `zh`. It was written for #115 from the UI source, without
+the held files. See SOURCES.md.
