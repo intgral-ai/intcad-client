@@ -69,6 +69,21 @@ The two new About section labels use the Client-authored pending overlay
 `ar`, `he`, `ja`, `vi` and `zh`. No donor locale files are imported; `build.rs`
 folds the overlay before compiling the catalogs.
 
+## Account and right-rail messages (#115)
+
+The account menu, the start page's account summary, the title-bar chip and the
+right rail request 79 `account.*` and `rail.*` message ids that no restored
+catalog defined. The held overlays listed in `LOCALE-ATTRIBUTION.md` stay held.
+The ids are defined by the Client-authored pending overlay
+`assets/locales/pending/issue115-account-and-right-rail.json` (SHA-256
+`9b576f9235bc5d354e64d249648d0e741e4e5042576331f1927ab16d2479740f`) in `en` and in the
+catalogs delivered complete (`ar`, `he`, `ja`, `vi` and `zh`). The strings were
+written with an AI coding agent from the UI source, without the held files, and
+are not yet reviewed by native speakers. Other locales fall back to English.
+The locally authored test `crates/ui-egui/tests/account_locale.rs` fails when
+those surfaces request an id that one of those six merged catalogs does not
+define.
+
 ## Per-path allowlist and deliberate exclusions
 
 `SOURCES.tsv` records, for every imported path, the frozen source SHA-256, the working
