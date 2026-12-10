@@ -147,7 +147,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
       {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
         <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
         {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
-          <dt className="font-medium">{words.fieldTitle}</dt>
+          <dt className="font-medium">{words.workItemsFieldTitle}</dt>
           <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
           <dt className="font-medium">{words.workItemsDescription}</dt>
           <dd className="whitespace-pre-wrap break-words">{candidate.definition.description || '—'}</dd>
@@ -168,7 +168,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-semibold">{words.workItemsDefRetainedDraft}</legend>
         <div className="space-y-1">
-          <label htmlFor="work-item-title" className="block text-sm font-medium">{words.fieldTitle}</label>
+          <label htmlFor="work-item-title" className="block text-sm font-medium">{words.workItemsFieldTitle}</label>
           <input ref={titleInput} id="work-item-title" value={title} readOnly={locked} maxLength={200} required
             className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
             onChange={event => setTitle(event.target.value)} />
@@ -187,7 +187,7 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
           {words.workItemsUseUpdated}
         </Button>}
         <Button type="submit" size="sm" variant="primary" disabled={!ready}>{operation === 'create' ? words.workItemsCreate : words.workItemsSave}</Button>
-        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.cancel}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.workItemsCancel}</Button>
       </div>
     </form>
   );

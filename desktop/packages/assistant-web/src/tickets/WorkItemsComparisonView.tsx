@@ -42,7 +42,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="ghost" disabled={!!thirdEditor} onClick={cancel}>
-            {view.published || view.delivery ? words.workItemsCloseComparison : words.cancel}
+            {view.published || view.delivery ? words.workItemsCloseComparison : words.workItemsCancel}
           </Button>
           <Button size="sm" variant="primary" disabled={unresolved > 0 || !canChoose || !!view.candidate || !!thirdEditor}
             onClick={() => post({ type: 'ticket_work_items_compare_prepare', context, comparison })}>

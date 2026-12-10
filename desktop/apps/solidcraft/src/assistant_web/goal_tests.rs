@@ -1133,6 +1133,71 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
     }
 }
 
+/// Every `words.<name>` the shipped Work Items components read, so the page
+/// covers all of them in both languages and none falls back to a raw locale key.
+fn work_items_word_names() -> std::collections::BTreeSet<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/assistant-web/src/tickets");
+    let mut names = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if !file.ends_with(".tsx") || !(file.starts_with("WorkItems") || file.starts_with("WorkItemDefinition")) {
+            continue;
+        }
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        names.extend(text.split("words.").skip(1).filter_map(|tail| {
+            let name: String = tail.chars().take_while(|character| character.is_ascii_alphanumeric() || *character == '_').collect();
+            (!name.is_empty()).then_some(name)
+        }));
+    }
+    // The no-project shell reads these, and it is shown without a Work Item snapshot.
+    for name in ["workItemsTitle", "workItemsNew", "workItemsEmpty", "workItemsNoProject", "workItemsThirdRetained"] {
+        names.insert(name.into());
+    }
+    names
+}
+
+#[test]
+fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() {
+    let words = work_items_word_names();
+    assert!(words.contains("workItemsActivity") && words.contains("workItemsComment"));
+    assert!(words.contains("workItemsFieldTitle") && words.contains("workItemsCancel"));
+    let mut fixture = Goal::new();
+    for (language, expected) in [
+        ("en", [
+            ("workItemsTitle", "Work Items"),
+            ("workItemsNew", "New Work Item"),
+            ("workItemsNoProject", "Open a project folder to use Work Items."),
+            ("workItemsFieldTitle", "Title"),
+            ("workItemsActivity", "Activity"),
+            ("workItemsComment", "Comment"),
+            ("workItemsCancel", "Cancel"),
+        ]),
+        ("zh", [
+            ("workItemsTitle", "工作项"),
+            ("workItemsNew", "新建工作项"),
+            ("workItemsNoProject", "打开项目文件夹即可使用工作项。"),
+            ("workItemsFieldTitle", "标题"),
+            ("workItemsActivity", "活动"),
+            ("workItemsComment", "评论"),
+            ("workItemsCancel", "取消"),
+        ]),
+    ] {
+        fixture.app.preferences.language = language.into();
+        let strings = fixture.state()["strings"].clone();
+        for name in &words {
+            let value = strings.get(name)
+                .unwrap_or_else(|| panic!("{language}: page_strings lacks the Work Items word `{name}`"))
+                .as_str().unwrap();
+            assert_ne!(value, name, "{language}: `{name}` is still a word name, not text");
+            assert!(!value.starts_with("ui."), "{language}: `{name}` shows the raw locale key `{value}`");
+        }
+        for (name, text) in expected {
+            assert_eq!(strings[name], text, "{language}: `{name}`");
+        }
+    }
+}
+
 #[test]
 fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one() {
     let mut goal = Goal::with_branches(&["release"]);

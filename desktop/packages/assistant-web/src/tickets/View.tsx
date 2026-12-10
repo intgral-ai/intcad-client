@@ -12,7 +12,7 @@ import { StateMark } from './icons';
 import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
 import type { Full } from './shared';
 import { TicketView } from './TicketView';
-import { WorkItemsView } from './WorkItemsView';
+import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { Field, FieldLabel } from '@/ds/components/Field';
@@ -121,6 +121,10 @@ export function Tickets({ state }: { state: TicketsState }) {
     snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
     snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+  // The legacy board remains for records it alone can show; otherwise the Work
+  // Items surface keeps its own words even before a project or snapshot exists.
+  const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
+  if (!legacy) return <WorkItemsUnavailable state={state} />;
   return <LegacyTickets key={state.workItemsContext} state={state} />;
 }
 
