@@ -35,8 +35,8 @@ pub(crate) mod test_support;
 /// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
 /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
 pub use action::{
-    ActionError, ActionResult, RecordOutcome, SavedSnapshot, Writer, record_current, record_saved,
-    recover, snapshot_saved, unrecorded_changes,
+    ActionError, ActionResult, RecordOutcome, Recovery, SavedSnapshot, Writer, record_current,
+    record_saved, recover, snapshot_saved, unrecorded_changes,
 };
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
 pub use contribution::{

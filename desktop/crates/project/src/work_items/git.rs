@@ -922,15 +922,21 @@ impl Git {
         option
     }
 
-    pub(super) fn text_without_hooks(&self, args: &[&str]) -> Result<String, GitError> {
+    pub(super) fn text_without_hooks<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
         let option = self.no_hooks_option();
-        let mut command = vec![OsStr::new("-c"), option.as_os_str()];
-        command.extend(args.iter().map(OsStr::new));
+        let mut command: Vec<OsString> = vec![OsString::from("-c"), option];
+        command.extend(args.iter().map(|arg| arg.as_ref().to_os_string()));
         self.text(&command)
     }
 
     /// The object id a ref currently points to, or `None` when absent.
     pub fn ref_target(&self, name: &str) -> Result<Option<String>, GitError> {
+        // A test-only switch: an adoption that already advanced its ref must not treat a later
+        // read error as proof that nothing was published.
+        #[cfg(test)]
+        if std::env::var_os("INTCAD_TEST_HIDE_REF").is_some() {
+            return Err(GitError::Repository("injected ref read failure".into()));
+        }
         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
         if !output.status.success() {
             return Ok(None);
@@ -1153,10 +1159,34 @@ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(test)]
+    if let Some(global) = test_global_config() {
+        // Adoption unit tests are hermetic: a developer's global Git configuration (hooks,
+        // filters, signing) must not change what a record does. The repository-local config is
+        // still read, so the tests' identities and fixtures work. A child that deliberately
+        // tests global configuration opts out with this variable.
+        command
+            .env("GIT_CONFIG_GLOBAL", global)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
     command
+}
+
+#[cfg(test)]
+fn test_global_config() -> Option<&'static Path> {
+    use std::sync::OnceLock;
+    static CONFIG: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            if std::env::var_os("INTCAD_TEST_GIT_KEEP_GLOBAL").is_some() {
+                return None;
+            }
+            Some(std::path::PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" }))
+        })
+        .as_deref()
 }
 
 /// The design a `safe_write::temp_beside` name belongs to:
