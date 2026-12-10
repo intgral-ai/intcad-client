@@ -60,3 +60,12 @@ fn guarded_remote_refuses_ticket_writes_without_a_peer() {
     assert_eq!(error_details["details"]["capability"], "ticket.draft");
     assert_eq!(error_details["retry"], "never");
 }
+
+#[test]
+fn engine_execute_work_item_commit_is_still_refused() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    let reply = backend
+        .call("engine.execute", json!({"command":"work_item.commit","params":{}}))
+        .unwrap_err();
+    assert!(reply.contains("ticket writes are not available") && reply.contains("work_item.commit"), "{reply}");
+}

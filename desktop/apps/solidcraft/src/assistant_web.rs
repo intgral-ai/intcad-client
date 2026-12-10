@@ -1231,6 +1231,10 @@ mod goal_tests;
 mod new_project_tests;
 
 #[cfg(test)]
+#[path = "assistant_web/work_items_record_tests.rs"]
+mod work_items_record_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

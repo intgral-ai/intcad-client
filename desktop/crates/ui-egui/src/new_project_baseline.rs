@@ -34,6 +34,8 @@ pub struct Baseline {
     pub applied: Option<Applied>,
     /// Why a confirmed baseline was not written; the preview stays for another try.
     pub confirm_error: Option<String>,
+    /// This step only writes the repository's own Git identity (a save could not be recorded).
+    pub identity_only: bool,
 }
 
 impl Baseline {
@@ -49,9 +51,27 @@ impl Baseline {
             email: String::new(),
             applied: None,
             confirm_error: None,
+            identity_only: false,
         };
         baseline.reload();
         baseline
+    }
+
+    /// A step that writes only the repository's local `user.name` and `user.email`, for a save
+    /// that could not be recorded. It never touches the global configuration and creates nothing.
+    fn identity_for_record(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            plan: None,
+            error: None,
+            git_missing: false,
+            needs_identity: true,
+            name: String::new(),
+            email: String::new(),
+            applied: None,
+            confirm_error: None,
+            identity_only: true,
+        }
     }
 
     /// Read the plan again after a failed apply or a changed project, keeping what was typed.
@@ -76,11 +96,16 @@ impl Baseline {
 
     /// Whether confirming would create a repository or a baseline.
     pub fn has_work(&self) -> bool {
-        self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline)
+        self.identity_only || self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline)
     }
 
     /// Whether the confirm action may run with what was typed.
     pub fn ready(&self) -> bool {
+        if self.identity_only {
+            return self.applied.is_none()
+                && !self.name.trim().is_empty()
+                && !self.email.trim().is_empty();
+        }
         self.applied.is_none()
             && self.error.is_none()
             && self.has_work()
@@ -93,6 +118,25 @@ impl Baseline {
     pub fn confirm(&mut self) -> Result<Applied, String> {
         if self.applied.is_some() {
             return Ok(self.applied.clone().expect("checked above"));
+        }
+        if self.identity_only {
+            let name = self.name.trim();
+            let email = self.email.trim();
+            if name.is_empty() || email.is_empty() {
+                return Err("enter a name and email for the repository".into());
+            }
+            let store = WorkItems::open(&self.root).map_err(|error| error.to_string())?;
+            let git = store.git();
+            git.set_local_identity(name, email).map_err(|error| error.to_string())?;
+            git.identity()
+                .map_err(|error| format!("the identity was written but Git still refuses it: {error}"))?;
+            let branch = git.branch().map_err(|error| error.to_string())?;
+            let commit = git.resolve("HEAD").map_err(|error| error.to_string())?;
+            let applied = Applied { branch, commit };
+            self.needs_identity = false;
+            self.confirm_error = None;
+            self.applied = Some(applied.clone());
+            return Ok(applied);
         }
         let Some(plan) = self.plan.clone() else {
             return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
@@ -135,14 +179,27 @@ pub fn open(app: &mut SolveApp, root: &Path) {
     app.new_project_baseline = Some(Baseline::new(root));
 }
 
+/// Open the identity step for a repository whose save could not be recorded. It writes the
+/// repository's own `user.name` and `user.email` only; after it succeeds, the failed record is
+/// tried again.
+pub fn open_identity(app: &mut SolveApp, root: &Path) {
+    app.new_project_baseline = Some(Baseline::identity_for_record(root));
+}
+
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
     let applied = baseline.applied.is_some();
     let has_work = baseline.has_work();
-    let title = crate::i18n::tr("new_project.baseline_title");
+    let title = if baseline.identity_only {
+        crate::i18n::tr("new_project.baseline_identity_title")
+    } else {
+        crate::i18n::tr("new_project.baseline_title")
+    };
     let (ok, cancel) = if applied || !has_work {
         ("", crate::i18n::tr("ui.close"))
+    } else if baseline.identity_only {
+        (crate::i18n::tr("ui.work_items_record_identity_save"), crate::i18n::tr("ui.cancel"))
     } else {
         (crate::i18n::tr("new_project.baseline_confirm"), crate::i18n::tr("new_project.baseline_later"))
     };
@@ -156,6 +213,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if action == ui_kit::Action::Ok && baseline.ready() {
         match baseline.confirm() {
+            Ok(_) if baseline.identity_only => {
+                crate::save_job::after_identity(app);
+                crate::tickets::work_items_record_changed(app);
+                return;
+            }
             Ok(_) => crate::tickets::project_changed(app),
             Err(error) => baseline.confirm_error = Some(error),
         }
@@ -166,8 +228,13 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// The preview body: what would be created, the exact files and exclusions, and the identity
 /// fields when Git has none.
 fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
+    if baseline.identity_only {
+        ui_kit::text(ui, crate::i18n::tr("ui.work_items_record_identity_hint"), ui_kit::Text::Note("identity_intro"));
+    }
     let intro = crate::i18n::tr("new_project.baseline_intro");
-    ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+    if !baseline.identity_only {
+        ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+    }
     if let Some(error) = &baseline.error {
         if baseline.git_missing {
             let install = crate::i18n::tr("new_project.baseline_install");

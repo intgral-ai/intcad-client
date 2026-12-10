@@ -586,6 +586,8 @@ pub struct SolveApp {
     pub(crate) easyprint: easyprint_ui::State,
     /// A Save or Save As being written on a worker (see [`save_job`]).
     saving: Option<save_job::Saving>,
+    /// The saved design being recorded as a Work Items version, and the last outcome.
+    pub(crate) save_record: save_job::RecordState,
     pub viewport: viewport::ViewportState,
     pub render_workspace: render_workspace::State,
     pub tool: Option<tools::Tool>,
@@ -913,6 +915,7 @@ impl SolveApp {
             slicer_wait: None,
             easyprint: Default::default(),
             saving: None,
+            save_record: Default::default(),
             viewport: viewport::ViewportState::default(),
             render_workspace,
             tool: None,
@@ -3231,12 +3234,13 @@ impl SolveApp {
         render_workspace::tick(self, ctx);
         file_load::tick(self, ctx);
         save_job::tick(self, false);
+        save_job::tick_record(self, false);
         edit_in_place::tick(self);
         let typing = ctx.egui_wants_keyboard_input();
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || (i.key_pressed(egui::Key::BrowserBack) && !typing)) {
             edit_in_place::back(self);
         }
-        if self.saving.is_some() || self.edit_in_place.refreshing() {
+        if self.saving.is_some() || self.save_record.busy() || self.edit_in_place.refreshing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         open_meshing::tick(self, ctx);

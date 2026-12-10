@@ -1,11 +1,12 @@
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ask, post } from '../host';
-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
+import { fill } from './shared';
 import { WorkItemsComparisonView } from './WorkItemsComparisonView';
 import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
@@ -41,7 +42,8 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 }
 
 export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
-  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy }: {
+  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
+  record, unrecorded }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
@@ -51,6 +53,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+  record?: WorkItemsRecord | null; unrecorded?: WorkItemsUnrecorded | null;
 }) {
   const historyBusy = scanBusy || snapshotBusy;
   const { context, detail, items } = view;
@@ -70,6 +73,30 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   const returnToDelivery = useRef(false);
   const deliveryButton = useRef<HTMLButtonElement>(null);
   const [deliveryRef, setDeliveryRef] = useState('');
+  const [inspectOpen, setInspectOpen] = useState(false);
+  useEffect(() => {
+    if (!unrecorded?.inspect?.length) setInspectOpen(false);
+  }, [unrecorded?.inspect]);
+  const recordText = (() => {
+    if (!record) return null;
+    switch (record.status) {
+      case 'recording': return words.workItemsRecordRecording;
+      case 'recorded': return fill(words.workItemsRecordRecorded, { commit: record.shortCommit || record.commit.slice(0, 7) });
+      case 'noChange': return words.workItemsRecordNoChange;
+      case 'superseded': return words.workItemsRecordSuperseded;
+      case 'notRecorded': return fill(words.workItemsRecordNotRecorded, { reason: record.reason });
+    }
+  })();
+  const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error);
+  const retry = () => post({ type: 'ticket_work_items_record_retry', context });
+  const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
+  const inspect = () => {
+    if (inspectOpen) setInspectOpen(false);
+    else {
+      setInspectOpen(true);
+      post({ type: 'ticket_work_items_record_inspect', context });
+    }
+  };
   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
   const detailId = detail?.id ?? null;
   const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
@@ -215,6 +242,47 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
           </div>
         )}
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {recordText && (
+          <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+            <p className="min-w-0 flex-1 break-words">{recordText}</p>
+            {record?.status === 'notRecorded' && canComment && record.retryable && (
+              <Button size="sm" onClick={retry}>{words.workItemsRecordRetry}</Button>
+            )}
+            {record?.status === 'notRecorded' && canComment && record.identity && (
+              <Button size="sm" onClick={() => post({ type: 'ticket_work_items_record_identity', context })}>
+                {words.workItemsRecordIdentity}
+              </Button>
+            )}
+          </div>
+        )}
+        {banner && unrecorded && (
+          <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
+            className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+            <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>
+            {unrecorded.paths.length > 0 && <p className="text-xs text-muted-foreground">{words.workItemsRecordUnrecordedHint}</p>}
+            {unrecorded.paths.length > 0 && <ul className="space-y-1">
+              {unrecorded.paths.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
+            </ul>}
+            {unrecorded.manual.length > 0 && <div className="space-y-1">
+              <p className="break-words text-xs">{words.workItemsRecordManual}</p>
+              <ul className="space-y-1">
+                {unrecorded.manual.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
+              </ul>
+            </div>}
+            {unrecorded.error && <p role="alert" className="break-words text-xs">{fill(words.workItemsRecordRecoveryError, { reason: unrecorded.error })}</p>}
+            {(unrecorded.paths.length > 0 || inspectOpen) && canComment && <div className="flex flex-wrap gap-2">
+              {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" onClick={recordNow}>{words.workItemsRecordNow}</Button>}
+              <Button size="sm" onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
+            </div>}
+            {inspectOpen && unrecorded.inspect?.length ? <ul className="space-y-2 border-t border-border pt-2">
+              {unrecorded.inspect.map(entry => <li key={entry.path} className="space-y-1">
+                <p className="break-all font-mono text-xs">{entry.path}</p>
+                <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordBase}: {entry.base ?? '—'}</p>
+                <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordCurrent}: {entry.current ?? '—'}</p>
+              </li>)}
+            </ul> : null}
+          </section>
+        )}
         {view.definitionAdmissionError && <DefinitionNotice words={words} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
         {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite} onClose={closeDefinition} /> : <>
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">

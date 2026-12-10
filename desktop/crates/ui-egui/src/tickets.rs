@@ -29,6 +29,8 @@ use crate::i18n::{format as trf, tr};
 mod goal;
 #[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_record;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkItemsPicture {
@@ -73,6 +75,9 @@ pub struct State {
     work_items_goal: goal::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_snapshot: snapshot::State,
+    /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record: work_items_record::State,
     #[cfg(not(target_arch = "wasm32"))]
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -246,6 +251,26 @@ pub fn project_changed(app: &mut SolveApp) {
     app.tickets.started_bodies.clear();
     #[cfg(not(target_arch = "wasm32"))]
     app.tickets.work_items.observe(None);
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record::changed(app);
+}
+
+/// Read the saved-changes banner again after a record, recovery or refresh.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_changed(app: &mut SolveApp) {
+    work_items_record::changed(app);
+}
+
+/// The tracked saved modifications the last banner scan listed, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_unrecorded(app: &SolveApp) -> Vec<String> {
+    work_items_record::unrecorded(app).to_vec()
+}
+
+/// The recovery directories the last banner scan found, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_manual_directories(app: &SolveApp) -> Vec<String> {
+    work_items_record::manual_directories(app).to_vec()
 }
 
 /// Whether the project is known but has no repository at its root yet, so version history can be
@@ -276,6 +301,7 @@ fn observe_work_items(app: &mut SolveApp) {
         let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
         app.tickets.work_items_picture = None;
     }
+    work_items_record::tick(app);
 }
 
 /// The Tickets WebView lifecycle, independently of the Assistant's page.
@@ -1301,6 +1327,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+            "workItemsRecord": crate::save_job::record_page(app),
+            "workItemsUnrecorded": work_items_record::page(app),
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
@@ -1720,6 +1748,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             }
             result
         }
+        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_record_identity" => {
+            work_items_record::receive(app, kind, &action)
+        }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
@@ -1767,6 +1799,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     if accepted {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
+                        work_items_record::changed(app);
                     }
                     accepted
                 }
@@ -2232,6 +2265,22 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsTitle", "ui.work_items_title"),
         ("workItemsSetupAction", "ui.work_items_setup_action"),
         ("workItemsSetupHint", "ui.work_items_setup_hint"),
+        ("workItemsRecordRecording", "ui.work_items_record_recording"),
+        ("workItemsRecordRecorded", "ui.work_items_record_recorded"),
+        ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
+        ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
+        ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded"),
+        ("workItemsRecordRetry", "ui.work_items_record_retry"),
+        ("workItemsRecordIdentity", "ui.work_items_record_identity"),
+        ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+        ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint"),
+        ("workItemsRecordNow", "ui.work_items_record_now"),
+        ("workItemsRecordInspect", "ui.work_items_record_inspect"),
+        ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
+        ("workItemsRecordBase", "ui.work_items_record_base"),
+        ("workItemsRecordCurrent", "ui.work_items_record_current"),
+        ("workItemsRecordManual", "ui.work_items_record_manual"),
+        ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

@@ -492,6 +492,11 @@ export type TicketStringKey =
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
+  | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+  | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
+  | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
+  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
+  | 'workItemsRecordManual' | 'workItemsRecordRecoveryError'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -547,6 +552,21 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
   | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
 
 export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+
+/** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+export type WorkItemsRecord =
+  | { status: 'recording'; path?: string | null }
+  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string }
+  | { status: 'noChange' | 'superseded'; path?: string | null }
+  | { status: 'notRecorded'; path?: string | null; reason: string; retryable: boolean; identity: boolean };
+
+/** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
+export interface WorkItemsUnrecorded {
+  paths: string[];
+  manual: string[];
+  inspect?: { path: string; base: string | null; current: string | null }[] | null;
+  error?: string | null;
+}
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -794,6 +814,9 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+  /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
+  | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
+      | 'ticket_work_items_record_identity'; context: string }
 ) & { ask?: number };
 
 export interface TicketsState {
@@ -809,6 +832,10 @@ export interface TicketsState {
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  /** The last saved-design record job, when it belongs to the open checkout. */
+  workItemsRecord?: WorkItemsRecord | null;
+  /** Saved tracked changes left in the checkout without a record. */
+  workItemsUnrecorded?: WorkItemsUnrecorded | null;
   workItemsHistoryBusy?: boolean;
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;

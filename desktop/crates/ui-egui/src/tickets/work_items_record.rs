@@ -1,0 +1,193 @@
+//! Saved changes that are not recorded yet, and the Work Items record status (#93).
+//!
+//! On a project open or an explicit panel refresh this calls `recover` for an interrupted
+//! journal, then lists the tracked saved modifications `record_current` can adopt. A new design
+//! file never committed is not listed: it records only through the save path. The banner is
+//! read-only until the person clicks **Record now**; the record worker re-reads the list right
+//! before recording, so no path is accepted from the page or from an older refresh.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use intcad_project::work_items::{Git, WorkItems, unrecorded_changes};
+
+use crate::SolveApp;
+
+/// One file in **Inspect**: its committed blob and the blob of the bytes in the checkout now.
+#[derive(Clone, Debug, Serialize)]
+pub struct InspectEntry {
+    pub path: String,
+    pub base: Option<String>,
+    pub current: Option<String>,
+}
+
+/// The saved changes banner, read once per project open or panel refresh.
+#[derive(Default)]
+pub struct State {
+    scanned: Option<String>,
+    pub paths: Vec<String>,
+    /// Directories `recover` preserved because neither the old nor the new state could be proven.
+    pub manual: Vec<String>,
+    pub inspect: Option<Vec<InspectEntry>>,
+    pub error: Option<String>,
+}
+
+/// Read the banner again after a save recorded, a recovery ran, or the project changed.
+pub fn changed(app: &mut SolveApp) {
+    app.tickets.work_items_record.scanned = None;
+    app.tickets.work_items_record.inspect = None;
+}
+
+/// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
+pub fn tick(app: &mut SolveApp) {
+    if app.tickets.work_items.snapshot().is_none() {
+        clear(&mut app.tickets.work_items_record);
+        return;
+    }
+    let Some(root) = crate::tickets::root(app) else {
+        clear(&mut app.tickets.work_items_record);
+        return;
+    };
+    let key = root.display().to_string();
+    if app.tickets.work_items_record.scanned.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    app.tickets.work_items_record.scanned = Some(key);
+    app.tickets.work_items_record.inspect = None;
+    app.tickets.work_items_record.manual.clear();
+    app.tickets.work_items_record.error = None;
+    let state = &mut app.tickets.work_items_record;
+    let store = match WorkItems::open(&root) {
+        Ok(store) => store,
+        Err(_) => {
+            state.paths.clear();
+            return;
+        }
+    };
+    let git = store.git();
+    // Resolve an interrupted adoption before listing: a journal from a crash between save and
+    // record must not hide the saved bytes, and a journal that already committed must not leave
+    // a second record for the person to make. With no journal this only reads a directory.
+    if journal_exists(git) {
+        if let Err(error) = store.recover() {
+            state.error = Some(error.to_string());
+        }
+    }
+    state.manual = recovery_directories(git);
+    state.paths = unrecorded_changes(git);
+}
+
+/// Whether an unfinished action journal waits for recovery. Reading it must not create the
+/// private state directories (a plain project open stays read-only).
+fn journal_exists(git: &Git) -> bool {
+    let directory = git.git_dir().join("intcad-work-items").join("journal");
+    match std::fs::read_dir(directory) {
+        Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
+            entry.path().extension().is_some_and(|extension| extension == "json")
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn clear(state: &mut State) {
+    state.scanned = None;
+    state.paths.clear();
+    state.manual.clear();
+    state.inspect = None;
+    state.error = None;
+}
+
+/// Directories under the private recovery area. `recover` moves only ambiguous journals there,
+/// so each is shown read-only with neither Record now nor Retry.
+fn recovery_directories(git: &Git) -> Vec<String> {
+    let directory = git.git_dir().join("intcad-work-items").join("recovery");
+    let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
+    let mut found: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path().display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The banner and the last record status, as `TicketsState` in host.ts reads them.
+pub fn page(app: &SolveApp) -> Value {
+    let state = &app.tickets.work_items_record;
+    json!({
+        "paths": state.paths,
+        "manual": state.manual,
+        "inspect": state.inspect,
+        "error": state.error,
+    })
+}
+
+/// New narrow page routes. They are not Engine commands and never reachable through
+/// `engine.execute`, the Assistant, the control channel or MCP. Every one requires the same
+/// signed-in native host as a Work Items comment (`workItemsCanComment`): the account port is
+/// installed and the host carries a non-empty account. The page supplies no identity.
+pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
+    let context = action.get("context").and_then(Value::as_str).unwrap_or_default();
+    if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+        return Err("the Work Items selection is no longer current".into());
+    }
+    if !crate::save_job::panel_write_allowed(app) {
+        return Err("sign in to record saved Work Items changes".into());
+    }
+    match kind {
+        "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
+        "ticket_work_items_record_now" => crate::save_job::record_now(app),
+        "ticket_work_items_record_inspect" => inspect(app),
+        "ticket_work_items_record_identity" => {
+            let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+            crate::new_project_baseline::open_identity(app, &root);
+            Ok(())
+        }
+        _ => Err(format!("unknown Work Items record action {kind}")),
+    }
+}
+
+/// Show each banner path's committed and current blob, read-only. No object is written: the
+/// current bytes are hashed without `-w`.
+fn inspect(app: &mut SolveApp) -> Result<(), String> {
+    let paths = app.tickets.work_items_record.paths.clone();
+    if paths.is_empty() {
+        return Err("there are no saved changes to inspect".into());
+    }
+    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
+    let git = store.git();
+    let branch = git.branch().map_err(|error| error.to_string())?;
+    let base = git
+        .resolve(&format!("refs/heads/{branch}"))
+        .map_err(|error| error.to_string())?;
+    let mut entries = Vec::with_capacity(paths.len());
+    for path in paths {
+        let base = git.blob(&base, &path).ok().flatten().and_then(|bytes| hash_bytes(git, &bytes));
+        let current = std::fs::read(root.join(&path)).ok().and_then(|bytes| hash_bytes(git, &bytes));
+        entries.push(InspectEntry { path, base, current });
+    }
+    app.tickets.work_items_record.inspect = Some(entries);
+    Ok(())
+}
+
+/// A Git blob id for bytes already read, computed without writing an object.
+fn hash_bytes(git: &Git, bytes: &[u8]) -> Option<String> {
+    let output = git.output_stdin(&["hash-object", "--stdin"], bytes).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let object = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (!object.is_empty()).then_some(object)
+}
+
+/// The directory shape a recovery keeps, for host tests and diagnostics.
+pub fn manual_directories(app: &SolveApp) -> &[String] {
+    &app.tickets.work_items_record.manual
+}
+
+/// The paths the last scan listed, for host tests and diagnostics.
+pub fn unrecorded(app: &SolveApp) -> &[String] {
+    &app.tickets.work_items_record.paths
+}
