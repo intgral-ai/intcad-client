@@ -2,15 +2,15 @@
 //!
 //! ```text
 //! intcad-cli run <script.json|design.sc|part.step|mesh.3mf> [--in design|part.step|mesh.3mf] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--json-out FILE] [--allow-errors]
-//!                    [--param-check off|warn|strict]
-//! intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] (alias: inspect) measurements as JSON
+//!                    [--param-check off|warn|strict] [--no-model-cache]
+//! intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--no-model-cache] (alias: inspect) measurements as JSON
 //! intcad-cli script <design.sc> [--out script.json]     the design's history as a command script
 //! intcad-cli bench-open <design.sc | part.step> [--parse-only] [--save OUT.sc] [--display LEVEL [--edit NAME EXPR]] [--ops script.json] loading timings as JSON lines
 //! intcad-cli bench-agent [--scale F] [--save F] [--script-out F] a ~1,300-body design built command by command, timed
 //! intcad-cli bench-assistant --connect 127.0.0.1:PORT [--token T] --base-url URL --model NAME [--tasks 1,2,5] [--repeat N]
 //!                                 [--timeout-s 300] [--json out.json] [--markdown out.md]
 //!                                                             the standard Assistant model test (#4851) on a running app
-//! intcad-cli snapshot <script|design> [--in design|part.step] --out shot.png [--width W] [--height H] [--view iso|front|top|…|NAME | --camera JSON] [--no-grid] [--no-axes] [--quality LEVEL]
+//! intcad-cli snapshot <script|design> [--in design|part.step] --out shot.png [--width W] [--height H] [--view iso|front|top|…|NAME | --camera JSON] [--no-grid] [--no-axes] [--quality LEVEL] [--no-model-cache]
 //!                                                             [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27]
 //! intcad-cli exec <command> [json-params]                 run one command on an empty design
 //! intcad-cli commands                                     the command registry as JSON
@@ -76,9 +76,9 @@ struct Command {
 }
 
 /// `run`'s lines in the usage.
-const USAGE_RUN: &str = "  intcad-cli run <script.json|design.sc|part.step> [--in design.sc|part.step] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--profile-out trace.json] [--json-out FILE] [--allow-errors] [--validation each_step|each_feature|off]\n                     [--param-check off|warn|strict]\n  intcad-cli run --in <design.sc|part.step> [--out FILE]...\n      (a timeline feature that fails fails the run and nothing is written; --allow-errors writes anyway)\n      (--validation: when SMLib's full check runs on the features computed (diagnostics.validation), default each_feature)\n      (--param-check checks each step against its command's contract: warn reports on stderr, strict stops the run)\n      (--timings prints {timings: [{index, command, ms}], total_ms} for a script, with --results its results too;\n       --profile adds each command's profile: {boolean_ms, tessellate_ms, other_ms}, the kernel's share)\n      (--profile also records where the time goes, SMLib's calls, kernel operations, features, commands and import stages,\n       and prints the table to stderr: count, total, self time and longest per span; --profile-out FILE writes the spans\n       as a Chrome trace for chrome://tracing or ui.perfetto.dev; SOLIDCRAFT_PROFILE=1 does the same for any command)\n";
+const USAGE_RUN: &str = "  intcad-cli run <script.json|design.sc|part.step> [--in design.sc|part.step] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--profile-out trace.json] [--json-out FILE] [--allow-errors] [--validation each_step|each_feature|off]\n                     [--param-check off|warn|strict] [--no-model-cache]\n  intcad-cli run --in <design.sc|part.step> [--out FILE]...\n      (a saved design opens from the model its file keeps, as the app opens it, when this build's evaluation source\n       computed it for the same design and --validation; otherwise, or with --no-model-cache, every feature is evaluated)\n      (a timeline feature that fails fails the run and nothing is written; --allow-errors writes anyway)\n      (--validation: when SMLib's full check runs on the features computed (diagnostics.validation), default each_feature)\n      (--param-check checks each step against its command's contract: warn reports on stderr, strict stops the run)\n      (--timings prints {timings: [{index, command, ms}], total_ms} for a script, with --results its results too;\n       --profile adds each command's profile: {boolean_ms, tessellate_ms, other_ms}, the kernel's share)\n      (--profile also records where the time goes, SMLib's calls, kernel operations, features, commands and import stages,\n       and prints the table to stderr: count, total, self time and longest per span; --profile-out FILE writes the spans\n       as a Chrome trace for chrome://tracing or ui.perfetto.dev; SOLIDCRAFT_PROFILE=1 does the same for any command)\n";
 /// `eval`'s lines in the usage.
-const USAGE_EVAL: &str = "  intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--profile] [--profile-out trace.json]     (alias: inspect)\n  intcad-cli eval --in <script.json|design.sc|part.step> [--json-out FILE]\n      (with both inputs, runs the positional script on --in before measuring; does not automatically save the modified design)\n      (--json-out FILE writes the JSON that run (with --results, else the measurement) and eval print to FILE instead of stdout,\n       as plain UTF-8: a shell's > can re-encode it, e.g. Windows PowerShell adds a byte-order mark)\n      (--profile and --profile-out as for run)\n";
+const USAGE_EVAL: &str = "  intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--profile] [--profile-out trace.json] [--no-model-cache]     (alias: inspect)\n  intcad-cli eval --in <script.json|design.sc|part.step> [--json-out FILE]\n      (with both inputs, runs the positional script on --in before measuring; does not automatically save the modified design)\n      (--json-out FILE writes the JSON that run (with --results, else the measurement) and eval print to FILE instead of stdout,\n       as plain UTF-8: a shell's > can re-encode it, e.g. Windows PowerShell adds a byte-order mark)\n      (--profile, --profile-out and --no-model-cache as for run)\n";
 /// `script`'s lines in the usage.
 const USAGE_SCRIPT: &str =
     "  intcad-cli script <design.sc|script.json> [--out script.json]\n      (the design's history as a command script that eval and run replay)\n";
@@ -89,7 +89,7 @@ const USAGE_BENCH_AGENT: &str = "  intcad-cli bench-agent [--scale F] [--save de
 /// `bench-assistant`'s lines in the usage.
 const USAGE_BENCH_ASSISTANT: &str = "  intcad-cli bench-assistant --connect 127.0.0.1:PORT [--token T] --base-url URL --model NAME [--tasks 1,2,5] [--repeat N] [--timeout-s 300] [--json out.json] [--markdown out.md]\n";
 /// `snapshot`'s lines in the usage.
-const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design.sc|part.step] --out shot.png [--width W] [--height H] [--view NAME | --camera JSON] [--no-grid] [--no-axes]\n      [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27] [--quality coarse|normal|fine|ultra]\n  intcad-cli snapshot --in <design.sc|part.step> --out shot.png ...\n      (as with run, --in starts from a design and the script runs on top of it; an option snapshot doesn't take is an error;\n       --view: iso, front, back, top, bottom, left, right, or the name of a view saved in the design with view.save;\n       --camera: {target: [x,y,z], yaw, pitch, distance, fov?} in mm and radians, as the MCP screenshot takes it (docs/mcp.md);\n       --no-grid and --no-axes leave the ground grid (on Z 0) and the origin's axes out of the picture;\n       --body: how one body is drawn, as appearance.assign takes it: opacity 0-1 (below 1 is see-through, so what is inside\n         it shows) and color #rrggbb, either or both, once per body;\n       --tool: draw this body solid in the tool colour and every other body see-through, so a cut's or a join's tool body\n         is visible inside the material it meets; a later --body overrides it;\n       --section: cut the model as inspect.section does, so the inside shows: z=27 (the plane through that world\n         coordinate, keeping the smaller side), add ,flip to keep the other side, or XY, XZ, YZ, or its own JSON;\n       --quality: the display quality the bodies are meshed at, as the app's setting (default normal))\n";
+const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design.sc|part.step] --out shot.png [--width W] [--height H] [--view NAME | --camera JSON] [--no-grid] [--no-axes]\n      [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27] [--quality coarse|normal|fine|ultra]\n      [--no-model-cache]\n  intcad-cli snapshot --in <design.sc|part.step> --out shot.png ...\n      (as with run, --in starts from a design and the script runs on top of it, and --no-model-cache evaluates it; an option\n       snapshot doesn't take is an error;\n       --view: iso, front, back, top, bottom, left, right, or the name of a view saved in the design with view.save;\n       --camera: {target: [x,y,z], yaw, pitch, distance, fov?} in mm and radians, as the MCP screenshot takes it (docs/mcp.md);\n       --no-grid and --no-axes leave the ground grid (on Z 0) and the origin's axes out of the picture;\n       --body: how one body is drawn, as appearance.assign takes it: opacity 0-1 (below 1 is see-through, so what is inside\n         it shows) and color #rrggbb, either or both, once per body;\n       --tool: draw this body solid in the tool colour and every other body see-through, so a cut's or a join's tool body\n         is visible inside the material it meets; a later --body overrides it;\n       --section: cut the model as inspect.section does, so the inside shows: z=27 (the plane through that world\n         coordinate, keeping the smaller side), add ,flip to keep the other side, or XY, XZ, YZ, or its own JSON;\n       --quality: the display quality the bodies are meshed at, as the app's setting (default normal))\n";
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
@@ -334,6 +334,22 @@ pub fn read_json(path: &str) -> Result<Value, String> {
     serde_json::from_str(&s).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Whether opening a saved design takes the model its file keeps or evaluates the design.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ModelCache {
+    /// The model the file keeps, when this build's evaluation source computed it for the same
+    /// document and check mode (as `doc.open` decides); otherwise the design is evaluated.
+    #[default]
+    Use,
+    /// Evaluate every feature, whatever the file keeps (`--no-model-cache`).
+    Evaluate,
+}
+
+/// `--no-model-cache`: evaluate a saved design instead of taking the model its file keeps.
+fn model_cache_flag(args: &[String]) -> ModelCache {
+    if args.iter().any(|a| a == "--no-model-cache") { ModelCache::Evaluate } else { ModelCache::Use }
+}
+
 /// A session from a design file, a STEP/3MF/STL file, a point cloud, a command script, or an oracle recipe.
 pub fn load(path: &str) -> Result<Session, String> {
     load_checked(path, solidcraft_engine::schema::ParamCheck::Off)
@@ -342,12 +358,18 @@ pub fn load(path: &str) -> Result<Session, String> {
 /// `load`, with scripts and recipes run at the parameter-check level `check`, which the
 /// session keeps.
 fn load_checked(path: &str, check: solidcraft_engine::schema::ParamCheck) -> Result<Session, String> {
-    load_with(path, check, solidcraft_engine::kernel::Validation::default())
+    load_with(path, check, solidcraft_engine::kernel::Validation::default(), ModelCache::Use)
 }
 
 /// `load_checked`, the features computed under `validation` (`diagnostics.validation`), which
-/// the session keeps.
-fn load_with(path: &str, check: solidcraft_engine::schema::ParamCheck, validation: solidcraft_engine::kernel::Validation) -> Result<Session, String> {
+/// the session keeps. A saved design is read as `doc.open` reads it, with the model its file
+/// keeps, unless `cache` says to evaluate it.
+fn load_with(
+    path: &str,
+    check: solidcraft_engine::schema::ParamCheck,
+    validation: solidcraft_engine::kernel::Validation,
+    cache: ModelCache,
+) -> Result<Session, String> {
     let mut s = new_session();
     s.param_check = check;
     s.set_validation(validation);
@@ -357,8 +379,20 @@ fn load_with(path: &str, check: solidcraft_engine::schema::ParamCheck, validatio
     }
     let bytes = solidcraft_engine::io::limits::read(path, solidcraft_engine::io::limits::Kind::Design).map_err(|e| format!("{path}: {e}"))?;
     if solidcraft_engine::io::is_design_container(&bytes) {
-        let doc = solidcraft_engine::io::read_design(&bytes).map_err(|e| format!("{path}: {e}"))?;
-        let mut session = with_render_provider(Session::opened_at_validating(doc, None, Some(path), validation));
+        let (doc, saved) = match cache {
+            // As `doc.open` reads it: with the model the file keeps. The file is read again through
+            // a handle of its own, so these bytes go first.
+            ModelCache::Use => {
+                drop(bytes);
+                solidcraft_engine::io::read_design_file(path, None::<fn(solidcraft_engine::io::DesignPreview)>).map_err(|e| format!("{path}: {e}"))?
+            }
+            ModelCache::Evaluate => (solidcraft_engine::io::read_design(&bytes).map_err(|e| format!("{path}: {e}"))?, None),
+        };
+        // The saved model is taken when it is this document's evaluation under `validation`, as
+        // `doc.open` takes it; otherwise every feature is evaluated. Opened here rather than by
+        // running `doc.open`, so the session's `last_recomputed` is what opening evaluated, and an
+        // untitled design keeps its name, as before.
+        let mut session = with_render_provider(Session::opened_at_validating(doc, saved.as_ref(), Some(path), validation));
         session.param_check = check;
         return Ok(session);
     }
@@ -410,7 +444,10 @@ fn positional(args: &[String]) -> Option<&String> {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         if a.starts_with("--") {
-            i += if matches!(a.as_str(), "--quiet" | "--results" | "--timings" | "--profile" | "--allow-errors" | "--no-grid" | "--no-axes") {
+            i += if matches!(
+                a.as_str(),
+                "--quiet" | "--results" | "--timings" | "--profile" | "--allow-errors" | "--no-grid" | "--no-axes" | "--no-model-cache"
+            ) {
                 1
             } else {
                 2
@@ -469,10 +506,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         "run",
         args,
         &["--in", "--out", "--save", "--json-out", "--param-check", "--profile-out", "--validation"],
-        &["--quiet", "--results", "--timings", "--profile", "--allow-errors"],
+        &["--quiet", "--results", "--timings", "--profile", "--allow-errors", "--no-model-cache"],
         true,
     )?;
     let validation = validation_flag("run", args)?;
+    let cache = model_cache_flag(args);
     let base = flag(args, "--in");
     let path = positional(args);
     if path.is_none() && base.is_none() {
@@ -487,7 +525,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let (mut s, results) = if want_results || timings {
         // Collect every command's result or time (scripts only), then process requested files too.
         let mut s = match base {
-            Some(b) => load_with(b, check, validation)?,
+            Some(b) => load_with(b, check, validation, cache)?,
             None => {
                 let mut s = new_session();
                 s.set_validation(validation);
@@ -509,7 +547,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         };
         (s, Some(out))
     } else {
-        (open_validating(base, path, check, validation)?, None)
+        (open_validating(base, path, check, validation, cache)?, None)
     };
     // A feature that fails leaves the bodies as they were before it (a parameter change can
     // break a feature without failing the command that made it): writing them would hand out
@@ -534,9 +572,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 }
 
 /// The session `run`, `eval` and `snapshot` start from: `--in` (a design or STEP file) with the
-/// positional script run on top of it, or either one alone, with scripts run at `check`.
-fn open(base: Option<&str>, path: Option<&String>, check: solidcraft_engine::schema::ParamCheck) -> Result<Session, String> {
-    open_validating(base, path, check, solidcraft_engine::kernel::Validation::default())
+/// positional script run on top of it, or either one alone, with scripts run at `check`. A saved
+/// design opens from the model its file keeps unless `cache` says to evaluate it.
+fn open(base: Option<&str>, path: Option<&String>, check: solidcraft_engine::schema::ParamCheck, cache: ModelCache) -> Result<Session, String> {
+    open_validating(base, path, check, solidcraft_engine::kernel::Validation::default(), cache)
 }
 
 /// [`open`], the features computed under `validation`.
@@ -545,8 +584,9 @@ fn open_validating(
     path: Option<&String>,
     check: solidcraft_engine::schema::ParamCheck,
     validation: solidcraft_engine::kernel::Validation,
+    cache: ModelCache,
 ) -> Result<Session, String> {
-    let load = |p: &str| load_with(p, check, validation);
+    let load = |p: &str| load_with(p, check, validation, cache);
     match (base, path) {
         (Some(b), Some(p)) => {
             let mut s = load(b)?;
@@ -605,8 +645,7 @@ fn timeline_ok(s: &Session) -> Result<(), String> {
 
 fn cmd_eval(args: &[String]) -> Result<(), String> {
     let json_out = json_out(args)?;
-    known_args("eval", args, &["--in", "--json-out", "--profile-out"], &["--profile"], true)?;
-    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off)?;
+    let mut s = eval_session(args)?;
     let m = s.execute("inspect.measure", &json!({})).map_err(|e| e.to_string())?;
     let d = s.execute("document.inspect", &json!({})).map_err(|e| e.to_string())?;
     let out = json!({
@@ -618,6 +657,12 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
         "sketches": d["sketches"],
     });
     print_json(&out, json_out)
+}
+
+/// The session `eval` measures, its options checked.
+fn eval_session(args: &[String]) -> Result<Session, String> {
+    known_args("eval", args, &["--in", "--json-out", "--profile-out"], &["--profile", "--no-model-cache"], true)?;
+    open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off, model_cache_flag(args))
 }
 
 /// A design's history as a command script (`timeline.export_script`): printed, or written to
@@ -684,33 +729,7 @@ fn install_renderer() {
 
 fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     install_renderer();
-    known_args(
-        "snapshot",
-        args,
-        &["--in", "--out", "--width", "--height", "--view", "--camera", "--body", "--tool", "--section", "--quality"],
-        &["--no-grid", "--no-axes"],
-        true,
-    )?;
-    if positional(args).is_none() && flag(args, "--in").is_none() {
-        return Err(usage());
-    }
-    let out = flag(args, "--out").ok_or("snapshot needs --out FILE.png")?;
-    let size = |name: &str, default: u32| match flag(args, name) {
-        None => Ok(default),
-        Some(x) => x.parse().ok().filter(|n| (16..=8192).contains(n)).ok_or_else(|| format!("{name} must be 16 to 8192 pixels, not `{x}`")),
-    };
-    let (w, h) = (size("--width", 1280)?, size("--height", 800)?);
-    // The display quality the bodies are meshed at, as the app's Display Quality setting: set
-    // before the design opens, so every display plan is made at it.
-    if let Some(q) = flag(args, "--quality") {
-        use solidcraft_engine::doc::display_quality::{DisplayQuality, set_current};
-        let level = DisplayQuality::parse(q).ok_or_else(|| {
-            let ids: Vec<&str> = DisplayQuality::ALL.iter().map(|q| q.id()).collect();
-            format!("--quality must be one of {}, not `{q}`", ids.join(", "))
-        })?;
-        set_current(level);
-    }
-    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off)?;
+    let Shot { mut s, out, w, h } = snapshot_setup(args)?;
     // How the bodies are drawn and where the model is cut, through the commands the app's
     // Appearance dialog and Section Analysis run (`preview`).
     preview::apply(&mut s, &flags(args, "--body"), &flags(args, "--tool"), flag(args, "--section"))?;
@@ -744,6 +763,46 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     }
     println!("{}", pretty(&reply));
     Ok(())
+}
+
+/// What `snapshot` draws: the session it opened, and the picture's file and size.
+struct Shot<'a> {
+    s: Session,
+    out: &'a str,
+    w: u32,
+    h: u32,
+}
+
+/// `snapshot`'s options checked, and the session it draws opened.
+fn snapshot_setup(args: &[String]) -> Result<Shot<'_>, String> {
+    known_args(
+        "snapshot",
+        args,
+        &["--in", "--out", "--width", "--height", "--view", "--camera", "--body", "--tool", "--section", "--quality"],
+        &["--no-grid", "--no-axes", "--no-model-cache"],
+        true,
+    )?;
+    if positional(args).is_none() && flag(args, "--in").is_none() {
+        return Err(usage());
+    }
+    let out = flag(args, "--out").ok_or("snapshot needs --out FILE.png")?;
+    let size = |name: &str, default: u32| match flag(args, name) {
+        None => Ok(default),
+        Some(x) => x.parse().ok().filter(|n| (16..=8192).contains(n)).ok_or_else(|| format!("{name} must be 16 to 8192 pixels, not `{x}`")),
+    };
+    let (w, h) = (size("--width", 1280)?, size("--height", 800)?);
+    // The display quality the bodies are meshed at, as the app's Display Quality setting: set
+    // before the design opens, so every display plan is made at it.
+    if let Some(q) = flag(args, "--quality") {
+        use solidcraft_engine::doc::display_quality::{DisplayQuality, set_current};
+        let level = DisplayQuality::parse(q).ok_or_else(|| {
+            let ids: Vec<&str> = DisplayQuality::ALL.iter().map(|q| q.id()).collect();
+            format!("--quality must be one of {}, not `{q}`", ids.join(", "))
+        })?;
+        set_current(level);
+    }
+    let s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off, model_cache_flag(args))?;
+    Ok(Shot { s, out, w, h })
 }
 
 /// The app icon: the Intcad logo, drawn in code on a transparent background
@@ -1161,5 +1220,150 @@ mod attribution_tests {
         assert!(text.contains(UPSTREAM_NOTICES_HEADING));
         let upstream = solidcraft_engine::licences::all();
         assert!(text.contains(upstream.as_str()), "upstream Engine notices changed");
+    }
+}
+
+#[cfg(test)]
+mod model_cache_tests {
+    //! `--in` on a saved design opens from the model its file keeps, as `doc.open` does, and
+    //! `--no-model-cache` evaluates it. "Nothing evaluated" is the session's `last_recomputed`,
+    //! the number `bench-open` prints as `recomputed`.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use solidcraft_engine::kernel::Validation;
+    use solidcraft_engine::schema::ParamCheck;
+    use std::path::PathBuf;
+
+    /// Both features of the test part: the box, then its fillet.
+    const FEATURES: usize = 2;
+
+    /// A folder of this test's own, so tests running at once don't share files.
+    fn folder(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("intcad-cli-model-cache-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn volume(s: &mut Session) -> f64 {
+        let m = s.execute("inspect.measure", &json!({})).unwrap();
+        assert_eq!(m["body_count"], 1, "{m}");
+        m["bodies"][0]["volume_mm3"].as_f64().unwrap()
+    }
+
+    /// The test part: a box 10 x 20 x 30 at the origin whose edge on the Z axis is rounded at
+    /// r 2, saved with its model (`file.save_as` keeps it by default) as `t.sc` in `dir`.
+    /// Its volume and its file.
+    fn saved_part(dir: &std::path::Path) -> (f64, String) {
+        let path = dir.join("t.sc").to_string_lossy().into_owned();
+        let mut s = Session::default();
+        s.execute("solid.box", &json!({"length": 10, "width": 20, "height": 30})).unwrap();
+        s.execute("solid.fillet", &json!({"edges": [[0, 0, 15]], "radius": 2})).unwrap();
+        assert_eq!(s.doc.features.len(), FEATURES);
+        assert!(timeline_ok(&s).is_ok(), "{:?}", timeline_ok(&s));
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        // The file keeps a model this build reads: what the CLI does with it is what is tested.
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(solidcraft_engine::io::read_design_geometry(&bytes).is_some(), "t.sc is saved with a model this build reads");
+        (volume(&mut s), path)
+    }
+
+    /// A `length` x 20 x 30 box less the r 2 round along its 30 mm edge, worked out by hand: the
+    /// round takes the corner's square, r^2, less its quarter disc, pi r^2 / 4, along 30 mm.
+    fn hand_volume(length: f64) -> f64 {
+        let r: f64 = 2.0;
+        length * 20.0 * 30.0 - (r * r - std::f64::consts::PI * r * r / 4.0) * 30.0
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    /// `--in` on a saved design takes the model its file keeps: nothing is evaluated, and the
+    /// part measures as the session that saved it.
+    #[test]
+    fn in_opens_a_saved_design_from_its_saved_model() {
+        let dir = folder("in");
+        let (saved, path) = saved_part(&dir);
+        assert!((saved - hand_volume(10.0)).abs() < 1e-6, "{saved}");
+        let mut s = load_with(&path, ParamCheck::Off, Validation::default(), ModelCache::Use).unwrap();
+        assert_eq!(s.model.last_recomputed, 0, "opened from the saved model, nothing evaluated");
+        let v = volume(&mut s);
+        assert_eq!(s.model.last_recomputed, 0, "measuring evaluates nothing either");
+        assert!((v - saved).abs() <= 1e-9, "{v} against the saved session's {saved}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `--no-model-cache` evaluates every feature of a saved design, through `load_with` and
+    /// through `eval` and `snapshot`, which take the flag.
+    #[test]
+    fn no_model_cache_evaluates_a_saved_design() {
+        let dir = folder("no-cache");
+        let (saved, path) = saved_part(&dir);
+        let mut s = load_with(&path, ParamCheck::Off, Validation::default(), ModelCache::Evaluate).unwrap();
+        assert_eq!(s.model.last_recomputed, FEATURES, "both features evaluated");
+        assert!((volume(&mut s) - saved).abs() < 1e-6);
+        let png = dir.join("s.png").to_string_lossy().into_owned();
+        let s = eval_session(&args(&["--in", &path, "--no-model-cache"])).unwrap();
+        assert_eq!(s.model.last_recomputed, FEATURES, "eval --no-model-cache");
+        let snapshot = args(&["--in", &path, "--out", &png, "--no-model-cache"]);
+        let shot = snapshot_setup(&snapshot).unwrap();
+        assert_eq!(shot.s.model.last_recomputed, FEATURES, "snapshot --no-model-cache");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A model saved under the default check mode is not the result of another mode's checks:
+    /// opened with `Validation::Off`, the design is evaluated.
+    #[test]
+    fn a_model_saved_under_another_check_mode_is_not_used() {
+        let dir = folder("mode");
+        let (_, path) = saved_part(&dir);
+        assert_ne!(Validation::Off, Validation::default());
+        let s = load_with(&path, ParamCheck::Off, Validation::Off, ModelCache::Use).unwrap();
+        assert_eq!(s.model.last_recomputed, FEATURES, "evaluated under the mode asked for");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A design whose box length was edited after its model was saved (the file's document says
+    /// 12 mm, its model was computed for 10 mm) is evaluated, not answered from the old model.
+    #[test]
+    fn an_edited_document_is_not_answered_from_the_old_model() {
+        let dir = folder("edited");
+        let (_, path) = saved_part(&dir);
+        let (mut doc, model) = solidcraft_engine::io::read_design_file(&path, None::<fn(solidcraft_engine::io::DesignPreview)>).unwrap();
+        let model = model.expect("t.sc keeps its model");
+        let mut edited = 0;
+        for f in &mut doc.features {
+            if let solidcraft_engine::doc::FeatureKind::Box { length, .. } = &mut f.kind {
+                *length = "12".into();
+                edited += 1;
+            }
+        }
+        assert_eq!(edited, 1);
+        let changed = dir.join("edited.sc").to_string_lossy().into_owned();
+        let bytes =
+            solidcraft_engine::io::write_design_container_with_cache(&doc, solidcraft_engine::io::DesignCompression::Fast, None, Some(&model))
+                .unwrap();
+        std::fs::write(&changed, bytes).unwrap();
+        let mut s = load_with(&changed, ParamCheck::Off, Validation::default(), ModelCache::Use).unwrap();
+        assert_eq!(s.model.last_recomputed, FEATURES, "the edited document is evaluated");
+        let v = volume(&mut s);
+        assert!((v - hand_volume(12.0)).abs() < 1e-6, "{v} against {}", hand_volume(12.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `eval --in t.sc` and `snapshot --in t.sc --out s.png` open the design as `--in` does:
+    /// from its saved model, nothing evaluated.
+    #[test]
+    fn eval_and_snapshot_open_a_saved_design_from_its_saved_model() {
+        let dir = folder("eval-snapshot");
+        let (_, path) = saved_part(&dir);
+        let s = eval_session(&args(&["--in", &path])).unwrap();
+        assert_eq!(s.model.last_recomputed, 0, "eval --in");
+        let png = dir.join("s.png").to_string_lossy().into_owned();
+        let snapshot = args(&["--in", &path, "--out", &png]);
+        let shot = snapshot_setup(&snapshot).unwrap();
+        assert_eq!(shot.s.model.last_recomputed, 0, "snapshot --in");
+        assert_eq!((shot.out, shot.w, shot.h), (png.as_str(), 1280, 800));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
