@@ -491,6 +491,7 @@ export type TicketStringKey =
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+  | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -717,6 +718,8 @@ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' |
 
 export interface WorkItemsSnapshot {
   context: string;
+  /** The project is a Git repository without a commit yet: its baseline is missing. */
+  baselineMissing?: boolean;
   items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
   detail: {
     id: string;
@@ -801,6 +804,8 @@ export interface TicketsState {
   strings: Record<TicketStringKey, string>;
   /** The open design is in a project folder: without one there is nowhere to keep tickets. */
   project: boolean;
+  /** The project is known but has no repository at its root yet. */
+  workItemsSetup?: boolean;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;

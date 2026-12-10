@@ -326,9 +326,41 @@ impl WorkItems {
         })
     }
 
+    /// Whether Git can name an author and committer for this project now, from its repository,
+    /// user or system configuration. An unborn repository has no local configuration to read yet.
+    pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+        for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["var", name])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|error| {
+                    StoreError::NotAProject(format!(
+                        "could not run `git`: {error}; install Git to use versioned Work Items"
+                    ))
+                })?;
+            if !output.status.success() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Apply a previewed initialization. A repository is made at the project root; a baseline
     /// commit is written before any task branch exists.
     pub fn apply_init(plan: &InitPlan) -> Result<Self, StoreError> {
+        Self::apply_init_with_identity(plan, None)
+    }
+
+    /// Apply a previewed initialization, optionally writing a name and email into the
+    /// repository's local configuration first. Global Git configuration is never changed.
+    pub fn apply_init_with_identity(
+        plan: &InitPlan,
+        identity: Option<(&str, &str)>,
+    ) -> Result<Self, StoreError> {
         if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
             return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
         }
@@ -352,6 +384,9 @@ impl WorkItems {
         let _guard = lock::Lock::acquire(&git)?;
         if plan.create_repository && !git.has_head()? {
             git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
+        }
+        if let Some((name, email)) = identity {
+            git.set_local_identity(name, email)?;
         }
         let unsafe_configuration = git.unsafe_configuration()?;
         if !unsafe_configuration.is_empty() {

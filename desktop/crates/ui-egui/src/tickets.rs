@@ -236,6 +236,24 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     app.tickets.root.clone()
 }
 
+/// A project was made, or its version history was initialized: detect the project and read the
+/// Work Items view again in this same session, without reopening the design.
+pub fn project_changed(app: &mut SolveApp) {
+    app.tickets.path = None;
+    app.tickets.root = None;
+    app.tickets.seen = None;
+    app.tickets.last_states = None;
+    app.tickets.started_bodies.clear();
+    #[cfg(not(target_arch = "wasm32"))]
+    app.tickets.work_items.observe(None);
+}
+
+/// Whether the project is known but has no repository at its root yet, so version history can be
+/// started from the Tickets view.
+pub fn setup_available(app: &mut SolveApp) -> bool {
+    root(app).is_some_and(|root| !root.join(".git").exists())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_work_items(app: &mut SolveApp) {
     let root = root(app);
@@ -1302,6 +1320,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         }).to_string();
     }
     let project = root(app).is_some();
+    let work_items_setup = setup_available(app);
     refresh(app);
     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
         app.tickets.selected = None;
@@ -1335,6 +1354,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
         "workItemsThirdRetained": tickets.third_retained,
+        "workItemsSetup": work_items_setup,
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),
@@ -1728,6 +1748,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             app.tickets.work_items.submit_comment(&app.tickets.host, field("context"), field("id"),
                 field("tip"), field("request"), field("text"));
+            Ok(())
+        }
+        "ticket_work_items_setup" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open(app, &root);
             Ok(())
         }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
@@ -2203,6 +2230,8 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsSetupAction", "ui.work_items_setup_action"),
+        ("workItemsSetupHint", "ui.work_items_setup_hint"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

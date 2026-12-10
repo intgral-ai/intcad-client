@@ -39,6 +39,8 @@ pub struct Snapshot {
     items: Vec<Row>,
     detail: Option<Detail>,
     error: Option<String>,
+    /// The repository exists but has no commit yet: its Work Items baseline is missing.
+    baseline_missing: bool,
     create_base: Option<DefinitionPin>,
     definition_admission_error: Option<String>,
     definition_receipt: Option<DefinitionReceipt>,
@@ -1309,7 +1311,8 @@ impl Panel {
             return;
         };
         let mut view = Snapshot {
-            context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
+            context: self.context.to_string(), items: Vec::new(), detail: None, error: None,
+            baseline_missing: false, comment: None,
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             comparison: None, comparison_error: None,
@@ -1326,21 +1329,24 @@ impl Panel {
         });
         match store {
             Ok(None) => return,
-            Ok(Some(store)) => match store.discover() {
-                Ok(items) => {
-                    view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
-                    let writable = view.definition_admission_error.is_none();
-                    if writable {
-                        view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+            Ok(Some(store)) => {
+                view.baseline_missing = !store.git().has_head().unwrap_or(true);
+                match store.discover() {
+                    Ok(items) => {
+                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
+                        let writable = view.definition_admission_error.is_none();
+                        if writable {
+                            view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+                        }
+                        view.items = items.iter().map(Row::from).collect();
+                        view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
+                            .map(|item| detail(&store, item, writable));
+                        self.store = Some(store);
+                        self.discovered = items;
                     }
-                    view.items = items.iter().map(Row::from).collect();
-                    view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
-                        .map(|item| detail(&store, item, writable));
-                    self.store = Some(store);
-                    self.discovered = items;
+                    Err(error) => view.error = Some(error.to_string()),
                 }
-                Err(error) => view.error = Some(error.to_string()),
-            },
+            }
             Err(error) => view.error = Some(error.to_string()),
         }
         self.snapshot = Some(view);
@@ -1525,7 +1531,7 @@ mod tests {
     #[test]
     fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
         let snapshot = Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
+            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, comment: None,
             comparison: None, comparison_error: None, history: None,
         };
@@ -1616,7 +1622,7 @@ mod tests {
         assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
         panel.record_delivery_outcome(&request, &recorded);
         panel.snapshot = Some(Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
+            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, comment: None,
             comparison: None, comparison_error: None, history: None,
         });

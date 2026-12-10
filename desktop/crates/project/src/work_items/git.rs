@@ -481,6 +481,16 @@ impl Git {
         Ok(found)
     }
 
+    /// Set the repository's own author and committer identity; never the user's global one.
+    pub fn set_local_identity(&self, name: &str, email: &str) -> Result<(), GitError> {
+        if name.trim().is_empty() || email.trim().is_empty() {
+            return Err(GitError::Repository("a name and email are needed for the first commit".into()));
+        }
+        self.text(&["config", "--local", "user.name", name.trim()])?;
+        self.text(&["config", "--local", "user.email", email.trim()])?;
+        Ok(())
+    }
+
     /// The author and committer identities Git will use, if configured.
     pub fn identity(&self) -> Result<Vec<String>, GitError> {
         let mut identities = Vec::new();

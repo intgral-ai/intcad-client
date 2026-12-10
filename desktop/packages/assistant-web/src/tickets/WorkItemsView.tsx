@@ -22,6 +22,14 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
         <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
         <Button size="sm" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
+      {state.workItemsSetup && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
+          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+            {words.workItemsSetupAction}
+          </Button>
+        </div>
+      )}
       {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
         {words.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
       </p>}
@@ -198,6 +206,14 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {view.baselineMissing && (
+          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+            <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
+            <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+              {words.workItemsSetupAction}
+            </Button>
+          </div>
+        )}
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
         {view.definitionAdmissionError && <DefinitionNotice words={words} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
         {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite} onClose={closeDefinition} /> : <>

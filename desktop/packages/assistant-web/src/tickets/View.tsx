@@ -138,6 +138,14 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {state.workItemsSetup && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
+          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+            {state.strings.workItemsSetupAction}
+          </Button>
+        </div>
+      )}
       {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
         {state.strings.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
       </p>}

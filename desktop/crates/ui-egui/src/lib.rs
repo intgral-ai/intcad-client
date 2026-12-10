@@ -205,6 +205,7 @@ mod navigation_bar_view;
 pub use navigation::WebWheelGestures;
 pub mod network_prompt;
 pub mod new_project;
+pub mod new_project_baseline;
 pub mod op_auto;
 pub mod open_elsewhere;
 pub(crate) mod open_meshing;
@@ -834,6 +835,8 @@ pub struct SolveApp {
     pub(crate) pending_settlements: Vec<crate::control::SettlementNotice>,
     /// The New Project window, when open.
     pub new_project: Option<new_project::NewProject>,
+    /// The Work Items baseline preview after a project is made, when open.
+    pub new_project_baseline: Option<new_project_baseline::Baseline>,
     /// The Project Settings window, when open.
     pub project_settings: Option<project_settings::ProjectSettings>,
     /// The Assistant's DFM check card and the finding the viewport marks.
@@ -1033,6 +1036,7 @@ impl SolveApp {
             commit_clock: None,
             pending_settlements: Vec::new(),
             new_project: None,
+            new_project_baseline: None,
             project_settings: None,
             dfm_chat: dfm_chat::State::default(),
             dfm_review: dfm_review::State::default(),
@@ -3636,6 +3640,7 @@ impl SolveApp {
         stand_up::show(self, ui.ctx());
         prefs_notice::show(self, ui.ctx());
         new_project::show(self, ui.ctx());
+        new_project_baseline::show(self, ui.ctx());
         project_settings::show(self, ui.ctx());
         context_menu::show(self, ui.ctx());
         mouse_gesture::show(self, ui.ctx());
