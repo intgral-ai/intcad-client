@@ -1162,6 +1162,8 @@ mod tests {
         assert_eq!(super::warning_words(&json!({"code": "finish_missing", "rows": [2]})), "Item 2: no finish");
         assert_eq!(super::warning_words(&json!({"code": "finish_missing", "rows": [2, 5]})), "Items 2, 5: no finish");
         assert_eq!(super::warning_words(&json!({"code": "a_later_code", "rows": [2]})), "Item 2: a_later_code");
+        let mismatch = super::warning_words(&json!({"code": "mass_declared_mismatch", "rows": [2]}));
+        assert_eq!(mismatch, "Item 2: linked designs declare different masses", "true of two designs below this one too");
         let bom = json!({"warnings": [{"code": "process_missing", "rows": [4]}, {"code": "mass_unknown", "rows": [4, 6]}]});
         let (line, hover) = super::warning_notice(&bom).expect("two warnings");
         assert_eq!(line, "Warnings: 2. First: Item 4: no process");

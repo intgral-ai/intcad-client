@@ -460,6 +460,12 @@ mod tests {
         assert!(nested.is_some_and(|t| t.contains("Bolt, Nut")));
         let mismatch = super::declared_warning("mass_declared_mismatch: body `Screw`: M6 is declared at 4 g in `sub.solidcraft` and at 5 g here, so its mass is unknown");
         assert!(mismatch.is_some_and(|t| t.contains("Screw") && !t.contains("sub.solidcraft")));
+        // Two links below this design, which declares neither value: not "here".
+        let _en = crate::i18n::scope("en");
+        let below = super::declared_warning(
+            "mass_declared_mismatch: body `Screw`: M6 is declared at 4 g in `sub.solidcraft` and at 5 g in `mid.solidcraft`, so its mass is unknown",
+        );
+        assert_eq!(below.as_deref(), Some("Mass unknown: linked designs declare Screw at different values."));
         assert!(super::declared_warning("mass_unknown: `Block` has no material").is_none());
     }
 }

@@ -112,9 +112,9 @@ fn at(rows: &Value) -> String {
 
 /// One line for each reason the package is not ready, in the interface's language, with the
 /// engine's own words on hover where it has any: a file not written names its body and why (the
-/// feature that changed a sheet metal body, the linked design it comes from, a mesh body); a
-/// finish or process missing reads as the bill of materials' warning; a reason the engine adds
-/// later shows its code word.
+/// feature that changed a sheet metal body, the linked design it comes from, a mesh body, an open
+/// surface); a finish or process missing reads as the bill of materials' warning; a reason the
+/// engine adds later shows its code word.
 pub(crate) fn reasons(reply: &Value) -> Vec<(String, Option<String>)> {
     let mut lines = Vec::new();
     for r in reply["not_ready"].as_array().into_iter().flatten() {
@@ -124,12 +124,15 @@ pub(crate) fn reasons(reply: &Value) -> Vec<(String, Option<String>)> {
         let line = match code {
             "part_number_conflict" => format("ui.release.part_number_conflict", &[("where", &at(&r["rows"])), ("numbers", &details.join(", "))]),
             "material_not_graded" => format("ui.release.material_not_graded", &[("where", &at(&r["rows"]))]),
-            "flat_pattern_not_written" | "step_not_written" => {
+            "flat_pattern_not_written" | "step_not_written" | "body_not_closed" => {
                 let skipped: Vec<&Value> = reply["not_written"].as_array().into_iter().flatten().filter(|s| s["code"] == r["code"]).collect();
                 for s in &skipped {
-                    let (place, body) = (at(&json!([s["row"]])), s["body"].as_str().unwrap_or_default());
+                    // A part without a row (the design itself, say) goes by its file's name.
+                    let part = || s["file"].as_str().map(|f| f.strip_suffix(".step").unwrap_or(f).to_string()).unwrap_or_default();
+                    let (place, body) = (if s["row"].is_null() { part() } else { at(&json!([s["row"]])) }, s["body"].as_str().unwrap_or_default());
                     let line = match (s["feature"].as_str(), s["design"].as_str()) {
                         _ if code == "step_not_written" => format("ui.release.step_mesh", &[("where", &place), ("body", body)]),
+                        _ if code == "body_not_closed" => format("ui.release.body_not_closed", &[("where", &place), ("body", body)]),
                         (Some(feature), _) => format("ui.release.flat_pattern_feature", &[("where", &place), ("body", body), ("feature", feature)]),
                         (None, Some(design)) => format("ui.release.flat_pattern_linked", &[("where", &place), ("body", body), ("design", design)]),
                         (None, None) => format("ui.release.flat_pattern", &[("where", &place), ("body", body)]),
@@ -558,29 +561,34 @@ mod tests {
         let reply = json!({
             "not_ready": [
                 {"code": "part_number_conflict", "rows": [1, 2], "details": ["PL-100"]}, {"code": "material_not_graded", "rows": [1]},
-                {"code": "step_not_written", "rows": [4]}, {"code": "flat_pattern_not_written", "rows": [3]}, {"code": "finish_missing", "rows": [1]},
+                {"code": "step_not_written", "rows": [4]}, {"code": "body_not_closed", "rows": [5]}, {"code": "flat_pattern_not_written", "rows": [3]},
+                {"code": "finish_missing", "rows": [1]},
                 {"code": "process_missing", "rows": [1]}, {"code": "feature_failed", "rows": [], "details": ["Flange2", "Hole1"]},
                 {"code": "timeline_rolled_back", "rows": [], "details": ["Fillet1"]}, {"code": "unsaved_changes", "rows": []},
                 {"code": "never_saved", "rows": []}, {"code": "design_file_unreadable", "rows": []}, {"code": "design_file_changed", "rows": []},
             ],
             "not_written": [
                 {"code": "step_not_written", "file": "SP-1.step", "row": 4, "body": "SpacerBody", "feature": null, "design": null, "reason": "mesh"},
+                {"code": "body_not_closed", "file": "CP-1.step", "row": 5, "body": "CapFace", "feature": null, "design": null, "reason": "surface"},
+                {"code": "body_not_closed", "file": "Lid.v2.step", "row": null, "body": "LidSkin", "feature": null, "design": null, "reason": "surface"},
                 {"code": "flat_pattern_not_written", "file": "BR.dxf", "row": 3, "body": "BracketBody", "feature": null, "design": "bracket.sc", "reason": "linked"},
             ],
         });
         for language in ["ar", "de", "en", "he", "ja", "ko", "vi", "zh"] {
             let _language = crate::i18n::scope(language);
             let lines: Vec<String> = super::reasons(&reply).into_iter().map(|(line, _)| line).collect();
-            assert_eq!(lines.len(), 12, "{language}: {lines:?}");
+            assert_eq!(lines.len(), 14, "{language}: {lines:?}");
             assert!(lines.iter().all(|l| !l.contains('_') && !l.contains("ui.") && !l.contains('{')), "{language}: {lines:?}");
-            for words in ["PL-100", "SpacerBody", "BracketBody", "bracket.sc", "Flange2, Hole1", "Fillet1"] {
+            for words in ["PL-100", "SpacerBody", "CapFace", "LidSkin", "BracketBody", "bracket.sc", "Flange2, Hole1", "Fillet1"] {
                 assert_eq!(lines.iter().filter(|l| l.contains(words)).count(), 1, "{language} {words}: {lines:?}");
             }
         }
         let _en = crate::i18n::scope("en");
         let lines: Vec<String> = super::reasons(&reply).into_iter().map(|(line, _)| line).collect();
         assert_eq!(lines[2], "Item 4: no STEP file was written, because SpacerBody is a mesh body");
-        assert_eq!(lines[3], "Item 3: the flat pattern of BracketBody was not written, because the body comes from the linked design bracket.sc");
+        assert_eq!(lines[3], "Item 5: no STEP file was written, because CapFace is an open surface, not a closed body");
+        assert_eq!(lines[4], "Lid.v2: no STEP file was written, because LidSkin is an open surface, not a closed body", "a part without a row");
+        assert_eq!(lines[5], "Item 3: the flat pattern of BracketBody was not written, because the body comes from the linked design bracket.sc");
     }
 
     /// Where the host has no folder dialog (the web), the File menu's entry is off and says why.
