@@ -2679,8 +2679,13 @@ pub fn list_row_lit(ui: &mut egui::Ui, item: &Item, lit: bool) -> Option<Item> {
         crate::ui_kit::Menu::heading(ui, &item.label);
         return None;
     }
-    let row = kit_item(item, lit);
-    (row.show(ui).clicked() && item.enabled).then(|| item.clone())
+    let mut row = kit_item(item, lit).show(ui);
+    if !item.enabled
+        && let Some(reason) = &item.reason
+    {
+        row = crate::ui_kit::BackingTooltipExt::backing_on_hover_text(row, reason.as_str());
+    }
+    (row.clicked() && item.enabled).then(|| item.clone())
 }
 
 /// The rows of each open level: the menu itself, then every open flyout in turn. It stops at a
