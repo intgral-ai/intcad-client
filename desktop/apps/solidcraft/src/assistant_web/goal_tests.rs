@@ -39,10 +39,16 @@ struct Goal {
     root: PathBuf,
     git: Git,
     tip: String,
+    worktrees: Vec<PathBuf>,
 }
 
 impl Drop for Goal {
     fn drop(&mut self) {
+        for worktree in &self.worktrees {
+            let _ = self.git.text(&["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+            let _ = std::fs::remove_dir_all(worktree);
+        }
+        let _ = self.git.text(&["worktree", "prune"]);
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -95,7 +101,7 @@ impl Goal {
         web.finish_goal_frame(&mut app, &ctx);
         web.logic(&mut app, &ctx);
         web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
-        let mut fixture = Self { app, web, ctx, root, git, tip };
+        let mut fixture = Self { app, web, ctx, root, git, tip, worktrees: Vec::new() };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
         fixture
@@ -145,6 +151,21 @@ impl Goal {
 
     fn assert_not_published(&self) {
         assert_eq!(self.git.resolve(GOAL_REF).unwrap(), self.tip, "the real owner publication gate updated the goal ref");
+    }
+
+    fn contribution(&mut self, label: &str) -> (PathBuf, String, String) {
+        let uuid = format::new_id();
+        let tree = self.git.commit_tree(&self.tip).unwrap();
+        let message = format!("Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n");
+        let start = self.git.commit_object(&tree, std::slice::from_ref(&self.tip), &message).unwrap();
+        let reference = format!("refs/heads/work/goal/{uuid}");
+        self.git.text(&["update-ref", &reference, &start]).unwrap();
+        let path = std::env::temp_dir().join(format!("intcad-goal-contrib-{}", format::new_id()));
+        let text = path.to_string_lossy().into_owned();
+        let branch = reference.strip_prefix("refs/heads/").unwrap();
+        self.git.text(&["worktree", "add", "--quiet", &text, branch]).unwrap();
+        self.worktrees.push(path.clone());
+        (path, reference, start)
     }
 
     fn frame(&mut self, events: Vec<egui::Event>, os_close: bool, action: impl FnOnce(&mut SolveApp)) {
@@ -1100,7 +1121,8 @@ fn declared_ticket_keys(host: &str) -> std::collections::BTreeSet<String> {
         }
     }
     // Template-literal members: `workItemsResult${'Heading' | 'Close' | ...}`.
-    for prefix in ["WorkItemsSnapshotString", "WorkItemsDeliveryChangeString", "WorkItemsResultString", "WorkItemsGoalString"] {
+    for prefix in ["WorkItemsSnapshotString", "WorkItemsDeliveryChangeString", "WorkItemsResultString", "WorkItemsGoalString",
+        "WorkItemsCopyString", "WorkItemsContributionString"] {
         let marker = format!("type {prefix} = `");
         let start = host.find(&marker).unwrap_or_else(|| panic!("missing {prefix}"));
         let template = &host[start + marker.len()..];
@@ -1195,6 +1217,36 @@ fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() 
         for (name, text) in expected {
             assert_eq!(strings[name], text, "{language}: `{name}`");
         }
+    }
+}
+
+#[test]
+fn tickets_contribution_worktree_page_state_names_the_checkout_in_english_and_chinese() {
+    let mut goal = Goal::new();
+    let (worktree, reference, start) = goal.contribution("Alice");
+    goal.app.session.path = Some(worktree.join("Box.sc").to_string_lossy().into_owned());
+    let checkout = goal.state()["workItems"]["checkout"].clone();
+    let contribution = reference.rsplit('/').next().unwrap().to_owned();
+    assert_eq!(checkout["kind"], "contribution", "{checkout}");
+    assert_eq!(checkout["branch"], reference);
+    assert_eq!(checkout["head"], start);
+    assert_eq!(checkout["item"], "goal");
+    assert_eq!(checkout["contribution"], contribution);
+    assert_eq!(checkout["label"], "Alice");
+    let root = std::fs::canonicalize(&worktree).unwrap().to_string_lossy().into_owned();
+    assert_eq!(checkout["root"], root);
+
+    for (language, expected) in [
+        ("en", format!("Editing Alice's contribution to goal · {root}")),
+        ("zh", format!("正在编辑 Alice 对 goal 的贡献 · {root}")),
+    ] {
+        goal.app.preferences.language = language.into();
+        let state = goal.state();
+        let template = state["strings"]["workItemsCopyEditingContribution"].as_str()
+            .unwrap_or_else(|| panic!("{language}: the contribution header word is missing"));
+        assert!(!template.starts_with("ui."), "{language}: raw locale key `{template}`");
+        let text = template.replace("{label}", "Alice").replace("{key}", "goal").replace("{root}", &root);
+        assert_eq!(text, expected, "{language}");
     }
 }
 

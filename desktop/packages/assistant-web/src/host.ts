@@ -524,12 +524,18 @@ export type TicketStringKey =
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
-  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString;
+  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString
+  | WorkItemsCopyString | WorkItemsContributionString;
 
 type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
   | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
   | 'Unsupported' | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Definition' | 'Activity' | 'NoActivity' | 'Notices' | 'NoticesOverflow'
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
+
+type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
+  | 'EditingBranch' | 'Detached'}`;
+
+type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By'}`;
 
 type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
@@ -736,6 +742,26 @@ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' |
   | { status: 'refused'; error: string }
 );
 
+/** A contribution row: the person label and latest author travel with the branch. */
+export interface WorkItemsContribution {
+  reference: string;
+  tip: string;
+  label: string | null;
+  author: string | null;
+}
+
+/** The copy this window has open, independent of the selected Work Item. */
+export interface WorkItemsCheckout {
+  root: string;
+  branch: string | null;
+  head: string;
+  kind: 'contribution' | 'task' | 'other' | 'detached';
+  item: string | null;
+  key: string | null;
+  contribution: string | null;
+  label: string | null;
+}
+
 export interface WorkItemsSnapshot {
   context: string;
   /** The project is a Git repository without a commit yet: its baseline is missing. */
@@ -747,7 +773,7 @@ export interface WorkItemsSnapshot {
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
-    contributions?: { reference: string; tip: string }[];
+    contributions?: WorkItemsContribution[];
     deliveryTargets?: { reference: string; tip: string }[];
     historyTargets?: WorkItemsHistoryTargets;
     error: string | null;
@@ -759,6 +785,7 @@ export interface WorkItemsSnapshot {
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
   history?: WorkItemsHistory | null;
+  checkout?: WorkItemsCheckout | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }

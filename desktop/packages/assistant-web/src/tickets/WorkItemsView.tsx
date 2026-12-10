@@ -87,6 +87,29 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
       case 'notRecorded': return fill(words.workItemsRecordNotRecorded, { reason: record.reason });
     }
   })();
+  // The open copy, not the page's selection: it stays the same while history or
+  // a comparison is open. Text and a labelled region, never color alone.
+  const checkoutText = (() => {
+    const checkout = view.checkout;
+    if (!checkout) return null;
+    const key = checkout.key ?? checkout.item;
+    switch (checkout.kind) {
+      case 'contribution':
+        return checkout.label && key
+          ? fill(words.workItemsCopyEditingContribution, { label: checkout.label, key, root: checkout.root })
+          : key
+            ? fill(words.workItemsCopyEditingUnnamed, { key, root: checkout.root })
+            : null;
+      case 'task':
+        return key ? fill(words.workItemsCopyEditingResult, { key }) : null;
+      case 'other': {
+        const branch = checkout.branch?.replace(/^refs\/heads\//, '') ?? '';
+        return branch ? fill(words.workItemsCopyEditingBranch, { branch }) : null;
+      }
+      case 'detached':
+        return fill(words.workItemsCopyDetached, { commit: checkout.head.slice(0, 7) });
+    }
+  })();
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
@@ -233,6 +256,12 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {checkoutText && (
+          <section aria-label={words.workItemsCopyRegion} data-work-items-copy
+            className="mb-3 rounded-md border border-border bg-card px-3 py-2">
+            <p data-work-items-checkout className="break-all text-xs text-muted-foreground">{checkoutText}</p>
+          </section>
+        )}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
@@ -382,17 +411,33 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                 </button>
               </div>
             )}
-            {canComment && detail.contributions?.map(branch => (
-              <div key={branch.reference} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
-                <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>
-                <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
-                  ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
-                  disabled={commentBlocksDefinition}
-                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
-                  {words.workItemsCompare}
-                </button>
-              </div>
-            ))}
+            {canComment && detail.contributions?.map(branch => {
+              const contribution = branch.reference.split('/').at(-1)?.slice(0, 8) ?? '';
+              return (
+                <div key={branch.reference} data-contribution={branch.reference}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="break-words text-sm font-medium">
+                      {branch.label ?? fill(words.workItemsContributionUnnamed, { contribution })}
+                    </p>
+                    {branch.author && (
+                      <p className="break-words text-xs text-muted-foreground">
+                        {fill(words.workItemsContributionBy, { author: branch.author })}
+                      </p>
+                    )}
+                    <code className="block break-all font-mono text-xs text-muted-foreground">
+                      {branch.reference.replace(/^refs\/heads\//, '')}
+                    </code>
+                  </div>
+                  <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                    ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
+                    disabled={commentBlocksDefinition}
+                    onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                    {words.workItemsCompare}
+                  </button>
+                </div>
+              );
+            })}
             {links.length ? <ul className="space-y-1 text-sm">
               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
                 {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}

@@ -1,13 +1,13 @@
 //! Local snapshots and native actions for the existing Tickets view.
 
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}, time::{Duration, Instant}};
 
 use serde::Serialize;
 
 use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
-use super::panel_compare::{Branch, Comparison, contributions};
+use super::panel_compare::{Branch, Comparison, Contribution, contribution_label, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
@@ -48,6 +48,22 @@ pub struct Snapshot {
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
     history: Option<HistoryView>,
+    /// The copy this window has open, independent of the selected Work Item.
+    checkout: Option<Checkout>,
+}
+
+/// The open copy's Git checkout, so the page can say which copy is being edited.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkout {
+    root: String,
+    branch: Option<String>,
+    head: String,
+    kind: &'static str,
+    item: Option<String>,
+    key: Option<String>,
+    contribution: Option<String>,
+    label: Option<String>,
 }
 
 /// The correlation tuple shared by a snapshot and its detached worker.
@@ -258,7 +274,7 @@ struct Detail {
     edit_target: Option<DefinitionPin>,
     events: Vec<Event>,
     locations: Vec<Location>,
-    contributions: Vec<Branch>,
+    contributions: Vec<Contribution>,
     #[serde(rename = "deliveryTargets")]
     delivery_targets: Vec<Branch>,
     #[serde(rename = "historyTargets")]
@@ -964,9 +980,10 @@ impl Panel {
         let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
         let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
             .ok_or("choose a listed local contribution")?;
+        let branch = Branch { reference: branch.reference.clone(), tip: branch.tip.clone() };
         let task = format!("refs/heads/task/{}", detail.id);
         let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
-        let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+        let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
         view.comparison_error = None;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
@@ -1316,7 +1333,7 @@ impl Panel {
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             comparison: None, comparison_error: None,
-            history: None,
+            history: None, checkout: checkout(root, &[]),
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -1339,6 +1356,12 @@ impl Panel {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
                         }
                         view.items = items.iter().map(Row::from).collect();
+                        if let Some(checkout) = view.checkout.as_mut()
+                            && let Some(id) = checkout.item.as_deref()
+                        {
+                            checkout.key = items.iter().find(|item| item.id == id)
+                                .and_then(|item| item.found.iter().find_map(|found| found.item.as_ref()?.key.clone()));
+                        }
                         view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
                             .map(|item| detail(&store, item, writable));
                         self.store = Some(store);
@@ -1513,7 +1536,10 @@ mod tests {
             edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
             events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
-            contributions: vec![branch("refs/heads/work/t01/one", &"c".repeat(40))],
+            contributions: vec![Contribution {
+                reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
+                label: Some("Alice".into()), author: Some("Alice Chen".into()),
+            }],
             delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
             history_targets: HistoryTargets::Ready {
                 branches: vec![branch("refs/heads/release", &"b".repeat(40))],
@@ -1526,6 +1552,12 @@ mod tests {
         assert_eq!(value["deliveryTargets"], serde_json::json!([
             {"reference": "refs/heads/release", "tip": "b".repeat(40)},
         ]));
+        let row_keys: Vec<_> = value["contributions"][0].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
+        assert_eq!(value["contributions"][0], serde_json::json!({
+            "reference": "refs/heads/work/t01/one", "tip": "c".repeat(40),
+            "label": "Alice", "author": "Alice Chen",
+        }));
     }
 
     #[test]
@@ -1533,11 +1565,24 @@ mod tests {
         let snapshot = Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None,
+            comparison: None, comparison_error: None, history: None, checkout: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", None));
+
+        let checkout = Checkout {
+            root: "/home/alice/project".into(), branch: Some("refs/heads/work/t01/one".into()),
+            head: "c".repeat(40), kind: "contribution", item: Some("t01".into()), key: Some("T01".into()),
+            contribution: Some("one".into()), label: Some("Alice".into()),
+        };
+        let value = serde_json::to_value(&checkout).unwrap();
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, host_declared_keys("WorkItemsCheckout", None));
+        assert_eq!(value, serde_json::json!({
+            "root": "/home/alice/project", "branch": "refs/heads/work/t01/one", "head": "c".repeat(40),
+            "kind": "contribution", "item": "t01", "key": "T01", "contribution": "one", "label": "Alice",
+        }));
     }
 
     #[test]
@@ -1624,7 +1669,7 @@ mod tests {
         panel.snapshot = Some(Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None,
+            comparison: None, comparison_error: None, history: None, checkout: None,
         });
         assert!(panel.close("1"));
         assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
@@ -1851,6 +1896,225 @@ mod tests {
         assert_eq!(git.resolve(reference).unwrap(), commit);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    fn work_items_repo() -> (PathBuf, Git, String) {
+        let root = scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"").unwrap();
+        crate::project::attach(&root.join("Bracket.sc")).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project fixture"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let mut item = Item::new("t01".into(), "ticket", "Deliver the bracket".into());
+        item.key = Some("T01".into());
+        let tree = git.tree_from(Some(&base), &[(Item::path("t01"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+        let task = git.commit_object(&tree, &[base], "task item\n").unwrap();
+        git.text(&["update-ref", "refs/heads/task/t01", &task]).unwrap();
+        (root, git, task)
+    }
+
+    fn contribution_branch(git: &Git, task: &str, uuid: &str, label: Option<&str>) -> (String, String) {
+        let mut message = String::from("Work Items: start contribution\n");
+        if let Some(label) = label {
+            message.push_str(&format!("\nIntCAD-Contribution-Label: {label}\n"));
+        }
+        let tree = git.commit_tree(task).unwrap();
+        let start = git.commit_object(&tree, &[task.into()], &message).unwrap();
+        let reference = format!("refs/heads/work/t01/{uuid}");
+        git.text(&["update-ref", &reference, &start]).unwrap();
+        (reference, start)
+    }
+
+    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("intcad-panel-worktree-{}-{tag}", format::new_id()));
+        let path = path.to_string_lossy().into_owned();
+        let mut args = vec!["worktree", "add", "--quiet"];
+        if detached {
+            args.push("--detach");
+        }
+        args.push(&path);
+        args.push(revision);
+        git.text(&args).unwrap();
+        PathBuf::from(path)
+    }
+
+    fn remove_worktree(git: &Git, path: &Path) {
+        let _ = git.text(&["worktree", "remove", "--force", path.to_str().unwrap()]);
+        let _ = std::fs::remove_dir_all(path);
+        let _ = git.text(&["worktree", "prune"]);
+    }
+
+    fn checkout_of(panel: &Panel) -> serde_json::Value {
+        serde_json::to_value(panel.snapshot().unwrap()).unwrap()["checkout"].clone()
+    }
+
+    #[test]
+    fn panel_checkout_names_the_open_copy_for_each_real_worktree_kind() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let tree = git.commit_tree(&task).unwrap();
+        let output = git.output_stdin(&[
+            "-c", "user.name=Bob", "-c", "user.email=bob@example.invalid",
+            "commit-tree", &tree, "-p", &start, "-F", "-",
+        ], b"more contribution work\n").unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        git.text(&["update-ref", &reference, &tip, &start]).unwrap();
+        let contribution_path = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
+        let task_path = linked_worktree(&git, "task/t01", false, "task");
+        let detached_path = linked_worktree(&git, &task, true, "detached");
+
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let main = checkout_of(&panel);
+        assert_eq!(main["kind"], "other");
+        assert_eq!(main["branch"], "refs/heads/main");
+        assert_eq!(main["item"], serde_json::Value::Null);
+        assert_eq!(main["key"], serde_json::Value::Null);
+        assert_eq!(main["contribution"], serde_json::Value::Null);
+        assert_eq!(main["label"], serde_json::Value::Null);
+        assert_eq!(main["head"], git.resolve("HEAD").unwrap());
+
+        panel.observe(Some(&contribution_path));
+        let contribution = checkout_of(&panel);
+        assert_eq!(contribution["kind"], "contribution");
+        assert_eq!(contribution["branch"], reference);
+        assert_eq!(contribution["head"], tip);
+        assert_eq!(contribution["item"], "t01");
+        assert_eq!(contribution["key"], "T01");
+        assert_eq!(contribution["contribution"], uuid);
+        assert_eq!(contribution["label"], "Alice");
+        assert_eq!(contribution["root"].as_str().unwrap(), std::fs::canonicalize(&contribution_path).unwrap().to_string_lossy());
+
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the open contribution is listed");
+        assert_eq!(row["label"], "Alice");
+        assert_eq!(row["author"], "Bob");
+        assert_eq!(row["tip"], tip);
+
+        panel.observe(Some(&task_path));
+        let task_view = checkout_of(&panel);
+        assert_eq!(task_view["kind"], "task");
+        assert_eq!(task_view["branch"], "refs/heads/task/t01");
+        assert_eq!(task_view["item"], "t01");
+        assert_eq!(task_view["key"], "T01");
+        assert_eq!(task_view["contribution"], serde_json::Value::Null);
+        assert_eq!(task_view["label"], serde_json::Value::Null);
+
+        panel.observe(Some(&detached_path));
+        let detached = checkout_of(&panel);
+        assert_eq!(detached["kind"], "detached");
+        assert_eq!(detached["branch"], serde_json::Value::Null);
+        assert_eq!(detached["head"], task);
+        assert_eq!(detached["item"], serde_json::Value::Null);
+
+        drop(panel);
+        remove_worktree(&git, &contribution_path);
+        remove_worktree(&git, &task_path);
+        remove_worktree(&git, &detached_path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_labels_require_one_clean_trailer_line() {
+        use super::super::panel_compare::contributions;
+        let (root, git, task) = work_items_repo();
+        let long = "x".repeat(65);
+        let limit = "y".repeat(64);
+        let cases = [
+            ("clean", Some("Alice"), Some("Alice")),
+            ("spaced", Some("  Alice  "), Some("Alice")),
+            ("long", Some(long.as_str()), None),
+            ("limit", Some(limit.as_str()), Some(limit.as_str())),
+            ("control", Some("Ali\u{7}ce"), None),
+            ("missing", None, None),
+        ];
+        for (uuid, label, _) in cases {
+            contribution_branch(&git, &task, uuid, label);
+        }
+        let store = WorkItems::open(&root).unwrap();
+        let rows = serde_json::to_value(contributions(&store, "t01").unwrap()).unwrap();
+        for (uuid, _, expected) in cases {
+            let row = rows.as_array().unwrap().iter().find(|row| row["reference"] == format!("refs/heads/work/t01/{uuid}"))
+                .unwrap_or_else(|| panic!("no contribution row for {uuid}"));
+            assert_eq!(row["label"].as_str(), expected, "{uuid}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_checkout_is_the_checkout_not_the_open_history_or_comparison() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let before = checkout_of(&panel);
+        assert_eq!(before["kind"], "other");
+
+        let job = panel.begin_history_targets(&context, "t01").unwrap();
+        assert!(panel.complete_history_targets(job.run()));
+        assert_eq!(checkout_of(&panel), before);
+        let job = panel.begin_history(&context, "t01", &WorkItems::task_ref_for("t01"), &task).unwrap();
+        assert_eq!(checkout_of(&panel), before);
+        assert!(panel.complete_history(job.run()));
+        assert_eq!(checkout_of(&panel), before);
+
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &start).unwrap();
+        assert_eq!(checkout_of(&panel), before);
+
+        drop(panel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Read the open checkout, not the page's selection. A read-only or unborn
+/// checkout yields no header rather than failing the Work Items snapshot.
+fn checkout(root: &Path, items: &[Discovery]) -> Option<Checkout> {
+    let git = Git::open(root).ok()?;
+    let head = git.resolve("HEAD").ok()?;
+    let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+        .filter(|name| name.starts_with("refs/heads/"));
+    let (kind, item, contribution) = branch.as_deref().map(branch_kind)
+        .unwrap_or(("detached", None, None));
+    let key = item.as_deref().and_then(|id| items.iter().find(|item| item.id == id))
+        .and_then(|item| item.found.iter().find_map(|found| found.item.as_ref()?.key.clone()));
+    let label = item.as_deref().zip(branch.as_deref()).filter(|_| kind == "contribution")
+        .and_then(|(id, reference)| {
+            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+            contribution_label(&bounded, reference, &WorkItems::task_ref_for(id))
+        });
+    Some(Checkout {
+        root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
+    })
+}
+
+fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>) {
+    if let Some(rest) = reference.strip_prefix("refs/heads/work/")
+        && let Some((id, contribution)) = rest.split_once('/')
+        && format::safe_id(id).is_ok()
+        && !contribution.is_empty()
+        && !contribution.contains('/')
+    {
+        return ("contribution", Some(id.into()), Some(contribution.into()));
+    }
+    if let Some(id) = reference.strip_prefix("refs/heads/task/")
+        && format::safe_id(id).is_ok()
+    {
+        return ("task", Some(id.into()), None);
+    }
+    ("other", None, None)
 }
 
 fn locations(discovery: &Discovery) -> Vec<Location> {

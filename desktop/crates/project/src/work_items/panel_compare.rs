@@ -1,6 +1,7 @@
 //! Pinned comparison state owned by the native Tickets view.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -17,11 +18,52 @@ pub(super) struct Branch {
     pub(super) tip: String,
 }
 
-pub(super) fn contributions(store: &WorkItems, id: &str) -> Result<Vec<Branch>, IntegrationError> {
+/// A contribution branch with the person it is named for and the latest author.
+#[derive(Serialize)]
+pub(super) struct Contribution {
+    pub(super) reference: String,
+    pub(super) tip: String,
+    pub(super) label: Option<String>,
+    pub(super) author: Option<String>,
+}
+
+pub(super) fn contributions(store: &WorkItems, id: &str) -> Result<Vec<Contribution>, IntegrationError> {
     let prefix = format!("refs/heads/work/{id}/");
-    Ok(store.git().refs(&[prefix.trim_end_matches('/')])?.into_iter()
+    let task = WorkItems::task_ref_for(id);
+    let git = store.git();
+    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+    Ok(git.refs(&[prefix.trim_end_matches('/')])?.into_iter()
         .filter(|(reference, _)| reference.starts_with(&prefix))
-        .map(|(reference, tip)| Branch { reference, tip }).collect())
+        .map(|(reference, tip)| Contribution {
+            label: contribution_label(&bounded, &reference, &task),
+            author: latest_author(git, &tip),
+            reference, tip,
+        }).collect())
+}
+
+/// The label lives on the start commit: the oldest commit on the contribution
+/// branch that the task ref cannot reach. Reads are bounded; a limited or
+/// malformed read leaves the row unlabelled rather than failing the snapshot.
+pub(super) fn contribution_label(git: &Git, reference: &str, task: &str) -> Option<String> {
+    let commits = git.text(&["rev-list", "--reverse", reference, "--not", task]).ok()?;
+    let start = commits.lines().next()?;
+    let raw = git.text(&[
+        "log", "-1", "--format=%(trailers:key=IntCAD-Contribution-Label,valueonly)", start,
+    ]).ok()?;
+    sanitize_label(&raw)
+}
+
+/// One trimmed line of at most 64 characters; no control characters.
+pub(super) fn sanitize_label(raw: &str) -> Option<String> {
+    let label = raw.trim();
+    (!label.is_empty() && label.chars().count() <= 64 && !label.chars().any(char::is_control))
+        .then(|| label.to_owned())
+}
+
+fn latest_author(git: &Git, tip: &str) -> Option<String> {
+    let name = git.text(&["show", "-s", "--no-show-signature", "--format=%an", tip]).ok()?;
+    let name = name.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
 }
 
 #[derive(Serialize)]

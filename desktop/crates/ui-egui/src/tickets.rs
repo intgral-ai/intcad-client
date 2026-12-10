@@ -2263,6 +2263,14 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsCopyRegion", "ui.work_items_copy_region"),
+        ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
+        ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),
+        ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
+        ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
+        ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+        ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
+        ("workItemsContributionBy", "ui.work_items_contribution_by"),
         ("workItemsSetupAction", "ui.work_items_setup_action"),
         ("workItemsSetupHint", "ui.work_items_setup_hint"),
         ("workItemsRecordRecording", "ui.work_items_record_recording"),
