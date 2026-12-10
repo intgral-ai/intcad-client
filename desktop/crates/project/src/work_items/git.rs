@@ -375,7 +375,9 @@ impl Git {
         Ok(entries)
     }
 
-    /// An entry is runtime-only when it is a cache the app owns; those never block a write.
+    /// A cache path the app owns. Only an untracked instance is local-only;
+    /// a tracked, staged or conflicted cache file is project content and still
+    /// blocks a write, because `Writer::commit` writes the whole index.
     pub fn runtime_only(&self, path: &str) -> bool {
         path.starts_with(".intcad/cache/")
             || path == ".intcad/cache"
@@ -384,37 +386,73 @@ impl Git {
     }
 
     /// The status entries that block a Work Items write. The desktop editor's
-    /// own lock and backup files beside a design are local artifacts, not
-    /// checkout changes (`docs/future/work-items.md`, "Where the work lives"):
-    /// every gate that asks for a clean checkout uses this one filter.
+    /// own lock, backup and crash-left save files beside a design are local
+    /// artifacts, not checkout changes (`docs/future/work-items.md`, "Where the
+    /// work lives"): every gate that asks for a clean checkout uses this filter.
     pub fn blocking_status(&self) -> Result<Vec<StatusEntry>, GitError> {
-        Ok(self.status()?.into_iter()
-            .filter(|entry| !self.runtime_only(&entry.path) && !self.editor_local(entry))
-            .collect())
+        self.blocking_status_at(None)
     }
 
-    /// Only an untracked `.~<design>.lock` or `<design>.bak` whose design file
-    /// still sits beside it is the editor's own artifact. Anything else, and
-    /// every tracked change, still blocks.
-    fn editor_local(&self, entry: &StatusEntry) -> bool {
+    /// As [`blocking_status`](Self::blocking_status), but an editor artifact is
+    /// also local when its design was present at `base`. A checked-out
+    /// publication renames or deletes the design, leaving its lock and backup
+    /// untracked; the post-check and recovery still know the base tree.
+    pub fn blocking_status_at(&self, base: Option<&str>) -> Result<Vec<StatusEntry>, GitError> {
+        let mut blocking = Vec::new();
+        for entry in self.status()? {
+            if self.runtime_status_only(&entry) || self.editor_local(&entry, base)? {
+                continue;
+            }
+            blocking.push(entry);
+        }
+        Ok(blocking)
+    }
+
+    /// Ignore an app-owned cache path only while Git reports it as untracked
+    /// (`??`) or ignored (`!!`). A tracked edit under the same path blocks.
+    fn runtime_status_only(&self, entry: &StatusEntry) -> bool {
+        matches!(entry.code.as_str(), "??" | "!!") && self.runtime_only(&entry.path)
+    }
+
+    /// Only an untracked `.~<design>.lock`, `<design>.bak`, or Engine save temp
+    /// beside a design is the editor's own artifact. Anything else, and every
+    /// tracked change, still blocks. `.json` is a real design format here
+    /// (`Session::save` format `json` and `read_design_file`'s non-container
+    /// path), so it is not excluded from these names.
+    fn editor_local(&self, entry: &StatusEntry, base: Option<&str>) -> Result<bool, GitError> {
         if entry.code != "??" {
-            return false;
+            return Ok(false);
         }
         let path = self.root.join(&entry.path);
-        let Some(name) = path.file_name().and_then(OsStr::to_str) else { return false };
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else { return Ok(false) };
         let design = if let Some(design) = name.strip_prefix(".~").and_then(|name| name.strip_suffix(".lock")) {
             path.with_file_name(design)
         } else if let Some(design) = name.strip_suffix(".bak") {
             path.with_file_name(design)
+        } else if let Some(design) = engine_temp_design(&path, name) {
+            // Confirm with the Engine's own recognizer rather than trusting the
+            // shape alone; `temp_beside` is private, `stale_temps` is its reader.
+            if !solidcraft_io::safe_write::stale_temps(&design).iter().any(|temp| temp.file_name() == path.file_name()) {
+                return Ok(false);
+            }
+            design
         } else {
-            return false;
+            return Ok(false);
         };
         // Reuse the Engine's exact naming: `solidcraft_io::design_lock::lock_path`
         // and `solidcraft_io::safe_write::backup_path` write these beside a design.
-        (solidcraft_io::design_lock::lock_path(&design) == path
-            || solidcraft_io::safe_write::backup_path(&design) == path)
-            && design.is_file()
-            && design.to_str().is_some_and(solidcraft_io::is_design_path)
+        let exact = solidcraft_io::design_lock::lock_path(&design) == path
+            || solidcraft_io::safe_write::backup_path(&design) == path
+            || name.ends_with(".tmp");
+        if !exact || !design.to_str().is_some_and(solidcraft_io::is_design_path) {
+            return Ok(false);
+        }
+        if design.is_file() {
+            return Ok(true);
+        }
+        let Some(base) = base else { return Ok(false) };
+        let Some(relative) = design.strip_prefix(&self.root).ok().and_then(Path::to_str) else { return Ok(false) };
+        Ok(self.tree_entry(base, relative)?.is_some())
     }
 
     /// Local configuration that would silently rewrite files or merge content. Work Items
@@ -1085,6 +1123,27 @@ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool
     command
 }
 
+/// The design a `safe_write::temp_beside` name belongs to:
+/// `.<design>.<tag>.<pid>.<nanos>.tmp`. The shape alone is not proof; the
+/// caller confirms it with `solidcraft_io::safe_write::stale_temps`.
+fn engine_temp_design(path: &Path, name: &str) -> Option<PathBuf> {
+    let stem = name.strip_suffix(".tmp")?;
+    let (rest, nanos) = stem.rsplit_once('.')?;
+    if nanos.is_empty() || !nanos.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (rest, pid) = rest.rsplit_once('.')?;
+    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (design, tag) = rest.rsplit_once('.')?;
+    if tag.is_empty() {
+        return None;
+    }
+    let design = design.strip_prefix('.')?;
+    (!design.is_empty()).then(|| path.with_file_name(design))
+}
+
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
     GitError::Failed {
         command: command.into(),
@@ -1282,6 +1341,59 @@ mod tests {
         }
         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
         assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocking_status_blocks_tracked_cache_edits_but_ignores_untracked_ones() {
+        let root = crate::work_items::test_support::scratch_repo();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::create_dir_all(root.join(".intcad/cache")).unwrap();
+        std::fs::write(root.join("cache/x.json"), b"one").unwrap();
+        std::fs::write(root.join(".intcad/cache/y.json"), b"one").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "--", "cache/x.json", ".intcad/cache/y.json"]).unwrap();
+        git.text(&["commit", "-qm", "cache files"]).unwrap();
+
+        std::fs::write(root.join("cache/untracked.json"), b"local").unwrap();
+        std::fs::write(root.join(".intcad/cache/untracked.json"), b"local").unwrap();
+        assert!(git.blocking_status().unwrap().is_empty(), "untracked caches are local-only");
+
+        std::fs::write(root.join("cache/x.json"), b"two").unwrap();
+        assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "cache/x.json"),
+            "a tracked cache edit is project content");
+        git.text(&["checkout", "--", "cache/x.json"]).unwrap();
+
+        std::fs::write(root.join(".intcad/cache/y.json"), b"two").unwrap();
+        assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == ".intcad/cache/y.json"),
+            "a tracked cache edit under .intcad is project content");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocking_status_ignores_a_crash_left_engine_temp_beside_a_design() {
+        let root = crate::work_items::test_support::scratch_repo();
+        std::fs::write(root.join("Box.sc"), b"design").unwrap();
+        std::fs::write(root.join("Part.json"), b"{}").unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "--", "Box.sc", "Part.json"]).unwrap();
+        git.text(&["commit", "-qm", "designs"]).unwrap();
+
+        let temp = format!(".Box.sc.new.{}.123456789.tmp", std::process::id());
+        std::fs::write(root.join(&temp), b"half a save").unwrap();
+        std::fs::write(root.join("Part.json.bak"), b"legacy json backup").unwrap();
+        assert!(git.blocking_status().unwrap().is_empty(), "engine temp and a JSON design backup are local");
+
+        let orphan = format!(".Missing.sc.new.{}.123456789.tmp", std::process::id());
+        std::fs::write(root.join(&orphan), b"not beside a design").unwrap();
+        assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == orphan),
+            "the temp shape alone is not enough");
+        std::fs::remove_file(root.join(&orphan)).unwrap();
+
+        std::fs::write(root.join("notes.txt"), b"notes").unwrap();
+        std::fs::write(root.join("notes.txt.bak"), b"not a design").unwrap();
+        assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "notes.txt.bak"),
+            "a non-design backup still blocks");
         std::fs::remove_dir_all(root).unwrap();
     }
 

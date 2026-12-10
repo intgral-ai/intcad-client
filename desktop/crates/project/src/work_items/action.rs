@@ -721,7 +721,7 @@ fn publish_checkout(
     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
         || !checkout_status_is_safe(git)?
         || git.text_without_hooks(&["write-tree"])? != tree
-        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+        || git.blocking_status_at(Some(&update.old))?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
         || !checkout_matches_payload(git, &journal, &update.new)?
     {
         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
@@ -972,7 +972,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
-        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+        || git.blocking_status_at(Some(&journal.base))?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
         || !checkout_matches_payload(git, journal, commit)?
         || !checkout_write_set(git, commit, &journal.base)?.iter().map(String::as_str)
             .eq(journal.paths.iter().map(|entry| entry.path.as_str()))
@@ -1004,7 +1004,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
     if journal.tree.as_deref() != Some(tree.as_str())
         || !checkout_status_is_safe(git)?
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
-        || !git.blocking_status()?.is_empty()
+        || !git.blocking_status_at(Some(&journal.base))?.is_empty()
     {
         return Ok(false);
     }
@@ -1823,6 +1823,107 @@ mod tests {
         assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
         drop(writer);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checked_out_publication_renames_or_deletes_a_design_with_its_editor_artifacts() {
+        for (label, changes) in [
+            ("rename", vec![
+                ("Box.sc".into(), None),
+                ("Frame.sc".into(), Some(b"design\n".to_vec())),
+            ]),
+            ("delete", vec![("Box.sc".into(), None)]),
+        ] {
+            let root = crate::work_items::test_support::scratch_repo();
+            std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
+            let git = Git::open(&root).unwrap();
+            git.text(&["add", "Box.sc"]).unwrap();
+            git.text(&["commit", "-qm", "design"]).unwrap();
+            let base = git.resolve("HEAD").unwrap();
+            let tree = git.tree_from(Some(&base), &changes).unwrap();
+            let commit = git.commit_object(&tree, &[base.clone()], label).unwrap();
+            std::fs::write(root.join(".~Box.sc.lock"), b"editor lock").unwrap();
+            std::fs::write(root.join("Box.sc.bak"), b"editor backup").unwrap();
+
+            publish_checked_out(&git, &RefUpdate {
+                name: "refs/heads/main".into(), old: base.clone(), new: commit.clone(),
+            }, &[]).unwrap();
+
+            assert_eq!(git.resolve("HEAD").unwrap(), commit, "{label}");
+            assert_eq!(git.text(&["write-tree"]).unwrap(), tree, "{label}");
+            assert!(!root.join("Box.sc").exists(), "{label}: the old design is gone");
+            assert_eq!(root.join("Frame.sc").is_file(), label == "rename", "{label}: new design state");
+            assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
+            assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");
+            let status = git.status().unwrap();
+            assert_eq!(status.len(), 2, "{label}: {status:?}");
+            assert!(status.iter().all(|entry| entry.code == "??"
+                && matches!(entry.path.as_str(), ".~Box.sc.lock" | "Box.sc.bak")), "{label}: {status:?}");
+            assert!(recover(&git).unwrap().is_empty());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn checked_out_publication_recovery_ignores_editor_artifacts_whose_design_was_in_the_base() {
+        for label in ["rename", "delete"] {
+            for stop in ["publication-journal", "publication-ref"] {
+                let root = crate::work_items::test_support::scratch_repo();
+                std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
+                let git = Git::open(&root).unwrap();
+                git.text(&["add", "Box.sc"]).unwrap();
+                git.text(&["commit", "-qm", "design"]).unwrap();
+                let base = git.resolve("HEAD").unwrap();
+                let changes = if label == "rename" {
+                    vec![("Box.sc".into(), None), ("Frame.sc".into(), Some(b"design\n".to_vec()))]
+                } else {
+                    vec![("Box.sc".into(), None)]
+                };
+                let tree = git.tree_from(Some(&base), &changes).unwrap();
+                let commit = git.commit_object(&tree, &[base.clone()], label).unwrap();
+                std::fs::write(root.join(".~Box.sc.lock"), b"editor lock").unwrap();
+                std::fs::write(root.join("Box.sc.bak"), b"editor backup").unwrap();
+
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_candidate_child"])
+                    .env("INTCAD_TEST_ACTION_ROOT", &root)
+                    .env("INTCAD_TEST_ACTION_STOP", stop)
+                    .env("INTCAD_TEST_PUBLICATION_REF", "refs/heads/main")
+                    .env("INTCAD_TEST_PUBLICATION_BASE", &base)
+                    .env("INTCAD_TEST_PUBLICATION_REVISION", &commit)
+                    .status().unwrap();
+                assert_eq!(status.code(), Some(77), "{label}/{stop}");
+
+                assert_eq!(git.resolve("HEAD").unwrap() == commit, stop == "publication-ref", "{label}/{stop}: ref");
+                assert_eq!(root.join("Box.sc").is_file(), stop == "publication-journal", "{label}/{stop}: design removed");
+                assert_eq!(root.join("Frame.sc").is_file(), stop == "publication-ref" && label == "rename",
+                    "{label}/{stop}: renamed design");
+                let outcomes = recover(&git).unwrap();
+                match stop {
+                    "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{label}/{stop}: {outcomes:?}"),
+                    _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{label}/{stop}: {outcomes:?}"),
+                }
+                assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
+                assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");
+                let remaining = git.status().unwrap();
+                assert_eq!(remaining.len(), 2, "{label}/{stop}: {remaining:?}");
+                assert!(remaining.iter().all(|entry| entry.code == "??"), "{label}/{stop}: {remaining:?}");
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "launched by checked_out_publication_recovery_ignores_editor_artifacts_whose_design_was_in_the_base"]
+    fn interrupt_publication_candidate_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+        let git = Git::open(&root).unwrap();
+        let _lock = Lock::acquire(&git).unwrap();
+        publish_checked_out(&git, &RefUpdate {
+            name: std::env::var("INTCAD_TEST_PUBLICATION_REF").unwrap(),
+            new: std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap(),
+            old: std::env::var("INTCAD_TEST_PUBLICATION_BASE").unwrap(),
+        }, &[]).unwrap();
     }
 
     #[test]
