@@ -63,6 +63,12 @@ impl AccountPort for ScriptPort {
         Ok(())
     }
 
+    fn retry_sign_in(&mut self, browser: bool) -> Result<(), Refusal> {
+        self.record(if browser { "retry_sign_in_with_browser" } else { "retry_sign_in" });
+        self.view.lock().unwrap().sign_in_state = SignInState::Starting;
+        Ok(())
+    }
+
     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
         self.record("cancel_sign_in");
         let mut view = self.view.lock().unwrap();
@@ -376,8 +382,9 @@ fn signed_out_panel_has_one_primary_action() {
 #[test]
 fn synthetic_sign_in_press_never_opens_the_browser() {
     // The harness sends synthetic input, so every scenario click is untrusted. A trusted
-    // platform gesture is the only thing the UI may turn into `SignInWithBrowser`.
-    for state in [SignInState::Idle, SignInState::Failed] {
+    // platform gesture is the only thing the UI may turn into a browser intent. A failed
+    // attempt's button is the panel's explicit retry, not a fresh start.
+    for (state, expected) in [(SignInState::Idle, "sign_in"), (SignInState::Failed, "retry_sign_in")] {
         let mut view = AccountView::signed_out();
         view.sign_in_state = state;
         let (mut h, _view, calls) = harness(view, 800.0);
@@ -385,11 +392,13 @@ fn synthetic_sign_in_press_never_opens_the_browser() {
         click(&mut h, "account:sign_in");
         tick(&mut h, 1);
         let recorded = calls.lock().unwrap().clone();
-        assert!(recorded.contains(&"sign_in"), "{state:?} starts the attempt on a plain press: {recorded:?}");
-        assert!(
-            !recorded.contains(&"sign_in_with_browser"),
-            "{state:?} let a synthetic press ask the host to open the browser: {recorded:?}"
-        );
+        assert!(recorded.contains(&expected), "{state:?} sends `{expected}` on a plain press: {recorded:?}");
+        for forbidden in ["sign_in_with_browser", "retry_sign_in_with_browser"] {
+            assert!(
+                !recorded.contains(&forbidden),
+                "{state:?} let a synthetic press ask the host to open the browser: {recorded:?}"
+            );
+        }
     }
 }
 
@@ -1050,10 +1059,9 @@ fn prompt_sign_in_opens_the_panel() {
     tick(&mut h, 3);
     let recorded = calls.lock().unwrap().clone();
     assert!(recorded.contains(&"sign_in"), "Sign in starts the attempt: {recorded:?}");
-    assert!(
-        !recorded.contains(&"sign_in_with_browser"),
-        "a synthetic prompt press never asks the host to open the browser: {recorded:?}"
-    );
+    for forbidden in ["sign_in_with_browser", "retry_sign_in", "retry_sign_in_with_browser"] {
+        assert!(!recorded.contains(&forbidden), "a synthetic prompt press never sends `{forbidden}`: {recorded:?}");
+    }
     assert!(
         scenario::handle_at("account:sign_in").is_some() || scenario::handle_at("account:sign_in_browser").is_some(),
         "the same press opens the account panel"

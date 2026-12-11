@@ -72,7 +72,7 @@ const ACCOUNT_PADDING: f32 = 8.0;
 
 /// Whether a queued action starts an explicit device sign-in.
 fn starts_sign_in(action: Option<Action>) -> bool {
-    matches!(action, Some(Action::SignIn | Action::SignInWithBrowser))
+    matches!(action, Some(Action::SignIn | Action::SignInWithBrowser | Action::RetrySignIn { .. }))
 }
 
 /// The state the permanent account entry is in, or `None` when this build offers no entry (no
@@ -354,7 +354,7 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
         publish("account:sign_in", &response);
         focus_on_entry(&response, focus_on_open);
         if response.clicked() {
-            start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response));
+            start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response), false);
             return true;
         }
         return false;
@@ -832,10 +832,16 @@ fn start_prompt_sign_in(ctx: &egui::Context, context: PromptContext) {
     ctx.data_mut(|data| data.insert_temp(Id::new("account_prompt_started"), context));
 }
 
-fn start_panel_sign_in(app: &mut SolveApp, ctx: &egui::Context, trusted: bool) {
+fn start_panel_sign_in(app: &mut SolveApp, ctx: &egui::Context, trusted: bool, retry: bool) {
     // A new attempt from the account panel has no feature that should reclaim focus.
     ctx.data_mut(|data| data.remove_temp::<PromptContext>(Id::new("account_prompt_started")));
-    app.account.request(if trusted { Action::SignInWithBrowser } else { Action::SignIn });
+    let action = match (retry, trusted) {
+        (true, true) => Action::RetrySignIn { browser: true },
+        (true, false) => Action::RetrySignIn { browser: false },
+        (false, true) => Action::SignInWithBrowser,
+        (false, false) => Action::SignIn,
+    };
+    app.account.request(action);
 }
 
 /// Whether the sign-in this prompt started has just completed, once. The Chat and Review panels
@@ -865,6 +871,7 @@ fn device_code_expired(code: &super::DeviceCode) -> bool {
 fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
     let pending = app.account.pending_action();
     let mut described = false;
+    let mut retry = false;
     let label = match view.sign_in_state {
         SignInState::Recovering | SignInState::PendingVerification => return false,
         SignInState::IdentityExpired => {
@@ -896,6 +903,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
             };
             FileView::detail(ui, &text);
             described = true;
+            retry = true;
             "account.sign_in_retry"
         }
         SignInState::Idle if starts_sign_in(pending) => "account.signing_in",
@@ -908,7 +916,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
     publish("account:sign_in", &response);
     focus_on_entry(&response, focus_on_open);
     if response.clicked() {
-        start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response));
+        start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response), retry);
     }
     response.clicked()
 }

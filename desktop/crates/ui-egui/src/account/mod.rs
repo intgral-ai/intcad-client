@@ -35,6 +35,10 @@ pub enum Action {
     /// Start a sign-in and remember one browser intent for this attempt. Only a trusted platform
     /// activation may ask for this; a scenario or synthetic press starts a plain [`Action::SignIn`].
     SignInWithBrowser,
+    /// Retry a failed or expired attempt. Only the account panel's **Try again** asks for this,
+    /// so the host may carry a switch attempt's revoked account context into the retry. `browser`
+    /// is true only when the press was a trusted platform activation.
+    RetrySignIn { browser: bool },
     /// Open the system browser at the current verification address. A trusted press's one-time
     /// intent opens this page automatically when the code arrives; this action is the person's
     /// explicit **Open page again** / **Open sign-in page** press and keeps the trusted-click gate.
@@ -330,6 +334,12 @@ pub trait AccountPort: Send + Sync {
     fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
         self.sign_in()
     }
+    /// Retry a failed or expired attempt from the account panel. Only this call may carry a
+    /// switch attempt's revoked account context; `browser` is true only for a trusted platform
+    /// activation. Default: the corresponding fresh start.
+    fn retry_sign_in(&mut self, browser: bool) -> Result<(), Refusal> {
+        if browser { self.sign_in_with_browser() } else { self.sign_in() }
+    }
     /// Open the browser at the current provider-issued verification address. Default: no browser.
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
         Err(Refusal::new(RefusalCode::AuthRequired, "no sign-in is waiting for a browser"))
@@ -562,6 +572,10 @@ impl State {
                 }
                 Action::SignInWithBrowser => {
                     let result = port.sign_in_with_browser();
+                    apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
+                }
+                Action::RetrySignIn { browser } => {
+                    let result = port.retry_sign_in(browser);
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
                 Action::OpenSignInBrowser => {
