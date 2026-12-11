@@ -382,6 +382,7 @@ fn complete(app: &mut SolveApp, worker: Worker) {
         }
     };
     state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+    super::work_items_record::changed(app);
 }
 
 fn spawn(

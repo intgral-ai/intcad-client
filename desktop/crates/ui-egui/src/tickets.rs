@@ -288,8 +288,8 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
-    if crate::app_modal_open(app) || crate::ui_kit::window_shown_recently(ctx)
-        || crate::dialogs_save_mesh::popup_open(ctx)
+    if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
+        || crate::ui_kit::web_view_hidden(ctx, rect)
     {
         return None;
     }
@@ -1496,6 +1496,14 @@ pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_web_placements_at(app: &mut SolveApp, ctx: &egui::Context, assistant: egui::Rect, tickets: egui::Rect) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((assistant, layer));
+    app.tickets.web_place = Some((tickets, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<egui::Rect>, Option<egui::Rect>) {
     let rect = ctx.content_rect();
     let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
@@ -2009,6 +2017,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
             {
                 app.tickets.reload_paths = Some(paths);
+                work_items_record::changed(app);
             }
             result
         }

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Host tests only: fail a chosen replacement step.
+test-support = []
+
 [dependencies]
 schemars = "1.2"
 serde.workspace = true

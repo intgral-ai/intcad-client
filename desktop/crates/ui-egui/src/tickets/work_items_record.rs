@@ -84,6 +84,7 @@ pub struct State {
 pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
+    app.tickets.work_items_record.restore_confirm = None;
 }
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
@@ -207,6 +208,11 @@ pub fn tick(app: &mut SolveApp) {
     state.manual.sort();
     state.manual.dedup();
     state.archives = recovery_archives(git).unwrap_or_default();
+    if state.restore_confirm.as_ref().is_some_and(|files| {
+        files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+    }) {
+        state.restore_confirm = None;
+    }
     state.paths = unrecorded_changes(git);
     if !reload_paths.is_empty() {
         app.tickets.reload_paths = Some(reload_paths);
@@ -340,7 +346,8 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     let git = Git::open(&root).map_err(|error| error.to_string())?;
     if kind == "ticket_work_items_recovery_restore" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
-        let outcome = restore_recovery_archive(&git, id, confirm, || {
+        let expected = action.get("currentSha256").and_then(Value::as_str);
+        let outcome = restore_recovery_archive(&git, id, confirm, expected, || {
             if crate::save_job::save_in_progress_within(app, &root)
                 || app.save_record.busy()
                 || app.file_load.busy_paths().any(|path| {

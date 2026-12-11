@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -2893,7 +2894,14 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
             let old_sha256 = manifest.journal.paths.iter()
                 .find(|path| path.path == file.path)
                 .and_then(|path| path.old_sha256.clone());
-            let current = current_worktree_bytes(git, &file.path);
+            let current = match current_worktree_bytes(git, &file.path) {
+                Ok(current) => current,
+                Err(_) => {
+                    manual_only = true;
+                    files.clear();
+                    break;
+                }
+            };
             let current_sha256 = current.as_ref().map(|bytes| sha256(bytes));
             let needs_confirmation = current_sha256 != old_sha256;
             files.push(RecoveryArchiveFile {
@@ -2924,6 +2932,7 @@ pub fn restore_recovery_archive(
     git: &Git,
     action: &str,
     confirm: bool,
+    expected_current: Option<&str>,
     guard: impl FnOnce() -> Result<(), String>,
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
@@ -2959,7 +2968,7 @@ pub fn restore_recovery_archive(
         let old_sha256 = manifest.journal.paths.iter()
             .find(|path| path.path == file.path)
             .and_then(|path| path.old_sha256.clone());
-        let current = current_worktree_bytes(git, &file.path);
+        let current = current_worktree_bytes(git, &file.path)?;
         let current_sha256 = current.as_ref().map(|bytes| sha256(bytes));
         if current_sha256 != old_sha256 {
             conflicts.push(RestoreConflict {
@@ -2973,8 +2982,13 @@ pub fn restore_recovery_archive(
         }
         plans.push((file.path.clone(), saved));
     }
-    if !conflicts.is_empty() && !confirm {
-        return Ok(RestoreOutcome::ConfirmationRequired { files: conflicts });
+    if !conflicts.is_empty() {
+        if !confirm {
+            return Ok(RestoreOutcome::ConfirmationRequired { files: conflicts });
+        }
+        if conflicts.iter().any(|file| file.current_sha256.as_deref() != expected_current) {
+            return Err(ActionError::Refused("the file changed since you looked; review it again".into()));
+        }
     }
     if plans.is_empty() {
         resolve_recovery_archive(git, action)?;
@@ -2990,23 +3004,50 @@ pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError>
     format::safe_id(action)?;
     let _lock = Lock::acquire(git)?;
     load_recovery_archive(git, action)?;
+    if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
+        return Err(ActionError::Refused("this recovery archive is manual only".into()));
+    }
     resolve_recovery_archive(git, action)
 }
 
-fn current_worktree_bytes(git: &Git, path: &str) -> Option<Vec<u8>> {
+fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionError> {
     let path = git.toplevel().join(path);
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))),
+    };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return None;
+        return Ok(None);
     }
-    let bytes = std::fs::read(&path).ok()?;
-    (bytes.len() as u64 <= solidcraft_io::limits::Kind::Design.limit()).then_some(bytes)
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    if metadata.len() > limit {
+        return Err(ActionError::UnsafeFile(format!("`{}` exceeds the design size limit", path.display())));
+    }
+    let file = std::fs::File::open(&path)
+        .map_err(|error| ActionError::Io(format!("could not open `{}`: {error}", path.display())))?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+        .map_err(|error| ActionError::Io(format!("could not read `{}`: {error}", path.display())))?;
+    if bytes.len() as u64 > limit {
+        return Err(ActionError::UnsafeFile(format!("`{}` exceeds the design size limit", path.display())));
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(feature = "test-support")]
+static TEST_FAIL_REPLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+#[cfg(feature = "test-support")]
+pub fn set_test_replace_failure(index: usize) {
+    TEST_FAIL_REPLACE.store(index, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Stage every file, then replace them all. Any failure removes the staged and backup names and
 /// puts every earlier file back, so a multi-file archive never leaves a half-written set.
 fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), ActionError> {
     let mut staged = Vec::new();
+    let nonce = format::new_id();
     for (index, (path, bytes)) in plans.iter().enumerate() {
         let destination = git.toplevel().join(path);
         if crate::path::relative_within(&destination, git.toplevel()).is_none() {
@@ -3015,7 +3056,7 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
         }
         let parent = destination.parent().ok_or_else(|| ActionError::Path(path.clone()))?;
         let name = destination.file_name().ok_or_else(|| ActionError::Path(path.clone()))?;
-        let temp = parent.join(format!(".{}.restore-{}-{index}.tmp", name.to_string_lossy(), std::process::id()));
+        let temp = parent.join(format!(".{}.restore-{nonce}-{index}.tmp", name.to_string_lossy()));
         if solidcraft_io::safe_write::write_atomic_no_follow(&temp, bytes).is_err() {
             cleanup_staged(&staged);
             return Err(ActionError::Io(format!("could not stage `{path}`")));
@@ -3023,12 +3064,19 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
         staged.push((destination, temp, None::<PathBuf>));
     }
     for index in 0..staged.len() {
+        // Concurrent same-user processes are out of scope by this module's threat model; the
+        // writer lock protects this application's own writers, not hostile peers.
+        #[cfg(feature = "test-support")]
+        if TEST_FAIL_REPLACE.load(std::sync::atomic::Ordering::SeqCst) == index {
+            cleanup_staged(&staged);
+            return Err(ActionError::Io(format!("injected replacement failure at {index}")));
+        }
         let destination = staged[index].0.clone();
         let temp = staged[index].1.clone();
         if std::fs::symlink_metadata(&destination).is_ok() {
             let parent = destination.parent().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
             let name = destination.file_name().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
-            let backup = parent.join(format!(".{}.restore-backup-{}-{index}.tmp", name.to_string_lossy(), std::process::id()));
+            let backup = parent.join(format!(".{}.restore-backup-{nonce}-{index}.tmp", name.to_string_lossy()));
             if std::fs::rename(&destination, &backup).is_err() {
                 cleanup_staged(&staged);
                 return Err(ActionError::Io(format!("could not back up `{}`", destination.display())));

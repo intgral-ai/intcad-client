@@ -653,6 +653,9 @@ fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
 #[test]
 fn app_windows_and_modals_hide_both_web_views() {
     let mut host = Host::new("app-windows");
+    let assistant = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(200.0, 300.0));
+    let tickets = egui::Rect::from_min_size(egui::pos2(800.0, 100.0), egui::vec2(200.0, 300.0));
+    let place = |host: &mut Host| ui::tickets::test_web_placements_at(&mut host.app, &host.ctx, assistant, tickets);
     let advance = |host: &mut Host| {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
@@ -661,40 +664,26 @@ fn app_windows_and_modals_hide_both_web_views() {
         let mut output = host.ctx.run_ui(raw, |_| {});
         output.textures_delta.clear();
     };
-    let hidden = |host: &mut Host| {
-        let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
-        assistant.is_none() && tickets.is_none()
-    };
-    host.app.prefs_window.open = true;
-    assert!(hidden(&mut host), "Preferences hides both");
-    host.app.prefs_window.open = false;
-    advance(&mut host);
-    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
-    eprintln!("after prefs: assistant={:?} tickets={:?} modal={} prefs={} recoverable={} signal={} frame={}", assistant.is_some(), tickets.is_some(), ui::app_modal_open(&host.app), host.app.prefs_window.open, host.app.recoverable.len(), ui::ui_kit::window_shown_recently(&host.ctx), host.ctx.cumulative_frame_nr());
-    assert!(assistant.is_some() && tickets.is_some(), "both return after Preferences");
 
-    host.app.recoverable.push(solidcraft_engine::recovery::Entry {
-        id: "test-recovery".into(), path: None, name: "Test".into(), saved_at: 0, features: 1,
-    });
-    assert!(hidden(&mut host), "the recovery window hides both");
-    host.app.recoverable.clear();
-    advance(&mut host);
-    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
-    assert!(assistant.is_some() && tickets.is_some(), "both return after recovery");
+    ui::ui_kit::note_surface_for_test(&host.ctx, egui::Rect::from_min_size(egui::pos2(50.0, 700.0), egui::vec2(100.0, 50.0)), false);
+    let (a, t) = place(&mut host);
+    assert!(a.is_some() && t.is_some(), "a surface away from the panels hides neither");
 
-    ui::tickets::test_discard_reload_modal(&mut host.app);
-    assert!(hidden(&mut host), "DiscardReload hides both");
-    ui::tickets::test_clear_file_tree_modal(&mut host.app);
-    advance(&mut host);
-    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
-    assert!(assistant.is_some() && tickets.is_some(), "both return after DiscardReload");
+    ui::ui_kit::note_surface_for_test(&host.ctx, egui::Rect::from_min_size(egui::pos2(850.0, 150.0), egui::vec2(50.0, 50.0)), false);
+    let (a, t) = place(&mut host);
+    assert!(t.is_none() && a.is_some(), "an overlapping non-modal window hides only Tickets");
 
-    ui::ui_kit::Window::new(egui::Id::new("test_window_signal"), "settings", "Test").show_body(&host.ctx, |_| {});
-    assert!(hidden(&mut host), "a shared ui_kit window hides both this frame");
+    ui::ui_kit::note_surface_for_test(&host.ctx, egui::Rect::from_min_size(egui::pos2(50.0, 700.0), egui::vec2(10.0, 10.0)), true);
+    let (a, t) = place(&mut host);
+    assert!(a.is_none() && t.is_none(), "a blocking modal hides both");
+
+    // The previous-frame rule: the blocking surface still hides next frame, and clears after.
     advance(&mut host);
+    let (a, t) = place(&mut host);
+    assert!(a.is_none() && t.is_none(), "the previous frame still hides");
     advance(&mut host);
-    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
-    assert!(assistant.is_some() && tickets.is_some(), "both return after the window");
+    let (a, t) = place(&mut host);
+    assert!(a.is_some() && t.is_some(), "both return two frames later");
 }
 
 #[test]
@@ -848,6 +837,8 @@ fn recovery_archive_refuses_non_design_paths() {
     let source_context = source_host.context();
     let error = source_host.send(json!({"type":"ticket_work_items_recovery_restore","context":source_context,"action":"sourcefile","confirm":true})).unwrap_err();
     assert!(error.contains("design") || error.contains("safe"), "{error}");
+    let error = source_host.send(json!({"type":"ticket_work_items_recovery_keep","context":source_context,"action":"sourcefile"})).unwrap_err();
+    assert!(error.contains("manual only"), "{error}");
     assert_eq!(std::fs::read(source_host.root.join("src/main.rs")).unwrap(), b"old source\n");
 }
 
@@ -889,6 +880,35 @@ fn recovery_archive_restores_directly_when_current_matches_base() {
 }
 
 #[test]
+fn recovery_archive_rolls_back_the_first_file_when_the_second_replacement_fails() {
+    let mut host = Host::new("archive-rollback");
+    let base = design_bytes(9.0);
+    let saved_a = design_bytes(7.0);
+    let saved_b = design_bytes(8.0);
+    adoption_archive(&mut host, "rollbacktest", &[
+        ("A.sc", &saved_a, &base, Some(&base)),
+        ("B.sc", &saved_b, &base, Some(&base)),
+    ]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(host.root.join("A.sc"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    intcad_project::work_items::set_test_replace_failure(1);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"rollbacktest","confirm":true})).unwrap_err();
+    intcad_project::work_items::set_test_replace_failure(usize::MAX);
+    assert!(error.contains("injected replacement failure"), "{error}");
+    assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), base);
+    assert_eq!(std::fs::read(host.root.join("B.sc")).unwrap(), base);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(host.root.join("A.sc")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
 fn recovery_archive_multi_file_failure_writes_nothing() {
     let mut host = Host::new("archive-atomic");
     let base = design_bytes(9.0);
@@ -908,6 +928,22 @@ fn recovery_archive_multi_file_failure_writes_nothing() {
 }
 
 #[test]
+fn recovery_archive_refuses_an_oversize_current_file() {
+    let mut host = Host::new("archive-oversize");
+    let saved = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "oversizetest", &[("Box.sc", &saved, &base, Some(&base))]);
+    let limit = solidcraft_engine::io::limits::Kind::Design.limit();
+    let file = std::fs::OpenOptions::new().write(true).open(host.root.join("Box.sc")).unwrap();
+    file.set_len(limit + 1).unwrap();
+    drop(file);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"oversizetest","confirm":true})).unwrap_err();
+    assert!(error.contains("size limit") || error.contains("exceeds"), "{error}");
+    assert_eq!(std::fs::metadata(host.root.join("Box.sc")).unwrap().len(), limit + 1);
+}
+
+#[test]
 fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     let mut host = Host::new("archive-confirm");
     let saved = b"saved design";
@@ -917,8 +953,16 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
     let state = host.state();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), worktree, "nothing written before confirmation");
-    assert!(state["workItemsUnrecorded"]["restoreConfirm"].as_array().is_some_and(|files| !files.is_empty()), "{state}");
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true})).unwrap();
+    let files = state["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap();
+    assert!(!files.is_empty(), "{state}");
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":"0".repeat(64)})).unwrap_err();
+    assert!(error.contains("the file changed since you looked; review it again"), "{error}");
+    // A rescan drops the stale confirmation; ask again and pin the digest it shows now.
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null(), "a rescan clears the pinned confirmation");
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
+    let current = host.state()["workItemsUnrecorded"]["restoreConfirm"][0]["currentSha256"].as_str().unwrap().to_string();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":current})).unwrap();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved);
 }
 
@@ -936,7 +980,8 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "nothing written before confirmation");
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true})).unwrap();
+    let current = host.state()["workItemsUnrecorded"]["restoreConfirm"][0]["currentSha256"].as_str().unwrap().to_string();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":current})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
     host.wait_record();
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
