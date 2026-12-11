@@ -951,6 +951,7 @@ pub struct Window<'a> {
     enter_submits: bool,
     escape_closes: bool,
     closeable: bool,
+    blocking: bool,
     width: f32,
     body_padding: bool,
     page_rows: f32,
@@ -976,6 +977,7 @@ impl<'a> Window<'a> {
             enter_submits: true,
             escape_closes: true,
             closeable: true,
+            blocking: false,
             width: Tokens::get().form_card_width * 1.5,
             body_padding: true,
             page_rows: 16.0,
@@ -1061,6 +1063,7 @@ impl<'a> Window<'a> {
     pub fn required(mut self) -> Self {
         self.closeable = false;
         self.escape_closes = false;
+        self.blocking = true;
         self
     }
 
@@ -1280,7 +1283,7 @@ impl<'a> Window<'a> {
         });
         if let Some(shown) = &shown {
             scenario::publish_rect("dialog:window", shown.response.rect);
-            super::note_surface(ctx, shown.response.rect, false);
+            super::note_surface(ctx, shown.response.rect, self.blocking);
         }
         shown.and_then(|r| r.inner).unwrap_or((false, super::Action::None))
     }
