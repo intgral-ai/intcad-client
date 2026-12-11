@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Intcad · Account entry walkthrough #138</title>
+<style>
+  /* Built-in Light and Dark: desktop/assets/styles/ui/palettes.rs.
+     Menu::frame() uses dialog_body, dialog_border and radius_xl. */
+  :root {
+    color-scheme: light;
+    --app-bar: #343840; --app-bar-text: #e6eaf2;
+    --app-bar-hover-button: rgb(255 255 255 / calc(30 / 255)); --app-bar-separator: #8891a0;
+    --panel: #fafbfc; --popup: #fff; --popup-border: #d5dbe3;
+    --text: #262a32; --text-dim: #6e7480; --accent: #2678da; --accent-soft: #d6e6fa;
+    --form-error: #a1342c; --form-success: #276b2c;
+    --primary: #236ead; --primary-ink: #fff;
+    --viewport: #eef1f5; --toolbar: #f6f7f9; --border: #d0d4dc;
+    --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px; --radius-xl: 10px;
+    --s2: 2px; --s4: 4px; --s6: 6px; --s8: 8px; --s12: 12px;
+    --s14: 14px; --s16: 16px; --s24: 24px;
+    --font-body: 12px; --font-button: 13px; --font-heading: 14px;
+    --font-intro: 16px; --font-page-heading: 20px; --font-title: 22px;
+    --control-height: 28px; --app-bar-height: 34px;
+    --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --app-bar: #1c1f26; --panel: #272b34; --popup: #272b34; --popup-border: #3f4552;
+    --text: #dee2e8; --text-dim: #949ba8; --accent: #3a88ee; --accent-soft: #2a466e;
+    --form-error: #f06460; --form-success: #8fdb9a;
+    --primary: #3a88ee; --primary-ink: #000;
+    --viewport: #262b35; --toolbar: #272b34; --border: #3f4552;
+  }
+  * { box-sizing: border-box; }
+  html { scrollbar-gutter: stable; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--panel); color: var(--text); font: var(--font-body)/1.5 system-ui, sans-serif; }
+  h1, h2, h3, p { margin: 0; }
+  h2 { font-size: var(--font-heading); font-weight: 650; }
+  button, select, input { font: inherit; color: inherit; }
+  button, select, input:not([type="checkbox"]) {
+    min-height: var(--control-height); padding: var(--s2) var(--s8);
+    background: var(--popup); border: 1px solid var(--text-dim); border-radius: var(--radius-md);
+    font-size: var(--font-button);
+  }
+  button, summary, select, input[type="checkbox"] { cursor: pointer; }
+  button, summary { transition: background-color 140ms ease; }
+  button:hover, summary:hover { background: var(--accent-soft); }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  svg { width: var(--s16); height: var(--s16); flex: none; }
+  .row { display: flex; align-items: center; gap: var(--s8); }
+  .muted { color: var(--text-dim); }
+  .error { color: var(--form-error); }
+  .success { color: var(--form-success); }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); font-weight: 500; }
+  .primary:hover { background: var(--primary); text-decoration: underline; }
+  .shell { margin: var(--s16) auto; max-width: calc(100% - 2 * var(--s16)); width: var(--width); }
+  .intro { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--s4) var(--s16); margin-bottom: var(--s12); }
+  h1 { font-size: var(--font-page-heading); letter-spacing: -.02em; }
+  .window { container-type: inline-size; position: relative; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--viewport); }
+  .title-bar {
+    display: flex; align-items: center; gap: var(--s8); height: var(--app-bar-height);
+    padding: 0 var(--s8); background: var(--app-bar); color: var(--app-bar-text); border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+  .window-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-heading); }
+  .title-cluster, .window-buttons { display: flex; align-items: center; gap: var(--s2); flex: none; }
+  .title-item {
+    display: inline-flex; justify-content: center; align-items: center; gap: var(--s4);
+    padding: var(--s2) var(--s6); height: var(--control-height); min-width: var(--control-height);
+    background: transparent; color: inherit; border: 0; border-radius: var(--radius-sm); white-space: nowrap; font-size: var(--font-button);
+  }
+  .title-bar button:hover, .title-bar button[aria-expanded="true"], .title-bar button[aria-pressed="true"] { background: var(--app-bar-hover-button); }
+  .title-bar :focus-visible { outline-color: var(--app-bar-text); outline-offset: -2px; }
+  .window-buttons { border-inline-start: 1px solid var(--app-bar-separator); padding-inline-start: var(--s4); }
+  .window-buttons .title-item { min-width: 0; padding-inline: var(--s4); }
+  .account-wrap { position: relative; }
+  .account-value { min-width: 3ch; text-align: end; }
+  .title-item .zero { padding-inline: var(--s4); background: var(--popup); border-radius: var(--radius-sm); color: var(--form-error); }
+  .attention { font-weight: 750; }
+  .avatar { display: inline-grid; place-items: center; width: var(--control-height); height: var(--control-height); flex: none; border-radius: 50%; background: var(--accent-soft); color: var(--text); font-weight: 650; }
+  .title-item .avatar { width: var(--font-title); height: var(--font-title); }
+  .workarea { display: flex; min-height: 392px; align-items: stretch; }
+  .viewport { flex: 1; min-width: 0; position: relative; }
+  .viewport small { position: absolute; inset: auto auto var(--s12) var(--s16); color: var(--text); font-size: var(--font-body); }
+  .rail { width: min(100%, 400px); background: var(--panel); border-inline-start: 1px solid var(--border); }
+  .rail h2 { padding: var(--s8) var(--s12); border-bottom: 1px solid var(--border); }
+  .prompt { padding: var(--s8) var(--s12); border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: var(--s4) var(--s6); }
+  .prompt p { flex: 1; min-width: max-content; }
+  .panel {
+    position: absolute; z-index: 2; top: calc(var(--app-bar-height) + var(--s4)); right: var(--panel-right, 84px);
+    width: min(320px, calc(100% - var(--s16))); max-height: calc(100% - var(--app-bar-height) - var(--s4));
+    overflow: auto; padding: var(--s16);
+    background: var(--popup); border: 1px solid var(--popup-border); border-radius: var(--radius-xl);
+    box-shadow: 0 var(--s14) calc(var(--s24) + var(--s12)) color-mix(in srgb, var(--app-bar) 18%, transparent);
+  }
+  .panel.entering { animation: enter 220ms ease-out both; }
+  .panel-body { animation: update 140ms ease-out both; }
+  @keyframes enter { from { opacity: 0; transform: translateY(-8px); } }
+  @keyframes update { from { opacity: 0; } }
+  .panel-head { justify-content: space-between; margin-bottom: var(--s16); }
+  .close { padding-inline: var(--s4); display: grid; place-items: center; }
+  .stack > * + * { margin-top: var(--s8); }
+  .group { margin-top: var(--s16); }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--s8); margin-top: var(--s24); }
+  .identity { font-size: var(--font-body); font-weight: 650; }
+  .balance { font-size: var(--font-title); font-weight: 600; }
+  .device-code { font-size: var(--font-heading); font-weight: 750; letter-spacing: .08em; white-space: nowrap; }
+  .steps { display: flex; gap: var(--s8); list-style: none; padding: 0; margin: 0 0 var(--s16); }
+  .steps li { flex: 1; display: flex; gap: var(--s4); align-items: center; padding-bottom: var(--s4); border-bottom: 1px solid var(--border); }
+  .steps [aria-current="step"] { font-weight: 700; border-bottom: 2px solid var(--accent); }
+  .step-index { display: inline-grid; place-items: center; min-width: var(--s16); min-height: var(--s16); border-radius: 50%; }
+  [aria-current="step"] .step-index { background: var(--accent-soft); }
+  summary { width: fit-content; padding: var(--s4); margin-inline-start: calc(-1 * var(--s4)); border-radius: var(--radius-sm); font-size: var(--font-button); }
+  details > div { padding-top: var(--s4); }
+  .notice { position: absolute; inset: auto var(--s16) var(--s16) auto; background: var(--popup); border: 1px solid var(--popup-border); border-radius: var(--radius-md); padding: var(--s8) var(--s12); }
+  .bench, .browser, .legend { margin-top: var(--s12); padding: var(--s12) var(--s16); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--popup); }
+  .bench { display: flex; gap: var(--s8) var(--s16); flex-wrap: wrap; align-items: center; }
+  .bench h2, .browser h2 { font-size: var(--font-body); }
+  .bench label { display: inline-flex; align-items: center; gap: var(--s6); }
+  .bench input[type="checkbox"] {
+    appearance: none; display: inline-grid; place-content: center; margin: 0;
+    width: var(--s16); height: var(--s16);
+    border: 1px solid var(--text-dim); border-radius: var(--radius-sm); background: var(--popup);
+  }
+  .bench input[type="checkbox"]:checked { background: var(--accent-soft); }
+  .bench input[type="checkbox"]:checked::after {
+    content: ""; width: var(--s8); height: var(--s4);
+    border: solid var(--text); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg);
+  }
+  .browser, .legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s8) var(--s16); }
+  .legend p { flex: 1 1 240px; }
+  .marker { display: inline-block; border-radius: var(--radius-sm); padding: 0 var(--s4); background: var(--accent-soft); color: var(--text); font-family: var(--mono); font-weight: 700; }
+  .account-marker { position: absolute; inset: var(--app-bar-height) var(--s4) auto auto; z-index: 3; pointer-events: none; }
+  .marker { vertical-align: middle; }
+  @container (max-width: 800px) {
+    .account-label, .report-label { display: none; }
+    .title-item .attention { margin-inline-start: calc(-1 * var(--s2)); }
+  }
+  @container (max-width: 400px) {
+    .title-bar { padding-inline: var(--s4); gap: var(--s4); }
+    .panel { right: var(--s8) !important; }
+    .prompt p { min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+<main class="shell" id="shell">
+  <header class="intro"><h1 id="heading"></h1><p class="muted" id="subtitle"></p></header>
+  <section class="window" id="window">
+    <header class="title-bar" id="title-bar"></header>
+    <div class="workarea">
+      <div class="viewport" id="viewport"></div>
+      <section class="rail" id="feature" hidden></section>
+    </div>
+    <section class="panel" id="account-panel" role="region" aria-labelledby="panel-title" hidden></section>
+    <p class="notice success" id="notice" role="status" hidden></p>
+  </section>
+  <section class="browser" id="browser" hidden></section>
+  <section class="bench" id="bench"></section>
+  <section class="legend" id="legend" hidden></section>
+</main>
+<script>
+  const copy = {
+    heading: ["Account entry · #138", "账号入口 · #138"],
+    subtitle: ["Disposable walkthrough · Offline · Simulated data", "一次性走查原型 · 离线 · 模拟数据"],
+    host: ["Walkthrough controls", "走查控件"], scenario: ["Scenario", "场景"],
+    width: ["Window width", "窗口宽度"], theme: ["Theme", "主题"], light: ["Light", "浅色"], dark: ["Dark", "深色"],
+    language: ["Language", "语言"], annotations: ["Annotations", "标注"], reviewRail: ["Review rail", "审查侧栏"],
+    viewport: ["Modeling viewport", "建模视图"], assistant: ["Assistant", "助手"], settings: ["Settings", "设置"],
+    help: ["Help", "帮助"], report: ["Report a bug", "报告问题"], version: ["Version", "版本"],
+    closePanel: ["Close account panel", "关闭账号面板"],
+    account: ["Account", "账号"], intcad: ["Intcad account", "Intcad 账号"],
+    in: ["Sign in", "登录"], out: ["Sign out", "退出登录"], signing: ["Signing in…", "正在登录…"],
+    checking: ["Checking…", "正在确认…"], switch: ["Switch account", "切换账号"],
+    why: ["Chat and Review need an Intcad account. Modeling works without one.", "聊天和审查需要 Intcad 账号。建模无需登录。"],
+    start: ["Sign in with browser", "使用浏览器登录"], starting: ["Starting sign-in…", "正在开始登录…"],
+    browserStep: ["Browser", "浏览器"], confirmStep: ["Confirm", "确认"], doneStep: ["Done", "完成"],
+    steps: ["Sign-in steps", "登录步骤"],
+    compare: ["Your browser shows this code. Check that it matches, then confirm there.", "浏览器中会显示此代码。请核对代码是否一致，然后在浏览器中确认。"],
+    enter: ["Enter this code on the page.", "请在页面上输入此代码。"],
+    expires: ["Code expires in", "代码有效期剩余"], reopen: ["Open page again", "再次打开页面"],
+    openPage: ["Open sign-in page", "打开登录页面"], cancel: ["Cancel", "取消"],
+    manual: ["Use another device or browser", "使用其他设备或浏览器"], address: ["Page address", "页面地址"],
+    copy: ["Copy code", "复制代码"], copied: ["Code copied", "代码已复制"],
+    copyFailed: ["Select and copy the code manually.", "请选择代码并手动复制。"],
+    expired: ["The code expired before sign-in finished.", "代码在登录完成前已过期。"],
+    failed: ["Sign-in did not finish. Intcad account services are not available right now.", "登录未完成。Intcad 账号服务暂不可用。"],
+    retry: ["Try again", "重试"], signedAs: ["Signed in as", "已登录："], stillAs: ["Still signed in as", "仍登录为："],
+    swapHint: ["If the page signs you in as the same account, sign out on that page first.", "如果该页面仍将你登录到同一账号，请先在该页面退出登录。"],
+    credits: ["Credits", "点数"], available: ["available", "可用点数"],
+    held: ["held until earlier work settles", "点数暂扣，等待之前的操作结算"],
+    zero: ["No credits are available for billed tools. Chat still works.", "没有可用于计费工具的点数。聊天仍可使用。"],
+    unknown: ["Not updated · No snapshot yet", "未更新 · 尚无点数快照"], stale: ["Not updated · Last checked 3 minutes ago", "未更新 · 上次检查于 3 分钟前"],
+    refresh: ["Refresh", "刷新"], refreshing: ["Refreshing…", "正在刷新…"],
+    restore: ["Restoring your previous sign-in…", "正在恢复上次的登录…"],
+    verifySaved: ["Confirming your saved sign-in…", "正在确认已保存的登录…"],
+    outPending: ["Signing out…", "正在退出登录…"], outFailed: ["Sign-out did not finish. Intcad account services are not available right now.", "退出登录未完成。Intcad 账号服务暂不可用。"],
+    outRecovery: ["An earlier sign-out did not finish removing the saved sign-in. Finish it before signing in again.", "上次退出登录时，保存的登录信息尚未清除完毕。请先完成清除，再重新登录。"],
+    finishOut: ["Finish sign-out", "完成退出登录"], retryOut: ["Retry sign-out", "重试退出登录"],
+    upgradeText: ["This version of Intcad is no longer supported. Get the latest version to continue.", "此版本的 Intcad 已不再受支持。请获取最新版本以继续。"],
+    upgrade: ["Get the latest version", "获取最新版本"], upgradeDemo: ["Release page opened · Simulation", "已打开发布页面 · 模拟"],
+    delete: ["Delete account", "删除账号"], deleteGuide: ["See the account deletion guide in Help.", "请在帮助中查看账号删除指南。"],
+    deleteSafety: ["Deleting the account does not delete design files saved on this computer.", "删除账号不会删除保存在此计算机上的设计文件。"],
+    chat: ["Chat", "聊天"], review: ["Review", "审查"],
+    chatPrompt: ["Sign in to your Intcad account to use Chat.", "登录 Intcad 账号后即可使用聊天。"],
+    reviewPrompt: ["Sign in to your Intcad account to use Review.", "登录 Intcad 账号后即可使用审查。"],
+    show: ["Show sign-in", "显示登录面板"], retryPrompt: ["Sign-in did not finish.", "登录未完成。"],
+    browserDemo: ["Simulated browser", "模拟浏览器"], browserFilled: ["Browser opened at the sign-in page, code filled in", "已在浏览器中打开登录页面，代码已填入"],
+    browserEmpty: ["Browser opened at the sign-in page", "已在浏览器中打开登录页面"],
+    confirm: ["Confirm sign-in", "确认登录"], codeField: ["Sign-in code", "登录代码"],
+    demoAttention: ["Window requested attention without taking focus · Simulation", "窗口请求提示，未抢占焦点 · 模拟"],
+    A: ["The account stays before the window buttons, even in compact form.", "即使采用紧凑样式，账号入口也始终位于窗口按钮之前。"],
+    B: ["One primary action, in the same anchored account panel.", "同一个定位固定的账号面板，只提供一个主要操作。"],
+    C: ["Compare the visible code; waiting has no primary button.", "核对可见代码；等待时没有主要按钮。"],
+    D: ["Available and held are distinct; identity and known balance use neutral ink.", "区分可用点数和暂扣点数；账号与已知余额使用中性色。"],
+    E: ["Zero is stated in words; Chat still works.", "用文字说明无可用点数；聊天仍可使用。"],
+    F: ["The feature uses one prompt and sends you to the same panel.", "功能区只显示一行提示，并打开同一个账号面板。"],
+    G: ["Done confirms which account signed in.", "完成步骤确认登录的账号。"],
+    H: ["A reason and a way forward replace an expired or failed attempt.", "登录过期或失败时，显示原因和下一步。"],
+    I: ["Fallback keeps the code visible and puts Copy code beside it.", "备用流程保留可见代码，并在旁边显示复制代码。"],
+    J: ["A stale balance stays neutral and gives its age and a refresh action.", "过时的余额保持中性色，并显示时间和刷新操作。"],
+    K: ["Checking a saved sign-in does not present it as signed in.", "检查保存的登录时，不显示为已登录。"],
+    L: ["Attention has a mark and an explicit next step or pending label.", "需要注意时显示标记，并明确下一步或正在进行的操作。"],
+    M: ["The switch hint explains what to do if the browser returns the same account.", "切换提示说明在浏览器返回同一账号时该怎么办。"],
+    N: ["The Browser step acknowledges the press immediately.", "浏览器步骤立即反馈按下的操作。"],
+    O: ["This build has no account support, so there is no account control.", "此版本不支持账号功能，因此没有账号入口。"],
+    P: ["No saved balance is shown as an ellipsis, with an explicit refresh state.", "没有已保存的余额时显示省略号，并明确说明刷新状态。"]
+  };
+  const scenarios = {
+    "signed-out": ["Signed out", "未登录"], starting: ["Sign-in starting", "正在开始登录"],
+    waiting: ["Waiting · compare code", "等待 · 核对代码"], manual: ["Waiting · enter code", "等待 · 输入代码"],
+    "switch-waiting": ["Switch account · waiting", "切换账号 · 等待"],
+    expired: ["Code expired", "代码过期"], failed: ["Sign-in failed", "登录失败"],
+    "signed-in": ["Signed in · credits", "已登录 · 有点数"], zero: ["Signed in · zero", "已登录 · 无点数"],
+    unknown: ["Credits unknown", "点数未知"], refreshing: ["Credits refreshing", "正在刷新点数"], stale: ["Credits stale", "点数未更新"],
+    restoring: ["Restoring saved sign-in", "正在恢复保存的登录"],
+    verifying: ["Confirming saved sign-in", "正在确认保存的登录"],
+    "sign-out-pending": ["Sign-out pending", "正在退出登录"],
+    "sign-out-recovery": ["Sign-out recovery", "恢复退出登录"],
+    "sign-out-failed": ["Sign-out failed", "退出登录失败"], upgrade: ["Upgrade required", "需要升级"],
+    "just-signed-in": ["Just signed in", "刚刚登录"], "same-account": ["Switch account · same account", "切换账号 · 同一账号"],
+    unsupported: ["Account support unavailable", "不支持账号功能"]
+  };
+  const icons = {
+    account: '<circle cx="8" cy="5" r="2.4"/><path d="M2.6 13c.3-2.6 2.4-4 5.4-4s5.1 1.4 5.4 4z"/>',
+    assistant: '<path d="M2 3h12v8H8l-3 3v-3H2zM5 7h6"/>',
+    settings: '<path d="m6 2-.7 2.1-2.2.5-1 2 1.5 1.6-.2 2.3 1.8 1.2 1.9-.8 1.9 1.2 1.9-1.2-.1-2.3 1.5-1.6-1-2-2.2-.5L8.4 2z"/><circle cx="7.2" cy="7.3" r="1.6"/>',
+    help: '<circle cx="8" cy="8" r="6"/><path d="M6.4 6a1.6 1.6 0 1 1 2.7 1.2c-.8.6-1.1 1-1.1 1.7m0 2.2h.01"/>',
+    report: '<path d="M5 5h6v6a3 3 0 0 1-6 0zm1-2 2 2 2-2M3 7h2m6 0h2M2 10h3m6 0h3M3 13l2-1m6 0 2 1M8 6v6"/>',
+    min: '<path d="M4 8h8"/>', max: '<rect x="4" y="4" width="8" height="8"/>', close: '<path d="m4 4 8 8m0-8-8 8"/>',
+    lock: '<rect x="4" y="7" width="8" height="6" rx="1"/><path d="M6 7V5a2 2 0 0 1 4 0v2"/>',
+    check: '<path d="m3.5 8 3 3L13 4.5"/>'
+  };
+  const icon = name => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+  const q = selector => document.querySelector(selector);
+  const params = new URLSearchParams(location.hash.slice(1));
+  const widths = ["1600", "1100", "800", "520"];
+  const email = "name@example.com";
+  const code = "BCDF-GHJK";
+  const address = "https://example.com/sign-in";
+  const byState = Object.hasOwn(scenarios, params.get("state")) ? params.get("state") : "signed-out";
+  const theme = params.get("theme") === "dark" ? "dark" : "light";
+  const s = {
+    state: byState, theme, lang: params.get("lang") === "zh" ? "zh" : "en",
+    width: widths.includes(params.get("width")) ? params.get("width") : "1100",
+    feature: ["chat", "review"].includes(params.get("feature")) ? params.get("feature") : "",
+    open: params.has("panel") ? params.get("panel") === "1" : params.has("state") && byState !== "unsupported",
+    annotations: params.get("annotations") === "1", browser: params.get("browser") === "1" && ["waiting", "manual", "switch-waiting"].includes(byState), switching: byState === "switch-waiting",
+    until: Date.now() + 272000, opener: "account", source: "", notice: "", attention: false,
+    manualOpen: params.get("disclosure") === "1", deleteOpen: false, copied: "", lastKnown: false
+  };
+  const l = key => copy[key][s.lang === "zh" ? 1 : 0];
+  const button = (action, label, className = "", extra = "") => `<button type="button" data-action="${action}" class="${className}" ${extra}>${label}</button>`;
+  const marker = letter => s.annotations ? `<span class="marker" aria-hidden="true">[${letter}]</span>` : "";
+  const waitingStates = ["waiting", "manual", "switch-waiting"];
+  const signInStates = ["starting", ...waitingStates, "expired", "failed"];
+  const checkingStates = ["restoring", "verifying"];
+  const signedStates = ["signed-in", "zero", "unknown", "refreshing", "stale", "just-signed-in", "same-account"];
+  const attentionStates = ["sign-out-pending", "sign-out-recovery", "sign-out-failed", "upgrade"];
+  const balance = () => s.state === "zero" ? "0" : s.state === "unknown" || (s.state === "refreshing" && !s.lastKnown) ? "…" : "128";
+  const available = value => s.lang === "zh" ? `可用点数：${value}` : `${value} credits available`;
+  const avatar = `<span class="avatar" aria-hidden="true">${email[0].toUpperCase()}</span>`;
+  const identity = `<bdi>${email}</bdi>`;
+  const confirmation = key => `${l(key)} ${identity}`;
+  const handle = name => `data-handle="account:${name}"`;
+  const wrapActions = (...buttons) => `<div class="actions">${buttons.join("")}</div>`;
+  const note = (key, kind = "") => `<p class="${kind}" role="status">${l(key)}</p>`;
+  const find = action => q(`[data-action="${action}"]`);
+  const focus = action => find(action)?.focus();
+  let transitionTimer;
+
+  function titleBar() {
+    const signed = signedStates.includes(s.state);
+    const checking = checkingStates.includes(s.state);
+    const attention = attentionStates.includes(s.state);
+    const label = signed ? balance() : checking ? l("checking") : attention ? l("account") : signInStates.includes(s.state) ? l("signing") : l("in");
+    const title = signed
+      ? `${l("account")}: ${email}, ${balance() === "…" ? l("unknown") : available(balance())}${s.state === "stale" ? ` · ${l("stale")}` : ""}`
+      : `${l("intcad")}: ${attention ? l(({upgrade:"upgrade", "sign-out-pending":"outPending", "sign-out-recovery":"finishOut", "sign-out-failed":"retryOut"})[s.state]) : label}`;
+    const account = s.state === "unsupported" ? "" : `<div class="account-wrap">
+      ${button("account", `${signed || checking ? avatar : icon("account")}${attention ? '<span class="attention" aria-hidden="true">!</span>' : ""}
+        <span class="account-label ${signed ? "account-value mono" : ""} ${s.state === "zero" ? "zero" : ""}">${label}</span>`, "title-item",
+      `data-handle="titlebar:account" aria-label="${title}" title="${title}" aria-expanded="${s.open}" aria-controls="account-panel"`)}
+      <span class="account-marker">${marker("A")}</span>
+    </div>`;
+    q("#title-bar").innerHTML = `<strong class="window-title">Intcad</strong><div class="title-cluster">
+      ${button("chat", icon("assistant"), "title-item", `title="${l("assistant")}" aria-label="${l("assistant")} · ${l("chat")}" aria-pressed="${s.feature === "chat"}"`)}
+      <span class="title-item" title="${l("settings")}">${icon("settings")}</span>
+      <span class="title-item" title="${l("help")}">${icon("help")}</span>
+      <span class="title-item" title="${l("report")}">${icon("report")}<span class="report-label">${l("report")}</span></span>
+      <span class="title-item" title="${l("version")}">v0.1.4</span>${account}
+      </div><div class="window-buttons" aria-hidden="true">
+        ${["min", "max", "close"].map(glyph => `<span class="title-item">${icon(glyph)}</span>`).join("")}
+      </div>`;
+    const anchor = find("account");
+    if (anchor) q("#window").style.setProperty("--panel-right", `${q("#window").getBoundingClientRect().right - anchor.getBoundingClientRect().right - 1}px`);
+  }
+
+  function featurePanel() {
+    const feature = q("#feature");
+    feature.hidden = !s.feature;
+    q("#viewport").innerHTML = `<small>${l("viewport")}</small>`;
+    if (!s.feature) return;
+    const signedOut = s.state === "signed-out";
+    const action = signedOut ? "prompt-in" : "prompt-show";
+    const message = signedOut ? `${s.feature}Prompt` : ["expired", "failed"].includes(s.state) ? "retryPrompt" : "signing";
+    const prompt = signedOut || signInStates.includes(s.state)
+      ? `<div class="prompt row">${icon("lock")}<p>${l(message)}</p>
+           ${button(action, l(signedOut ? "in" : "show"), "", `data-handle="${s.feature === "chat" ? "agent_chat" : "review"}:sign_in"`)}</div>` : "";
+    feature.innerHTML = `<h2 tabindex="-1" data-action="feature-heading">${l(s.feature)} ${prompt ? marker("F") : ""}</h2>${prompt}`;
+  }
+
+  function steps(active) {
+    return `<ol class="steps" aria-label="${l("steps")}">${["browserStep", "confirmStep", "doneStep"].map((key, index) =>
+      `<li ${index === active ? 'aria-current="step"' : ""}><span class="step-index" aria-hidden="true">${index < active ? "✓" : index + 1}</span>${l(key)}</li>`).join("")}</ol>`;
+  }
+
+  function copyButton() {
+    return button("copy", l("copy")) + (s.copied ? note(s.copied, "muted") : "");
+  }
+
+  function waitingPanel() {
+    const manual = s.state === "manual";
+    return `${steps(1)}<div class="stack">
+      <p>${l(manual ? "enter" : "compare")} ${marker(manual ? "I" : "C")}</p>
+      <div class="row"><code class="device-code mono">${code}</code>${manual ? copyButton() : ""}</div>
+      <p class="muted">${l("expires")} <time class="mono" id="countdown">${remaining()}</time></p>
+      ${s.state === "switch-waiting" ? `<p class="muted">${l("swapHint")} ${marker("M")}</p>` : ""}
+      </div>${wrapActions(button("reopen", l(s.browser || s.openedOnce ? "reopen" : "openPage"), "", handle("sign_in_browser")), button("cancel", l("cancel")))}
+      <details class="group" id="manual-disclosure" ${s.manualOpen ? "open" : ""}><summary>${l("manual")}</summary>
+      <div class="stack"><p class="muted">${l("address")}</p><p class="mono">${address}</p>${manual ? "" : copyButton()}</div></details>`;
+  }
+
+  function signedPanel() {
+    const done = ["just-signed-in", "same-account"].includes(s.state);
+    const zero = s.state === "zero";
+    const value = balance();
+    const number = `<data class="balance mono" value="${value}">${value}</data>`;
+    const status = ({unknown:"unknown", refreshing:s.lastKnown ? "stale" : "unknown", stale:"stale"})[s.state];
+    return `${done ? `${steps(2)}<p class="success" role="status">${confirmation(s.state === "same-account" ? "stillAs" : "signedAs")} ${marker("G")}</p>` : ""}
+      <div class="row ${done ? "group" : ""}">${avatar}<div><p class="identity">${identity}</p><p class="muted">${l("intcad")}</p></div></div>
+      <div class="group stack"><h2>${l("credits")} ${marker(zero ? "E" : s.state === "stale" ? "J" : status ? "P" : "D")}</h2>
+      <p class="${zero ? "error" : ""}">${s.lang === "zh" ? `${l("available")}：${number}` : `${number} ${l("available")}`}</p>
+      ${value === "128" ? `<p class="muted"><span class="mono">2</span> ${l("held")}</p>` : ""}
+      ${zero ? `<p class="error">${l("zero")}</p>` : ""}
+      ${status ? note(status, "muted") : ""}
+      ${status ? button("refresh", l(s.state === "refreshing" ? "refreshing" : "refresh"), "", `${handle("refresh_credits")} ${s.state === "refreshing" ? 'aria-disabled="true"' : ""}`) : ""}
+      </div>${wrapActions(button("switch", l("switch"), "", handle("switch_account")), button("sign-out", l("out"), "", handle("sign_out")))}
+      <details class="group" id="delete-disclosure" ${s.deleteOpen ? "open" : ""}><summary>${l("delete")}</summary>
+      <div class="stack"><p>${l("deleteGuide")}</p><p class="muted">${l("deleteSafety")}</p></div></details>`;
+  }
+
+  function accountBody() {
+    if (waitingStates.includes(s.state)) return waitingPanel();
+    if (signedStates.includes(s.state)) return signedPanel();
+    switch (s.state) {
+      case "signed-out": return `<p>${l("why")} ${marker("B")}</p>${wrapActions(button("start", l("start"), "primary", handle("sign_in")))}`;
+      case "starting": return `${steps(0)}<p role="status">${l("starting")} ${marker("N")}</p>${wrapActions(button("cancel", l("cancel")))}`;
+      case "expired": case "failed": return `${steps(1)}<p class="error" role="status">${l(s.state)} ${marker("H")}</p>
+        ${wrapActions(button("retry", l("retry"), "primary", handle("sign_in")))}`;
+      case "restoring": case "verifying": return `<p role="status">${l(s.state === "verifying" ? "verifySaved" : "restore")} ${marker("K")}</p>
+        ${wrapActions(button("restore", l("retry")), button("sign-out", l("out"), "", handle("sign_out")))}`;
+      case "sign-out-pending": return `<p role="status">${l("outPending")} ${marker("L")}</p>`;
+      case "sign-out-recovery": case "sign-out-failed": return `<p class="${s.state === "sign-out-failed" ? "error" : ""}">${l(s.state === "sign-out-failed" ? "outFailed" : "outRecovery")} ${marker("L")}</p>
+        ${wrapActions(button("sign-out", l(s.state === "sign-out-failed" ? "retryOut" : "finishOut"), "", handle("sign_out")))}`;
+      case "upgrade": return `<p class="error">${l("upgradeText")} ${marker("L")}</p>${wrapActions(button("upgrade", l("upgrade")))}`;
+      default: return "";
+    }
+  }
+
+  function browserPanel() {
+    const browser = q("#browser");
+    browser.hidden = !s.browser;
+    const manual = s.state === "manual";
+    if (!s.browser) {
+      browser.replaceChildren();
+      return;
+    }
+    browser.innerHTML = `<h2>${l("browserDemo")}</h2><p class="muted">${l(manual ? "browserEmpty" : "browserFilled")}</p>
+      ${manual ? `<label class="row">${l("codeField")} <input id="browser-code" class="mono" size="10" maxlength="9" autocomplete="off" spellcheck="false"></label>` : `<code class="device-code mono">${code}</code>`}
+      ${button("confirm", l("confirm"), "", manual ? "disabled" : "")}`;
+  }
+
+  function select(id, title, entries, selected) {
+    return `<label>${title} <select id="${id}">${entries.map(([value, label]) =>
+      `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
+  }
+
+  function hostControls() {
+    const localIndex = s.lang === "zh" ? 1 : 0;
+    q("#bench").innerHTML = `<h2>${l("host")}</h2>
+      ${select("state", l("scenario"), Object.entries(scenarios).map(([key, names]) => [key, names[localIndex]]), s.state)}
+      ${select("width", l("width"), widths.map(width => [width, `${width} px`]), s.width)}
+      ${select("theme", l("theme"), [["light", l("light")], ["dark", l("dark")]], s.theme)}
+      ${select("lang", l("language"), [["en", "EN"], ["zh", "中文"]], s.lang)}
+      <label><input type="checkbox" id="review" ${s.feature === "review" ? "checked" : ""}>${l("reviewRail")}</label>
+      <label><input type="checkbox" id="annotations" ${s.annotations ? "checked" : ""}>${l("annotations")}</label>`;
+  }
+
+  function render(target) {
+    const active = document.activeElement;
+    const previousAction = active?.dataset.action;
+    const previousId = active?.id;
+    const previousValue = q("#browser-code")?.value;
+    const previousSummary = active?.tagName === "SUMMARY" ? active.parentElement.id : "";
+    const inPanel = q("#account-panel").contains(active);
+    document.documentElement.lang = s.lang === "zh" ? "zh-CN" : "en";
+    document.documentElement.dataset.theme = s.theme;
+    q("#shell").style.setProperty("--width", `${s.width}px`);
+    q("#heading").textContent = l("heading");
+    q("#subtitle").textContent = l("subtitle");
+    titleBar();
+    featurePanel();
+    const panel = q("#account-panel");
+    const entry = panel.hidden && s.open;
+    panel.hidden = !s.open || s.state === "unsupported";
+    panel.classList.toggle("entering", entry);
+    if (!panel.hidden) {
+      panel.innerHTML = `<div class="row panel-head"><h2 id="panel-title" tabindex="-1" data-action="panel-heading">${l("intcad")}</h2>
+        ${button("close", icon("close"), "close", `aria-label="${l("closePanel")}" title="${l("closePanel")}"`)}</div>
+        <div class="panel-body">${accountBody()}</div>`;
+    } else {
+      panel.replaceChildren();
+    }
+    q("#notice").hidden = !s.notice;
+    q("#notice").innerHTML = s.notice === "upgradeDemo" ? l(s.notice) : s.notice ? confirmation(s.notice) : "";
+    browserPanel();
+    hostControls();
+    const legend = q("#legend");
+    legend.hidden = !s.annotations && !s.attention;
+    const letters = new Set([...q("#window").querySelectorAll(".marker")].map(element => element.textContent[1]));
+    if (s.annotations && s.state === "unsupported") letters.add("O");
+    legend.innerHTML = [...letters].map(letter => `<p>${marker(letter)} ${l(letter)}</p>`).join("") +
+      (s.attention ? `<p role="status">${l("demoAttention")}</p>` : "");
+    if (previousValue && q("#browser-code")) {
+      q("#browser-code").value = previousValue;
+      find("confirm").disabled = previousValue !== code;
+    }
+    if (target) focus(target);
+    else if (previousSummary && q(`#${previousSummary} > summary`)) q(`#${previousSummary} > summary`).focus();
+    else if (previousId && document.getElementById(previousId)) document.getElementById(previousId).focus();
+    else if (previousAction && find(previousAction)) focus(previousAction);
+    else if (inPanel && s.open) focus("panel-heading");
+  }
+
+  function remaining() {
+    const seconds = Math.max(0, Math.ceil((s.until - Date.now()) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+
+  function setState(state) {
+    clearTimeout(transitionTimer);
+    transitionTimer = undefined;
+    s.state = state;
+    s.browser = false;
+    s.openedOnce = waitingStates.includes(state);
+    s.until = Date.now() + 272000;
+    s.manualOpen = s.deleteOpen = false;
+    s.copied = s.notice = "";
+    s.attention = false;
+  }
+
+  function start(trusted, switching = false) {
+    setState("starting");
+    s.switching = switching;
+    s.open = true;
+    render("panel-heading");
+    transitionTimer = setTimeout(() => {
+      setState(s.switching ? "switch-waiting" : "waiting");
+      s.browser = s.openedOnce = trusted;
+      render();
+    }, 700);
+  }
+
+  function closePanel() {
+    s.open = false;
+    if (["just-signed-in", "same-account"].includes(s.state)) setState("signed-in");
+    const opener = s.opener;
+    render();
+    const successor = opener.startsWith("prompt-") && (find("prompt-in") || find("prompt-show"))?.dataset.action;
+    focus(find(opener) ? opener : successor || (s.source ? "feature-heading" : "account"));
+  }
+
+  function complete() {
+    const confirmationKey = s.switching ? "stillAs" : "signedAs";
+    const result = s.switching ? "same-account" : "just-signed-in";
+    setState(s.open ? result : "signed-in");
+    s.attention = true; // The simulated browser had focus. No real attention request is made.
+    if (!s.open) s.notice = confirmationKey;
+    const source = s.source;
+    // The feature prompt disappears after success; its own panel is the return target.
+    render(source && s.feature === source ? "feature-heading" : s.open ? "panel-heading" : "account");
+  }
+
+  function signOut() {
+    setState("sign-out-pending");
+    s.source = "";
+    render("panel-heading");
+    transitionTimer = setTimeout(() => { setState("signed-out"); render(); }, 700);
+  }
+
+  function refresh() {
+    if (s.state === "refreshing" && transitionTimer) return;
+    s.lastKnown = balance() === "128";
+    setState("refreshing");
+    render("refresh");
+    transitionTimer = setTimeout(() => { setState("signed-in"); render("panel-heading"); }, 700);
+  }
+
+  async function copyCode() {
+    const state = s.state;
+    const codeElement = q(".panel .device-code");
+    if (!codeElement) return;
+    const range = document.createRange();
+    range.selectNodeContents(codeElement);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    let copied = document.execCommand("copy");
+    if (!copied && navigator.clipboard) {
+      try { await navigator.clipboard.writeText(code); copied = true; } catch { /* Keep the manual selection. */ }
+    }
+    if (state !== s.state) return;
+    if (copied) selection.removeAllRanges();
+    s.copied = copied ? "copied" : "copyFailed";
+    // Update only the feedback, so a user can still copy the selected code on failure.
+    const control = find("copy");
+    if (control) {
+      if (control.nextElementSibling?.matches('[role="status"]')) control.nextElementSibling.remove();
+      control.insertAdjacentHTML("afterend", note(s.copied, "muted"));
+    }
+  }
+
+  document.addEventListener("click", event => {
+    const action = event.target.closest("button")?.dataset.action;
+    switch (action) {
+      case "account":
+        if (s.open) closePanel();
+        else { s.opener = "account"; s.open = true; s.notice = ""; render("panel-heading"); }
+        break;
+      case "close": closePanel(); break;
+      case "chat": s.feature = s.feature === "chat" ? "" : "chat"; render("chat"); break;
+      case "prompt-in": s.opener = action; s.source = s.feature; start(event.isTrusted); break;
+      case "prompt-show": s.opener = action; s.open = true; render("panel-heading"); break;
+      case "start": start(event.isTrusted); break;
+      case "retry": start(event.isTrusted, s.switching); break;
+      case "switch": s.source = ""; start(event.isTrusted, true); break;
+      case "reopen":
+        if (event.isTrusted) { s.browser = s.openedOnce = true; render("reopen"); }
+        break;
+      case "confirm": if (s.browser && waitingStates.includes(s.state)) complete(); break;
+      case "cancel":
+        setState("signed-out");
+        if (s.opener === "prompt-show") s.opener = "prompt-in";
+        render(s.open ? "start" : "account");
+        break;
+      case "copy": void copyCode(); break;
+      case "sign-out": signOut(); break;
+      case "refresh":
+        if (event.target.closest("button").getAttribute("aria-disabled") !== "true") refresh();
+        break;
+      case "restore":
+        setState("verifying");
+        render("panel-heading");
+        transitionTimer = setTimeout(() => { setState("signed-in"); render(); }, 700);
+        break;
+      case "upgrade": s.notice = "upgradeDemo"; render("upgrade"); break;
+    }
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && s.open) {
+      event.preventDefault();
+      closePanel();
+    }
+  });
+
+  document.addEventListener("input", event => {
+    if (event.target.id === "browser-code") find("confirm").disabled = event.target.value !== code;
+  });
+
+  document.addEventListener("toggle", event => {
+    if (!event.target.isConnected) return;
+    if (event.target.id === "manual-disclosure") s.manualOpen = event.target.open;
+    if (event.target.id === "delete-disclosure") s.deleteOpen = event.target.open;
+  }, true);
+
+  q("#bench").addEventListener("change", ({target}) => {
+    const {id, value, checked} = target;
+    if (id === "state") {
+      setState(value);
+      s.open = value !== "unsupported";
+      s.opener = "account";
+      s.source = "";
+      s.switching = value === "switch-waiting" || value === "same-account";
+      s.lastKnown = false;
+      if (value === "refreshing") {
+        transitionTimer = setTimeout(() => { setState("signed-in"); render(); }, 2400);
+      }
+    }
+    if (["width", "theme", "lang"].includes(id)) s[id] = value;
+    if (id === "review") s.feature = checked ? "review" : "";
+    if (id === "annotations") s.annotations = checked;
+    render();
+  });
+
+  setInterval(() => {
+    if (!waitingStates.includes(s.state)) return;
+    if (Date.now() >= s.until) { setState("expired"); render(); }
+    else if (q("#countdown")) q("#countdown").textContent = remaining();
+  }, 250);
+  window.addEventListener("resize", () => {
+    const anchor = find("account");
+    if (anchor) q("#window").style.setProperty("--panel-right", `${q("#window").getBoundingClientRect().right - anchor.getBoundingClientRect().right - 1}px`);
+  });
+  s.openedOnce = waitingStates.includes(s.state);
+  render();
+</script>
+</html>
