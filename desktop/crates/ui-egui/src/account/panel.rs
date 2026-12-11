@@ -1,8 +1,9 @@
-//! The home-page account summary and the application bar's credit status chip.
+//! The home-page account summary, the permanent application-bar account button and the shared
+//! account menu.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use egui::{Align2, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{Align2, FontId, Id, Rect, Sense, Ui, pos2, vec2};
 use intcad_entitlement::RefusalCode;
 
 use crate::SolveApp;
@@ -33,16 +34,6 @@ impl PromptContext {
             Self::Review => "review:sign_in",
         }
     }
-}
-
-/// How the caption chip reads: neutral for unknown or settling state, green for a usable balance,
-/// and the error ink for a blocked or empty balance. The short label always carries the meaning,
-/// so colour is never the only signal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChipTone {
-    Neutral,
-    Available,
-    Blocked,
 }
 
 /// Draw the product account and available credits on the start page.
@@ -179,84 +170,156 @@ pub fn show_summary(app: &mut SolveApp, ui: &mut Ui) -> bool {
     true
 }
 
-/// The short, localized caption label for the permanent account entry. A signed-out build with
-/// account support says "Sign in"; a signed-in account reports its credit state.
-pub(crate) fn chip_label(app: &SolveApp, view: &AccountView) -> Option<String> {
-    if !view.signed_in {
-        if view.sign_in_state.recovering()
-            || needs_sign_out_attention(view)
-            || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
-        {
-            return Some(app.tr("account.title").to_string());
-        }
-        return view.sign_in_visible.then(|| app.tr("account.sign_in").to_string());
+/// What the permanent account button shows. Text carries the meaning; colour only reinforces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AccountButton {
+    SignIn,
+    SigningIn,
+    Checking,
+    Attention,
+    Credits { email: Option<String>, credits: Option<u64> },
+}
+
+/// The account button's compact square and app-bar height: the same size and hover as Settings.
+const ACCOUNT_COMPACT_WIDTH: f32 = 32.0;
+const ACCOUNT_MARK: f32 = 22.0;
+const ACCOUNT_ICON: f32 = 20.0;
+const ACCOUNT_GAP: f32 = 6.0;
+const ACCOUNT_PADDING: f32 = 8.0;
+
+/// The state the permanent account entry is in, or `None` when this build offers no entry (no
+/// installed port, or no sign-in action to offer).
+fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
+    if !menu_available(app) {
+        return None;
     }
-    Some(match view.available {
-        Some(credits) if credits > 0 => crate::i18n::format("account.chip_credits", &[("credits", &credits.to_string())]),
-        Some(_) if view.held > 0 => app.tr("account.chip_settling").to_string(),
-        Some(_) => app.tr("account.chip_zero").to_string(),
-        None if view.held > 0 => app.tr("account.chip_settling").to_string(),
-        None => app.tr("account.chip_unknown").to_string(),
+    if view.sign_in_state.recovering() {
+        return Some(AccountButton::Checking);
+    }
+    if needs_sign_out_attention(view) || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
+        return Some(AccountButton::Attention);
+    }
+    if view.signed_in {
+        return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available });
+    }
+    if matches!(view.sign_in_state, SignInState::Starting | SignInState::Waiting | SignInState::Expired | SignInState::Failed)
+        || matches!(app.account.pending_action(), Some(Action::SignIn | Action::OpenSignInBrowser))
+    {
+        return Some(AccountButton::SigningIn);
+    }
+    view.sign_in_visible.then_some(AccountButton::SignIn)
+}
+
+fn account_email(state: &AccountButton) -> Option<&str> {
+    match state {
+        AccountButton::Credits { email, .. } => email.as_deref(),
+        _ => None,
+    }
+}
+
+/// The button's short visible text: the sign-in action, its progress, or the available number.
+fn account_text(app: &SolveApp, state: &AccountButton) -> String {
+    match state {
+        AccountButton::SignIn => app.tr("account.sign_in").to_string(),
+        AccountButton::SigningIn => app.tr("account.signing_in").to_string(),
+        AccountButton::Checking => app.tr("account.checking").to_string(),
+        AccountButton::Attention => app.tr("account.title").to_string(),
+        AccountButton::Credits { credits: Some(credits), .. } => credits.to_string(),
+        AccountButton::Credits { credits: None, .. } => "…".to_string(),
+    }
+}
+
+/// The label's font: the available number is monospace with tabular figures, so a refreshed
+/// balance does not move the controls beside it.
+fn account_font(t: &Tokens, state: &AccountButton) -> FontId {
+    match state {
+        AccountButton::Credits { .. } => FontId::monospace(t.font_button),
+        _ => FontId::proportional(t.font_button),
+    }
+}
+
+/// The account button's accessible name: it states the account and its credits, and the same text
+/// is the button's tooltip.
+pub(crate) fn account_label(app: &SolveApp, view: &AccountView) -> Option<String> {
+    Some(match account_state(app, view)? {
+        AccountButton::SignIn => app.tr("account.a11y_signed_out").to_string(),
+        AccountButton::SigningIn => app.tr("account.a11y_signing_in").to_string(),
+        AccountButton::Checking => app.tr("account.a11y_checking").to_string(),
+        AccountButton::Attention => app.tr("account.a11y_attention").to_string(),
+        AccountButton::Credits { email: Some(email), credits: Some(credits) } => {
+            crate::i18n::format("account.a11y_credits", &[("email", &email), ("credits", &credits.to_string())])
+        }
+        AccountButton::Credits { email: Some(email), credits: None } => {
+            crate::i18n::format("account.a11y_credits_unknown", &[("email", &email)])
+        }
+        AccountButton::Credits { email: None, credits: Some(credits) } => {
+            crate::i18n::format("account.a11y_credits_no_email", &[("credits", &credits.to_string())])
+        }
+        AccountButton::Credits { email: None, credits: None } => app.tr("account.a11y_credits_unknown_no_email").to_string(),
     })
 }
 
-/// The chip's tone. Unknown and settling stay neutral; only a usable balance or a blocked/empty
-/// one changes the ink.
-pub(crate) fn chip_tone(view: &AccountView) -> ChipTone {
-    if !view.signed_in {
-        return ChipTone::Neutral;
+/// The width the account button needs for the bar's right-cluster reservation: its compact square
+/// (32 px) or the full label's measured width.
+pub(crate) fn account_button_width(ui: &Ui, app: &SolveApp, compact: bool) -> Option<f32> {
+    let state = account_state(app, app.account.view())?;
+    if compact {
+        return Some(ACCOUNT_COMPACT_WIDTH);
     }
-    if view.available == Some(0) || view.tool_blocked.is_some_and(|code| !matches!(code, RefusalCode::CreditsHeld)) {
-        ChipTone::Blocked
-    } else if view.available.is_some_and(|credits| credits > 0) {
-        ChipTone::Available
-    } else {
-        ChipTone::Neutral
-    }
-}
-
-/// The width the chip needs at the shared font, for the bar's right-cluster reservation.
-pub(crate) fn status_chip_width(ui: &Ui, app: &SolveApp) -> Option<f32> {
-    if !app.account.is_installed() {
-        return None;
-    }
-    let label = chip_label(app, app.account.view())?;
     let t = Tokens::get();
-    let galley = ui.painter().layout_no_wrap(label, FontId::proportional(t.font_small), t.app_bar_text);
-    Some(galley.size().x + 16.0)
+    let text = account_text(app, &state);
+    let galley = ui.painter().layout_no_wrap(text, account_font(&t, &state), t.app_bar_text);
+    let mark = if account_email(&state).is_some() { ACCOUNT_MARK } else { ACCOUNT_ICON };
+    Some(ACCOUNT_PADDING * 2.0 + mark + ACCOUNT_GAP + galley.size().x)
 }
 
-/// A small, labelled pill at `slot` in the caption strip, clear of the window buttons, Report a
-/// bug and the version link. The slot is empty unless the shared bar layout reserved room for it.
-///
-/// This is the permanent desktop account entry: signed out it says "Sign in", signed in it shows
-/// the short credit state. A click opens the shared account menu; no paint pass calls the port and
-/// no browser opens without a queued explicit action.
-pub fn status_chip(app: &mut SolveApp, ui: &Ui, slot: Rect) {
+/// The permanent desktop account entry at `slot`: the same 32 px height and hover treatment as
+/// Settings and Help. Signed out it shows the account icon and **Sign in**; signed in it shows the
+/// email's initial and the available credits. It shrinks to the icon or initial when the full
+/// label does not fit, and never disappears. A click opens the shared account menu; no paint pass
+/// calls the port and no browser opens without a queued explicit action.
+pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: bool) {
     if slot.width() <= 0.0 {
         return;
     }
     let view = app.account.view().clone();
-    let Some(label) = chip_label(app, &view) else { return };
+    let Some(state) = account_state(app, &view) else { return };
+    let Some(label) = crate::account::account_label(app, &view) else { return };
     let t = Tokens::get();
-    let ink = match chip_tone(&view) {
-        ChipTone::Available => t.form_success,
-        ChipTone::Blocked => t.form_error,
-        ChipTone::Neutral => t.app_bar_text,
-    };
-    let response = ui.interact(slot, Id::new("titlebar:account_status"), Sense::click());
+    let response = ui.interact(slot, Id::new("titlebar:account"), Sense::click());
     let hot = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(slot, t.radius_sm, if hot { t.app_bar_hover } else { t.app_bar });
-    ui.painter().rect_stroke(slot, t.radius_sm, Stroke::new(1.0, t.app_bar_separator), StrokeKind::Inside);
     if hot {
+        ui.painter().rect_filled(slot.shrink(3.0), t.radius_sm, t.app_bar_hover_button);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    ui.painter().text(slot.center(), Align2::CENTER_CENTER, &label, FontId::proportional(t.font_small), ink);
+    let mark_size = if account_email(&state).is_some() { ACCOUNT_MARK } else { ACCOUNT_ICON };
+    let mark_x = if compact { slot.center().x } else { slot.left() + ACCOUNT_PADDING + mark_size / 2.0 };
+    let mark = Rect::from_center_size(pos2(mark_x, slot.center().y), vec2(mark_size, mark_size));
+    if let Some(email) = account_email(&state) {
+        ui.painter().circle_filled(mark.center(), ACCOUNT_MARK / 2.0, t.accent_soft);
+        let initial = email.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+        ui.painter().text(mark.center(), Align2::CENTER_CENTER, initial, crate::fonts::semibold(t.font_label), t.text);
+    } else {
+        crate::icons::paint_app_bar(ui.painter(), mark, "account", 1.0);
+    }
+    if state == AccountButton::Attention {
+        ui.painter().circle_filled(pos2(mark.right() - 1.0, mark.top() + 2.0), 4.0, t.warning);
+    }
+    if !compact {
+        let text = account_text(app, &state);
+        let zero = matches!(state, AccountButton::Credits { credits: Some(0), .. });
+        let ink = if zero { t.form_error } else { t.app_bar_text };
+        let galley = ui.painter().layout_no_wrap(text, account_font(&t, &state), ink);
+        let at = pos2(mark.right() + ACCOUNT_GAP, slot.center().y - galley.size().y / 2.0);
+        if zero {
+            ui.painter().rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(4.0, 2.0)), t.radius_sm, t.dialog_body);
+        }
+        ui.painter().galley(at, galley, ink);
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label));
-    let tip = if view.signed_in { chip_tip(app, &view) } else { app.tr("account.menu_tooltip").to_string() };
-    let response = response.backing_on_hover_text(&tip);
-    crate::scenario::publish_handle("titlebar:account_status", slot.center());
-    crate::scenario::publish_rect("titlebar:account_status", slot);
+    crate::scenario::publish_handle("titlebar:account", slot.center());
+    crate::scenario::publish_rect("titlebar:account", slot);
+    let response = response.backing_on_hover_text(&label);
     // The menu hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
     Container::new(ui.ctx(), Surface::Popup)
@@ -278,25 +341,6 @@ pub(crate) fn menu_available(app: &SolveApp) -> bool {
         || view.sign_in_state.recovering()
         || needs_sign_out_attention(view)
         || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
-}
-
-/// The File menu's compact fallback when the caption chip lacks room. It opens the same
-/// [`show_menu`] body as the chip, so sign-in, browser, sign-out and switch stay identical.
-/// Returns whether the File menu should close after the child action. Sign-in requests keep it
-/// open so the waiting code and its retry remain visible; other account actions close it.
-pub(crate) fn compact_menu_entry(app: &mut SolveApp, ui: &mut Ui) -> bool {
-    if !menu_available(app) {
-        return false;
-    }
-    let label = format!("{}…", app.tr("account.title"));
-    // Match the caption chip: copy feedback and the manual disclosure need the popup to stay open.
-    let entry = crate::ui_kit::Menu::button_keep_open(ui, label, |ui| show_menu(app, ui));
-    crate::scenario::publish_handle("account:overflow", entry.response.rect.center());
-    crate::scenario::publish_rect("account:overflow", entry.response.rect);
-    if entry.inner != Some(true) {
-        return false;
-    }
-    !matches!(app.account.pending_action(), Some(Action::SignIn | Action::OpenSignInBrowser))
 }
 
 /// The permanent account menu: who is signed in, the one shared device challenge, and the
@@ -434,33 +478,6 @@ fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView) -> bool {
 /// selected agent/model's own authentication.
 pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptContext) -> bool {
     show_inline_sign_in(app, ui, context.message(), context.handle())
-}
-
-/// Hover text for the chip, with the same single explanation rule as the start page.
-fn chip_tip(app: &SolveApp, view: &AccountView) -> String {
-    let settling = crate::i18n::format("account.settling", &[("held", &view.held.to_string())]);
-    let mut tip = if view.held > 0 {
-        match view.available {
-            Some(credits) if credits > 0 => crate::i18n::format("account.available", &[("credits", &credits.to_string())]) + " " + &settling,
-            _ => settling,
-        }
-    } else {
-        match view.available {
-            Some(credits) if credits > 0 => crate::i18n::format("account.available", &[("credits", &credits.to_string())]),
-            Some(_) if view.chat_available => app.tr("account.zero_credits_chat").to_string(),
-            Some(_) => app.tr("account.zero_credits").to_string(),
-            None => app.tr("account.credits_unknown").to_string(),
-        }
-    };
-    if let Some(code) = view.tool_blocked.filter(|code| !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld)) {
-        tip.push(' ');
-        tip.push_str(&refusal_text(app, code));
-    }
-    if !view.chat_available {
-        tip.push(' ');
-        tip.push_str(app.tr("account.chat_unavailable"));
-    }
-    tip
 }
 
 /// The short code and explicit actions, with a manual address behind a disclosure. Shared by the

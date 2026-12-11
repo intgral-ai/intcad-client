@@ -1,0 +1,68 @@
+{
+  "en": {
+    "account.checking": "Checking…",
+    "account.a11y_signed_out": "Account: Sign in",
+    "account.a11y_signing_in": "Account: Signing in…",
+    "account.a11y_checking": "Account: Checking…",
+    "account.a11y_credits": "Account: {email}, {credits} credits available",
+    "account.a11y_credits_no_email": "Account: {credits} credits available",
+    "account.a11y_credits_unknown": "Account: {email}, credits unknown",
+    "account.a11y_credits_unknown_no_email": "Account: credits unknown",
+    "account.a11y_attention": "Account: Needs attention"
+  },
+  "ar": {
+    "account.checking": "جارٍ التحقق…",
+    "account.a11y_signed_out": "الحساب: تسجيل الدخول",
+    "account.a11y_signing_in": "الحساب: جارٍ تسجيل الدخول…",
+    "account.a11y_checking": "الحساب: جارٍ التحقق…",
+    "account.a11y_credits": "الحساب: {email}، {credits} رصيد متاح",
+    "account.a11y_credits_no_email": "الحساب: {credits} رصيد متاح",
+    "account.a11y_credits_unknown": "الحساب: {email}، الرصيد غير معروف",
+    "account.a11y_credits_unknown_no_email": "الحساب: الرصيد غير معروف",
+    "account.a11y_attention": "الحساب: يحتاج إلى انتباه"
+  },
+  "he": {
+    "account.checking": "בודק…",
+    "account.a11y_signed_out": "חשבון: התחברות",
+    "account.a11y_signing_in": "חשבון: מתחבר…",
+    "account.a11y_checking": "חשבון: בודק…",
+    "account.a11y_credits": "חשבון: {email}, {credits} קרדיטים זמינים",
+    "account.a11y_credits_no_email": "חשבון: {credits} קרדיטים זמינים",
+    "account.a11y_credits_unknown": "חשבון: {email}, מספר הקרדיטים אינו ידוע",
+    "account.a11y_credits_unknown_no_email": "חשבון: מספר הקרדיטים אינו ידוע",
+    "account.a11y_attention": "חשבון: דורש תשומת לב"
+  },
+  "ja": {
+    "account.checking": "確認中…",
+    "account.a11y_signed_out": "アカウント: サインイン",
+    "account.a11y_signing_in": "アカウント: サインイン中…",
+    "account.a11y_checking": "アカウント: 確認中…",
+    "account.a11y_credits": "アカウント: {email}、利用可能なクレジット {credits}",
+    "account.a11y_credits_no_email": "アカウント: 利用可能なクレジット {credits}",
+    "account.a11y_credits_unknown": "アカウント: {email}、クレジット不明",
+    "account.a11y_credits_unknown_no_email": "アカウント: クレジット不明",
+    "account.a11y_attention": "アカウント: 確認が必要です"
+  },
+  "vi": {
+    "account.checking": "Đang kiểm tra…",
+    "account.a11y_signed_out": "Tài khoản: Đăng nhập",
+    "account.a11y_signing_in": "Tài khoản: Đang đăng nhập…",
+    "account.a11y_checking": "Tài khoản: Đang kiểm tra…",
+    "account.a11y_credits": "Tài khoản: {email}, {credits} tín dụng khả dụng",
+    "account.a11y_credits_no_email": "Tài khoản: {credits} tín dụng khả dụng",
+    "account.a11y_credits_unknown": "Tài khoản: {email}, chưa rõ tín dụng",
+    "account.a11y_credits_unknown_no_email": "Tài khoản: chưa rõ tín dụng",
+    "account.a11y_attention": "Tài khoản: Cần chú ý"
+  },
+  "zh": {
+    "account.checking": "正在检查…",
+    "account.a11y_signed_out": "账号：登录",
+    "account.a11y_signing_in": "账号：正在登录…",
+    "account.a11y_checking": "账号：正在检查…",
+    "account.a11y_credits": "账号：{email}，可用点数 {credits}",
+    "account.a11y_credits_no_email": "账号：可用点数 {credits}",
+    "account.a11y_credits_unknown": "账号：{email}，点数未知",
+    "account.a11y_credits_unknown_no_email": "账号：点数未知",
+    "account.a11y_attention": "账号：需要注意"
+  }
+}
