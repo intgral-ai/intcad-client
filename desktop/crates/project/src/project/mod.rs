@@ -19,7 +19,6 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -503,11 +502,20 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if name.contains(['/', '\\']) || name.contains('\0') || name == "." || name == ".." {
         return Err(ProjectError::Invalid { file: "project".into(), message: "the project name cannot contain a path separator".into() });
     }
-    if let Some(reason) = crate::path::component_problem(name) {
-        return Err(ProjectError::Invalid {
-            file: "project".into(),
-            message: format!("the project name cannot be used as a folder name: {reason}"),
-        });
+    #[cfg(windows)]
+    {
+        // A folder name is local to this machine and never enters the repository, so the rule
+        // applies only where the folder is made: Windows.
+        if let Some(problem) = crate::path::component_problem(name) {
+            return Err(ProjectError::Invalid { file: "project".into(), message: problem.refusal(name) });
+        }
+    }
+    let design_stem = if design_name.trim().is_empty() { name } else { design_name };
+    // The design file name is committed to the repository and must check out on Windows too.
+    // Check the requested spelling before `design_file_name` trims it, so a name ending in a
+    // dot or space is refused instead of silently becoming a different committed file.
+    if let Some(problem) = crate::path::component_problem(design_stem) {
+        return Err(ProjectError::Invalid { file: "design".into(), message: problem.refusal(design_stem) });
     }
     if !parent.is_dir() {
         return Err(ProjectError::Io { path: parent.display().to_string(), message: "the chosen folder is not a folder".into() });
@@ -528,7 +536,7 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
         });
     }
     refuse_nested_repository(&root, false)?;
-    let design = root.join(design_file_name(if design_name.trim().is_empty() { name } else { design_name }));
+    let design = root.join(design_file_name(design_stem.trim()));
     fs::create_dir(&root).map_err(|error| ProjectError::io(&root, &error))?;
     // Build the inside under a temporary name, then give it its real name: a half-written
     // `.intcad` never exists.
@@ -598,8 +606,11 @@ fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectEr
     } else {
         root.parent().filter(|parent| parent.is_dir()).unwrap_or(root)
     };
-    let output = match Command::new("git")
-        .current_dir(directory)
+    let mut command = crate::path::git_command_in(directory).map_err(|error| ProjectError::Io {
+        path: directory.display().to_string(),
+        message: error.to_string(),
+    })?;
+    let output = match command
         .args(["rev-parse", "--show-toplevel"])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -1060,21 +1071,33 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn create_refuses_a_folder_name_windows_cannot_name_plainly() {
+    fn name_test_parent(label: &str) -> PathBuf {
         let parent = std::env::temp_dir().join(format!(
-            "intcad-project-name-test-{}-{}",
+            "intcad-project-name-{label}-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
         ));
         fs::create_dir_all(&parent).unwrap();
-        for name in ["CON", "com1.txt", "trailing.", "name:stream"] {
-            let error = create(&parent, name, "Box").unwrap_err().to_string();
-            assert!(
-                error.contains("cannot be used as a folder name"),
-                "{name}: {error}"
-            );
-            assert!(!parent.join(name).exists(), "{name} must not be created");
+        parent
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn create_accepts_a_folder_name_that_is_only_a_windows_problem() {
+        let parent = name_test_parent("folder");
+        let created = create(&parent, "trailing.", "Box").unwrap();
+        assert_eq!(created.project.root(), parent.join("trailing."));
+        assert!(parent.join("trailing.").is_dir());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn create_refuses_a_design_name_windows_cannot_commit() {
+        let parent = name_test_parent("design");
+        for name in ["CON", "com1.txt", "trailing.", "trailing ", "name:stream"] {
+            let error = create(&parent, "project", name).unwrap_err().to_string();
+            assert!(error.contains("Windows cannot use"), "{name}: {error}");
+            assert!(!parent.join("project").exists(), "{name} must write nothing");
         }
         fs::remove_dir_all(parent).unwrap();
     }

@@ -324,10 +324,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {view.checkout && <CheckoutNote checkout={view.checkout} words={words} className="mb-3" />}
+        {setupError && <p role="alert" className="mb-3 break-words text-xs text-destructive-foreground">{setupError}</p>}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
-            {setupError && <p role="alert" className="w-full break-words text-xs text-destructive-foreground">{setupError}</p>}
             <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
               {words.workItemsSetupAction}
             </Button>

@@ -527,13 +527,16 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         .file_name()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| refused("the contribution folder must name a new or empty folder"))?;
-    let name_text = name
-        .to_str()
-        .ok_or_else(|| refused("the contribution folder name is not valid Unicode"))?;
-    if let Some(reason) = crate::path::component_problem(name_text) {
-        return Err(refused(format!(
-            "the contribution folder name `{name_text}` cannot be used: {reason}"
-        )));
+    #[cfg(windows)]
+    {
+        // A contribution folder is local and never enters the repository, so its name follows
+        // the Windows rule only where the folder is made.
+        let name = name
+            .to_str()
+            .ok_or_else(|| refused("the contribution folder name is not valid Unicode"))?;
+        if let Some(problem) = crate::path::component_problem(name) {
+            return Err(refused(problem.refusal(name)));
+        }
     }
     let parent = directory
         .parent()
@@ -856,14 +859,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_contribution_folder_name_that_windows_cannot_name_plainly_is_refused() {
         let fixture = Fixture::new();
         for name in ["CON", "com1.txt", "trailing.", "name:stream"] {
             let directory = fixture.parent.join(name);
             let error = validate_directory(&fixture.git, &directory).unwrap_err().to_string();
-            assert!(error.contains("contribution folder name") && error.contains("cannot be used"), "{name}: {error}");
+            assert!(error.contains("Windows cannot use"), "{name}: {error}");
             assert!(!directory.exists(), "{name} must not be created");
         }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_contribution_folder_name_that_is_only_a_windows_problem_is_accepted() {
+        let fixture = Fixture::new();
+        let directory = fixture.parent.join("trailing.");
+        let (candidate, existed) = validate_directory(&fixture.git, &directory).unwrap();
+        assert_eq!(candidate, directory);
+        assert!(!existed);
     }
 
     #[test]

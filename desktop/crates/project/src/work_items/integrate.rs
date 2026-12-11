@@ -1191,8 +1191,8 @@ fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, Integration
 fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, IntegrationError> {
     let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
     no_hooks.push(directory.join(".git").join("intcad-no-hooks"));
-    std::process::Command::new("git")
-        .current_dir(directory)
+    crate::path::git_command_in(directory)
+        .map_err(|error| IntegrationError::Io(error.to_string()))?
         .arg("-c").arg(no_hooks)
         .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
         .args(args)

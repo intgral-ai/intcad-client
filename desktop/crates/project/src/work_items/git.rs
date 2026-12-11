@@ -944,6 +944,7 @@ impl Git {
         let script = self.definition_script(update, head).map_err(BeforeCommit)?;
         let hook = self.no_hooks_option();
         let mut child = git_command(&self.toplevel, None, self.exact_local_objects)
+            .map_err(BeforeCommit)?
             .args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|error| BeforeCommit(GitError::Unavailable(format!("could not run `git`: {error}"))))?;
@@ -966,7 +967,8 @@ impl Git {
     ) -> Result<(), DefinitionRefError> {
         let script = self.bounded_reads(until, 1).definition_script(update, head).map_err(DefinitionRefError::BeforeCommit)?;
         let hook = self.no_hooks_option();
-        let mut command = git_command(&self.toplevel, None, true);
+        let mut command = git_command(&self.toplevel, None, true)
+            .map_err(DefinitionRefError::BeforeCommit)?;
         command.args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
             .env("GIT_ALLOW_PROTOCOL", "");
         bounded_ref_transaction(&mut command, script.as_bytes(), until, check)
@@ -1243,7 +1245,7 @@ fn run_git_with<S: AsRef<OsStr>>(
     index: Option<&Path>,
     exact_local_objects: bool,
 ) -> Result<Output, GitError> {
-    let mut command = git_command(directory, index, exact_local_objects);
+    let mut command = git_command(directory, index, exact_local_objects)?;
     command.args(args);
     if input.is_some() {
         command.stdin(Stdio::piped());
@@ -1269,7 +1271,7 @@ fn run_git_with<S: AsRef<OsStr>>(
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = git_command(directory, None, true);
+    let mut command = git_command(directory, None, true)?;
     command
         // Do not invoke signature verification, transport helpers (even on old Git),
         // or use grafts/commit graphs in place of the recorded parent objects.
@@ -1300,16 +1302,16 @@ fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
     Ok(directory.join(format!("{}.index", crate::work_items::format::new_id())))
 }
 
-/// Every Git spawn goes through here. Paths are plain (never `\\?\`), because Git for Windows
-/// refuses to create an index lock below a verbatim index path. A project whose absolute path is
-/// longer than Windows `MAX_PATH` therefore needs Windows long-path support enabled
+/// Every Git spawn that has a working directory starts here (the version probe has none). Paths
+/// are plain (never `\\?\`), because Git for Windows refuses to create an index lock below a
+/// verbatim index path. A project whose absolute path is longer than Windows `MAX_PATH` therefore
+/// needs Windows long-path support enabled
 /// (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`); this layer never adds
 /// the verbatim prefix back itself.
-fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
-    let mut command = Command::new("git");
-    command
-        .current_dir(directory)
-        .args(["-c", "core.quotepath=false", "--no-pager"]);
+fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Result<Command, GitError> {
+    let mut command = crate::path::git_command_in(directory)
+        .map_err(|error| GitError::Repository(error.to_string()))?;
+    command.args(["-c", "core.quotepath=false", "--no-pager"]);
     if exact_local_objects {
         command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
     }
@@ -1333,7 +1335,7 @@ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    command
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -1618,7 +1620,7 @@ mod tests {
         let base = git.resolve("HEAD").unwrap();
         let name = "refs/heads/task/ack";
         let script = format!("start\nverify HEAD {base}\ncreate {name} {base}\nprepare\n");
-        let mut child = git_command(&root, None, true).args(["update-ref", "--stdin"])
+        let mut child = git_command(&root, None, true).unwrap().args(["update-ref", "--stdin"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut output = DropCommitAck { inner: BufReader::new(child.stdout.take().unwrap()), lines: 0 };

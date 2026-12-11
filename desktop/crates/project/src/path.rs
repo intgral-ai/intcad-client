@@ -76,10 +76,28 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
     plain_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// A `git` command whose working directory is the ordinary spelling. Every production Git spawn
+/// that needs a working directory starts here; path arguments are reduced with [`plain_path`]
+/// where they are built. The version probe has no working directory and starts Git directly.
+pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(plain_path(directory)?);
+    Ok(command)
+}
+
 /// The Windows rule over text, so it is testable on every platform.
 #[cfg(any(windows, test))]
 pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPath> {
-    if text.starts_with(r"\\.\") {
+    // A forward-slash verbatim prefix is the same spelling as `\\?\`; normalize it before the
+    // drive/UNC rule. The forward-slash device namespace `//./` stays refused like `\\.\`.
+    let normalized;
+    let text = if let Some(rest) = text.strip_prefix("//?/") {
+        normalized = format!(r"\\?\{rest}");
+        normalized.as_str()
+    } else {
+        text
+    };
+    if text.starts_with(r"\\.\") || text.starts_with("//./") {
         return Err(UnsupportedFolderPath::new(
             text,
             "the Windows device namespace (`\\.\\`) cannot be passed to Git",
@@ -88,7 +106,11 @@ pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPat
     let Some(rest) = text.strip_prefix(r"\\?\") else {
         return Ok(text.to_string());
     };
-    if rest.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\")) {
+    if rest
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC"))
+        && rest.as_bytes().get(3).is_some_and(|byte| matches!(byte, b'\\' | b'/'))
+    {
         let share = &rest[4..];
         let (server, after) = match share.find(['\\', '/']) {
             Some(at) => (&share[..at], &share[at + 1..]),
@@ -103,7 +125,8 @@ pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPat
         }
         plain_unc_server(text, server)?;
         plain_components(text, after)?;
-        return Ok(format!(r"\\{share}"));
+        // The ordinary UNC spelling uses one kind of separator.
+        return Ok(format!(r"\\{}", share.replace('/', "\\")));
     }
     let bytes = rest.as_bytes();
     if bytes.len() >= 3
@@ -120,22 +143,56 @@ pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPat
     ))
 }
 
+/// Why a folder or file name cannot be used on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    Dot,
+    TrailingDotOrSpace,
+    Colon,
+    Reserved,
+}
+
+impl NameProblem {
+    /// A refusal that says why, for a person choosing a folder or design name.
+    pub fn refusal(self, name: &str) -> String {
+        match self {
+            Self::Empty => "Windows cannot use an empty file or folder name".into(),
+            Self::Dot => format!("Windows cannot use `{name}` as a file or folder name: `.` and `..` are not names"),
+            Self::TrailingDotOrSpace => format!("Windows cannot use `{name}` as a file or folder name: a name cannot end with a dot or space"),
+            Self::Colon => format!("Windows cannot use `{name}` as a file or folder name: a name cannot contain a colon"),
+            Self::Reserved => format!("Windows cannot use `{name}` as a file or folder name"),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "a folder or file name is empty",
+            Self::Dot => "a folder or file name is `.` or `..`",
+            Self::TrailingDotOrSpace => "a folder or file name ends with a dot or space",
+            Self::Colon => "a folder or file name contains a colon",
+            Self::Reserved => "a folder or file name is a reserved Windows device name",
+        }
+    }
+}
+
 /// Refuse a single folder or file name an ordinary Win32 spelling would interpret differently: a
 /// trailing dot or space is stripped, `.` and `..` are resolved, a colon starts an alternate
-/// stream, and a reserved device name opens a device. Used for every new project or contribution
-/// folder name, on every platform, so the same folders open on Windows.
-pub fn component_problem(component: &str) -> Option<&'static str> {
+/// stream, and a reserved device name opens a device. This is the pure rule shared by Windows
+/// folder checks, committed design file names and the verbatim path conversion.
+pub fn component_problem(component: &str) -> Option<NameProblem> {
     if component.is_empty() {
-        return Some("a folder or file name is empty");
+        return Some(NameProblem::Empty);
     }
     if component == "." || component == ".." {
-        return Some("a folder or file name is `.` or `..`");
+        return Some(NameProblem::Dot);
     }
     if component.ends_with('.') || component.ends_with(' ') {
-        return Some("a folder or file name ends with a dot or space");
+        return Some(NameProblem::TrailingDotOrSpace);
     }
     if component.contains(':') {
-        return Some("a folder or file name contains a colon");
+        return Some(NameProblem::Colon);
     }
     let stem = component.split('.').next().unwrap_or(component).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
@@ -146,7 +203,7 @@ pub fn component_problem(component: &str) -> Option<&'static str> {
         && (upper.starts_with("COM") || upper.starts_with("LPT"))
         && upper.as_bytes()[3].is_ascii_digit()
         && upper.as_bytes()[3] != b'0');
-    reserved.then_some("a folder or file name is a reserved Windows device name")
+    reserved.then_some(NameProblem::Reserved)
 }
 
 /// Refuse components an ordinary Win32 spelling would interpret differently. The drive or share
@@ -157,8 +214,8 @@ fn plain_components(original: &str, relative: &str) -> Result<(), UnsupportedFol
         if component.is_empty() {
             continue;
         }
-        if let Some(reason) = component_problem(component) {
-            return Err(UnsupportedFolderPath::new(original, reason));
+        if let Some(problem) = component_problem(component) {
+            return Err(UnsupportedFolderPath::new(original, problem.reason()));
         }
     }
     Ok(())
@@ -183,8 +240,8 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
         }
         return Ok(());
     }
-    if let Some(reason) = component_problem(server) {
-        return Err(UnsupportedFolderPath::new(original, reason));
+    if let Some(problem) = component_problem(server) {
+        return Err(UnsupportedFolderPath::new(original, problem.reason()));
     }
     Ok(())
 }
@@ -237,6 +294,15 @@ mod tests {
         assert!(plain(r"\\?\UNC\[fe80::1\share").is_err(), "the bracket must close");
         assert!(plain(r"\\?\UNC\bad:name\share").is_err(), "a DNS server has no colon");
         assert!(plain(r"\\?\UNC\server\bad:share").is_err(), "a share has no colon");
+    }
+
+    #[test]
+    fn forward_slash_verbatim_and_device_spellings_follow_the_backslash_rules() {
+        assert!(plain(r"//./C:/Repo").is_err(), "a forward-slash device namespace is refused");
+        assert_eq!(plain(r"//?/C:/Repo").unwrap(), r"C:/Repo");
+        assert_eq!(plain(r"\\?\UNC/server/share").unwrap(), r"\\server\share");
+        assert_eq!(plain(r"\\?\UNC\server/share").unwrap(), r"\\server\share");
+        assert_eq!(plain(r"//?/UNC/server/share").unwrap(), r"\\server\share");
     }
 
     #[test]

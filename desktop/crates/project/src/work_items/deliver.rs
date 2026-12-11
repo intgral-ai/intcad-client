@@ -816,8 +816,8 @@ impl ItemEvent {
 }
 
 fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, DeliveryError> {
-    std::process::Command::new("git")
-        .current_dir(directory)
+    crate::path::git_command_in(directory)
+        .map_err(|error| DeliveryError::Io(error.to_string()))?
         .args(["-c", "core.quotepath=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")

@@ -280,8 +280,8 @@ impl WorkItems {
         let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
         let root = crate::path::plain_path(&root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
-        let output = std::process::Command::new("git")
-            .current_dir(&root)
+        let output = crate::path::git_command_in(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?
             .args(["rev-parse", "--show-toplevel"])
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -396,8 +396,8 @@ impl WorkItems {
             return Ok(git.require_identity().is_ok());
         }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
-            let output = std::process::Command::new("git")
-                .current_dir(&root)
+            let output = crate::path::git_command_in(&root)
+                .map_err(|error| StoreError::NotAProject(error.to_string()))?
                 .args(["var", name])
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
@@ -444,8 +444,8 @@ impl WorkItems {
             return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
         }
         if plan.create_repository {
-            let output = std::process::Command::new("git")
-                .current_dir(&plan.root)
+            let output = crate::path::git_command_in(&plan.root)
+                .map_err(|error| StoreError::Io(error.to_string()))?
                 .args(["-c", "init.templateDir=", "init", "-q"])
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")

@@ -1381,6 +1381,15 @@ impl Panel {
         }
     }
 
+    /// The repository identity was just saved, so a comparison refusal that asked for it no
+    /// longer needs the identity action. The comparison itself stays open.
+    pub fn clear_comparison_identity(&mut self) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.comparison_identity) {
+            view.comparison_identity = false;
+            view.comparison_error = None;
+        }
+    }
+
     /// Store a typed comparison refusal; the page reads the identity flag, never the message.
     pub fn comparison_refused(&mut self, context: &str, failure: Option<ComparisonFailure>) {
         if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {

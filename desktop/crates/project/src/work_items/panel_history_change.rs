@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     path::PathBuf,
-    process::{Command, Output},
+    process::Output,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -672,7 +672,8 @@ impl PrivateGit {
         args: I,
         shared_objects: bool,
     ) -> Result<Output, GitError> {
-        let mut git = Command::new("git");
+        let mut git = crate::path::git_command_in(&self.path)
+            .map_err(|error| GitError::Repository(error.to_string()))?;
         // In particular, ignore injected config, templates, alternate object
         // paths and tracing destinations. Never consult system/global config.
         for (name, _) in std::env::vars_os() {
@@ -685,8 +686,7 @@ impl PrivateGit {
             }
         }
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        git.current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        git.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", null)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "")

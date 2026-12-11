@@ -266,6 +266,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     // page's record status is refreshed. Nothing about the repository or its
                     // baseline changed, so the panel keeps an open comparison, goal review,
                     // contribution or delivery.
+                    crate::tickets::work_items_identity_saved(app);
                     crate::save_job::after_identity(app);
                     crate::tickets::work_items_record_changed(app);
                     return;

@@ -1447,6 +1447,10 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     let state = goal.state();
     assert_eq!(state["workItems"]["comparison"]["id"], comparison,
         "an identity-only save must keep the open comparison: {state}");
+    assert_eq!(state["workItems"]["comparisonIdentity"], false,
+        "the identity save clears the comparison's identity refusal: {state}");
+    assert!(state["workItems"]["comparisonError"].is_null(),
+        "the identity save clears the refusal text: {state}");
 
     goal.post(prepare);
     let retried = goal.state();
