@@ -627,6 +627,30 @@ fn record_page_ipc_requires_a_signed_in_host_and_record_now_records() {
 }
 
 #[test]
+fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
+    let mut host = Host::new("recovery-wait");
+    let context = host.context();
+    let path = host.design.to_string_lossy().into_owned();
+    ui::tickets::test_pending_recovery(&mut host.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "waiting".into(), paths: vec![path] },
+    ]);
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    ui::tickets::tick(&mut host.app);
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryWait"]["waiting"], true, "{state}");
+    assert_eq!(state["workItemsUnrecorded"]["recoveryWait"]["canForce"], false, "{state}");
+    ui::tickets::test_age_recovery_wait(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryWait"]["canForce"], true, "{state}");
+    host.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap();
+    assert!(!ui::tickets::test_recovery_pending(&host.app), "the forced action runs recovery");
+    assert_eq!(ui::tickets::test_recovery_page(&host.app)["recovered"]["completed"], true);
+    ui::save_job::end_test_save(&mut host.app);
+}
+
+#[test]
 fn record_manual_recovery_shows_its_directory_without_record_now() {
     let mut host = Host::new("manual");
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();

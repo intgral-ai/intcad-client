@@ -1481,6 +1481,11 @@ pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_age_recovery_wait(app: &mut SolveApp) {
+    app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
     work_items_record::page(app)
 }

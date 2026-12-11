@@ -30,6 +30,14 @@ pub struct LockNotice {
 }
 
 /// What an interrupted checked-out publication left for the person to see.
+/// A scan waiting for this checkout's writers to settle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryWait {
+    pub waiting: bool,
+    #[serde(rename = "canForce")]
+    pub can_force: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RecoveryNotice {
     pub completed: bool,
@@ -49,6 +57,12 @@ pub struct State {
     pub lock: Option<LockNotice>,
     /// A checked-out publication this scan finished or restored.
     pub recovered: Option<RecoveryNotice>,
+    /// When a scan first found a save or load still writing.
+    pub(crate) deferred_since: Option<std::time::Instant>,
+    /// The page's visible wait, or `None` when no scan is deferred.
+    pub wait: Option<RecoveryWait>,
+    /// The signed-in Recover anyway action asked to run despite the writer.
+    pub(crate) force_recovery: bool,
     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
     #[cfg(feature = "test-support")]
     pub test_recovery: Option<Vec<Recovery>>,
@@ -235,6 +249,7 @@ pub fn page(app: &SolveApp) -> Value {
         "error": state.error,
         "lock": state.lock,
         "recovered": state.recovered,
+        "recoveryWait": state.wait,
     })
 }
 
