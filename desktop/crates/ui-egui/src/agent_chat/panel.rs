@@ -267,6 +267,7 @@ pub(crate) fn centre_preferred(_app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    let return_focus = crate::account::take_prompt_focus_return(app, &ctx, crate::account::PromptContext::Chat);
     let gap = crate::shell::SHELL_GAP;
     let available = ui.available_rect_before_wrap();
     app.agent_chat.dock_space = Some(available);
@@ -303,12 +304,23 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     // takes every press on it): inside the gap the room keeps around the box, which stays put.
     let grip = ctx.global_style().interaction.resize_grab_radius_side.min(gap);
     let width = wanted.min(bounds.width().max(0.0));
+    let t = Tokens::get();
+    let card = Container::new(&ctx, Surface::Popup);
+    let frame = card
+        .frame(&ctx, t.dialog_body, crate::frame::Side::Left)
+        .inner_margin(egui::Margin::symmetric(t.space_12 as i8, t.space_6 as i8))
+        .shadow(egui::Shadow::NONE);
+    let margin = frame.total_margin().sum();
+    let prompt_height = (t.control_height + margin.y).ceil();
+    let reserve = prompt_height + grip + t.space_4;
+    let show_prompt = width > margin.x && bounds.height() >= CENTRE_HEIGHT + reserve && crate::account::has_product_prompt(app);
+    let height_limit = if show_prompt { bounds.height() - reserve } else { bounds.height() }.max(0.0);
     // A height the person set is as tall as the page may be: it lays out to the view it is given.
     let (height, most) = if set.1 > 0.0 {
-        let height = set.1.max(CENTRE_HEIGHT).min(bounds.height().max(0.0));
+        let height = set.1.max(CENTRE_HEIGHT).min(height_limit);
         (height, height)
     } else {
-        let most = (window.height() / 2.0).min(bounds.height()).max(0.0);
+        let most = (window.height() / 2.0).min(height_limit);
         (app.agent_chat.web_height.unwrap_or(CENTRE_HEIGHT).min(most), most)
     };
     app.agent_chat.web_centre = Some(most);
@@ -332,11 +344,26 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     let view = if app.agent_chat.web_clips { Rect::from_min_max(pos2(rect.left(), bounds.bottom() - most), rect.right_bottom()) } else { rect };
     app.agent_chat.web_reveal = app.agent_chat.web_clips.then_some(height);
     // A layer of its own over the view, so a menu or a sheet over it hides the native view. It
-    // holds only what is shown: above it the window's own view takes the pointer.
+    // also holds the prompt above the top drag grip. A host that clips only shows the foot of
+    // `view` inside `rect`, so the reserved part of that native view does not cover the prompt.
     let edges = Rect::from_min_max(pos2(rect.left() - grip, rect.top() - grip), pos2(rect.right() + grip, rect.bottom()));
-    Container::new(&ctx, Surface::Viewport).area(Id::new("sc_agent_chat_centre")).fixed_pos(edges.min).show(&ctx, |ui| {
+    let prompt_bottom = edges.top() - t.space_4;
+    let prompt = show_prompt.then(|| Rect::from_min_size(pos2(rect.left(), prompt_bottom - prompt_height), vec2(width, prompt_height)));
+    let top = prompt.map_or(edges.top(), |prompt| prompt.top());
+    Container::new(&ctx, Surface::Viewport).area(Id::new("sc_agent_chat_centre")).fixed_pos(pos2(edges.left(), top)).show(&ctx, |ui| {
         ui.allocate_rect(edges, Sense::hover());
         centre_edges(app, ui, rect, grip, bounds);
+        let anchor = ui.interact(rect, Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
+        if let Some(prompt) = prompt {
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("sc_agent_chat_centre_prompt").max_rect(prompt));
+            child.set_clip_rect(child.clip_rect().intersect(prompt));
+            card.show_frame(&mut child, frame, prompt, |ui| {
+                crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat);
+            });
+        }
         web::place(app, ui, view);
     });
     crate::scenario::publish_rect("agent_chat:panel", rect);

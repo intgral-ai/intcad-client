@@ -354,6 +354,23 @@ fn signed_out_panel_has_one_primary_action() {
 }
 
 #[test]
+fn account_panel_sign_in_buttons_use_form_geometry() {
+    for (state, label) in [(SignInState::Idle, "Sign in with browser"), (SignInState::Failed, "Try signing in again")] {
+        let mut view = AccountView::signed_out();
+        view.sign_in_state = state;
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        let primary = scenario::rect_of("account:sign_in").expect("the panel offers a primary action");
+        let t = Tokens::get();
+        assert!(h.widget(label).is_some(), "the panel offers {label}");
+        assert!(
+            primary.width() < 320.0 - 2.0 * t.space_16 && primary.height() >= t.control_height,
+            "{label} uses content width and standard control height, got {primary:?}"
+        );
+    }
+}
+
+#[test]
 fn the_panel_stays_open_when_the_window_loses_focus() {
     let (mut h, _view, _calls) = harness(AccountView::signed_out(), 800.0);
     open_panel(&mut h);
@@ -589,6 +606,71 @@ fn chat_prompt_is_one_line() {
 }
 
 #[test]
+fn centred_chat_sign_in_is_above_the_native_box_and_returns_focus() {
+    let (mut h, view, calls) = harness(AccountView::signed_out(), 1400.0);
+    h.app.preferences.agent_chat_centre = true;
+    open_chat(&mut h);
+    let panel = scenario::rect_of("agent_chat:panel").expect("the centred Chat box has a rectangle");
+    let grip = scenario::rect_of("agent_chat:centre_top").expect("the Chat box has a top resize edge");
+    let prompt = scenario::rect_of("agent_chat:sign_in").expect("the centred Chat box offers product sign-in");
+    assert_one_line_prompt(&h, "agent_chat:sign_in", "Sign in to use Chat.", "Sign in");
+    assert!(prompt.bottom() < grip.top() && !prompt.intersects(panel), "the prompt is above the box and its drag edge");
+    assert!(prompt.left() >= panel.left() && prompt.right() <= panel.right(), "the prompt aligns with the box");
+    click(&mut h, "agent_chat:sign_in");
+    tick(&mut h, 3);
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded.contains(&"sign_in") && recorded.contains(&"panel_opened"), "{recorded:?}");
+    assert!(scenario::rect_of("agent_chat:show_sign_in").is_some());
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::rect_of("agent_chat:sign_in").is_none());
+    assert!(scenario::rect_of("agent_chat:show_sign_in").is_none());
+    assert_eq!(scenario::rect_of("agent_chat:panel"), Some(panel), "normal-height Chat keeps its position");
+    let anchor = egui::Id::new("agent_chat:panel");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(anchor));
+    assert_eq!(h.ctx.read_response(anchor).map(|response| response.rect), Some(panel));
+}
+
+#[test]
+fn centred_chat_reserves_prompt_room_only_above_its_minimum_height() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 1400.0);
+    h.app.preferences.agent_chat_centre = true;
+    h.app.preferences.agent_chat_centre_height = 10_000.0;
+    solidcraft_ui_egui::agent_chat::web::set_clips(&mut h.app, true);
+    open_chat(&mut h);
+    let prompt = scenario::rect_of("agent_chat:sign_in").expect("a tall Chat box leaves room for sign-in");
+    let compact = scenario::rect_of("agent_chat:panel").unwrap();
+    let native = scenario::rect_of("agent_chat:web").unwrap();
+    assert!(prompt.bottom() < native.top(), "the prompt is outside the full native rectangle, even on a host that clips");
+    assert!(compact.height() >= 140.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.tool_blocked = None;
+    });
+    let expanded = scenario::rect_of("agent_chat:panel").unwrap();
+    assert_eq!(compact.bottom(), expanded.bottom());
+    assert!(compact.height() < expanded.height(), "only a visible prompt reserves room");
+
+    // Reduce the window by the space above the minimum box. The existing window chrome stays put.
+    h.call("ui.resize", json!({"width": 1400, "height": 720.0 - (expanded.height() - 140.0)}));
+    tick(&mut h, 3);
+    let short = scenario::rect_of("agent_chat:panel").unwrap();
+    assert!(short.height() <= 140.0 + Tokens::get().control_height);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = false;
+        view.sign_in_visible = true;
+    });
+    assert!(scenario::rect_of("agent_chat:sign_in").is_none(), "no prompt when the box and its grip use the available room");
+    assert_eq!(scenario::rect_of("agent_chat:panel"), Some(short), "the prompt never shrinks a minimum-height box");
+}
+
+#[test]
 fn review_prompt_is_one_line() {
     for (state, handle, message, action) in [
         (SignInState::Idle, "review:sign_in", "account.review_prompt", "account.prompt_sign_in"),
@@ -620,17 +702,22 @@ fn hebrew_review_prompt_places_the_action_to_the_left_of_the_message() {
 
 #[test]
 fn contextual_upgrade_prompts_only_open_the_account_panel() {
-    for (open, prefix) in [(open_chat as fn(&mut Harness), "agent_chat"), (open_review, "review")] {
+    for (open, prefix, handle, centred) in [
+        (open_chat as fn(&mut Harness), "agent_chat", "agent_chat:account", false),
+        (open_chat, "agent_chat", "agent_chat:account", true),
+        (open_review, "review", "review:show_account", false),
+    ] {
         let mut view = AccountView::signed_out();
         view.signed_in = true;
         view.sign_in_visible = false;
         view.tool_blocked = Some(RefusalCode::VersionUnsupported);
         let (mut h, _, calls) = harness(view, 1400.0);
+        h.app.preferences.agent_chat_centre = centred;
         open(&mut h);
         assert!(scenario::handles(prefix).iter().all(|(name, _)| !name.ends_with(":upgrade")), "{prefix} offers no upgrade action");
         assert!(h.widget("Get the latest version").is_none());
-        assert_one_line_prompt(&h, &format!("{prefix}:show_account"), "Update required", "Account");
-        click(&mut h, &format!("{prefix}:show_account"));
+        assert_one_line_prompt(&h, handle, "Update required", "Account");
+        click(&mut h, handle);
         tick(&mut h, 3);
         assert!(scenario::handle_at("account:upgrade").is_some(), "the account panel owns the upgrade action");
         assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened"]);

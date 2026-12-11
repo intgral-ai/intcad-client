@@ -45,7 +45,7 @@ impl PromptContext {
 
     fn account_handle(self) -> &'static str {
         match self {
-            Self::Chat => "agent_chat:show_account",
+            Self::Chat => "agent_chat:account",
             Self::Review => "review:show_account",
         }
     }
@@ -228,7 +228,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     // opened through its remembered state, so it opens without a second press on the button.
     let requested = ui.ctx().data_mut(|data| data.remove_temp::<bool>(Id::new("account_panel_requested")).unwrap_or(false));
     let popup = Container::new(ui.ctx(), Surface::Popup)
-        .menu(&response)
+        .toggle_popup(&response)
         .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
         .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK);
     let popup = if requested { popup.open_memory(Some(egui::SetOpenCommand::Bool(true))) } else { popup };
@@ -238,7 +238,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     let panel = popup.show(|ui| {
         // The first pass sizes the popup with disabled widgets; transfer focus when it is usable.
         let focus_on_open = !ui.is_sizing_pass() && ui.data_mut(|data| data.remove_temp::<bool>(enter_focus).unwrap_or(false));
-        account_panel(app, ui, focus_on_open)
+        crate::ui_kit::scope(ui, |ui| account_panel(app, ui, focus_on_open))
     });
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     // A click on the open button toggles the popup closed; an outside click is left to the control
@@ -342,7 +342,7 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
     if view.sign_in_state == SignInState::Idle && pending != Some(Action::SignIn) {
         let why = app.tr("account.panel_signed_out").to_string();
         text(ui, &why, Text::Hint("account_panel_signed_out"));
-        ui.add_space(t.space_16);
+        ui.add_space(t.space_24);
         let label = app.tr("account.sign_in_with_browser").to_string();
         let response = button(ui, label, Button::Primary);
         publish("account:sign_in", &response);
@@ -596,22 +596,42 @@ fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_o
     response.clicked()
 }
 
+enum ProductPrompt {
+    Upgrade,
+    Pending,
+    SignIn,
+}
+
+fn product_prompt(app: &SolveApp) -> Option<ProductPrompt> {
+    if !app.account.is_installed() {
+        return None;
+    }
+    let view = app.account.view();
+    if upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
+        Some(ProductPrompt::Upgrade)
+    } else if !view.product_sign_in_required() {
+        None
+    } else if view.sign_in_state.pending() || app.account.pending_action() == Some(Action::SignIn) {
+        Some(ProductPrompt::Pending)
+    } else {
+        Some(ProductPrompt::SignIn)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_product_prompt(app: &SolveApp) -> bool {
+    product_prompt(app).is_some()
+}
+
 /// An in-place product-account prompt for AI Chat or Review. It never replaces or speaks for the
 /// selected agent/model's own authentication. The prompt is one line and holds no sign-in code,
 /// copy, cancel or browser control: it leads to the account panel, where the flow continues.
 pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptContext) -> bool {
-    if !app.account.is_installed() {
-        return false;
-    }
-    let view = app.account.view();
-    let (message, action, handle, start) = if upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
-        ("account.prompt_upgrade_required", "account.title", context.account_handle(), false)
-    } else if !view.product_sign_in_required() {
-        return false;
-    } else if view.sign_in_state.pending() || app.account.pending_action() == Some(Action::SignIn) {
-        ("account.prompt_sign_in_pending", "account.show_sign_in", context.show_handle(), false)
-    } else {
-        (context.message(), "account.prompt_sign_in", context.handle(), true)
+    let (message, action, handle, start) = match product_prompt(app) {
+        Some(ProductPrompt::Upgrade) => ("account.prompt_upgrade_required", "account.title", context.account_handle(), false),
+        Some(ProductPrompt::Pending) => ("account.prompt_sign_in_pending", "account.show_sign_in", context.show_handle(), false),
+        Some(ProductPrompt::SignIn) => (context.message(), "account.prompt_sign_in", context.handle(), true),
+        None => return false,
     };
     if prompt_line(app, ui, message, action, handle) {
         request_account_panel(ui.ctx());
@@ -820,7 +840,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
         SignInState::Idle => "account.sign_in",
     };
     if described {
-        ui.add_space(Tokens::get().space_8);
+        ui.add_space(Tokens::get().space_24);
     }
     let response = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr(label), Button::Primary)).inner;
     publish("account:sign_in", &response);
