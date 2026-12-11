@@ -1,12 +1,21 @@
 //! A writable single-design checkout separate from the pending merge.
 
-use std::{fs, io::{Read, Write}, path::PathBuf};
+use std::{fs, io::Read, path::PathBuf};
 
-use super::{Git, format, integrate::{owned_worktree, require_safe_scratch_config, run_text},
+use super::{Git, action::write_worktree_file, format,
+    integrate::{owned_worktree, require_safe_scratch_config, run_text, write_owned_file},
     panel_preview::{ComparisonPreviewJob, MAX_BLOB_BYTES, reopen_editor_model}};
 
 const FILE: &str = "Result.sc";
 const OWNER: &str = "intcad-third-editor-owner";
+
+/// The third-result editor's private state directory for one owner. `git.private` checks each
+/// component with `symlink_metadata`, so even the dynamic owner name cannot follow a planted
+/// link. Kept separate from `ThirdEdit` so the containment can be tested directly.
+pub(super) fn editor_storage(git: &Git, owner: &str) -> Result<PathBuf, String> {
+    git.private(&format!("editor-state/{owner}"))
+        .map_err(|error| format!("could not create private editor state: {error}"))
+}
 
 pub(super) struct ThirdEdit {
     worktree: PathBuf,
@@ -34,11 +43,9 @@ impl ThirdEdit {
         let result = (|| {
             let admin = owned_worktree(&git, &worktree).map_err(|error| error.to_string())?;
             require_safe_scratch_config(&worktree).map_err(|error| error.to_string())?;
-            fs::OpenOptions::new().write(true).create_new(true).open(admin.join(OWNER))
-                .and_then(|mut file| file.write_all(owner.as_bytes())).map_err(|error| error.to_string())?;
+            write_owned_file(&git, &admin, OWNER, owner.as_bytes(), false).map_err(|error| error.to_string())?;
             run_text(&worktree, &["read-tree", &tree]).map_err(|error| error.to_string())?;
-            fs::OpenOptions::new().write(true).create_new(true).open(worktree.join(FILE))
-                .and_then(|mut file| file.write_all(&bytes)).map_err(|error| error.to_string())?;
+            write_worktree_file(&worktree, FILE, &bytes).map_err(|error| error.to_string())?;
             let status = run_text(&worktree, &["status", "--porcelain", "--untracked-files=all"]).map_err(|error| error.to_string())?;
             if !status.is_empty() {
                 return Err("the third-result scratch seed is not a clean checkout".into());
@@ -56,16 +63,7 @@ impl ThirdEdit {
 
     pub(super) fn make_storage(&self, git: &Git) -> Result<PathBuf, String> {
         self.verify(git)?;
-        let parent = git.private_path("editor-state");
-        match fs::create_dir(&parent) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
-                && fs::symlink_metadata(&parent).is_ok_and(|info| info.is_dir()) => {}
-            Err(error) => return Err(format!("could not create private editor state: {error}")),
-        }
-        let storage = parent.join(&self.owner);
-        fs::create_dir(&storage).map_err(|error| error.to_string())?;
-        Ok(storage)
+        editor_storage(git, &self.owner)
     }
 
     fn index(worktree: &std::path::Path) -> Result<String, String> {

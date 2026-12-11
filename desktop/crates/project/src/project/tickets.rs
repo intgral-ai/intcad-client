@@ -1020,8 +1020,8 @@ fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Loc
         check_store_path(root, git.git_dir(), false)?;
         // Before creating anything, check each existing ancestor and the first
         // missing child. The scope API requires that a new path's parent exists.
-        let state = git.private_path("");
-        let dir = git.private_path("lock");
+        let state = git.private_read_path("");
+        let dir = git.private_read_path("lock");
         check_store_path(root, &state, false)?;
         if state.is_dir() {
             check_store_path(root, &dir, false)?;

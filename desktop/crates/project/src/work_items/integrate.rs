@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::action::{ActionError, publish_target, safe_path};
+use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
 use super::format;
 use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
@@ -328,15 +328,14 @@ impl Integration {
         };
         let admin = owned_worktree(&integration.git, &integration.worktree)?;
         let registration = format::new_id();
-        std::fs::write(admin.join("intcad-integration-owner"), &registration)
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        write_owned_file(&integration.git, &admin, "intcad-integration-owner", registration.as_bytes(), false)?;
         integration.registration = Some(registration);
         require_safe_scratch_config(&integration.worktree)?;
         run_text(&integration.worktree, &["read-tree", "--reset", "-u", "HEAD"])?;
         let mut merge_args = Vec::new();
         let attributes;
         if expected.is_some() {
-            attributes = comparison_attributes(&admin)?;
+            attributes = comparison_attributes(&integration.git, &admin)?;
             // Tracked attributes have higher precedence. The postflight rejects
             // a protected path if those attributes silently resolved it.
             merge_args.extend(["-c", "merge.default=text", "-c", attributes.as_str()]);
@@ -378,22 +377,11 @@ impl Integration {
             snapshot: self.last_snapshot.take().expect("started integration has a snapshot"),
         };
         let path = self.checkpoint_path();
-        let temporary = path.with_extension(format!("{}.tmp", format::new_id()));
+        let parent = path.parent().ok_or_else(|| IntegrationError::Invalid("the checkpoint path has no parent".into()))?;
+        let name = path.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let write = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, &path)
-        })();
-        if let Err(error) = write {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(IntegrationError::Io(format!("could not save integration checkpoint: {error}")));
-        }
-        #[cfg(unix)]
-        std::fs::File::open(path.parent().expect("checkpoint has a parent"))
-            .and_then(|file| file.sync_all()).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
 
@@ -562,7 +550,6 @@ impl Integration {
         let conflicts = self.conflicts()?;
         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
             .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
-        let destination = self.worktree.join(path);
         match &choice {
             Choice::Current | Choice::Incoming => {
                 let (stage, flag) = if matches!(choice, Choice::Current) {
@@ -597,16 +584,7 @@ impl Integration {
                 return self.conflicts();
             }
             Choice::Third(bytes) => {
-                if let Some(parent) = destination.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|error| IntegrationError::Io(error.to_string()))?;
-                }
-                std::fs::write(&destination, bytes).map_err(|error| {
-                    IntegrationError::Io(format!(
-                        "could not write `{}`: {error}",
-                        destination.display()
-                    ))
-                })?;
+                write_worktree_file(&self.worktree, path, bytes)?;
             }
         }
         let add = run_in(&self.worktree, &["add", "--", &format!(":(literal){path}")])?;
@@ -691,11 +669,8 @@ impl Integration {
             parents: parents.clone(),
         };
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let path = self.git.private("reviews")?.join(format!("{review}.json"));
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
-        file.write_all(&bytes).and_then(|()| file.sync_all())
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        let reviews = self.git.private("reviews")?;
+        write_owned_file(&self.git, &reviews, &format!("{review}.json"), &bytes, false)?;
         if let Err(error) = self.git.update_refs_guarded(
             &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
             &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],
@@ -762,6 +737,143 @@ impl Drop for Integration {
             let _ = self.close();
         }
     }
+}
+
+#[cfg(windows)]
+fn reparse_attributes(attributes: u32) -> bool {
+    attributes & 0x0000_0400 != 0
+}
+
+#[cfg(windows)]
+fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    reparse_attributes(metadata.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Write one file in a Git admin directory owned by this app, or in private Work Items state.
+///
+/// The caller has already proved the directory belongs to an app-owned worktree (`owned_worktree`)
+/// or to `git.private`. This function re-checks that the directory itself is a real directory (no
+/// symlink/reparse point), refuses a symlink/reparse target, writes through a same-directory
+/// `create_new` temp file with no-follow flags, and renames it into place. It never follows an
+/// existing link at the target.
+pub(super) fn write_owned_file(
+    git: &Git,
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<(), IntegrationError> {
+    safe_path(name).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if name.contains('/') {
+        return Err(IntegrationError::Invalid(format!("`{name}` is not a single file name")));
+    }
+    let common = std::fs::canonicalize(
+        git.root().join(git.text(&["rev-parse", "--git-common-dir"])?),
+    )
+    .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    let directory_real = std::fs::canonicalize(directory)
+        .map_err(|error| IntegrationError::Io(format!("could not resolve `{}`: {error}", directory.display())))?;
+    if !directory_real.starts_with(common.join("worktrees"))
+        && !directory_real.starts_with(common.join("intcad-work-items"))
+    {
+        return Err(IntegrationError::Invalid(
+            "the state directory is outside this app's owned worktree administration".into(),
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(directory)
+        .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
+        return Err(IntegrationError::Invalid(format!(
+            "the state directory `{}` is a symlink or reparse point",
+            directory.display()
+        )));
+    }
+    let target = directory.join(name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` is a symlink or reparse point",
+                target.display()
+            )));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` is not a regular file",
+                target.display()
+            )));
+        }
+        Ok(_) if !replace => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` already exists",
+                target.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(IntegrationError::Io(error.to_string())),
+    }
+    let temporary = directory.join(format!(".{name}.tmp-{}", format::new_id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let write = (|| -> std::io::Result<()> {
+        let mut file = options.open(&temporary)?;
+        let metadata = file.metadata()?;
+        #[cfg(windows)]
+        if metadata_is_reparse(&metadata) || !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the temporary state file is a reparse point",
+            ));
+        }
+        #[cfg(not(windows))]
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the temporary state file is not a regular file",
+            ));
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if replace {
+            // std::fs::rename does not replace an existing file on Windows.
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        std::fs::rename(&temporary, &target)
+    })();
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(IntegrationError::Io(format!(
+            "could not write `{}`: {error}",
+            target.display()
+        )));
+    }
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    Ok(())
 }
 
 fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
@@ -903,7 +1015,7 @@ fn whole_file_extensions() -> impl Iterator<Item = &'static str> {
     solidcraft_io::DESIGN_EXTS.into_iter().chain([solidcraft_io::DRAWING_EXT]).chain(WHOLE_FILE_EXTS.iter().copied())
 }
 
-fn comparison_attributes(admin: &Path) -> Result<String, IntegrationError> {
+fn comparison_attributes(git: &Git, admin: &Path) -> Result<String, IntegrationError> {
     let path = admin.join("intcad-comparison-attributes");
     let mut rules = String::new();
     for ext in whole_file_extensions() {
@@ -919,9 +1031,51 @@ fn comparison_attributes(admin: &Path) -> Result<String, IntegrationError> {
     }
     // Work Item JSON records are not CAD model serializations.
     rules.push_str(".intcad/work-items/** merge\n");
-    std::fs::write(&path, rules).map_err(|error| IntegrationError::Io(error.to_string()))?;
+    write_owned_file(git, admin, "intcad-comparison-attributes", rules.as_bytes(), true)?;
     let path = path.to_str().ok_or_else(|| IntegrationError::Invalid("the comparison attributes path is not UTF-8".into()))?;
     Ok(format!("core.attributesFile={path}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn admin_marker_symlinks_are_refused_without_writing_outside() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let admin = git.private("worktrees/admin-fixture").unwrap();
+        let outside = crate::work_items::test_support::Temp::new("admin-outside").keep();
+        std::fs::create_dir_all(&outside).unwrap();
+        for (name, replace) in [
+            ("intcad-integration-owner", false),
+            ("intcad-comparison-attributes", true),
+        ] {
+            let target = admin.join(name);
+            let _ = std::fs::remove_file(&target);
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            let error = write_owned_file(&git, &admin, name, b"state\n", replace).unwrap_err();
+            assert!(
+                error.to_string().contains("symlink") || error.to_string().contains("reparse"),
+                "{name}: {error}"
+            );
+            assert!(
+                std::fs::read_dir(&outside).unwrap().next().is_none(),
+                "{name}: nothing is written through the link"
+            );
+            std::fs::remove_file(&target).unwrap();
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_attribute_predicate_matches_the_flag() {
+        assert!(reparse_attributes(0x0000_0400));
+        assert!(!reparse_attributes(0));
+    }
 }
 
 fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, conflicts: &[Conflict]) -> Result<(), IntegrationError> {
