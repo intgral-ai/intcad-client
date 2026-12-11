@@ -1116,8 +1116,15 @@ impl Git {
     /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
     /// keeps the raw path; callers compare it with their own path.
     pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
-        let text = self.text(&["worktree", "list", "--porcelain", "-z"])?;
-        Ok(parse_worktrees(&text, true))
+        // `-z` first arrived in Git 2.36. Older Git (the Work Items floor is 2.26) is asked
+        // without it, and its C-quoted paths are decoded here.
+        let nul = self.version >= Version(2, 36, 0);
+        let text = self.text(if nul {
+            &["worktree", "list", "--porcelain", "-z"][..]
+        } else {
+            &["worktree", "list", "--porcelain"][..]
+        })?;
+        Ok(parse_worktrees(&text, nul))
     }
 }
 
@@ -1139,7 +1146,7 @@ fn parse_worktrees(text: &str, nul: bool) -> Vec<WorktreeEntry> {
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
-            let path = PathBuf::from(path);
+            let path = if nul { PathBuf::from(path) } else { PathBuf::from(decode_git_path(path)) };
             // A registered checkout is shown and removed through Git; keep the ordinary
             // spelling rather than the `\\?\` form a person's shell does not show.
             let path = crate::path::plain_path(&path).unwrap_or(path);
@@ -1154,6 +1161,56 @@ fn parse_worktrees(text: &str, nul: bool) -> Vec<WorktreeEntry> {
         entries.push(entry);
     }
     entries
+}
+
+/// A path from a non-`-z` `git worktree list --porcelain` record. Git C-quotes a path that
+/// contains a quote, a backslash, a control character or non-ASCII bytes; an unquoted path is
+/// literal. Decoding leaves the path as Git's bytes, not its display spelling.
+fn decode_git_path(text: &str) -> String {
+    let Some(quoted) = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
+        return text.to_string();
+    };
+    let bytes = quoted.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let Some(&escaped) = bytes.get(i) else { return text.to_string() };
+        i += 1;
+        match escaped {
+            b'\\' => out.push(b'\\'),
+            b'"' => out.push(b'"'),
+            b'n' => out.push(b'\n'),
+            b't' => out.push(b'\t'),
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0c),
+            b'r' => out.push(b'\r'),
+            b'v' => out.push(0x0b),
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                let mut digits = 1;
+                while digits < 3 {
+                    let Some(&next) = bytes.get(i) else { break };
+                    if !(b'0'..=b'7').contains(&next) {
+                        break;
+                    }
+                    value = value * 8 + u32::from(next - b'0');
+                    i += 1;
+                    digits += 1;
+                }
+                let Ok(byte) = u8::try_from(value) else { return text.to_string() };
+                out.push(byte);
+            }
+            _ => return text.to_string(),
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
 /// One registered worktree, from [`Git::worktrees`].
