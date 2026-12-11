@@ -1443,11 +1443,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worktree_paths_with_c_quoting_characters_are_read_literally() {
+    fn worktree_paths_with_newlines_are_read_literally() {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let other = root.parent().unwrap().join(format!(
-            "quoted-\"-{}-{}",
+            "line\nbreak-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
