@@ -573,7 +573,7 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     std::fs::write(&included, "[filter \"foreign\"]\nsmudge = false\n").unwrap();
     git.text(&["config", "include.path", included.to_str().unwrap()]).unwrap();
     let refused = panel.start_comparison(&host, &context, &source_ref, &source).unwrap_err();
-    assert!(refused.contains("executable Git filters"), "{refused}");
+    assert!(refused.contains("local filter.foreign.smudge"), "{refused}");
     git.text(&["config", "--unset", "include.path"]).unwrap();
 
     let attrs = git.tree_from(Some(&base), &[(".gitattributes".into(), Some(b"*.sc merge=text\n".to_vec()))]).unwrap();
@@ -3019,8 +3019,12 @@ fn panel_delivery_undo_does_not_execute_configured_drivers_or_signers() {
     let review = f.preview(DeliveryChange::Undo).unwrap();
     let completion = f.confirm(&review.id, Some(1), true).unwrap().run();
     let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
-    assert!(matches!(outcome, Outcome::Recorded { .. }), "{outcome:?}");
-    assert!(!called.exists());
+    // The filter and merge driver are named by repository-local configuration reached through an
+    // include, so the undo refuses before Git could run either command.
+    let Outcome::Refused { error, .. } = outcome else { panic!("{outcome:?}") };
+    assert!(error.contains("local filter.probe.smudge"), "{error}");
+    assert!(error.contains("local merge.probe.driver"), "{error}");
+    assert!(!called.exists(), "a configured driver ran");
 }
 
 #[test]

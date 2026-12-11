@@ -16,6 +16,11 @@
 //!    own layout like Git itself does (alternates, gitdir files); that is out of scope.
 //! 4. Concurrent external Git commands during cleanup are out of scope.
 //!
+//! Git configuration is trusted only from the person's own `system`, `global` and `command`
+//! scopes, as Git itself treats them. Configuration stored in the repository (`local` and
+//! `worktree`, including files those scopes include) is content placed there by someone else;
+//! it may not name a filter, merge driver, monitor or hook that Work Items runs.
+//!
 //! This model covers static content placed in `.git` or the worktree by someone else. A
 //! concurrently running malicious process with the user's privileges (for example swapping a
 //! parent directory between a check and its use) is out of scope. The legacy Tickets store
@@ -32,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::format::{self, FormatError};
-use super::git::{Git, GitError, RefUpdate, StatusEntry};
+use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
 use super::lock::{Lock, LockError};
 
 /// Why an action was not recorded.
@@ -856,9 +861,13 @@ fn publish_checkout(
     #[cfg(test)]
     tests::interrupt_at("publication-checkout");
     after_checkout()?;
-    if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
-        || !checkout_status_is_safe(git)?
-        || git.text_without_hooks(&["write-tree"])? != tree
+    if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name {
+        return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
+    }
+    if let Some(reason) = checkout_status_is_safe(git)? {
+        return Err(ActionError::Verification(reason));
+    }
+    if git.text_without_hooks(&["write-tree"])? != tree
         || git.blocking_status_at(Some(&update.old))?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
         || !checkout_matches_payload(git, &journal, &update.new)?
     {
@@ -884,8 +893,8 @@ fn publish_checkout(
 }
 
 pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {
-    if !checkout_status_is_safe(git)? {
-        return Err(ActionError::Verification("the checkout cannot be inspected safely with its current Git configuration or index flags".into()));
+    if let Some(reason) = checkout_status_is_safe(git)? {
+        return Err(ActionError::Verification(reason));
     }
     let dirty: Vec<_> = git.blocking_status()?;
     if !dirty.is_empty() {
@@ -1802,13 +1811,8 @@ fn record_adoption(
         return not_recorded(error.to_string(), false);
     }
     match checkout_status_is_safe(git) {
-        Ok(true) => {}
-        Ok(false) => {
-            return not_recorded(
-                "the checkout cannot be inspected safely with its current Git configuration or index flags",
-                false,
-            );
-        }
+        Ok(None) => {}
+        Ok(Some(reason)) => return not_recorded(reason, false),
         Err(error) => return not_recorded(error.to_string(), true),
     }
     let (branch, base) = match git.branch_tip() {
@@ -2035,7 +2039,12 @@ fn record_adoption(
     let outcome = (|| -> Result<RecordOutcome, ActionError> {
         #[cfg(test)]
         tests::install_late_index_hook(git);
-        let mut add_args: Vec<String> = vec!["add".into(), "--".into()];
+        let mut add_args: Vec<String> = vec![
+            "-c".into(),
+            "core.fsmonitor=false".into(),
+            "add".into(),
+            "--".into(),
+        ];
         for plan in &plans {
             add_args.push(format!(":(literal){}", plan.path));
         }
@@ -2800,7 +2809,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) -> 
     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
         || git.ref_target(&branch)?.as_ref() != Some(&journal.base)
         || checkout_operation_active(git)?
-        || !checkout_status_is_safe(git)?
+        || checkout_status_is_safe(git)?.is_some()
         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
@@ -2834,7 +2843,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
     }
     let tree = git.commit_tree(commit)?;
     if journal.tree.as_deref() != Some(tree.as_str())
-        || !checkout_status_is_safe(git)?
+        || checkout_status_is_safe(git)?.is_some()
         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
         || !git.blocking_status_at(Some(&journal.base))?.is_empty()
     {
@@ -2884,25 +2893,39 @@ fn retire_published(git: &Git, _journal: &Journal, path: &Path, backups: &Path, 
     Ok(())
 }
 
-fn checkout_status_is_safe(git: &Git) -> Result<bool, ActionError> {
-    // Inspect effective configuration, including global and included files, without running
-    // a worktree scan that can execute a configured clean filter or fsmonitor command.
-    let config = git.output(&["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|core\.fsmonitor)$"])?;
-    if config.status.code() != Some(1) {
-        return Ok(false);
+/// Why the checkout may not be inspected or written safely, or `None` when it is safe.
+///
+/// Only filters and monitors configured in the repository's own scopes are refused. A trusted
+/// `core.fsmonitor` belongs to the person running Git; every scan reached from these callers
+/// passes `-c core.fsmonitor=false` so it never runs inside the window's Git.
+fn checkout_status_is_safe(git: &Git) -> Result<Option<String>, ActionError> {
+    const UNSAFE: &str =
+        "the checkout cannot be inspected safely with its current Git configuration or index flags";
+    match git.untrusted_configuration(UNSAFE_CHECKOUT_CONFIG) {
+        Ok(entries) => {
+            if let Some(entry) = entries.first() {
+                return Ok(Some(entry.refusal()));
+            }
+        }
+        Err(_) => return Ok(Some(UNSAFE.into())),
     }
-    let files = git.output(&["ls-files", "-v", "--stage", "-z"])?;
+    // `ls-files` reads the recorded index; `core.fsmonitor=false` keeps even that scan from
+    // consulting a person's configured monitor.
+    let files = git.output(&[
+        "-c", "core.fsmonitor=false",
+        "ls-files", "-v", "--stage", "-z",
+    ])?;
     if !files.status.success() {
-        return Ok(false);
+        return Ok(Some(UNSAFE.into()));
     }
     for entry in files.stdout.split(|&byte| byte == 0) {
         if entry.first().is_some_and(|&tag| tag == b'S' || tag.is_ascii_lowercase())
             || entry.get(2..).is_some_and(|metadata| metadata.starts_with(b"160000 "))
         {
-            return Ok(false);
+            return Ok(Some(UNSAFE.into()));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn original_is_intact(git: &Git, journal: &Journal, backups: &Path) -> Result<bool, ActionError> {
@@ -6249,5 +6272,65 @@ mod tests {
         let git = Git::open(&root).unwrap();
         let outcome = record_saved(&git, &snapshot, "Save swapped");
         std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn trusted_command_scope_lfs_filters_do_not_block_recording_or_comparison() {
+        let (parent, root, design) = scratch_project("trusted-command-filter");
+        let outcome_path = parent.join("outcome.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::trusted_command_filter_child"])
+            .env("INTCAD_TEST_TRUSTED_FILTER_ROOT", &root)
+            .env("INTCAD_TEST_TRUSTED_FILTER_DESIGN", &design)
+            .env("INTCAD_TEST_TRUSTED_FILTER_OUTCOME", &outcome_path)
+            .env("GIT_CONFIG_COUNT", "3")
+            .env("GIT_CONFIG_KEY_0", "filter.lfs.clean")
+            .env("GIT_CONFIG_VALUE_0", "git-lfs clean -- %f")
+            .env("GIT_CONFIG_KEY_1", "filter.lfs.smudge")
+            .env("GIT_CONFIG_VALUE_1", "git-lfs smudge -- %f")
+            .env("GIT_CONFIG_KEY_2", "filter.lfs.process")
+            .env("GIT_CONFIG_VALUE_2", "git-lfs filter-process")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "recorded", "{value}");
+        assert_eq!(value["comparison"], "started", "{value}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by trusted_command_scope_lfs_filters_do_not_block_recording_or_comparison"]
+    fn trusted_command_filter_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_TRUSTED_FILTER_ROOT").unwrap());
+        let design = PathBuf::from(std::env::var_os("INTCAD_TEST_TRUSTED_FILTER_DESIGN").unwrap());
+        let outcome_path = PathBuf::from(
+            std::env::var_os("INTCAD_TEST_TRUSTED_FILTER_OUTCOME").unwrap(),
+        );
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved under the user's own LFS filter\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("the saved design is in the project");
+        let recorded = record_saved(&git, &snapshot, "Save under trusted filters");
+        git.text(&["switch", "-q", "-c", "incoming"]).unwrap();
+        std::fs::write(root.join("incoming.txt"), b"incoming\n").unwrap();
+        git.text(&["add", "--", "incoming.txt"]).unwrap();
+        git.text(&["commit", "-qm", "incoming change"]).unwrap();
+        git.text(&["switch", "-q", "main"]).unwrap();
+        let (comparison, comparison_error) =
+            match crate::work_items::integrate::Integration::start(&root, "incoming", "main") {
+                Ok(mut integration) => {
+                    let _ = integration.cancel();
+                    ("started", None)
+                }
+                Err(error) => ("refused", Some(error.to_string())),
+            };
+        let value = serde_json::json!({
+            "status": serde_json::to_value(&recorded).unwrap()["status"].clone(),
+            "recorded": recorded,
+            "comparison": comparison,
+            "comparisonError": comparison_error,
+        });
+        std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
 }

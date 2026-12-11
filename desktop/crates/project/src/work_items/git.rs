@@ -132,6 +132,19 @@ struct HistoryBudget {
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
+/// Configuration that makes a repository untrusted for Work Items writes. It can run a program
+/// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
+/// do not recognize) is refused.
+pub(super) const UNSAFE_WRITE_CONFIG: &str = r"^(filter\..*|merge\..*|core\.hooksPath)$";
+
+/// Configuration that can run a program while Work Items inspects or writes a checkout.
+pub(super) const UNSAFE_CHECKOUT_CONFIG: &str =
+    r"^(filter\..*\.(clean|smudge|process)|core\.fsmonitor)$";
+
+/// Configuration that can run a program inside a scratch comparison checkout.
+pub(super) const UNSAFE_SCRATCH_CONFIG: &str =
+    r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$";
+
 impl Git {
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
     /// repository is ambiguous for a project and is refused.
@@ -476,30 +489,27 @@ impl Git {
         Ok(self.tree_entry(base, relative)?.is_some())
     }
 
-    /// Local configuration that would silently rewrite files or merge content. Work Items
-    /// refuses mutation while any is configured; inspection stays available.
+    /// Configuration in this repository's own scopes (`local` and `worktree`) that would
+    /// silently rewrite files or merge content. Work Items refuses mutation while any is
+    /// configured; inspection stays available.
+    ///
+    /// SYSTEM, GLOBAL and COMMAND configuration is the user's own, and is never returned: only
+    /// content placed in the repository by someone else is untrusted.
     pub fn unsafe_configuration(&self) -> Result<Vec<String>, GitError> {
-        let mut found = Vec::new();
-        for key in ["filter", "merge"] {
-            let pattern = format!("{key}.*");
-            let output = self.output(&["config", "--local", "--get-regexp", &pattern])?;
-            if output.status.success() {
-                for line in String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                {
-                    found.push(line.trim().to_string());
-                }
-            }
-        }
-        let output = self.output(&["config", "--local", "--get", "core.hooksPath"])?;
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                found.push(format!("core.hooksPath={text}"));
-            }
-        }
-        Ok(found)
+        Ok(self
+            .untrusted_configuration(UNSAFE_WRITE_CONFIG)?
+            .into_iter()
+            .map(|entry| entry.summary())
+            .collect())
+    }
+
+    /// The effective configuration entries Git reports for `pattern` whose scope the repository
+    /// itself controls. Unknown scopes are treated as untrusted.
+    pub(super) fn untrusted_configuration(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<ConfigEntry>, GitError> {
+        untrusted_configuration(&self.toplevel, pattern)
     }
 
     /// Set the repository's own author and committer identity; never the user's global one.
@@ -1419,6 +1429,88 @@ fn engine_temp_design(path: &Path, name: &str) -> Option<PathBuf> {
     (!design.is_empty()).then(|| path.with_file_name(design))
 }
 
+/// One effective Git configuration entry together with the scope Git reported for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConfigEntry {
+    pub(super) scope: String,
+    pub(super) key: String,
+    pub(super) value: String,
+}
+
+impl ConfigEntry {
+    /// A refusal sentence that names both the key and its scope.
+    pub(super) fn refusal(&self) -> String {
+        format!(
+            "this repository's {} Git configuration defines `{}`; Work Items will not run it",
+            self.scope, self.key
+        )
+    }
+
+    /// A compact entry for callers that already build their own refusal sentence.
+    pub(super) fn summary(&self) -> String {
+        format!("{} {}={}", self.scope, self.key, self.value)
+    }
+}
+
+/// Run `git config --show-scope --includes --get-regexp` in `directory` and keep only entries in
+/// scopes the repository controls. `SYSTEM`, `GLOBAL` and `COMMAND` configuration belongs to the
+/// person running Git, exactly as Git itself treats it; anything else, including a scope this
+/// version of Git has not taught us, is content the repository can supply.
+pub(super) fn untrusted_configuration(
+    directory: &Path,
+    pattern: &str,
+) -> Result<Vec<ConfigEntry>, GitError> {
+    let mut command = git_command(directory, None, false)?;
+    command.args(["config", "--show-scope", "--includes", "--get-regexp", pattern]);
+    let output = command
+        .output()
+        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    match output.status.code() {
+        Some(0) => parse_untrusted_config(&output.stdout),
+        Some(1) => Ok(Vec::new()),
+        _ => Err(git_failed(
+            format!("config --show-scope --includes --get-regexp {pattern}"),
+            &output,
+        )),
+    }
+}
+
+/// Parse `<scope>\t<key> <value>` lines from `git config --show-scope --get-regexp`.
+///
+/// Pure so the scope rule is testable without a child process: entries from `system`, `global`
+/// and `command` are trusted; `local`, `worktree` and unknown scopes are not.
+fn parse_untrusted_config(stdout: &[u8]) -> Result<Vec<ConfigEntry>, GitError> {
+    let text = std::str::from_utf8(stdout).map_err(|_| {
+        GitError::Repository("the Git configuration listing is not UTF-8".into())
+    })?;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((scope, rest)) = line.split_once('\t') else {
+            return Err(GitError::Repository(
+                "could not parse the Git configuration listing".into(),
+            ));
+        };
+        let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
+        if scope.is_empty() || key.is_empty() {
+            return Err(GitError::Repository(
+                "could not parse the Git configuration listing".into(),
+            ));
+        }
+        if matches!(scope, "system" | "global" | "command") {
+            continue;
+        }
+        found.push(ConfigEntry {
+            scope: scope.to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+        });
+    }
+    Ok(found)
+}
+
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
     GitError::Failed {
         command: command.into(),
@@ -1739,5 +1831,77 @@ mod tests {
             .expect("rename is reported");
         assert_eq!(renamed.path, "b file.txt");
         assert_eq!(renamed.original.as_deref(), Some("a file.txt"));
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_local_filter() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.guard.clean", "cat"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.guard.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_filter_in_a_local_include() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let included = root.join("included.gitconfig");
+        std::fs::write(&included, b"[filter \"included\"]\n\tclean = cat\n").unwrap();
+        git.text(&["config", "--local", "include.path", included.to_str().unwrap()]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.included.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_worktree_filter() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "extensions.worktreeConfig", "true"]).unwrap();
+        git.text(&["config", "--worktree", "filter.worktree.clean", "cat"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.worktree.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_config_parser_trusts_user_scopes_and_refuses_repository_scopes() {
+        let entries = parse_untrusted_config(
+            b"system\tfilter.lfs.clean git-lfs clean -- %f\n\
+              global\tfilter.lfs.smudge git-lfs smudge -- %f\n\
+              command\tfilter.lfs.process git-lfs filter-process\n\
+              local\tfilter.local.clean cat\n\
+              worktree\tcore.fsmonitor true\n\
+              submodule\tfilter.unknown.clean cat\n",
+        )
+        .unwrap();
+        let scopes: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.scope.as_str(), entry.key.as_str()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("local", "filter.local.clean"),
+                ("worktree", "core.fsmonitor"),
+                ("submodule", "filter.unknown.clean"),
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_config_parser_rejects_output_it_cannot_read() {
+        assert!(parse_untrusted_config(b"local filter.x.clean cat\n").is_err());
     }
 }

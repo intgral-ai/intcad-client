@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
 use super::format;
-use super::git::{Git, GitError, RefUpdate};
+use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
 
 /// Why integration could not produce a candidate.
@@ -1132,9 +1132,14 @@ fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, confli
 }
 
 pub(super) fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
-    let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
-    if result.status.code() != Some(1) {
-        return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
+    let entries = untrusted_configuration(directory, UNSAFE_SCRATCH_CONFIG).map_err(|_| {
+        IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into())
+    })?;
+    if let Some(entry) = entries.first() {
+        return Err(IntegrationError::Invalid(format!(
+            "the comparison checkout is not safe: {}",
+            entry.refusal()
+        )));
     }
     Ok(())
 }
@@ -1194,7 +1199,7 @@ fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, Integ
     crate::path::git_command_in(directory)
         .map_err(|error| IntegrationError::Io(error.to_string()))?
         .arg("-c").arg(no_hooks)
-        .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
+        .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")
@@ -1225,6 +1230,21 @@ pub(super) fn run_text(directory: &Path, args: &[&str]) -> Result<String, Integr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_safe_scratch_config_names_repository_configuration() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.scratch.clean", "cat"]).unwrap();
+        let error = require_safe_scratch_config(&root).unwrap_err().to_string();
+        assert!(
+            error.contains("local Git configuration defines `filter.scratch.clean`"),
+            "{error}"
+        );
+        git.text(&["config", "--local", "--unset", "filter.scratch.clean"]).unwrap();
+        require_safe_scratch_config(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     pub(super) fn plant_admin_symlink(admin: &Path) -> Result<(), IntegrationError> {
         let Some(outside) = std::env::var_os("INTCAD_TEST_ADMIN_OUTSIDE") else {
