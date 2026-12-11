@@ -822,6 +822,20 @@ fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8],
 }
 
 #[test]
+fn recovery_archive_manual_only_names_the_file_and_reason() {
+    let mut host = Host::new("r7-manual-reason");
+    let saved = b"not a design";
+    std::fs::create_dir_all(host.root.join("src")).unwrap();
+    std::fs::write(host.root.join("src/main.rs"), b"old source\n").unwrap();
+    adoption_archive(&mut host, "manualreason", &[("src/main.rs", saved, b"old source\n", Some(b"old source\n"))]);
+    let state = host.state();
+    let archive = state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .find(|archive| archive["action"] == "manualreason").unwrap().clone();
+    let manual = archive["manual"].as_array().unwrap_or_else(|| panic!("no manual reason: {state}"));
+    assert!(manual.iter().any(|entry| entry["path"] == "src/main.rs" && entry["reason"] == "not a design"), "{archive}");
+}
+
+#[test]
 fn recovery_archive_refuses_non_design_paths() {
     let mut host = Host::new("archive-nondesign");
     let saved = b"not a design";
