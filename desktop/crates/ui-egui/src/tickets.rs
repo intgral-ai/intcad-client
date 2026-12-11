@@ -1481,6 +1481,15 @@ pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let rect = ctx.content_rect();
+    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((rect, layer));
+    app.tickets.web_place = Some((rect, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_age_recovery_wait(app: &mut SolveApp) {
     app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
 }

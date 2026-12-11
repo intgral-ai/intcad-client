@@ -651,6 +651,17 @@ fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
 }
 
 #[test]
+fn an_app_modal_hides_both_web_views() {
+    let mut host = Host::new("modal-views");
+    host.app.docs.closing = Some(0);
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_none() && tickets.is_none(), "an app modal hides both web views");
+    host.app.docs.closing = None;
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_some() && tickets.is_some(), "both web views return after the modal");
+}
+
+#[test]
 fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     let mut signed_out = Host::signed_out("force-out");
     let context = signed_out.context();
