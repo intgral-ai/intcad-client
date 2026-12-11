@@ -544,6 +544,24 @@ pub(crate) enum EscapeOwner {
     Overlay,
 }
 
+/// Whether an application modal is open over the window. Native web views are child windows on
+/// Windows and GTK widgets on Linux; both draw over egui, so they must be hidden while a modal
+/// asks its question.
+pub fn app_modal_open(app: &SolveApp) -> bool {
+    app.docs.closing.is_some()
+        || app.docs.quitting.is_some()
+        || app.docs.batch.is_some()
+        || app.file_tree.modal.is_some()
+        || app.disk_prompt
+        || !app.lock_prompts.is_empty()
+        || app.network_prompt.is_some()
+        || app.recovery_discard_all
+        || app.tree.capture_prompt.is_some()
+        || app.new_project_baseline.is_some()
+        || app.new_project.is_some()
+        || app.project_settings.is_some()
+}
+
 pub struct SolveApp {
     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,

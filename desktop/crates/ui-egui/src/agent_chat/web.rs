@@ -137,6 +137,9 @@ pub(crate) fn place(app: &mut SolveApp, ui: &egui::Ui, rect: egui::Rect) {
 /// while the picture viewer is open.
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.agent_chat.web_place.take()?;
+    if crate::app_modal_open(app) {
+        return None;
+    }
     // Where the application bar is the title bar, the window's edges resize it. A native view
     // takes every press on it, so it stays off them: a panel docked to the window's edge keeps
     // that edge for resizing.

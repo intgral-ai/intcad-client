@@ -288,6 +288,9 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
+    if crate::app_modal_open(app) {
+        return None;
+    }
     if open_large(app) {
         let window = ctx.content_rect();
         // The rail begins under the application bar: so does the ticket opened large.
