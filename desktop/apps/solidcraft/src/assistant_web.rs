@@ -202,9 +202,18 @@ fn available() -> bool {
     true
 }
 
-/// Start GTK for the web view (Linux), once: `false` when it cannot start.
+/// Start GTK for the web views (Linux), once per process: `false` when it cannot start. The
+/// Assistant's and the Tickets panel's views both ask; the second must reuse the first start,
+/// since `gtk::disable_setlocale` after `gtk::init` panics (#128).
 #[cfg(target_os = "linux")]
 fn start_gtk() -> bool {
+    static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(start_gtk_now)
+}
+
+/// [`start_gtk`]'s one start.
+#[cfg(target_os = "linux")]
+fn start_gtk_now() -> bool {
     // In a Wayland session the app's window is an XWayland one, and GDK left to choose opens the
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
@@ -1189,6 +1198,18 @@ fn opaque(colour: egui::Color32) -> wry::RGBA {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both web views (the Assistant's and the Tickets panel's) start GTK; the process may start it
+    /// only once. A second start called `gtk::disable_setlocale` after `gtk::init` and panicked
+    /// (#128). Without a display GTK cannot start and both calls say so; run under a display
+    /// (`xvfb-run`) to start it for real.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gtk_starts_once_for_both_web_views() {
+        let first = super::start_gtk();
+        let second = super::start_gtk();
+        assert_eq!(first, second, "the second web view sees the first one's start");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
