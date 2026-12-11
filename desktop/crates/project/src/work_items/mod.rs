@@ -14,6 +14,7 @@ pub mod format;
 pub mod git;
 mod git_history_process;
 pub mod integrate;
+pub mod kinds;
 pub mod lock;
 pub mod migrate;
 pub mod panel;
