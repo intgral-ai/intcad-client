@@ -155,6 +155,7 @@ gdkx11 = "0.18"
 
 [dev-dependencies]
 intcad-client-dfm.workspace = true
+solidcraft-ui-egui = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3.0.11"

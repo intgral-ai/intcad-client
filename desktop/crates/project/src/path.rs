@@ -285,8 +285,11 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
 /// `candidate` relative to `root`, using the same plain and case-insensitive Windows rule as the
 /// other Work Items path comparisons. `None` when it is not below the root.
 pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
-    let candidate = plain_path(candidate).ok()?;
-    let root = plain_path(root).ok()?;
+    // Resolve a relative spelling below the root, then both through symlinks. A missing file
+    // keeps its unresolved suffix, so a design that the delivery removes is still compared.
+    let candidate = if candidate.is_absolute() { candidate.to_path_buf() } else { root.join(candidate) };
+    let candidate = canonical_with_missing(&candidate)?;
+    let root = canonical_with_missing(root)?;
     #[cfg(windows)]
     {
         windows_relative_text(&candidate.to_string_lossy(), &root.to_string_lossy()).map(PathBuf::from)
@@ -294,6 +297,31 @@ pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         candidate.strip_prefix(&root).ok().map(Path::to_path_buf)
+    }
+}
+
+/// The ordinary spelling of `path` with every existing ancestor resolved through symlinks.
+/// Components below the deepest existing ancestor stay as written.
+fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        match std::fs::canonicalize(&current) {
+            Ok(real) => {
+                let mut out = plain_path(&real).ok()?;
+                for part in suffix.iter().rev() {
+                    out.push(part);
+                }
+                return Some(out);
+            }
+            Err(_) => {
+                let name = current.file_name()?.to_os_string();
+                suffix.push(name);
+                if !current.pop() {
+                    return None;
+                }
+            }
+        }
     }
 }
 
@@ -354,6 +382,35 @@ mod tests {
         assert_eq!(plain(r"\\?\UNC/server/share").unwrap(), r"\\server\share");
         assert_eq!(plain(r"\\?\UNC\server/share").unwrap(), r"\\server\share");
         assert_eq!(plain(r"//?/UNC/server/share").unwrap(), r"\\server\share");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_within_resolves_symlinks_and_relative_spellings() {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-path-within-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("Box.sc"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        assert!(
+            relative_within(&root.join("link").join("Box.sc"), &root).is_some(),
+            "a symlinked spelling stays inside the root"
+        );
+        std::os::unix::fs::symlink(root.join("real"), root.join("root-link")).unwrap();
+        assert_eq!(
+            relative_within(&root.join("real").join("Box.sc"), &root.join("root-link")),
+            Some(PathBuf::from("Box.sc")),
+            "a symlinked root and a real candidate are the same checkout"
+        );
+        assert_eq!(
+            relative_within(Path::new("Box.sc"), &root),
+            Some(PathBuf::from("Box.sc")),
+            "a relative spelling is taken below the root"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

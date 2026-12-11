@@ -1020,17 +1020,20 @@ mod delivery_tests {
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout" => {
-                    assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{stop}: {outcomes:?}");
+                    let [Recovery::PublicationCompleted { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
+                    assert!(paths.iter().any(|path| path == "Box.sc"), "{stop}: {paths:?}");
                     assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
                 }
                 "publication-checkout-guard" => {
-                    assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{stop}: {outcomes:?}");
+                    let [Recovery::PublicationRestored { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
+                    assert!(paths.iter().any(|path| path == "Box.sc"), "{stop}: {paths:?}");
                     assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-ref" | "publication-retire" => {
-                    assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{stop}: {outcomes:?}");
+                    let [Recovery::PublicationCompleted { paths, .. }] = outcomes.as_slice() else { panic!("{stop}: {outcomes:?}") };
+                    assert!(paths.iter().any(|path| path == "Box.sc"), "{stop}: {paths:?}");
                     assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
                 }

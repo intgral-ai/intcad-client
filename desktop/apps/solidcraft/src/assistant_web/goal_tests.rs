@@ -1441,6 +1441,244 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_removed_dirty_design_prompts_as_removed() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, std::slice::from_ref(&path));
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app), vec![(path.clone(), true)]);
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    assert!(ui::tickets::test_reload_queue(&goal.app).is_empty());
+    assert_eq!(goal.app.session.path.as_deref(), Some(path.as_str()));
+    assert!(goal.app.session.is_dirty(), "keeping the design keeps its edits");
+}
+
+#[test]
+fn tickets_recovery_notice_and_reload_follow_the_publication() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    let uid = goal.app.session.uid;
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "recovered".into(), paths: vec![path.clone()] },
+    ]);
+    assert_eq!(goal.state()["workItemsUnrecorded"]["recovered"], "completed");
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the finished publication did not reload");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, uid, "the open design reloaded");
+
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationRestored { action: "restored".into(), paths: vec![path] },
+    ]);
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], "undone");
+}
+
+#[test]
+fn tickets_reload_asks_for_each_dirty_design_in_turn() {
+    let mut goal = Goal::with_branches(&[]);
+    let mut opened = Vec::new();
+    for name in ["A.sc", "B.sc"] {
+        let path = goal.root.join(name);
+        let mut session = Session::default();
+        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        session.path = Some(path.to_string_lossy().into_owned());
+        std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+        ui::documents::open_tab(&mut goal.app, session).unwrap();
+        opened.push(path.to_string_lossy().into_owned());
+    }
+    // Both added designs have unsaved edits.
+    ui::documents::switch(&mut goal.app, 1);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    ui::documents::switch(&mut goal.app, 2);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    let queued = ui::tickets::test_reload_queue(&goal.app);
+    assert_eq!(queued.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), opened,
+        "{queued:?}");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "the next design is asked");
+    assert!(ui::documents::open_sessions(&goal.app).iter().any(|session| {
+        session.path.as_deref() == Some(opened[0].as_str()) && session.is_dirty()
+    }), "keeping the first design leaves it as it was");
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    assert!(ui::tickets::test_reload_queue(&goal.app).is_empty());
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the discarded design did not reload");
+        std::thread::yield_now();
+    }
+    assert!(ui::documents::open_sessions(&goal.app).iter().any(|session| {
+        session.path.as_deref() == Some(opened[1].as_str()) && !session.is_dirty()
+    }), "discarding the second design reloads it from the file");
+    assert!(ui::documents::open_sessions(&goal.app).iter().any(|session| {
+        session.path.as_deref() == Some(opened[0].as_str()) && session.is_dirty()
+    }), "the kept design is untouched");
+}
+
+#[test]
+fn tickets_save_lands_in_the_tab_that_started_it() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})), "the save runs on a worker");
+    let mut other = Session::default();
+    other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    ui::documents::test_switch(&mut goal.app, 1);
+    let active = goal.app.session.uid;
+    ui::save_job::tick(&mut goal.app, true);
+    assert_eq!(goal.app.session.uid, active, "the save switched tabs");
+    assert!(goal.app.status.as_ref().is_none_or(|(text, _, _)| !text.contains("replaced")),
+        "{:?}", goal.app.status);
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+    assert!(!goal.app.session.is_dirty(), "the save was taken up in its own tab");
+}
+
+#[test]
+fn tickets_unrelated_project_save_does_not_block_delivery() {
+    let mut goal = Goal::with_branches(&[]);
+    let other = std::env::temp_dir().join(format!("intcad-other-project-{}-{}.sc", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    session.path = Some(other.to_string_lossy().into_owned());
+    let uid = session.uid;
+    ui::documents::open_tab(&mut goal.app, session).unwrap();
+    ui::documents::switch(&mut goal.app, 0);
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let result = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    }));
+    ui::save_job::end_test_save(&mut goal.app);
+    assert!(result.is_ok(), "an unrelated project's save must not block: {result:?}");
+}
+
+#[test]
+fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
+    let (mut fixture, tip, _) = prepare_delivery(|fixture| {
+        fixture.git.text(&["checkout", "-q", "main"]).unwrap();
+    });
+    let uid = fixture.app.session.uid;
+    ui::save_job::begin_test_save(&mut fixture.app, uid);
+    fixture.frame(vec![], false, |_| {});
+    ui::save_job::end_test_save(&mut fixture.app);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the save blocked publication");
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "failed", "{state}");
+    assert!(state["workItemsDeliveryChange"]["error"].as_str()
+        .is_some_and(|error| error.contains("Wait for the current save")), "{state}");
+}
+
+#[test]
+fn tickets_guard_sees_saves_and_loads_in_this_checkout() {
+    let mut goal = Goal::with_branches(&[]);
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let open = |goal: &mut Goal| goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    }));
+    let uid = goal.app.session.uid;
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    let error = open(&mut goal).unwrap_err();
+    ui::save_job::end_test_save(&mut goal.app);
+    assert!(error.contains("Wait for the current save"), "{error}");
+    ui::tickets::test_file_load_busy(&mut goal.app, Some(&goal.root.join("Box.sc").to_string_lossy()));
+    let error = open(&mut goal).unwrap_err();
+    ui::tickets::test_file_load_busy(&mut goal.app, None);
+    assert!(error.contains("Wait for the current save or file load"), "{error}");
+}
+
+#[test]
+fn tickets_formal_delivery_confirmation_guard_is_visible() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap();
+    let state = goal.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({
+        "type": "ticket_work_items_compare_prepare", "context": context, "comparison": comparison,
+    })).unwrap();
+    let state = goal.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
+        .unwrap_or_else(|| panic!("the candidate is ready: {state}")).to_string();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_confirm", "context": context, "comparison": comparison,
+        "targetTip": main, "tree": candidate,
+    })).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let state = goal.state();
+    assert!(state["workItems"]["comparisonError"].as_str()
+        .is_some_and(|error| error.contains("Save or discard")), "{state}");
+    assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), main, "nothing published");
+}
+
+#[test]
+fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main, "ask": 41,
+    })).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let state = goal.state();
+    assert!(state["workItems"]["comparisonError"].as_str()
+        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+    assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
+        "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
+}
+
+#[test]
+fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "-q", "main"]).unwrap();
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let mut preview = delivery_preview(&mut fixture, &history);
+    preview["ask"] = 42.into();
+    let error = fixture.send(preview).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let state = fixture.state();
+    let reply = &state["workItemsDeliveryChange"];
+    assert_eq!(reply["status"], "failed", "{state}");
+    assert!(reply["error"].as_str()
+        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+    assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
+        "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
+}
+
+#[test]
 fn tickets_save_that_finishes_after_a_reload_is_not_taken_up() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("SaveRace.sc");

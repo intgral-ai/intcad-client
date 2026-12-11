@@ -220,6 +220,9 @@ impl Running {
 pub struct FileLoad {
     queued: VecDeque<Request>,
     running: Option<Running>,
+    /// A load the host tests keep under way without timing a real read.
+    #[cfg(feature = "test-support")]
+    pub test_busy_path: Option<String>,
     /// Tests: the next load waits before this feature until cancelled.
     #[cfg(test)]
     pub hold_at: Option<usize>,
@@ -236,6 +239,17 @@ impl FileLoad {
     /// A file operation is under way: the design waits for it.
     pub fn busy(&self) -> bool {
         self.running.as_ref().is_some_and(|r| !r.cancelled()) || !self.queued.is_empty()
+    }
+    /// The paths of running and queued file operations, for the Work Items window guard.
+    pub fn busy_paths(&self) -> impl Iterator<Item = &str> {
+        let mut paths: Vec<&str> = self.running.iter().map(|running| running.request.path.as_str())
+            .chain(self.queued.iter().map(|request| request.path.as_str()))
+            .collect();
+        #[cfg(feature = "test-support")]
+        if let Some(path) = &self.test_busy_path {
+            paths.push(path);
+        }
+        paths.into_iter()
     }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {

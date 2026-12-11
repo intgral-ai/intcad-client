@@ -2542,6 +2542,12 @@ pub enum Recovery {
     Cleaned(String),
     /// The action had not committed; the original work-tree bytes were already intact.
     OriginalIntact(String),
+    /// A checked-out publication was finished after an interruption. `paths` are the files the
+    /// publication installed, for the owner's guarded reload.
+    PublicationCompleted { action: String, paths: Vec<String> },
+    /// A checked-out publication was restored to the old tip after an interruption. `paths` are
+    /// the files the restore put back.
+    PublicationRestored { action: String, paths: Vec<String> },
     /// A saved adoption had not committed. The index entry is back at the baseline and the
     /// work-tree bytes were left alone, so the UI can show "saved changes not recorded" and
     /// offer Record now.
@@ -2836,8 +2842,9 @@ fn recover_publication_checkout(
         if git.update_refs_guarded(&[update], &verify).is_ok()
             && published_checkout_matches(git, journal)?
         {
+            let paths = checkout_write_set(git, &guard.old, &guard.new)?;
             retire_published(git, journal, journal_path, backups, staging)?;
-            return Ok(Some(Recovery::Cleaned(journal.action.clone())));
+            return Ok(Some(Recovery::PublicationCompleted { action: journal.action.clone(), paths }));
         }
         if git.ref_target(&guard.reference)?.as_deref() != Some(guard.old.as_str()) {
             return Ok(None);
@@ -2845,13 +2852,14 @@ fn recover_publication_checkout(
     }
     // No guard holds (or the guarded update did not land): restore the old tree. Two-tree
     // checkout refuses to overwrite an external worktree edit instead of forcing it.
+    let paths = checkout_write_set(git, &guard.new, &guard.old)?;
     git.text_without_hooks(&["read-tree", "-m", "-u", &guard.new, &guard.old])?;
     if !original_is_intact(git, journal, backups)? {
         return Ok(None);
     }
     let pending = git.private(&format!("pending/{}", journal.action))?;
     archive_action(git, journal, journal_path, backups, staging, &pending)?;
-    Ok(Some(Recovery::OriginalIntact(journal.action.clone())))
+    Ok(Some(Recovery::PublicationRestored { action: journal.action.clone(), paths }))
 }
 
 fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
@@ -2882,8 +2890,14 @@ fn recover_journals(git: &Git) -> Result<Vec<Recovery>, ActionError> {
         let backups = git.private(&format!("backups/{}", journal.action))?;
         let staging = git.private(&format!("staging/{}", journal.action))?;
         if published_checkout_matches(git, &journal)? {
+            let paths = journal.publication.as_ref()
+                .map(|guard| checkout_write_set(git, &guard.old, &guard.new))
+                .transpose()?;
             retire_published(git, &journal, &path, &backups, &staging)?;
-            outcomes.push(Recovery::Cleaned(journal.action));
+            outcomes.push(match paths {
+                Some(paths) => Recovery::PublicationCompleted { action: journal.action, paths },
+                None => Recovery::Cleaned(journal.action),
+            });
             continue;
         }
         if let Some(guard) = &journal.publication
@@ -4591,7 +4605,7 @@ pub(super) mod tests {
             assert!(!lock.exists());
             let archive = match (stop, external, outcomes.as_slice()) {
                 ("publication-journal", false, [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
-                ("publication-ref", false, [Recovery::Cleaned(_)]) => None,
+                ("publication-ref", false, [Recovery::PublicationCompleted { .. }]) => None,
                 (_, true, [Recovery::Manual { directory, .. }]) => Some(directory.clone()),
                 _ => panic!("{stop}: {outcomes:?}"),
             };
@@ -4664,7 +4678,8 @@ pub(super) mod tests {
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
         let outcomes = recover(&git).unwrap();
-        let [Recovery::OriginalIntact(action)] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        let [Recovery::PublicationRestored { action, paths }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert!(paths.iter().any(|path| path == "model.txt"), "{paths:?}");
         let directory = git.private("pending").unwrap().join(action);
         assert_eq!(std::fs::read(archived_label(&directory, "old", b"old\n")).unwrap(), b"old\n");
         assert_eq!(std::fs::read(archived_label(&directory, "new", b"new\n")).unwrap(), b"new\n");
@@ -5053,7 +5068,7 @@ pub(super) mod tests {
                     "{label}/{stop}: renamed design");
                 let outcomes = recover(&git).unwrap();
                 match stop {
-                    "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{label}/{stop}: {outcomes:?}"),
+                    "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::PublicationCompleted { .. }]), "{label}/{stop}: {outcomes:?}"),
                     _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{label}/{stop}: {outcomes:?}"),
                 }
                 assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");

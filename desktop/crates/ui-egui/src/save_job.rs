@@ -44,9 +44,33 @@ pub struct Saving {
     done: std::sync::mpsc::Receiver<(Session, Result<Value, String>, SavedCapture)>,
 }
 
-/// Whether a Save or Save As is still writing for the current window.
-pub(crate) fn save_in_progress(app: &SolveApp) -> bool {
-    app.saving.is_some()
+/// The design whose save worker is still writing, for the Work Items guard.
+pub(crate) fn saving_session_uid(app: &SolveApp) -> Option<u64> {
+    app.saving.as_ref().map(|saving| saving.session_uid)
+}
+
+/// Whether a save still writing belongs to an open design in this checkout. A save in another
+/// project, or one whose design was already replaced, does not hold this window's files.
+pub(crate) fn save_in_progress_within(app: &SolveApp, root: &Path) -> bool {
+    let Some(uid) = saving_session_uid(app) else { return false };
+    crate::documents::open_sessions(app).into_iter()
+        .find(|session| session.uid == uid)
+        .and_then(|session| session.path.as_deref())
+        .is_some_and(|path| intcad_project::path::relative_within(Path::new(path), root).is_some())
+}
+
+/// A save that stays in flight until [`end_test_save`]: the desktop host tests the deferred
+/// Work Items guard without timing a real write.
+#[cfg(feature = "test-support")]
+pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
+    let (send, done) = std::sync::mpsc::channel();
+    std::mem::forget(send);
+    app.saving = Some(Saving { command: "file.save", session_uid, done });
+}
+
+#[cfg(feature = "test-support")]
+pub fn end_test_save(app: &mut SolveApp) {
+    app.saving = None;
 }
 
 /// One unit of background record work. A newer save replaces a queued older one.
@@ -191,24 +215,55 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         }
     };
     let Some(Saving { command, session_uid, .. }) = app.saving.take() else { return };
-    if session_uid != app.session.uid {
-        // A delivery or file reload replaced the session while the save worker was still
-        // writing. Its result belongs to the closed design, never to the replacement.
+    if !crate::documents::open_sessions(app).iter().any(|session| session.uid == session_uid) {
+        // A delivery or file reload closed the design while the save worker was still writing.
+        // Its result belongs to the closed design, never to the replacement.
         app.finish_command(command, &Err("the save belonged to a design that was replaced".into()));
         return;
     }
-    let (r, capture) = match outcome {
-        Some((copy, Ok(v), capture)) => {
-            app.session.adopt_save(&copy);
-            (Ok(v), capture)
-        }
-        Some((_, Err(e), _)) => (Err(e), None),
-        None => (Err(format!("{command}: the save stopped")), None),
+    let (r, capture, copy) = match outcome {
+        Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
+        Some((_, Err(e), _)) => (Err(e), None, None),
+        None => (Err(format!("{command}: the save stopped")), None, None),
     };
-    app.finish_command(command, &r);
-    crate::documents::saved_for_close(app);
+    if let Some(copy) = &copy
+        && let Some(session) = crate::documents::session_by_uid_mut(app, session_uid)
+    {
+        session.adopt_save(copy);
+    }
+    if session_uid == app.session.uid {
+        app.finish_command(command, &r);
+        crate::documents::saved_for_close(app);
+    } else {
+        finish_background_save(app, session_uid, command, &r);
+    }
     if r.is_ok() {
         after_save(app, capture);
+    }
+}
+
+/// Finish a save whose tab is not the one shown. It must not echo in, rename or mark the shown
+/// design; the saved design and the window get the result.
+fn finish_background_save(app: &mut SolveApp, uid: u64, command: &str, result: &Result<Value, String>) {
+    let path = crate::documents::session_by_uid_mut(app, uid).and_then(|session| session.path.clone());
+    match result {
+        Ok(_) => {
+            let Some(path) = path else { return };
+            app.home.add_recent(&path);
+            let language = crate::i18n::Locale::for_language(&app.preferences.language);
+            let saved = language.format("ui.design_saved", &[("path", &path)]);
+            app.set_status(saved.clone(), false);
+            if let Some(session) = crate::documents::session_by_uid_mut(app, uid) {
+                session.echo(saved);
+            }
+        }
+        Err(error) => {
+            let message = crate::friendly_error(command, error);
+            app.set_status(message.clone(), true);
+            if let Some(session) = crate::documents::session_by_uid_mut(app, uid) {
+                session.echo(message);
+            }
+        }
     }
 }
 
