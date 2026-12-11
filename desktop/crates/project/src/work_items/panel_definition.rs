@@ -486,7 +486,7 @@ const MAX_REQUIREMENT_MODELS: usize = 256;
 /// The canonical project-path rule the closure's `check::pin_inputs` applies to a model path:
 /// a repository-relative sequence of ordinary components, at most 1,024 UTF-8 bytes, with no
 /// colon at all (Windows normalizes it away elsewhere, and closure rejects it on every platform).
-fn canonical_project_path(path: &str) -> bool {
+pub(super) fn canonical_project_path(path: &str) -> bool {
     path.len() <= 1024
         && !path.contains(':')
         && action::safe_path(path).is_ok()
