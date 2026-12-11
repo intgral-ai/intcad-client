@@ -114,6 +114,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
+  const restoreArchive = (action: string) => post({ type: 'ticket_work_items_recovery_restore', context, action });
+  const keepArchive = (action: string) => post({ type: 'ticket_work_items_recovery_keep', context, action });
   const inspect = () => {
     if (inspectOpen) setInspectOpen(false);
     else {
@@ -367,6 +369,15 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 <Button size="sm" variant="secondary" onClick={recoverAnyway}>{words.workItemsRecoveryForce}</Button>
               </>}
             </div>}
+            {unrecorded.recoveryArchives?.map(archive => <div key={archive.action} data-work-items-recovery-archive className="space-y-1 border-t border-border pt-2">
+              <ul className="space-y-1">
+                {archive.files.map(file => <li key={file.path} className="break-all font-mono text-xs">{file.path}</li>)}
+              </ul>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="primary" onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>
+                <Button size="sm" onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>
+              </div>
+            </div>)}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}
             {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">

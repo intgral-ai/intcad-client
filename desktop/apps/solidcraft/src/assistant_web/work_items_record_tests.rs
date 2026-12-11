@@ -673,6 +673,105 @@ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
     assert!(error.contains("unknown") || error.contains("not"), "{error}");
     assert!(intcad_project::command::find("ticket_work_items_recovery_force").is_none());
+    let signed_out_context = signed_out.context();
+    for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep"] {
+        let error = signed_out.send(json!({"type":route,"context":signed_out_context,"action":"test"})).unwrap_err();
+        assert!(error.contains("sign in"), "{route}: {error}");
+        let message = json!({"type":route,"context":"1","action":"test"}).to_string();
+        assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).is_err(), "{route}");
+        assert!(intcad_project::command::find(route).is_none(), "{route}");
+    }
+}
+
+fn manual_adoption(host: &mut Host, action: &str, saved: &[u8], worktree: &[u8]) {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
+    let object = git.write_blob(saved).unwrap();
+    std::fs::write(&host.design, worktree).unwrap();
+    let journal = json!({
+        "kind": "adoption",
+        "action": action,
+        "branch": "main",
+        "base": "0".repeat(40),
+        "commit": null,
+        "tree": null,
+        "paths": [{
+            "path": host.relative(),
+            "new_sha256": sha256_hex(saved),
+            "old_exists": true,
+            "object": object,
+            "old_object": old_object,
+            "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    std::fs::write(git.private("journal").unwrap().join(format!("{action}.json")), serde_json::to_vec(&journal).unwrap()).unwrap();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+}
+
+#[test]
+fn recovery_archive_restores_saved_bytes_and_records_them() {
+    let mut host = Host::new("archive-restore");
+    let mut saved = Session::default();
+    saved.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    let saved = solidcraft_engine::io::write_design(&saved.doc);
+    let mut worktree = Session::default();
+    worktree.execute("solid.box", &json!({"length": 9, "width": 8, "height": 7})).unwrap();
+    let worktree = solidcraft_engine::io::write_design(&worktree.doc);
+    manual_adoption(&mut host, "restoretest", &saved, &worktree);
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
+    assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
+    host.wait_record();
+    let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
+    assert_eq!(committed.as_bytes(), saved.as_slice(), "the restored bytes were recorded");
+    let state = host.state();
+    assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "restoretest"), "{state}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/resolved/restoretest").is_dir());
+}
+
+#[test]
+fn recovery_archive_keep_leaves_the_file_and_resolves_it() {
+    let mut host = Host::new("archive-keep");
+    let mut saved = Session::default();
+    saved.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    let saved = solidcraft_engine::io::write_design(&saved.doc);
+    let mut worktree = Session::default();
+    worktree.execute("solid.box", &json!({"length": 9, "width": 8, "height": 7})).unwrap();
+    let worktree = solidcraft_engine::io::write_design(&worktree.doc);
+    manual_adoption(&mut host, "keeptest", &saved, &worktree);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_keep","context":context,"action":"keeptest"})).unwrap();
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "Keep leaves the file");
+    let state = host.state();
+    assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "keeptest"), "{state}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/resolved/keeptest").is_dir());
+}
+
+#[test]
+fn recovery_archive_restore_refuses_a_dirty_design() {
+    let mut host = Host::new("archive-dirty");
+    let mut saved = Session::default();
+    saved.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    let saved = solidcraft_engine::io::write_design(&saved.doc);
+    let mut worktree = Session::default();
+    worktree.execute("solid.box", &json!({"length": 9, "width": 8, "height": 7})).unwrap();
+    let worktree = solidcraft_engine::io::write_design(&worktree.doc);
+    manual_adoption(&mut host, "dirtytest", &saved, &worktree);
+    host.change_design();
+    assert!(host.app.session.is_dirty());
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"dirtytest"})).unwrap_err();
+    assert!(error.contains("Save or discard"), "{error}");
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "the dirty file is untouched");
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "dirtytest"), "{state}");
 }
 
 #[test]

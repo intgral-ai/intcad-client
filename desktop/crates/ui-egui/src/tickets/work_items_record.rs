@@ -9,7 +9,10 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{Git, Lock, Presence, Recovery, WorkItems, unrecorded_changes};
+use intcad_project::work_items::{
+    Git, Lock, Presence, Recovery, RecoveryArchive, WorkItems, keep_recovery_archive,
+    recovery_archives, restore_recovery_archive, snapshot_saved, unrecorded_changes,
+};
 
 use crate::SolveApp;
 
@@ -51,6 +54,8 @@ pub struct State {
     pub paths: Vec<String>,
     /// Directories `recover` preserved because neither the old nor the new state could be proven.
     pub manual: Vec<String>,
+    /// Adoption archives a person can restore or keep from the banner.
+    pub archives: Vec<RecoveryArchive>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<String>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
@@ -183,6 +188,7 @@ pub fn tick(app: &mut SolveApp) {
     state.manual.extend(recovery_directories(git));
     state.manual.sort();
     state.manual.dedup();
+    state.archives = recovery_archives(git).unwrap_or_default();
     state.paths = unrecorded_changes(git);
     if !reload_paths.is_empty() {
         app.tickets.reload_paths = Some(reload_paths);
@@ -233,6 +239,7 @@ fn clear(state: &mut State) {
     state.force_recovery = false;
     state.paths.clear();
     state.manual.clear();
+    state.archives.clear();
     state.inspect = None;
     state.error = None;
     state.lock = None;
@@ -245,6 +252,7 @@ fn recovery_directories(git: &Git) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
     let mut found: Vec<String> = entries
         .filter_map(Result::ok)
+        .filter(|entry| entry.file_name() != "resolved")
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path().display().to_string())
         .collect();
@@ -263,6 +271,7 @@ pub fn page(app: &SolveApp) -> Value {
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
+        "recoveryArchives": state.archives,
     })
 }
 
@@ -286,6 +295,9 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
     }
     let result = match kind {
         "ticket_work_items_recovery_force" => force_recovery(app),
+        "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep" => {
+            recovery_archive(app, kind, &action)
+        }
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
@@ -298,6 +310,47 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         app.tickets.work_items_record.error = Some(error.clone());
     }
     result
+}
+
+/// Restore a saved adoption archive, or keep the work-tree bytes and retire it. A design open
+/// with unsaved edits refuses Restore through the same window guard as delivery.
+fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
+    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+    let id = action.get("action").and_then(Value::as_str).ok_or("no recovery archive")?;
+    if kind == "ticket_work_items_recovery_restore" {
+        let archive = app.tickets.work_items_record.archives.iter()
+            .find(|archive| archive.action == id)
+            .ok_or("the recovery archive is no longer current")?;
+        for file in &archive.files {
+            let path = root.join(&file.path);
+            if crate::documents::open_sessions(app).iter().any(|session| {
+                session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
+                    && session.is_dirty()
+            }) {
+                let relative = intcad_project::path::relative_within(&path, &root)
+                    .unwrap_or_else(|| path.clone());
+                let error = crate::i18n::format_reading(
+                    "ui.work_items_session_dirty",
+                    &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
+                );
+                app.tickets.work_items_record.error = Some(error.clone());
+                return Err(error);
+            }
+        }
+        let git = Git::open(&root).map_err(|error| error.to_string())?;
+        let paths = restore_recovery_archive(&git, id).map_err(|error| error.to_string())?;
+        for path in paths {
+            if let Ok(Some(snapshot)) = snapshot_saved(&root.join(&path)) {
+                crate::save_job::after_save(app, Some(Ok(snapshot)));
+            }
+        }
+    } else {
+        let git = Git::open(&root).map_err(|error| error.to_string())?;
+        keep_recovery_archive(&git, id).map_err(|error| error.to_string())?;
+    }
+    changed(app);
+    tick(app);
+    Ok(())
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.

@@ -6,6 +6,8 @@
     "ui.work_items_recovery_waiting": "Recovery waits for the current save or file load to finish",
     "ui.work_items_recovery_force": "Recover anyway",
     "ui.work_items_recovery_force_warning": "A save or file load has not finished; recovering now may conflict with it",
+    "ui.work_items_recovery_restore": "Restore this saved version",
+    "ui.work_items_recovery_keep": "Keep the current file",
     "ui.work_items_recovery_undone": "An interrupted delivery was undone."
   },
   "zh": {
@@ -15,6 +17,8 @@
     "ui.work_items_recovery_waiting": "恢复正在等待当前保存或文件加载完成",
     "ui.work_items_recovery_force": "仍然恢复",
     "ui.work_items_recovery_force_warning": "保存或文件加载尚未完成；现在恢复可能会与它冲突",
+    "ui.work_items_recovery_restore": "恢复此保存版本",
+    "ui.work_items_recovery_keep": "保留当前文件",
     "ui.work_items_recovery_undone": "已撤销一个中断的交付。"
   }
 }

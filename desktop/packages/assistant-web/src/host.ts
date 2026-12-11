@@ -499,6 +499,7 @@ export type TicketStringKey =
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
+  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
   | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
@@ -591,6 +592,8 @@ export interface WorkItemsUnrecorded {
   recovered?: { completed: boolean; undone: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
+  /** Adoption archives a person can restore or keep. */
+  recoveryArchives?: { action: string; files: { path: string; sha256: string }[] }[] | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }

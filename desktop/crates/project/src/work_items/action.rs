@@ -2801,6 +2801,117 @@ fn archive_adoption_journal(
     Ok(directory)
 }
 
+/// A saved design an interrupted adoption kept in a recovery archive. The archive's bytes are
+/// under `saved/<sha256>` and `action.json` maps the original path to its digest.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecoveryArchive {
+    pub action: String,
+    pub files: Vec<RecoveryArchiveFile>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RecoveryArchiveFile {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// Every unresolved adoption archive in this repository's private recovery area.
+pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError> {
+    let directory = git.private("recovery")?;
+    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(Vec::new()) };
+    let mut archives = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+        if !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
+            continue;
+        }
+        if entry.file_name() == "resolved" {
+            continue;
+        }
+        let manifest_path = entry.path().join("action.json");
+        let Ok(bytes) = read_private_regular(git, &manifest_path, Some(solidcraft_io::limits::Kind::Design.limit())) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { continue };
+        if !matches!(manifest.journal.kind, JournalKind::Adoption) {
+            continue;
+        }
+        let files = manifest.files.iter()
+            .filter(|file| file.kind == "adoption" && file.label == "saved")
+            .map(|file| RecoveryArchiveFile { path: file.path.clone(), sha256: file.sha256.clone() })
+            .collect::<Vec<_>>();
+        if !files.is_empty() {
+            archives.push(RecoveryArchive { action: manifest.action, files });
+        }
+    }
+    archives.sort_by(|left, right| left.action.cmp(&right.action));
+    Ok(archives)
+}
+
+/// Restore an adoption archive's saved bytes to the work tree, verify every digest, then mark
+/// the archive resolved. The caller refuses a design open with unsaved edits.
+pub fn restore_recovery_archive(git: &Git, action: &str) -> Result<Vec<String>, ActionError> {
+    format::safe_id(action)?;
+    let (directory, manifest) = load_recovery_archive(git, action)?;
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    let mut paths = Vec::new();
+    for file in &manifest.files {
+        if file.kind != "adoption" || file.label != "saved" {
+            continue;
+        }
+        safe_path(&file.path)?;
+        let bytes = read_private_regular(git, &directory.join("saved").join(&file.sha256), Some(limit))?;
+        if sha256(&bytes) != file.sha256 {
+            return Err(ActionError::Verification(format!(
+                "the saved recovery bytes for `{}` do not match their digest",
+                file.path
+            )));
+        }
+        let destination = git.toplevel().join(&file.path);
+        if crate::path::relative_within(&destination, git.toplevel()).is_none() {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{}` is outside the project work tree",
+                file.path
+            )));
+        }
+        solidcraft_io::safe_write::write_atomic_no_follow(&destination, &bytes)
+            .map_err(|error| ActionError::Io(format!("could not restore `{}`: {error}", file.path)))?;
+        paths.push(file.path.clone());
+    }
+    resolve_recovery_archive(git, action)?;
+    Ok(paths)
+}
+
+/// Keep the work-tree bytes and retire an adoption archive.
+pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
+    format::safe_id(action)?;
+    load_recovery_archive(git, action)?;
+    resolve_recovery_archive(git, action)
+}
+
+fn load_recovery_archive(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {
+    let directory = git.private(&format!("recovery/{action}"))?;
+    let path = directory.join("action.json");
+    let bytes = read_private_regular(git, &path, Some(solidcraft_io::limits::Kind::Design.limit()))?;
+    let manifest = serde_json::from_slice::<ArchiveManifest>(&bytes)
+        .map_err(|error| ActionError::Verification(format!("could not parse recovery archive `{action}`: {error}")))?;
+    if manifest.action != action || !matches!(manifest.journal.kind, JournalKind::Adoption) {
+        return Err(ActionError::Verification(format!("`{action}` is not an adoption recovery archive")));
+    }
+    Ok((directory, manifest))
+}
+
+fn resolve_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
+    let directory = git.private(&format!("recovery/{action}"))?;
+    let resolved = git.private("recovery/resolved")?;
+    let target = resolved.join(action);
+    if target.exists() {
+        return Err(ActionError::Io(format!("the recovery archive `{action}` is already resolved")));
+    }
+    std::fs::rename(&directory, &target)
+        .map_err(|error| ActionError::Io(format!("could not resolve recovery archive `{action}`: {error}")))
+}
+
 /// Finish or roll back a checked-out publication whose ref is still at the old tip and whose
 /// index/work tree already hold the new payload. The guard list is rechecked before finishing;
 /// a moved source/candidate restores the old set instead. Only an externally edited or otherwise
