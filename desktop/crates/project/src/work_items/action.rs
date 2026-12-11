@@ -3712,6 +3712,10 @@ mod tests {
         run(&["init", "-q", "-b", "main", "."]);
         run(&["config", "user.name", "IntCAD Test"]);
         run(&["config", "user.email", "test@example.invalid"]);
+        // A commit can start automatic gc or maintenance in a detached child that keeps writing
+        // into `.git` while the test removes the scratch folder (`DirectoryNotEmpty`).
+        run(&["config", "gc.auto", "0"]);
+        run(&["config", "maintenance.auto", "false"]);
         run(&["add", "--all"]);
         run(&["commit", "-q", "-m", "baseline"]);
         (parent, root, design)
@@ -5008,6 +5012,8 @@ mod tests {
             &["init", "-q", "-b", "main", "."][..],
             &["config", "user.name", "IntCAD Test"],
             &["config", "user.email", "test@example.invalid"],
+            &["config", "gc.auto", "0"],
+            &["config", "maintenance.auto", "false"],
         ] {
             let output = std::process::Command::new("git").current_dir(&subrepo).args(args).output().unwrap();
             assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -5154,6 +5160,8 @@ mod tests {
         run(&["init", "-q", "-b", "main", "."]);
         run(&["config", "user.name", "IntCAD Test"]);
         run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "gc.auto", "0"]);
+        run(&["config", "maintenance.auto", "false"]);
         std::fs::write(root.join("README.md"), b"prior history\n").unwrap();
         run(&["add", "README.md"]);
         run(&["commit", "-qm", "README only"]);

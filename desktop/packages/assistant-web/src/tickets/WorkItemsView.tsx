@@ -579,7 +579,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                         reference: branch.reference, page: contributionPage ?? '' })}>
                       {words.workItemsContributionOpen}
                     </button>
-                  ) : detail.checkout?.branch === branch.reference ? (
+                  ) : view.checkout?.branch === branch.reference ? (
                     <span data-contribution-in-window className="shrink-0 text-xs text-muted-foreground">
                       {words.workItemsContributionInWindow}
                     </span>
