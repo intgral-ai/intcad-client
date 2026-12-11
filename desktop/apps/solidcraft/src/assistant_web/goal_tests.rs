@@ -1441,6 +1441,24 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_save_that_finishes_after_a_reload_is_not_taken_up() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("SaveRace.sc");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as", json!({"path": path.to_string_lossy()})),
+        "the save runs on a worker");
+    // A delivery reload replaces the design while the save is still being written.
+    let mut replacement = Session::default();
+    replacement.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let features = replacement.doc.features.len();
+    goal.app.session = replacement;
+    ui::save_job::tick(&mut goal.app, true);
+    assert_eq!(goal.app.session.doc.features.len(), features, "the stale save adopted its copy");
+    assert!(goal.app.session.path.is_none(), "the stale save named the replacement");
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("replaced")),
+        "{:?}", goal.app.status);
+}
+
+#[test]
 fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
     let mut goal = Goal::with_branches(&[]);
     goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();

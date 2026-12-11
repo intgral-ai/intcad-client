@@ -706,29 +706,6 @@ mod tests {
         assert!(h.app.session.is_dirty(), "the sphere is not in the file");
     }
 
-    /// A save worker that finishes after a delivery or reload replaced the session must not
-    /// adopt its copy: the replacement design keeps its own document, path and dirty state.
-    #[test]
-    fn a_save_for_a_replaced_session_is_not_taken_up() {
-        let mut h = crate::scenario::Harness::new();
-        h.app.home.open = false;
-        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
-        let path = h.dir.join("Plate.solidcraft");
-        let mut copy = h.app.session.scratch();
-        copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
-        copy.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
-        let replacement = h.app.session.uid;
-        let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: replacement.wrapping_add(1), done });
-        assert!(super::save_in_progress(&h.app));
-        finish.send((copy, Ok(json!({})), None)).unwrap();
-        super::tick(&mut h.app, false);
-        assert!(!super::save_in_progress(&h.app));
-        assert_eq!(h.app.session.uid, replacement);
-        assert_eq!(h.app.session.doc.features.len(), 1, "the stale save must not add its sphere");
-        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("replaced")), "{:?}", h.app.status);
-    }
-
     /// #3044: Save writes on a worker while the window keeps drawing; the design waits (commands
     /// are refused) until the save is taken up, which leaves it saved under its file, in the
     /// recent files, with the command echoed, as a save run here does.
