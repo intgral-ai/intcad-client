@@ -47,13 +47,39 @@ fn safe_uri(value: &str) -> bool {
 }
 
 /// One public-client device authorization request returned by WorkOS.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceCodePrompt {
     user_code: String,
     verification_uri: String,
     verification_uri_complete: Option<String>,
     expires_in: Duration,
     interval: Duration,
+}
+
+impl fmt::Debug for DeviceCodePrompt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceCodePrompt")
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn device_code_prompt_debug_redacts_the_code_and_addresses() {
+    let prompt = DeviceCodePrompt {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://auth.example/device".into(),
+        verification_uri_complete: Some("https://auth.example/device?user_code=ABCD-1234".into()),
+        expires_in: Duration::from_secs(600),
+        interval: Duration::from_secs(5),
+    };
+    let debug = format!("{prompt:?}");
+    assert!(!debug.contains("ABCD-1234"));
+    assert!(!debug.contains("https://"));
+    assert!(debug.contains("expires_in: 600s") && debug.contains("interval: 5s"));
 }
 
 impl DeviceCodePrompt {
