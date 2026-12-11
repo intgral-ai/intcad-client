@@ -1,0 +1,1 @@
+Screenshots from the real-window Linux acceptance of the Work Items desktop workflow (issue #99, draft PR #145), for review only. Not product code; this branch is never merged. `SCREENSHOTS.tsv` names the build each picture came from.
