@@ -1462,6 +1462,11 @@ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
+    app.file_tree.set_root(root);
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
     app.file_load.test_busy_path = path.map(str::to_string);
 }

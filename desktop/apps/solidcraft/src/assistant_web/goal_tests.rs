@@ -1441,6 +1441,45 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_closed_tab_leaves_the_reload_queue() {
+    let mut goal = Goal::with_branches(&[]);
+    let mut opened = Vec::new();
+    for name in ["A.sc", "B.sc"] {
+        let path = goal.root.join(name);
+        let mut session = Session::default();
+        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        session.path = Some(path.to_string_lossy().into_owned());
+        std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+        ui::documents::open_tab(&mut goal.app, session).unwrap();
+        opened.push(path.to_string_lossy().into_owned());
+    }
+    ui::documents::switch(&mut goal.app, 1);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    ui::documents::switch(&mut goal.app, 2);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 2, "one request per path");
+    ui::documents::close(&mut goal.app, 1, true);
+    assert!(!ui::tickets::test_reload_queue(&goal.app).iter().any(|(path, _)| path == &opened[0]),
+        "closing a tab removes its queued request");
+    let tabs = ui::documents::open_sessions(&goal.app).len();
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the queued design did not reload");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(opened[0].as_str())), "a closed tab is not reopened");
+    assert_eq!(ui::documents::open_sessions(&goal.app).len(), tabs, "no tab was reopened");
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    ui::tickets::test_set_file_tree_root(&mut goal.app, None);
+    assert!(ui::tickets::test_reload_queue(&goal.app).is_empty(), "a project change clears the queue");
+}
+
+#[test]
 fn tickets_removed_dirty_design_prompts_as_removed() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
