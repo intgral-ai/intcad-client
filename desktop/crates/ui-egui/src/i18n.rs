@@ -225,13 +225,36 @@ impl Locale {
         self.0.shown().get(id).or_else(|| ENGLISH.messages().get(id)).map_or(id, String::as_str)
     }
 
+    /// [`Self::text`] in reading order, as the catalogs are written: for text that something
+    /// other than egui lays out, which orders right-to-left text itself — a web view, or what the
+    /// app says to the Assistant. Display-order text there shows its words reversed (#122).
+    pub fn reading(self, id: &str) -> &str {
+        self.0.messages().get(id).or_else(|| ENGLISH.messages().get(id)).map_or(id, String::as_str)
+    }
+
+    /// [`Self::format`] in reading order (see [`Self::reading`]).
+    pub fn format_reading(self, id: &str, args: &[(&str, &str)]) -> String {
+        interpolate(self.reading(id), args)
+    }
+
     /// Translate source labels from engine/UI tables, preserving unknown labels.
     /// Also accepts stable IDs while table helpers migrate away from source text.
     pub fn label(self, label: &str) -> &str {
+        self.label_in(label, false)
+    }
+
+    /// [`Self::label`] in reading order (see [`Self::reading`]).
+    pub fn label_reading(self, label: &str) -> &str {
+        self.label_in(label, true)
+    }
+
+    fn label_in(self, label: &str, reading: bool) -> &str {
+        let text = |id| if reading { self.reading(id) } else { self.text(id) };
+        let messages = if reading { self.0.messages() } else { self.0.shown() };
         // Stable IDs are authoritative. An untranslated legacy ID identical to its
         // English caption can still use another translated ID for that source label.
         if ENGLISH.messages().get(label).is_some_and(|text| text != label || self.0.messages().contains_key(label)) {
-            return self.text(label);
+            return text(label);
         }
         static LABEL_IDS: OnceLock<BTreeMap<&'static str, Vec<&'static str>>> = OnceLock::new();
         let ids = LABEL_IDS.get_or_init(|| {
@@ -244,14 +267,14 @@ impl Locale {
         if let Some(candidates) = ids.get(label) {
             // Preserve the old last-ID preference among available translations. A new
             // English-only alias must not hide a translation that already exists here.
-            if let Some(text) = candidates.iter().rev().find_map(|id| self.0.shown().get(*id)) {
+            if let Some(text) = candidates.iter().rev().find_map(|id| messages.get(*id)) {
                 return text;
             }
             if let Some(id) = candidates.last() {
-                return self.text(id);
+                return text(id);
             }
         }
-        self.text(label)
+        text(label)
     }
 
     pub fn format(self, id: &str, args: &[(&str, &str)]) -> String {
@@ -352,6 +375,34 @@ fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
 }
 
 thread_local! {
+    /// [`tr`] and [`format`] give reading order while a [`reading_order`] scope is held.
+    static READING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Held while this thread words something that is not drawn by egui (see [`reading_order`]).
+#[must_use]
+pub struct ReadingOrder {
+    previous: bool,
+    // Drop on the thread where the scope was entered.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// While the returned scope is held, [`tr`] and [`format`] on this thread give the catalogs'
+/// reading order instead of egui's display order: for a web view's state, a web view's action and
+/// a message to the Assistant, everything they word on the way included (#122). Nested scopes
+/// restore the caller's order.
+pub fn reading_order() -> ReadingOrder {
+    let previous = READING.with(|reading| reading.replace(true));
+    ReadingOrder { previous, _thread: std::marker::PhantomData }
+}
+
+impl Drop for ReadingOrder {
+    fn drop(&mut self) {
+        READING.with(|reading| reading.set(self.previous));
+    }
+}
+
+thread_local! {
     // Helpers without an app reference share a render scope. Nested renders restore
     // their caller's locale; no owned language strings or persistent global setting.
     static CURRENT: Cell<Locale> = const { Cell::new(Locale(&ENGLISH)) };
@@ -395,16 +446,34 @@ impl Drop for LanguageScope {
     }
 }
 
+/// Whether `language` (a catalog id) is written right to left, so a page in it lays out from the
+/// right (#122).
+pub fn right_to_left(language: &str) -> bool {
+    // A catalog whose own name is written right to left is a right-to-left language.
+    LOCALES.iter().find(|catalog| catalog.id == language).is_some_and(|catalog| crate::bidi::has_rtl(catalog.name))
+}
+
 /// This thread's language, to carry into a worker thread with [`scope`].
 pub fn language() -> &'static str {
     CURRENT.with(|current| current.get().0.id)
 }
 
 pub fn tr(id: &str) -> &str {
+    if READING.with(Cell::get) {
+        return tr_reading(id);
+    }
     CURRENT.with(|current| current.get().text(id))
 }
+/// A source label in the interface language: in reading order under a [`reading_order`] scope,
+/// as [`tr`] is.
 pub fn tr_label(label: &str) -> &str {
-    if RESOLVED_LABELS.with(Cell::get) { label } else { CURRENT.with(|current| current.get().label(label)) }
+    if RESOLVED_LABELS.with(Cell::get) {
+        label
+    } else if READING.with(Cell::get) {
+        CURRENT.with(|current| current.get().label_reading(label))
+    } else {
+        CURRENT.with(|current| current.get().label(label))
+    }
 }
 
 /// Every English catalog entry `(id, text)`, for Preferences search to match a translation
@@ -415,7 +484,91 @@ pub(crate) fn each_english_message(mut f: impl FnMut(&str, &str)) {
     }
 }
 pub fn format(id: &str, args: &[(&str, &str)]) -> String {
+    if READING.with(Cell::get) {
+        return format_reading(id, args);
+    }
     CURRENT.with(|current| current.get().format(id, args))
+}
+/// [`tr`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
+pub fn tr_reading(id: &str) -> &str {
+    CURRENT.with(|current| current.get().reading(id))
+}
+/// [`format`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
+pub fn format_reading(id: &str, args: &[(&str, &str)]) -> String {
+    CURRENT.with(|current| current.get().format_reading(id, args))
+}
+
+/// Something the app says, kept as its message id and arguments rather than as words, so it is
+/// worded where it is shown: in the language in force then, and in the order of the surface that
+/// shows it — egui's display order, or a web view's reading order under [`reading_order`]. A
+/// notice worded when it happened kept the order in force at that moment, and a web page showed
+/// an egui-time notice's words reversed (#122).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phrase {
+    /// A catalog message and its arguments, each itself a phrase.
+    Message(&'static str, Vec<(&'static str, Phrase)>),
+    /// Words that are not the app's own (an agent's, a provider's or the system's, a name, a
+    /// number), shown as they came.
+    Theirs(String),
+    /// Phrases said one after another.
+    Joined(Vec<Phrase>),
+}
+
+impl Phrase {
+    /// A catalog message without arguments.
+    pub fn id(id: &'static str) -> Self {
+        Self::Message(id, Vec::new())
+    }
+
+    /// A catalog message whose arguments are phrases.
+    pub fn with<const N: usize>(id: &'static str, args: [(&'static str, Phrase); N]) -> Self {
+        Self::Message(id, args.into())
+    }
+
+    /// A catalog message whose arguments are put in as given.
+    pub fn format(id: &'static str, args: &[(&'static str, &str)]) -> Self {
+        Self::Message(id, args.iter().map(|(name, value)| (*name, Self::Theirs((*value).to_string()))).collect())
+    }
+
+    /// Words that are not the app's own.
+    pub fn theirs(words: impl Into<String>) -> Self {
+        Self::Theirs(words.into())
+    }
+
+    /// Phrases said one after another.
+    pub fn joined(parts: impl IntoIterator<Item = Phrase>) -> Self {
+        Self::Joined(parts.into_iter().collect())
+    }
+
+    /// Says nothing: words of its own that are empty. A message always says something, even one
+    /// whose catalogs lack it (its id shows).
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Message(..) => false,
+            Self::Theirs(words) => words.is_empty(),
+            Self::Joined(parts) => parts.iter().all(Self::is_empty),
+        }
+    }
+
+    /// The words, in this thread's language and order now ([`tr`], [`format`]).
+    pub fn words(&self) -> String {
+        match self {
+            Self::Message(id, args) if args.is_empty() => tr(id).to_string(),
+            Self::Message(id, args) => {
+                let words: Vec<(&str, String)> = args.iter().map(|(name, phrase)| (*name, phrase.words())).collect();
+                format(id, &words.iter().map(|(name, words)| (*name, words.as_str())).collect::<Vec<_>>())
+            }
+            Self::Theirs(words) => words.clone(),
+            Self::Joined(parts) => parts.iter().map(Self::words).collect(),
+        }
+    }
+
+    /// The words in reading order whatever order is in force: for words the app sends rather
+    /// than draws (to an agent, to a script).
+    pub fn reading(&self) -> String {
+        let _words = reading_order();
+        self.words()
+    }
 }
 pub fn tr_dyn(text: &str) -> String {
     CURRENT.with(|current| current.get().dynamic(text))

@@ -80,9 +80,40 @@ The ids are defined by the Client-authored pending overlay
 catalogs delivered complete (`ar`, `he`, `ja`, `vi` and `zh`). The strings were
 written with an AI coding agent from the UI source, without the held files, and
 are not yet reviewed by native speakers. Other locales fall back to English.
-The locally authored test `crates/ui-egui/tests/account_locale.rs` fails when
-those surfaces request an id that one of those six merged catalogs does not
-define.
+
+The Tickets view's page and its host request 139 `ui.tickets_*` ids that no
+restored catalog defined either; the held `assets/locales/pending/part-tickets.json`
+stays held. They are defined by the Client-authored pending overlay
+`assets/locales/pending/issue115-tickets.json` (SHA-256
+`535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
+catalogs, written the same way from the page and host source.
+
+## Assistant messages (#123)
+
+The Assistant (its page, panel, agents, connections, runtime, AI errors, next-step
+suggestions and preferences) requests 261 `ui.agent_chat_*`, `ui.mastra_*`,
+`ui.host_*`, `ui.next_step_*` and `ai.prefs.*` message ids that no restored catalog
+defined; the held overlays stay held. They are defined by the Client-authored pending
+overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
+`ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce`) in the same six
+catalogs, written the same way from the UI and page source, and not yet reviewed by
+native speakers.
+
+## Project panel messages (#123)
+
+The Files panel and file tree, the DFM review, the New Project dialog, project
+settings, the surface dialogs, update verification and a few preferences request 160
+`ui.files_*`, `ui.dfm_*`, `new_project.*`, `project_settings.*`, `ui.fair_*`,
+`ui.match_*`, `update.verification_*`, `prefs.*` and `cmd.project.*` ids that no
+restored catalog defined. They are defined by the Client-authored pending overlay
+`assets/locales/pending/issue123-panels.json` (SHA-256
+`9708a847be837532dd49f1e81babcaa1928443e6dec71a9aaa0bafd4f9d4db06`) in the same six
+catalogs, written the same way and not yet reviewed by native speakers.
+
+The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when any of
+the surfaces above (the account UI, the right rail, the Tickets view, the Assistant
+and the project panels) requests an id that one of those six merged catalogs does
+not define, or when a translation drops a value its English text or a page fills in.
 
 ## Per-path allowlist and deliberate exclusions
 

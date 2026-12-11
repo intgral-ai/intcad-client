@@ -1306,7 +1306,14 @@ impl FileTree {
             }
         }
         if !answer.no_trash.is_empty() {
-            let reason = tr(if cfg!(target_os = "macos") { "ui.files_trash_unavailable_macos" } else { "ui.files_trash_unavailable" }).to_string();
+            let reason = tr(if cfg!(windows) {
+                "ui.files_recycle_bin_unavailable"
+            } else if cfg!(target_os = "macos") {
+                "ui.files_trash_unavailable_macos"
+            } else {
+                "ui.files_trash_unavailable"
+            })
+            .to_string();
             self.modal = Some(Modal::Permanent { paths: answer.no_trash, reason });
         }
         let retry: Vec<OpItem> = answer

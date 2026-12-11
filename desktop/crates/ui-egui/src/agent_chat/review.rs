@@ -38,11 +38,13 @@ use solidcraft_engine::doc::{Document, ModelState};
 use solidcraft_engine::{DocumentStamp, Session};
 
 use super::{Item, gate, summary};
-use crate::i18n::{format as trf, tr};
+use crate::i18n::{Phrase, format as trf, tr};
 use crate::{ControlRequest, SolveApp};
 
 /// Steps a card names one by one; the rest are counted.
 const MAX_WORDS: usize = 12;
+/// The newest steps the running card names; it counts the others.
+pub(crate) const RECENT: usize = 12;
 /// Bodies a card names in each list; the rest are counted.
 pub const MAX_BODIES: usize = 8;
 /// Chord tolerance of the volumes a card shows (mm). Shown only, never decided on.
@@ -60,13 +62,9 @@ pub(crate) struct Copy {
     start: DocumentStamp,
     /// The open design when the turn began (what Accept's undo step goes back to).
     start_doc: Arc<Document>,
-    /// The commands that changed the copy, in order, as Accept replays them.
-    steps: Vec<(String, Value)>,
-    /// The replies of the steps not yet put in words (words are made on the window thread, in
-    /// the user's language and units).
-    unworded: Vec<Option<Value>>,
-    /// Each step in words, for the card.
-    words: Vec<String>,
+    /// The commands that changed the copy, in order, with their replies: Accept replays them, and
+    /// the cards put them in words where they are shown.
+    steps: Vec<Step>,
     /// The copy's placed model, kept until the next step changes it.
     after: Option<Arc<ModelState>>,
     /// Counts the copy's changes, so the overlay knows when to draw it again.
@@ -150,8 +148,11 @@ pub(crate) struct Preview {
     queued: VecDeque<ControlRequest>,
     /// What the overlay draws while the copy is away: its placed model, for its change count.
     shown: Option<(u64, Arc<ModelState>)>,
-    /// The copy's steps so far, in words (for the running card, also while the copy is away).
-    pub(crate) words: Vec<String>,
+    /// The copy's first steps, as many as the card names ([`MAX_WORDS`]).
+    pub(crate) first: Vec<Step>,
+    /// The copy's newest steps, as many as the running card names ([`RECENT`]), also while the copy
+    /// is away.
+    pub(crate) last: Vec<Step>,
     /// How many steps Accept would replay.
     pub(crate) steps: usize,
     /// Time spent computing on the copy (ms).
@@ -177,12 +178,34 @@ pub struct BodyChange {
     pub after: Option<f64>,
 }
 
+/// A step of the turn's copy: the command, its parameters and its reply, put in words where it is
+/// shown, in the language, order and units there (#122). Worded when it ran, a Hebrew or Arabic
+/// step reached the Assistant page in egui's display order and read reversed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    id: String,
+    params: Value,
+    reply: Option<Value>,
+}
+
+impl Step {
+    /// A step: the command that ran, its parameters and its reply.
+    pub fn new(id: impl Into<String>, params: Value, reply: Option<Value>) -> Self {
+        Self { id: id.into(), params, reply }
+    }
+
+    /// The step in words, in this thread's language and order now.
+    pub fn words(&self, units: summary::Units) -> String {
+        summary::step(&self.id, &self.params, self.reply.as_ref(), units).unwrap_or_else(|| self.id.clone())
+    }
+}
+
 /// The card: what a reviewed turn would do to the design.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub id: u64,
-    /// The steps in words, at most [`MAX_WORDS`]; `more`: how many are not named.
-    pub words: Vec<String>,
+    /// The steps, at most [`MAX_WORDS`]; `more`: how many are not named.
+    pub steps: Vec<Step>,
     pub more: usize,
     pub made: Vec<BodyChange>,
     pub changed: Vec<BodyChange>,
@@ -194,17 +217,7 @@ impl Copy {
     /// A copy of the open design for the turn about to start.
     pub(crate) fn of(session: &mut Session) -> Copy {
         let start = session.document_stamp();
-        Copy {
-            session: session.scratch(),
-            start,
-            start_doc: session.doc.clone(),
-            steps: Vec::new(),
-            unworded: Vec::new(),
-            words: Vec::new(),
-            after: None,
-            changes: 0,
-            busy_ms: 0.0,
-        }
+        Copy { session: session.scratch(), start, start_doc: session.doc.clone(), steps: Vec::new(), after: None, changes: 0, busy_ms: 0.0 }
     }
 
     /// The copy's placed model, worked out once per change.
@@ -216,19 +229,9 @@ impl Copy {
     }
 
     fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
-        self.steps.push((id.to_string(), params.clone()));
-        self.unworded.push(result.cloned());
+        self.steps.push(Step::new(id, params.clone(), result.cloned()));
         self.after = None;
         self.changes += 1;
-    }
-
-    /// Put the steps recorded since last time in words.
-    fn word(&mut self, units: summary::Units) {
-        let start = self.words.len();
-        for (i, result) in std::mem::take(&mut self.unworded).into_iter().enumerate() {
-            let Some((id, params)) = self.steps.get(start + i) else { break };
-            self.words.push(summary::step(id, params, result.as_ref(), units).unwrap_or_else(|| id.clone()));
-        }
     }
 
     /// The copy as it is, to go back to if the request about to run is stopped. Not an engine
@@ -269,8 +272,6 @@ impl Copy {
         }
         s.revision = saved.revision;
         self.steps.truncate(saved.steps);
-        self.unworded.truncate(saved.steps.saturating_sub(self.words.len()));
-        self.words.truncate(saved.steps);
         self.after = None;
         self.changes = saved.changes;
     }
@@ -295,10 +296,10 @@ impl Preview {
     }
 
     /// Copy what the window shows of the copy (words, counts, the overlay's model).
-    fn mirror(&mut self, units: summary::Units) {
+    fn mirror(&mut self) {
         let Slot::Here(copy) = &mut self.slot else { return };
-        copy.word(units);
-        self.words = copy.words.clone();
+        self.first = copy.steps.iter().take(MAX_WORDS).cloned().collect();
+        self.last = copy.steps[copy.steps.len().saturating_sub(RECENT)..].to_vec();
         self.steps = copy.steps.len();
         self.busy_ms = copy.busy_ms;
         // Worked out with the copy, on its worker. Not there (the copy went back to before a
@@ -604,7 +605,7 @@ fn lost(app: &mut SolveApp) {
     }
     if preview.phase != Phase::Running {
         app.agent_chat.preview = None;
-        app.agent_chat.notice(tr("ui.agent_chat_review_lost").to_string(), true);
+        app.agent_chat.notice(Phrase::id("ui.agent_chat_review_lost"), true);
     }
 }
 
@@ -649,7 +650,6 @@ fn start_request(app: &mut SolveApp, req: ControlRequest) {
 /// The copy is back with what it did: put it here, answer the request (or make the card), and go
 /// on with what waited for it.
 fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stopped: bool) {
-    let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
     let Some(preview) = app.agent_chat.preview.as_mut() else { return };
     preview.slot = Slot::Here(copy);
     match (work, done) {
@@ -666,15 +666,15 @@ fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stoppe
             } else {
                 let _ = req.reply.send(reply);
             }
-            preview.mirror(units);
+            preview.mirror();
         }
         (Work::Card, Done::Card((made, changed, removed))) => {
-            preview.mirror(units);
+            preview.mirror();
             preview.phase = Phase::Review;
             let id = preview.id;
-            let words: Vec<String> = preview.words.iter().take(MAX_WORDS).cloned().collect();
-            let more = preview.words.len().saturating_sub(words.len());
-            app.agent_chat.push(Item::Review(Card { id, words, more, made, changed, removed, outcome: Outcome::Waiting }));
+            let steps = preview.first.clone();
+            let more = preview.steps.saturating_sub(steps.len());
+            app.agent_chat.push(Item::Review(Card { id, steps, more, made, changed, removed, outcome: Outcome::Waiting }));
             return;
         }
         _ => {}
@@ -789,7 +789,8 @@ pub(crate) fn begin(app: &mut SolveApp) {
         wait: app.apply_off_thread,
         queued: VecDeque::new(),
         shown: None,
-        words: Vec::new(),
+        first: Vec::new(),
+        last: Vec::new(),
         steps: 0,
         busy_ms: 0.0,
         end_due: false,
@@ -803,7 +804,7 @@ pub(crate) fn end(chat: &mut super::AgentChat) {
     match &preview.slot {
         Slot::Lost => {
             chat.preview = None;
-            chat.notice(tr("ui.agent_chat_review_lost").to_string(), true);
+            chat.notice(Phrase::id("ui.agent_chat_review_lost"), true);
             return;
         }
         Slot::Away(_) => {
@@ -859,10 +860,10 @@ pub(crate) fn running(chat: &super::AgentChat) -> bool {
 
 /// The running card: the steps so far and what computes now. `None`: no turn runs on a copy, or
 /// it has not changed it yet.
-pub(crate) fn progress(chat: &super::AgentChat) -> Option<(Vec<String>, Option<(f64, String)>)> {
+pub(crate) fn progress(chat: &super::AgentChat) -> Option<(Vec<Step>, usize, Option<(f64, String)>)> {
     let preview = chat.preview.as_ref().filter(|p| p.phase != Phase::Review)?;
     let computing = computing(chat);
-    (preview.steps > 0 || computing.is_some()).then(|| (preview.words.clone(), computing))
+    (preview.steps > 0 || computing.is_some()).then(|| (preview.last.clone(), preview.steps, computing))
 }
 
 fn set_outcome(chat: &mut super::AgentChat, id: u64, outcome: Outcome) {
@@ -877,17 +878,17 @@ fn set_outcome(chat: &mut super::AgentChat, id: u64, outcome: Outcome) {
 
 /// Accept: replay the turn's steps on the open design as one undo step, unless the design changed
 /// since the preview began. `Err`: why nothing changed.
-pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), String> {
+pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     let Some(copy) = app.agent_chat.preview.as_ref().filter(|p| p.id == id && p.phase == Phase::Review).and_then(Preview::here) else {
-        return Err(tr("ui.agent_chat_review_gone").to_string());
+        return Err(Phrase::id("ui.agent_chat_review_gone"));
     };
     if app.session.document_stamp() != copy.start {
-        let why = tr("ui.agent_chat_review_stale").to_string();
+        let why = Phrase::id("ui.agent_chat_review_stale");
         app.agent_chat.notice(why.clone(), true);
         super::preview_not_committed(app, id);
         return Err(why);
     }
-    let steps = copy.steps.clone();
+    let steps: Vec<(String, Value)> = copy.steps.iter().map(|step| (step.id.clone(), step.params.clone())).collect();
     let start_doc = copy.start_doc.clone();
     let start_undo = app.session.undo.len();
     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {
@@ -898,7 +899,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), String> {
     for (i, (command, params)) in steps.iter().enumerate() {
         if let Err(e) = app.run(command, params.clone()) {
             let _ = app.session.restore_checkpoint(checkpoint);
-            let why = trf("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
+            let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);
             super::preview_not_committed(app, id);
             return Err(why);
