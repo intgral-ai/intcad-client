@@ -71,7 +71,7 @@ use serde_json::{Value, json};
 
 use context::Context;
 
-use crate::i18n::{format as trf, tr};
+use crate::i18n::{Phrase, format as trf, tr};
 use crate::{ControlRequest, SolveApp};
 use backend::{ChatBackend, Event, PermissionOption, PromptPart, ToolStatus};
 
@@ -319,14 +319,16 @@ pub enum Item {
         model: String,
         selection: usize,
         support: skill::SkillSupport,
-        terminal: Option<String>,
+        /// The turn's end as the host says it, worded where it is shown (#122).
+        terminal: Option<Phrase>,
     },
-    /// The agent asks before running something of its own (its options, its words).
+    /// The agent asks before running something of its own (its options, its words). `answer`:
+    /// the option's name, or the app's "Cancelled", worded where it is shown (#122).
     Permission {
         key: u64,
         title: String,
         options: Vec<PermissionOption>,
-        answer: Option<String>,
+        answer: Option<Phrase>,
     },
     /// A request of the agent's that SolidCraft holds for the user (files, replacing the design,
     /// or any change while the mode is "ask"); `tool`: what "Always allow" remembers.
@@ -342,8 +344,9 @@ pub enum Item {
         doc: Arc<solidcraft_engine::doc::Document>,
         undone: bool,
     },
+    /// Something the app says in the conversation, worded where it is shown (#122).
     Notice {
-        text: String,
+        text: Phrase,
         error: bool,
     },
     /// A turn the built-in agent's connection refused: why, whose connection and its name. The
@@ -412,7 +415,7 @@ pub(crate) struct Loading {
 
 enum Reading {
     /// A picture decoding, or a pasted one encoding: the file, or why not.
-    File(Receiver<std::result::Result<attach::Attachment, String>>),
+    File(Receiver<std::result::Result<attach::Attachment, Phrase>>),
     /// A CAD file's import into the design: its answer, as a control reply.
     Import(Receiver<crate::control::ControlResponse>),
 }
@@ -607,7 +610,7 @@ pub struct AgentChat {
     /// current model's). It only narrows the model list; the agent keeps its model until one is chosen.
     pub model_provider: Option<String>,
     /// Why the running endpoint's models could not be listed, for the picker.
-    pub models_note: Option<String>,
+    pub models_note: Option<Phrase>,
     /// What to put back if the running ACP agent refuses the model it was last sent.
     model_revert: Option<ModelRevert>,
     /// The typed model an agent's model option was sent, until it answers.
@@ -638,7 +641,7 @@ pub struct AgentChat {
     seen: Option<Arc<solidcraft_engine::doc::Document>>,
     tools_available: Option<bool>,
     /// The latest completed turn's notice; older notices remain in the transcript.
-    turn_warning: Option<String>,
+    turn_warning: Option<Phrase>,
     held: Vec<Held>,
     next_approval: u64,
     /// The turn's copy of the design, while its changes are previewed ([`review`]).
@@ -829,8 +832,8 @@ impl AgentChat {
     fn load(
         &mut self,
         name: String,
-        job: impl FnOnce() -> std::result::Result<attach::Attachment, String> + Send + 'static,
-    ) -> std::result::Result<String, String> {
+        job: impl FnOnce() -> std::result::Result<attach::Attachment, Phrase> + Send + 'static,
+    ) -> std::result::Result<String, Phrase> {
         let (tx, rx) = std::sync::mpsc::channel();
         let language = crate::i18n::language();
         std::thread::Builder::new()
@@ -839,7 +842,7 @@ impl AgentChat {
                 let _language = crate::i18n::scope(language);
                 let _ = tx.send(job());
             })
-            .map_err(|e| trf("ui.agent_chat_file_error", &[("name", &name), ("error", &e.to_string())]))?;
+            .map_err(|e| Phrase::format("ui.agent_chat_file_error", &[("name", &name), ("error", &e.to_string())]))?;
         let id = self.next_file_id();
         self.loading.push(Loading { id, name: name.clone(), what: Reading::File(rx) });
         Ok(name)
@@ -901,11 +904,11 @@ impl AgentChat {
     }
     /// Say that the agent refused a model, and in its words why.
     fn model_refused(&mut self, model: &str, error: &str) {
-        let text = trf("ui.agent_chat_model_rejected", &[("model", model), ("error", error)]);
-        self.notice(text.chars().take(MODELS_NOTE_CAP).collect::<String>(), true);
+        let error: String = error.chars().take(MODELS_NOTE_CAP).collect();
+        self.notice(Phrase::format("ui.agent_chat_model_rejected", &[("model", model), ("error", &error)]), true);
     }
-    fn notice(&mut self, text: impl Into<String>, error: bool) {
-        self.push(Item::Notice { text: text.into(), error });
+    fn notice(&mut self, text: Phrase, error: bool) {
+        self.push(Item::Notice { text, error });
     }
     /// Requests waiting for Allow or Deny.
     pub fn waiting(&self) -> usize {
@@ -928,7 +931,7 @@ impl AgentChat {
                 *a = Some(false);
             }
             if let Item::Permission { answer: a @ None, .. } = i {
-                *a = Some(tr("ui.agent_chat_cancel").to_string());
+                *a = Some(Phrase::id("ui.agent_chat_cancel"));
             }
         }
     }
@@ -939,8 +942,9 @@ impl AgentChat {
         if answer.is_some() {
             return;
         }
-        let label =
-            option.and_then(|o| options.iter().find(|x| x.id == o)).map_or_else(|| tr("ui.agent_chat_cancel").to_string(), |o| o.name.clone());
+        let label = option
+            .and_then(|o| options.iter().find(|x| x.id == o))
+            .map_or_else(|| Phrase::id("ui.agent_chat_cancel"), |o| Phrase::theirs(o.name.as_str()));
         *answer = Some(label);
         let key = *key;
         if let Some(b) = self.backend.as_mut() {
@@ -952,10 +956,10 @@ impl AgentChat {
     /// message cannot replace it with a claim of success.
     fn finish_skill_turn(&mut self, reason: &str) {
         let terminal = match reason {
-            "" => tr("ui.agent_chat_skill_done").to_string(),
-            "cancelled" => tr("ui.agent_chat_skill_cancelled").to_string(),
-            "error" => tr("ui.agent_chat_skill_error").to_string(),
-            other => other.to_string(),
+            "" => Phrase::id("ui.agent_chat_skill_done"),
+            "cancelled" => Phrase::id("ui.agent_chat_skill_cancelled"),
+            "error" => Phrase::id("ui.agent_chat_skill_error"),
+            other => Phrase::theirs(other),
         };
         if let Some(Item::Skill { terminal: open, .. }) = self.items.iter_mut().rev().find(|item| matches!(item, Item::Skill { terminal: None, .. }))
         {
@@ -1142,10 +1146,9 @@ impl AgentChat {
                     self.model = current;
                 }
             }
-            // Formatted here: the listing's thread has no language of its own.
+            // Worded where it is shown, in the language and order there.
             Event::ModelsNote(error) => {
-                self.models_note =
-                    error.map(|error| trf("ui.agent_chat_models_failed", &[("error", &error)]).chars().take(MODELS_NOTE_CAP).collect());
+                self.models_note = error.map(|error| Phrase::with("ui.agent_chat_models_failed", [("error", error)]));
             }
             Event::ModelRejected(message) => {
                 let refused = self.model.clone();
@@ -1181,7 +1184,7 @@ impl AgentChat {
                     }
                     // An agent's own words may not say what it refused ("Internal error").
                     (Err(message), Some(model)) => self.model_refused(&model, &message),
-                    (Err(message), None) => self.notice(message, true),
+                    (Err(message), None) => self.notice(Phrase::theirs(message), true),
                 }
             }
             Event::AuthRequired { methods } => {
@@ -1214,7 +1217,7 @@ impl AgentChat {
                 // Without the first snapshot the agent cannot be used: starting has failed. Later
                 // refusals change nothing here (a second sign-in while one is under way, say).
                 if what == connections::What::Setup && self.conn.snapshot.is_none() {
-                    self.notice(trf("ui.agent_chat_failed_start", &[("error", &format!("{} ({code})", what.method()))]), true);
+                    self.notice(Phrase::format("ui.agent_chat_failed_start", &[("error", &format!("{} ({code})", what.method()))]), true);
                     self.state = Some(State::Failed);
                 } else {
                     // The page waits for an answer to what it asked (a key dialog, the address
@@ -1252,9 +1255,9 @@ impl AgentChat {
                 match reason.as_str() {
                     "" | "auth" | "error" => {}
                     // Not a missing tool: the answer ran out of room, or the model declined (#9495).
-                    "max_tokens" => self.notice(tr("ui.agent_chat_reply_cut_off").to_string(), false),
-                    "refusal" => self.notice(tr("ui.agent_chat_reply_declined").to_string(), false),
-                    _ => self.notice(format!("({reason})"), false),
+                    "max_tokens" => self.notice(Phrase::id("ui.agent_chat_reply_cut_off"), false),
+                    "refusal" => self.notice(Phrase::id("ui.agent_chat_reply_declined"), false),
+                    _ => self.notice(Phrase::theirs(format!("({reason})")), false),
                 }
                 return Some(Outcome::TurnEnd);
             }
@@ -1281,9 +1284,9 @@ impl AgentChat {
                         *status = Some(ToolStatus::Failed);
                     }
                 }
-                let last: Vec<String> = tail.into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-                let detail = if last.is_empty() { String::new() } else { format!("\n{}", last.join("\n")) };
-                self.notice(format!("{}{detail}", tr("ui.agent_chat_exited")), true);
+                let last: Vec<Phrase> = tail.into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+                let lines = last.into_iter().flat_map(|line| [Phrase::theirs("\n"), line]);
+                self.notice(Phrase::joined(std::iter::once(Phrase::id("ui.agent_chat_exited")).chain(lines)), true);
                 self.stop_backend(false);
                 return Some(Outcome::TurnEnd);
             }
@@ -1486,7 +1489,7 @@ pub(crate) fn direct_host_ai(app: &SolveApp) -> Result<Arc<host_ai::HostAi>, hos
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ai_sync_failed(app: &mut SolveApp, error: host_ai::AiError) {
     cancel(app);
-    let text = error.message();
+    let text = error.phrase();
     if !matches!(app.agent_chat.items.last(), Some(Item::Notice { text: old, error: true }) if old == &text) {
         app.agent_chat.notice(text, true);
     }
@@ -1497,7 +1500,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
     disconnect(app);
     let Some(entry) = agents::current(app) else {
         let chat = &mut app.agent_chat;
-        chat.notice(panel::no_agents_message(), true);
+        chat.notice(panel::no_agents_phrase(), true);
         chat.state = Some(State::Failed);
         // The picker lists what to install (and, in the Flatpak, the permissions to grant).
         chat.picking = Some(true);
@@ -1517,12 +1520,12 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
             let detection = app.agent_chat.detection.clone().unwrap_or_default();
             let prerequisite = discover::codex_prerequisite(&detection);
             if !prerequisite.is_ready() {
-                app.agent_chat.notice(prerequisite.message(), true);
+                app.agent_chat.notice(prerequisite.phrase(), true);
                 app.agent_chat.state = Some(State::Failed);
                 return;
             }
         }
-        app.agent_chat.notice(tr("ui.mastra_acp_tasks_unavailable"), true);
+        app.agent_chat.notice(Phrase::id("ui.mastra_acp_tasks_unavailable"), true);
         app.agent_chat.state = Some(State::Failed);
         return;
     }
@@ -1574,9 +1577,9 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
             chat.tools_rx = Some(rx);
         }
     } else if chat.tools_port.is_none() {
-        chat.notice(tr("ui.agent_chat_no_control"), true);
+        chat.notice(Phrase::id("ui.agent_chat_no_control"), true);
     } else if cli.is_none() {
-        chat.notice(tr("ui.agent_chat_no_cli"), true);
+        chat.notice(Phrase::id("ui.agent_chat_no_cli"), true);
     }
     // Found, but it failed when asked its version (#9034): say why and how to reinstall it before
     // the system's own message arrives. It is still started, in case it only lacks `--version`.
@@ -1588,10 +1591,10 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
     let wake = ctx.clone();
     let start = backend::StartContext { cwd: working_dir(), bridge, tools: chat.tools_tx.clone(), wake: Box::new(move || wake.request_repaint()) };
     chat.work_dir = Some(start.cwd.clone());
-    let started: Result<Box<dyn ChatBackend>, String> = match (execution, entry.kind) {
-        (agents::Execution::Mastra, agents::Kind::Acp) => Err(tr("ui.mastra_acp_tasks_unavailable").to_string()),
-        (agents::Execution::Mastra, agents::Kind::Api | agents::Kind::Anthropic) => (|| -> Result<Box<dyn ChatBackend>, String> {
-            let host_ai = host.ok_or_else(|| tr("ui.ai_no_http").to_string())?;
+    let started: Result<Box<dyn ChatBackend>, Phrase> = match (execution, entry.kind) {
+        (agents::Execution::Mastra, agents::Kind::Acp) => Err(Phrase::id("ui.mastra_acp_tasks_unavailable")),
+        (agents::Execution::Mastra, agents::Kind::Api | agents::Kind::Anthropic) => (|| -> Result<Box<dyn ChatBackend>, Phrase> {
+            let host_ai = host.ok_or_else(|| Phrase::id("ui.ai_no_http"))?;
             let backend::StartContext { cwd, bridge, tools, wake, .. } = start;
             // Installed packages always use the validated application-relative runtime. A source
             // checkout may still name a development command while debugging; it is never used as
@@ -1606,14 +1609,14 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                         let executable = std::path::PathBuf::from(argv.remove(0));
                         (executable, argv.into_iter().map(std::ffi::OsString::from).collect(), cwd.clone())
                     } else {
-                        return Err(trf("ui.mastra_runtime_unusable", &[("reason", &error.to_string())]));
+                        return Err(Phrase::format("ui.mastra_runtime_unusable", &[("reason", &error.to_string())]));
                     }
                 }
             };
             let workflow_id =
                 if mastra_workflow.trim().is_empty() { mastra_backend::DEFAULT_WORKFLOW.to_string() } else { mastra_workflow.trim().to_string() };
             if mastra_protocol::Id::parse(&workflow_id).is_err() {
-                return Err(tr("ui.mastra_workflow_invalid").to_string());
+                return Err(Phrase::id("ui.mastra_workflow_invalid"));
             }
             let config = mastra_backend::MastraConfig {
                 connection_id: entry.id.clone(),
@@ -1638,25 +1641,27 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 limits: mastra_protocol::Limits::default(),
             };
             let ids: Arc<dyn runtime_client::IdSource> = Arc::new(runtime_client::OsIds);
-            let admission = runtime_client::RuntimeAdmission::new(8).map(Arc::new).map_err(|_| tr("ui.mastra_runtime_failed").to_string())?;
+            let admission = runtime_client::RuntimeAdmission::new(8).map(Arc::new).map_err(|_| Phrase::id("ui.mastra_runtime_failed"))?;
             mastra_backend::MastraBackend::start(config, launch, host_ai, ids, admission).map(|b| Box::new(b) as Box<dyn ChatBackend>)
         })(),
-        (agents::Execution::Direct, agents::Kind::Acp) if entry.argv.is_empty() => Err(tr("ui.agent_chat_none_found").to_string()),
+        (agents::Execution::Direct, agents::Kind::Acp) if entry.argv.is_empty() => Err(Phrase::id("ui.agent_chat_none_found")),
         (agents::Execution::Direct, agents::Kind::Acp) if builtin => {
             // Made when the agent first starts, not when the app does: a run that never opens
             // the Assistant leaves no folder behind. Without the folder the agent is not started:
             // it would keep its sign-ins in, and read the agent files of, the user's own home.
             let data = app.builtin_agent.as_ref().and_then(|found| found.data.clone());
             match data.filter(|folder| std::fs::create_dir_all(folder).is_ok()) {
-                Some(folder) if packaged_route => {
-                    acp_client::AcpBackend::start_packaged(&entry.argv, start, &folder).map(|b| Box::new(b) as Box<dyn ChatBackend>)
-                }
-                Some(folder) => acp_client::AcpBackend::start_builtin(&entry.argv, start, &folder).map(|b| Box::new(b) as Box<dyn ChatBackend>),
-                None => Err(tr("ui.agent_chat_no_data_folder").to_string()),
+                Some(folder) if packaged_route => acp_client::AcpBackend::start_packaged(&entry.argv, start, &folder)
+                    .map(|b| Box::new(b) as Box<dyn ChatBackend>)
+                    .map_err(Phrase::theirs),
+                Some(folder) => acp_client::AcpBackend::start_builtin(&entry.argv, start, &folder)
+                    .map(|b| Box::new(b) as Box<dyn ChatBackend>)
+                    .map_err(Phrase::theirs),
+                None => Err(Phrase::id("ui.agent_chat_no_data_folder")),
             }
         }
         (agents::Execution::Direct, agents::Kind::Acp) => {
-            acp_client::AcpBackend::start(&entry.argv, start).map(|b| Box::new(b) as Box<dyn ChatBackend>)
+            acp_client::AcpBackend::start(&entry.argv, start).map(|b| Box::new(b) as Box<dyn ChatBackend>).map_err(Phrase::theirs)
         }
         (agents::Execution::Direct, agents::Kind::Api | agents::Kind::Anthropic) => match host {
             Some(host_ai) => api_client::ApiBackend::start(
@@ -1669,13 +1674,13 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 start,
             )
             .map(|b| Box::new(b) as Box<dyn ChatBackend>),
-            None => Err(tr("ui.ai_no_http").to_string()),
+            None => Err(Phrase::id("ui.ai_no_http")),
         },
     };
     match started {
         Ok(b) => started_with(app, ctx, b, &entry, execution),
         Err(e) => {
-            chat.notice(trf("ui.agent_chat_failed_start", &[("error", &e)]), true);
+            chat.notice(Phrase::with("ui.agent_chat_failed_start", [("error", e)]), true);
             chat.state = Some(State::Failed);
         }
     }
@@ -1785,7 +1790,7 @@ fn connect_at_start(app: &mut SolveApp, ctx: &egui::Context) {
     // agent the user chose, and it starts if it is found.
     if !last.is_empty() {
         if !agents::entries(app).iter().any(|e| e.id == last) {
-            app.agent_chat.notice(trf("ui.agent_chat_last_missing", &[("agent", &last)]), true);
+            app.agent_chat.notice(Phrase::format("ui.agent_chat_last_missing", &[("agent", &last)]), true);
             app.agent_chat.state = Some(State::Failed);
             return;
         }
@@ -1898,9 +1903,10 @@ pub(crate) fn dfm_state() -> DfmState {
     DfmState { running: false }
 }
 
-/// Install a scripted agent that is ready to take a message (other areas' tests).
-#[cfg(test)]
-pub(crate) fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
+/// Install a scripted agent that is ready to take a message (other areas' tests, and the
+/// integration tests that check what a message to the agent says).
+#[doc(hidden)]
+pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.backend = Some(backend);
     app.agent_chat.state = Some(State::Ready);
 }
@@ -1916,17 +1922,17 @@ pub(crate) fn install_test_tools(app: &mut SolveApp) -> std::sync::mpsc::Sender<
 
 /// Put a ready attachment on the next message and open the Assistant, so the person sees the chip
 /// they dropped there. A full message is refused with its reason, as a dropped file is.
-pub(crate) fn attach_ready(app: &mut SolveApp, file: attach::Attachment) -> Result<(), String> {
+pub(crate) fn attach_ready(app: &mut SolveApp, file: attach::Attachment) -> Result<(), Phrase> {
     if app.agent_chat.files() >= attach::MAX_FILES {
-        return Err(trf("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
+        return Err(Phrase::format("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
     }
     app.agent_chat.add_file(file);
     app.agent_chat.open = true;
     Ok(())
 }
 
-/// Say something in the conversation's own notices.
-pub(crate) fn notify(app: &mut SolveApp, text: impl Into<String>, error: bool) {
+/// Say something in the conversation's own notices, worded where it is shown (#122).
+pub fn notify(app: &mut SolveApp, text: Phrase, error: bool) {
     app.agent_chat.notice(text, error);
 }
 
@@ -1934,13 +1940,13 @@ pub(crate) fn notify(app: &mut SolveApp, text: impl Into<String>, error: bool) {
 /// person chose to send, not whichever check ran last. The report as it was attached stays the
 /// fallback when the project no longer holds that run; the person is told which reports came from
 /// the copy rather than from the project, and the newest report never stands in for one of them.
-fn resolve_reports(app: &mut SolveApp) -> Vec<String> {
+fn resolve_reports(app: &mut SolveApp) -> Vec<Phrase> {
     let runs: Vec<String> = app.agent_chat.attachments.iter().filter_map(|file| file.report_run().map(str::to_string)).collect();
     let mut warnings = Vec::new();
     for run in runs {
         let card = crate::dfm_chat::refresh_run(app, Some(&run));
         if card.status == "error" || card.run_id != run || card.run_id.is_empty() {
-            warnings.push(trf("ui.dfm_review_send_unreadable", &[("run", &run)]));
+            warnings.push(Phrase::format("ui.dfm_review_send_unreadable", &[("run", &run)]));
             continue;
         }
         let context = serde_json::to_string(&crate::dfm_chat::model_context(&card)).unwrap_or_default();
@@ -2207,12 +2213,13 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
 /// [`send`], with `only` as the message's whole context when given (Ask Here: exactly the
 /// selection, no files, no picture of the view), instead of what was picked, the files on the
 /// next message and, with Attach selection and Attach view, what is selected and the view.
-/// `Err`: why nothing went (Ask Here keeps its box open with the words).
-pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), String> {
+/// `Err`: why nothing went, or nothing for a message with nothing in it (Ask Here keeps its box
+/// open with the words).
+pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), Phrase> {
     let asked = only.is_some();
     // The agent's previewed changes wait for Accept or Reject before it gets another message.
     if review::waiting(&app.agent_chat) && app.agent_chat.state() != State::Busy {
-        let why = tr("ui.agent_chat_review_first").to_string();
+        let why = Phrase::id("ui.agent_chat_review_first");
         if asked {
             return Err(why);
         }
@@ -2227,14 +2234,14 @@ pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, o
         if app.agent_chat.input.trim().is_empty() {
             app.agent_chat.input = text;
         }
-        let why = tr("ui.agent_chat_files_loading").to_string();
+        let why = Phrase::id("ui.agent_chat_files_loading");
         app.agent_chat.notice(why.clone(), false);
         return Err(why);
     }
     let text: String = text.chars().take(MAX_PROMPT).collect();
     // Files alone make a message.
     if text.trim().is_empty() && (asked || app.agent_chat.attachments.is_empty()) {
-        return Err(String::new());
+        return Err(Phrase::theirs(String::new()));
     }
     // An attached DFM report is read at send time: the newest check never stands in for the run
     // the person dropped in. A report the project no longer holds is sent from the copy taken
@@ -2263,7 +2270,7 @@ pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, o
         let chat = &mut app.agent_chat;
         if chat.pending.len() >= MAX_PENDING {
             // The files stay on the chips for when there is room.
-            let why = tr("ui.agent_chat_queue_full").to_string();
+            let why = Phrase::id("ui.agent_chat_queue_full");
             chat.notice(why.clone(), false);
             return Err(why);
         }
@@ -2346,7 +2353,7 @@ fn send_queue(app: &mut SolveApp, ctx: &egui::Context, interrupted: bool) {
     if files.len() > attach::MAX_FILES {
         let left: Vec<String> = files.split_off(attach::MAX_FILES).into_iter().map(|f| f.name).collect();
         let max = attach::MAX_FILES.to_string();
-        chat.notice(trf("ui.agent_chat_files_left_out", &[("max", &max), ("files", &left.join(", "))]), true);
+        chat.notice(Phrase::format("ui.agent_chat_files_left_out", &[("max", &max), ("files", &left.join(", "))]), true);
     }
     let text = texts.join("\n\n");
     let text: String = text.chars().take(MAX_PROMPT).collect();
@@ -2364,7 +2371,7 @@ pub fn send_now(app: &mut SolveApp, ctx: &egui::Context) {
         app.agent_chat.stopped = false;
         interrupt(app);
     } else if review::waiting(&app.agent_chat) {
-        app.agent_chat.notice(tr("ui.agent_chat_review_first"), false);
+        app.agent_chat.notice(Phrase::id("ui.agent_chat_review_first"), false);
     } else {
         send_queue(app, ctx, false);
     }
@@ -2494,7 +2501,7 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     let skill = app.agent_chat.skill;
     let support = app.agent_chat.backend.as_ref().map_or(skill::SkillSupport::Unsupported, |backend| backend.skill_support(skill));
     if skill != skill::Skill::Plain && support == skill::SkillSupport::Unsupported {
-        app.agent_chat.notice(tr("ui.agent_chat_skill_unsupported").to_string(), true);
+        app.agent_chat.notice(Phrase::id("ui.agent_chat_skill_unsupported"), true);
         return;
     }
     let (pictures, documents) = (app.agent_chat.images, app.agent_chat.documents);
@@ -2591,7 +2598,7 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
         {
             // An unverified Text-to-CAD turn must not run and look verified: refuse before the
             // model call, tell the user why, and leave the design untouched.
-            app.agent_chat.notice(trf("ui.agent_chat_task_unavailable", &[("error", &error)]), true);
+            app.agent_chat.notice(Phrase::format("ui.agent_chat_task_unavailable", &[("error", &error)]), true);
             app.agent_chat.finish_skill_turn("error");
             app.agent_chat.state = Some(State::Ready);
             end_turn(app);
@@ -2619,14 +2626,14 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
 
 /// Add a file to the next message. A picture or text file is read and kept (see [`attach`]); a CAD
 /// file is imported into the design at once, as its own component, and the message says so.
-pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String, String> {
+pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String, Phrase> {
     if app.agent_chat.files() >= attach::MAX_FILES {
-        return Err(trf("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
+        return Err(Phrase::format("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
     }
     let p = std::path::Path::new(path);
     let file = if attach::kind(p) == attach::Kind::Cad {
         if !p.is_file() {
-            return Err(trf("ui.agent_chat_file_not_a_file", &[("name", path)]));
+            return Err(Phrase::format("ui.agent_chat_file_not_a_file", &[("name", path)]));
         }
         // Imported now, as a dropped file is; it joins the message once the import is in, so the
         // agent is told it was added only when it was. A full queue is refused at once.
@@ -2634,7 +2641,8 @@ pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String
         let (tx, rx) = std::sync::mpsc::channel();
         let mut request = crate::file_load::Request::new(path, crate::file_load::Kind::Insert);
         request.reply = Some(tx);
-        crate::file_load::begin_request(app, request).map_err(|e| trf("ui.agent_chat_import_failed", &[("name", &name), ("error", &e)]))?;
+        crate::file_load::begin_request(app, request)
+            .map_err(|e| Phrase::format("ui.agent_chat_import_failed", &[("name", &name), ("error", &e)]))?;
         return Ok(app.agent_chat.importing(name, rx));
     } else {
         // A picture is decoded and a PDF read off the window thread: a large one takes long enough
@@ -2643,7 +2651,7 @@ pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String
         if matches!(attach::kind(p), attach::Kind::Picture | attach::Kind::Pdf) {
             // A missing file is said at once; reading and decoding wait for the worker.
             if !p.is_file() {
-                return Err(trf("ui.agent_chat_file_not_a_file", &[("name", &attach::name_of(p))]));
+                return Err(Phrase::format("ui.agent_chat_file_not_a_file", &[("name", &attach::name_of(p))]));
             }
             let path = p.to_path_buf();
             return app.agent_chat.load(attach::name_of(p), move || attach::read(&path));
@@ -2654,9 +2662,9 @@ pub fn attach_path(app: &mut SolveApp, path: &str) -> std::result::Result<String
 }
 
 /// Add a picture from the clipboard (RGBA rows, as the system gives them) to the next message.
-pub fn attach_rgba(app: &mut SolveApp, width: usize, height: usize, rgba: &[u8]) -> std::result::Result<String, String> {
+pub fn attach_rgba(app: &mut SolveApp, width: usize, height: usize, rgba: &[u8]) -> std::result::Result<String, Phrase> {
     if app.agent_chat.files() >= attach::MAX_FILES {
-        return Err(trf("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
+        return Err(Phrase::format("ui.agent_chat_files_max", &[("max", &attach::MAX_FILES.to_string())]));
     }
     let n = app.agent_chat.pasted + 1;
     let name = format!("pasted picture {n}.png");
@@ -2677,8 +2685,8 @@ pub fn attach_rgba(app: &mut SolveApp, width: usize, height: usize, rgba: &[u8])
 
 /// Attach the picture on the clipboard, if it holds one.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn paste_picture(app: &mut SolveApp) -> std::result::Result<String, String> {
-    let image = arboard::Clipboard::new().and_then(|mut c| c.get_image()).map_err(|_| tr("ui.agent_chat_no_picture").to_string())?;
+pub fn paste_picture(app: &mut SolveApp) -> std::result::Result<String, Phrase> {
+    let image = arboard::Clipboard::new().and_then(|mut c| c.get_image()).map_err(|_| Phrase::id("ui.agent_chat_no_picture"))?;
     attach_rgba(app, image.width, image.height, &image.bytes)
 }
 
@@ -2736,7 +2744,7 @@ fn interrupt(app: &mut SolveApp) {
     }
     for i in &mut app.agent_chat.items {
         if let Item::Permission { answer: a @ None, .. } = i {
-            *a = Some(tr("ui.agent_chat_cancel").to_string());
+            *a = Some(Phrase::id("ui.agent_chat_cancel"));
         }
     }
 }
@@ -2806,7 +2814,10 @@ fn on_permission(app: &mut SolveApp, key: u64, title: String, kind: Option<&str>
             if let Some(b) = app.agent_chat.backend.as_mut() {
                 b.answer_permission(key, Some(&option));
             }
-            app.agent_chat.push(Item::Notice { text: trf("ui.ai_auto_allowed", &[("title", &title), ("why", tr(why))]), error: false });
+            app.agent_chat.push(Item::Notice {
+                text: Phrase::with("ui.ai_auto_allowed", [("title", Phrase::theirs(title.as_str())), ("why", Phrase::id(why))]),
+                error: false,
+            });
         }
         _ => app.agent_chat.push(Item::Permission { key, title, options, answer: None }),
     }
@@ -2934,7 +2945,7 @@ fn finish_turn(chat: &mut AgentChat, session: &mut solidcraft_engine::Session) {
         && Arc::ptr_eq(&session.doc, &turn.start_doc)
         && (!turn.replied || turn.edit_requested)
     {
-        let warning = tr("ui.agent_chat_no_tool_call").to_string();
+        let warning = Phrase::id("ui.agent_chat_no_tool_call");
         chat.turn_warning = Some(warning.clone());
         chat.notice(warning, false);
     }
@@ -3009,9 +3020,9 @@ fn pump_tools(app: &mut SolveApp) {
         // Anatomy is read-only for the whole turn: a write request never reaches the gate.
         let skill = app.agent_chat.skill_binding.as_ref().map_or(app.agent_chat.skill, |binding| binding.skill);
         if skill.read_only() && matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
-            let reason = tr("ui.agent_chat_skill_read_only").to_string();
+            let reason = Phrase::id("ui.agent_chat_skill_read_only");
             app.agent_chat.notice(reason.clone(), true);
-            refuse(req, reason);
+            refuse(req, reason.reading());
             continue;
         }
         let undo_len = app.session.undo.len();
@@ -3058,7 +3069,7 @@ fn pump_tools(app: &mut SolveApp) {
                         turn.limit_told = true;
                         refuse(req, format!("the limit of {limit} changes for one message is reached: tell the user what is left to do"));
                         if first {
-                            app.agent_chat.notice(trf("ui.agent_chat_limit", &[("limit", &limit.to_string())]), false);
+                            app.agent_chat.notice(Phrase::format("ui.agent_chat_limit", &[("limit", &limit.to_string())]), false);
                         }
                         continue;
                     }
@@ -3074,7 +3085,7 @@ fn pump_tools(app: &mut SolveApp) {
                 chat.held.push(Held { id, req, since: crate::now_ms() });
             }
             gate::Verdict::Refuse(e) => {
-                app.agent_chat.notice(trf("ui.agent_chat_refused", &[("reason", &e)]), false);
+                app.agent_chat.notice(Phrase::format("ui.agent_chat_refused", &[("reason", &e)]), false);
                 refuse(req, e);
             }
         }
@@ -3101,16 +3112,16 @@ pub(crate) fn take_loaded(app: &mut SolveApp, ctx: &egui::Context) {
             Reading::File(rx) => match rx.try_recv() {
                 Ok(read) => Some(read),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(trf("ui.agent_chat_file_error", &[("name", &name), ("error", "stopped")]))),
+                Err(TryRecvError::Disconnected) => Some(Err(Phrase::format("ui.agent_chat_file_error", &[("name", &name), ("error", "stopped")]))),
             },
             Reading::Import(rx) => match rx.try_recv() {
                 Ok(answer) if answer["ok"].as_bool() == Some(true) => Some(Ok(attach::Attachment::imported(name))),
                 Ok(answer) => {
                     let why = answer["error"].as_str().unwrap_or_default().to_string();
-                    Some(Err(trf("ui.agent_chat_import_failed", &[("name", &name), ("error", &why)])))
+                    Some(Err(Phrase::format("ui.agent_chat_import_failed", &[("name", &name), ("error", &why)])))
                 }
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(trf("ui.agent_chat_import_failed", &[("name", &name), ("error", "stopped")]))),
+                Err(TryRecvError::Disconnected) => Some(Err(Phrase::format("ui.agent_chat_import_failed", &[("name", &name), ("error", "stopped")]))),
             },
         };
         match done {
@@ -3460,7 +3471,7 @@ const PROVIDER_NAME_CAP: usize = 128;
 const MODEL_LIST_CAP: usize = 2000;
 /// Longest model id kept from a listing or sent to an agent.
 pub const MODEL_ID_CAP: usize = 256;
-/// Longest note about a listing that failed or a model the agent refused.
+/// Longest words of an agent's kept in the note about a model it refused.
 const MODELS_NOTE_CAP: usize = 1024;
 
 /// Whether a model id can go to an agent: not empty, not too long, no control characters.
@@ -3793,7 +3804,7 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &Value) -> Result<Val
         panel::forget_width(ctx);
     }
     if let Some(path) = p.get("attach").and_then(Value::as_str) {
-        attach_path(app, path)?;
+        attach_path(app, path).map_err(|why| why.reading())?;
     }
     if let Some(n) = p.get("remove_file").and_then(Value::as_u64) {
         let n = usize::try_from(n).ok().filter(|n| *n < app.agent_chat.attachments.len()).ok_or("no such file on the next message")?;
@@ -3885,7 +3896,7 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &Value) -> Result<Val
             return Err("no previewed changes are waiting".into());
         };
         match a.as_str() {
-            Some("accept") => review::accept(app, id)?,
+            Some("accept") => review::accept(app, id).map_err(|why| why.reading())?,
             Some("reject") => review::reject(app, id),
             _ => return Err("review must be \"accept\" or \"reject\"".into()),
         }
@@ -3898,6 +3909,9 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &Value) -> Result<Val
 }
 
 pub fn status(app: &SolveApp) -> Value {
+    // For scripts, not drawn: the catalogs' reading order, as a web view gets it (#122).
+    let _words = crate::i18n::reading_order();
+    let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
     let c = &app.agent_chat;
     let items: Vec<Value> = c
         .items
@@ -3912,16 +3926,16 @@ pub fn status(app: &SolveApp) -> Value {
             }
             Item::Plan(p) => json!({"plan": p}),
             Item::Skill { title, version, document_id, revision, model, selection, support, terminal } => {
-                json!({"skill": title, "version": version, "documentId": document_id, "revision": revision, "model": model, "selection": selection, "support": format!("{support:?}"), "terminal": terminal})
+                json!({"skill": title, "version": version, "documentId": document_id, "revision": revision, "model": model, "selection": selection, "support": format!("{support:?}"), "terminal": terminal.as_ref().map(Phrase::words)})
             }
             Item::Permission { title, options, answer, .. } => {
-                json!({"permission": title, "index": index, "options": options.iter().map(|o| json!({"id": o.id, "name": o.name, "kind": o.kind})).collect::<Vec<_>>(), "answer": answer})
+                json!({"permission": title, "index": index, "options": options.iter().map(|o| json!({"id": o.id, "name": o.name, "kind": o.kind})).collect::<Vec<_>>(), "answer": answer.as_ref().map(Phrase::words)})
             }
             Item::Approval { id, title, answer, .. } => json!({"approval": title, "id": id, "answer": answer}),
             Item::Changes { steps, undone, .. } => json!({"changes": steps, "undone": undone}),
-            Item::Notice { text, error } => json!({"notice": text, "error": error}),
+            Item::Notice { text, error } => json!({"notice": text.reading(), "error": error}),
             Item::Problem { kind, name, .. } => json!({"notice": kind.words(name), "error": true}),
-            Item::Review(card) => json!({"review": card.id, "steps": card.words, "more": card.more,
+            Item::Review(card) => json!({"review": card.id, "steps": card.steps.iter().map(|step| step.words(units)).collect::<Vec<_>>(), "more": card.more,
                 "made": card.made.iter().map(|b| json!({"name": b.name, "volume": b.after})).collect::<Vec<_>>(),
                 "changed": card.changed.iter().map(|b| json!({"name": b.name, "before": b.before, "after": b.after})).collect::<Vec<_>>(),
                 "removed": card.removed.iter().map(|b| json!({"name": b.name, "volume": b.before})).collect::<Vec<_>>(),
@@ -3979,13 +3993,13 @@ pub fn status(app: &SolveApp) -> Value {
         "loading": c.loading.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
         "stopped": c.stopped,
         "turn": c.turn.as_ref().map(|t| json!({"changes": t.changes, "requests": t.requests})),
-        "turnWarning": c.turn_warning,
+        "turnWarning": c.turn_warning.as_ref().map(Phrase::reading),
         "detection": detection,
         "items": items,
     });
     // Added apart: `json!` has reached the compiler's recursion limit above.
     if let Some(state) = state.as_object_mut() {
-        state.insert("modelsNote".into(), json!(c.models_note));
+        state.insert("modelsNote".into(), json!(c.models_note.as_ref().map(Phrase::reading)));
         state.insert("customModels".into(), json!(custom_models_accepted(app)));
         state.insert("instructions".into(), json!(app.preferences.agent_instructions));
         // How the desktop app shows the conversation: whether its host has a web view to offer,

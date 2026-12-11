@@ -8,17 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::backend::{self, PromptPart};
-use crate::i18n::format as trf;
+use crate::i18n::Phrase;
 
 /// A refusal in the app's language: the file's name, then why.
-fn refused(key: &str, name: &str, args: &[(&str, &str)]) -> String {
+fn refused(key: &'static str, name: &str, args: &[(&'static str, &str)]) -> Phrase {
     let mut all = vec![("name", name)];
     all.extend_from_slice(args);
-    trf(key, &all)
+    Phrase::format(key, &all)
 }
 
 /// A refusal carrying the system's or the decoder's own words.
-fn failed(name: &str, e: impl std::fmt::Display) -> String {
+fn failed(name: &str, e: impl std::fmt::Display) -> Phrase {
     refused("ui.agent_chat_file_error", name, &[("error", &e.to_string())])
 }
 
@@ -242,7 +242,7 @@ pub(crate) fn name_of(path: &Path) -> String {
 }
 
 /// Read a picture or text file for a message. CAD files are imported by the caller, not read here.
-pub fn read(path: &Path) -> Result<Attachment, String> {
+pub fn read(path: &Path) -> Result<Attachment, Phrase> {
     let name = name_of(path);
     let meta = std::fs::metadata(path).map_err(|e| failed(&name, e))?;
     if !meta.is_file() {
@@ -291,11 +291,11 @@ fn absolute(path: &Path) -> PathBuf {
 /// A picture from a file's bytes: decoded within limits, and sent as it came when the agents read
 /// that format (PNG, JPEG, GIF, WebP), it is at most [`MAX_SIDE`] on a side and at most
 /// [`MAX_SENT_BYTES`]; otherwise re-encoded (see [`encoded`]).
-pub fn picture(name: String, bytes: &[u8]) -> Result<Attachment, String> {
+pub fn picture(name: String, bytes: &[u8]) -> Result<Attachment, Phrase> {
     picture_within(name, bytes, MAX_SENT_BYTES)
 }
 
-fn picture_within(name: String, bytes: &[u8], limit: usize) -> Result<Attachment, String> {
+fn picture_within(name: String, bytes: &[u8], limit: usize) -> Result<Attachment, Phrase> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| failed(&name, e))?;
     let format = reader.format();
     let mime = match format {
@@ -331,7 +331,7 @@ fn picture_within(name: String, bytes: &[u8], limit: usize) -> Result<Attachment
 }
 
 /// A picture copied to the clipboard (RGBA rows from the system), sent as PNG.
-pub fn from_rgba(name: String, width: usize, height: usize, rgba: &[u8]) -> Result<Attachment, String> {
+pub fn from_rgba(name: String, width: usize, height: usize, rgba: &[u8]) -> Result<Attachment, Phrase> {
     let (w, h) = (u32::try_from(width).ok(), u32::try_from(height).ok());
     let (Some(w), Some(h)) = (w, h) else { return Err(refused("ui.agent_chat_file_too_large", &name, &[])) };
     if w == 0 || h == 0 || w > MAX_DECODE_SIDE || h > MAX_DECODE_SIDE || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(rgba.len())
@@ -345,7 +345,7 @@ pub fn from_rgba(name: String, width: usize, height: usize, rgba: &[u8]) -> Resu
 /// Scale down to [`MAX_SIDE`] and encode within `limit` bytes: as PNG when that fits; else as JPEG
 /// when the picture has no transparency; else halved and tried again. A GIF arrives here as its
 /// first frame.
-fn encoded(name: String, img: image::DynamicImage, limit: usize) -> Result<Attachment, String> {
+fn encoded(name: String, img: image::DynamicImage, limit: usize) -> Result<Attachment, Phrase> {
     let mut img = if img.width().max(img.height()) > MAX_SIDE { img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle) } else { img };
     let opaque = opaque(&img);
     loop {
@@ -619,13 +619,13 @@ mod tests {
         let d = dir("bad");
         let fake = d.join("fake.png");
         std::fs::write(&fake, b"not a picture at all").unwrap();
-        assert!(read(&fake).unwrap_err().contains("fake.png"));
+        assert!(read(&fake).unwrap_err().words().contains("fake.png"));
         let text = d.join("big.txt");
         std::fs::write(&text, vec![b'a'; 300 * 1024]).unwrap();
-        assert!(read(&text).unwrap_err().contains("at most"));
+        assert!(read(&text).unwrap_err().words().contains("at most"));
         let binary = d.join("bin.json");
         std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
-        assert!(read(&binary).unwrap_err().contains("UTF-8"));
+        assert!(read(&binary).unwrap_err().words().contains("UTF-8"));
         assert!(read(&d.join("missing.png")).is_err());
         assert_eq!(kind(Path::new("part.STEP")), Kind::Cad);
         assert_eq!(kind(Path::new("mount.stl")), Kind::Cad);
@@ -646,13 +646,13 @@ mod tests {
         std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
         {
             let _ja = crate::i18n::scope("ja");
-            assert!(read(&binary).unwrap_err().contains("UTF-8 のテキストではありません"));
+            assert!(read(&binary).unwrap_err().words().contains("UTF-8 のテキストではありません"));
         }
         {
             let _zh = crate::i18n::scope("zh");
-            assert!(read(&binary).unwrap_err().contains("不是 UTF-8 文本"));
+            assert!(read(&binary).unwrap_err().words().contains("不是 UTF-8 文本"));
         }
-        assert!(read(&binary).unwrap_err().contains("not UTF-8 text"), "English again outside the scope");
+        assert!(read(&binary).unwrap_err().words().contains("not UTF-8 text"), "English again outside the scope");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -670,7 +670,7 @@ mod tests {
         ] {
             let path = d.join(file);
             image::DynamicImage::ImageRgba8(img.clone()).save_with_format(&path, format).unwrap();
-            let a = read(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let a = read(&path).unwrap_or_else(|e| panic!("{file}: {}", e.words()));
             let Content::Picture { mime: m, size, bytes } = &a.content else { panic!("{file}: a picture") };
             assert_eq!((*m, *size), (mime, [30, 20]), "{file}");
             if mime != "image/png" {
@@ -683,7 +683,7 @@ mod tests {
         assert!(matches!(&read(&svg).unwrap().content, Content::Text(t) if t.contains("<rect")));
         let heic = d.join("photo.HEIC");
         std::fs::write(&heic, b"....ftypheic").unwrap();
-        assert!(read(&heic).unwrap_err().contains("HEIC"));
+        assert!(read(&heic).unwrap_err().words().contains("HEIC"));
         for ext in ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "md", "txt", "step", "FCStd", "3dm", "stl", "3mf", "obj", "glb"] {
             assert!(extensions().contains(&ext), "{ext} can be chosen");
         }
@@ -744,7 +744,7 @@ mod tests {
         assert!(n.contains("Attached file `fixtures.zip` (application/zip, 3 KB, at "), "{n}");
         assert!(n.contains("fixtures.zip): read it with your own tools"), "{n}");
         assert!(parts(&files, true, true).is_empty(), "a reference sends nothing but the note");
-        assert!(read(&d).unwrap_err().contains("not a file"), "a folder is refused");
+        assert!(read(&d).unwrap_err().words().contains("not a file"), "a folder is refused");
         assert!(read(&d.join("missing.bin")).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
