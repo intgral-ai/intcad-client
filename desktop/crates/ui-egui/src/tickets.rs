@@ -288,7 +288,9 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
-    if crate::app_modal_open(app) {
+    if crate::app_modal_open(app) || crate::ui_kit::window_shown_recently(ctx)
+        || crate::dialogs_save_mesh::popup_open(ctx)
+    {
         return None;
     }
     if open_large(app) {
@@ -1463,6 +1465,16 @@ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_discard_reload_modal(app: &mut SolveApp) {
+    app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_clear_file_tree_modal(app: &mut SolveApp) {
+    app.file_tree.modal = None;
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
     app.tickets.work_items_record.test_recovery = Some(outcomes);
     work_items_record::changed(app);
@@ -1486,7 +1498,7 @@ pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
 #[cfg(feature = "test-support")]
 pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<egui::Rect>, Option<egui::Rect>) {
     let rect = ctx.content_rect();
-    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test-web"));
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
     app.agent_chat.web_place = Some((rect, layer));
     app.tickets.web_place = Some((rect, layer));
     (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
@@ -2671,6 +2683,9 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
         ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
         ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
+        ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
+        ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
+        ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),

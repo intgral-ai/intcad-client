@@ -500,6 +500,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+  | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
   | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
@@ -593,7 +594,10 @@ export interface WorkItemsUnrecorded {
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
   /** Adoption archives a person can restore or keep. */
-  recoveryArchives?: { action: string; files: { path: string; sha256: string }[] }[] | null;
+  recoveryArchives?: { action: string; files: { path: string; sha256: string }[]; manualOnly: boolean }[] | null;
+  /** A differing current file waiting for explicit replacement confirmation. */
+  restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
+    savedSize: number; savedSha256: string }[] | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }

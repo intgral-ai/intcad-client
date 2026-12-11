@@ -61,6 +61,8 @@ pub enum ActionError {
     Io(String),
     /// The commit did not contain the staged bytes.
     Verification(String),
+    /// The owner's live guards refused the action before anything was written.
+    Refused(String),
     /// A definition could not be serialized.
     Format(FormatError),
 }
@@ -94,6 +96,7 @@ impl fmt::Display for ActionError {
             Self::UnsafeFile(message) => write!(f, "{message}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
+            Self::Refused(message) => write!(f, "{message}"),
             Self::Format(error) => write!(f, "{error}"),
         }
     }
@@ -2804,15 +2807,45 @@ fn archive_adoption_journal(
 /// A saved design an interrupted adoption kept in a recovery archive. The archive's bytes are
 /// under `saved/<sha256>` and `action.json` maps the original path to its digest.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecoveryArchive {
     pub action: String,
     pub files: Vec<RecoveryArchiveFile>,
+    /// At least one entry is not a design this window may restore; the archive is only a manual
+    /// artifact.
+    pub manual_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecoveryArchiveFile {
     pub path: String,
     pub sha256: String,
+    pub old_sha256: Option<String>,
+    pub saved_size: u64,
+    pub current_sha256: Option<String>,
+    pub current_size: Option<u64>,
+    /// The work-tree file differs from the archive's base and the person must confirm replacing it.
+    pub needs_confirmation: bool,
+}
+
+/// What a restore did, or the replacement the person must confirm first.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RestoreOutcome {
+    Restored { paths: Vec<String> },
+    ConfirmationRequired { files: Vec<RestoreConflict> },
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreConflict {
+    pub action: String,
+    pub path: String,
+    pub current_size: Option<u64>,
+    pub current_sha256: Option<String>,
+    pub saved_size: u64,
+    pub saved_sha256: String,
 }
 
 /// Every unresolved adoption archive in this repository's private recovery area.
@@ -2836,57 +2869,199 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         if !matches!(manifest.journal.kind, JournalKind::Adoption) {
             continue;
         }
-        let files = manifest.files.iter()
-            .filter(|file| file.kind == "adoption" && file.label == "saved")
-            .map(|file| RecoveryArchiveFile { path: file.path.clone(), sha256: file.sha256.clone() })
-            .collect::<Vec<_>>();
-        if !files.is_empty() {
-            archives.push(RecoveryArchive { action: manifest.action, files });
+        let head = git.resolve("HEAD").ok();
+        let mut files = Vec::new();
+        let mut manual_only = false;
+        for file in &manifest.files {
+            if file.kind != "adoption" || file.label != "saved" || !is_sha256(&file.sha256) {
+                manual_only = true;
+                continue;
+            }
+            if safe_path(&file.path).is_err() || !solidcraft_io::is_design_path(&file.path) {
+                manual_only = true;
+                continue;
+            }
+            let Ok(saved) = read_private_regular(git, &entry.path().join("saved").join(&file.sha256), Some(solidcraft_io::limits::Kind::Design.limit())) else {
+                manual_only = true;
+                continue;
+            };
+            let tracked = head.as_deref().is_some_and(|head| git.tree_entry(head, &file.path).ok().flatten().is_some());
+            if sha256(&saved) != file.sha256 || !native_design_file(&file.path, &saved, tracked) {
+                manual_only = true;
+                continue;
+            }
+            let old_sha256 = manifest.journal.paths.iter()
+                .find(|path| path.path == file.path)
+                .and_then(|path| path.old_sha256.clone());
+            let current = current_worktree_bytes(git, &file.path);
+            let current_sha256 = current.as_ref().map(|bytes| sha256(bytes));
+            let needs_confirmation = current_sha256 != old_sha256;
+            files.push(RecoveryArchiveFile {
+                path: file.path.clone(),
+                sha256: file.sha256.clone(),
+                old_sha256,
+                saved_size: saved.len() as u64,
+                current_size: current.as_ref().map(|bytes| bytes.len() as u64),
+                current_sha256,
+                needs_confirmation,
+            });
         }
+        if manual_only {
+            files.clear();
+        }
+        if files.is_empty() && !manual_only {
+            continue;
+        }
+        archives.push(RecoveryArchive { action: manifest.action, files, manual_only });
     }
     archives.sort_by(|left, right| left.action.cmp(&right.action));
     Ok(archives)
 }
 
-/// Restore an adoption archive's saved bytes to the work tree, verify every digest, then mark
-/// the archive resolved. The caller refuses a design open with unsaved edits.
-pub fn restore_recovery_archive(git: &Git, action: &str) -> Result<Vec<String>, ActionError> {
+/// Restore an adoption archive's saved bytes to the work tree. The owner guard runs under the
+/// Work Items writer lock; a differing current file needs explicit confirmation.
+pub fn restore_recovery_archive(
+    git: &Git,
+    action: &str,
+    confirm: bool,
+    guard: impl FnOnce() -> Result<(), String>,
+) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
+    let _lock = Lock::acquire(git)?;
+    guard().map_err(ActionError::Refused)?;
     let (directory, manifest) = load_recovery_archive(git, action)?;
+    let head = git.resolve("HEAD")?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
-    let mut paths = Vec::new();
+    let mut plans = Vec::new();
+    let mut conflicts = Vec::new();
     for file in &manifest.files {
         if file.kind != "adoption" || file.label != "saved" {
             continue;
         }
+        if !is_sha256(&file.sha256) {
+            return Err(ActionError::UnsafeFile(format!("the recovery archive names an invalid digest for `{}`", file.path)));
+        }
         safe_path(&file.path)?;
-        let bytes = read_private_regular(git, &directory.join("saved").join(&file.sha256), Some(limit))?;
-        if sha256(&bytes) != file.sha256 {
+        if !solidcraft_io::is_design_path(&file.path) {
+            return Err(ActionError::UnsafeFile(format!("`{}` is not a design file", file.path)));
+        }
+        let saved = read_private_regular(git, &directory.join("saved").join(&file.sha256), Some(limit))?;
+        if sha256(&saved) != file.sha256 {
             return Err(ActionError::Verification(format!(
                 "the saved recovery bytes for `{}` do not match their digest",
                 file.path
             )));
         }
-        let destination = git.toplevel().join(&file.path);
-        if crate::path::relative_within(&destination, git.toplevel()).is_none() {
-            return Err(ActionError::UnsafeFile(format!(
-                "`{}` is outside the project work tree",
-                file.path
-            )));
+        let tracked = git.tree_entry(&head, &file.path)?.is_some();
+        if !native_design_file(&file.path, &saved, tracked) {
+            return Err(ActionError::UnsafeFile(format!("`{}` is not a native design", file.path)));
         }
-        solidcraft_io::safe_write::write_atomic_no_follow(&destination, &bytes)
-            .map_err(|error| ActionError::Io(format!("could not restore `{}`: {error}", file.path)))?;
-        paths.push(file.path.clone());
+        let old_sha256 = manifest.journal.paths.iter()
+            .find(|path| path.path == file.path)
+            .and_then(|path| path.old_sha256.clone());
+        let current = current_worktree_bytes(git, &file.path);
+        let current_sha256 = current.as_ref().map(|bytes| sha256(bytes));
+        if current_sha256 != old_sha256 {
+            conflicts.push(RestoreConflict {
+                action: action.to_string(),
+                path: file.path.clone(),
+                current_size: current.as_ref().map(|bytes| bytes.len() as u64),
+                current_sha256,
+                saved_size: saved.len() as u64,
+                saved_sha256: file.sha256.clone(),
+            });
+        }
+        plans.push((file.path.clone(), saved));
     }
+    if !conflicts.is_empty() && !confirm {
+        return Ok(RestoreOutcome::ConfirmationRequired { files: conflicts });
+    }
+    if plans.is_empty() {
+        resolve_recovery_archive(git, action)?;
+        return Ok(RestoreOutcome::Restored { paths: Vec::new() });
+    }
+    write_restored_files(git, &plans)?;
     resolve_recovery_archive(git, action)?;
-    Ok(paths)
+    Ok(RestoreOutcome::Restored { paths: plans.into_iter().map(|(path, _)| path).collect() })
 }
 
 /// Keep the work-tree bytes and retire an adoption archive.
 pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
     format::safe_id(action)?;
+    let _lock = Lock::acquire(git)?;
     load_recovery_archive(git, action)?;
     resolve_recovery_archive(git, action)
+}
+
+fn current_worktree_bytes(git: &Git, path: &str) -> Option<Vec<u8>> {
+    let path = git.toplevel().join(path);
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    (bytes.len() as u64 <= solidcraft_io::limits::Kind::Design.limit()).then_some(bytes)
+}
+
+/// Stage every file, then replace them all. Any failure removes the staged and backup names and
+/// puts every earlier file back, so a multi-file archive never leaves a half-written set.
+fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), ActionError> {
+    let mut staged = Vec::new();
+    for (index, (path, bytes)) in plans.iter().enumerate() {
+        let destination = git.toplevel().join(path);
+        if crate::path::relative_within(&destination, git.toplevel()).is_none() {
+            cleanup_staged(&staged);
+            return Err(ActionError::UnsafeFile(format!("`{path}` is outside the project work tree")));
+        }
+        let parent = destination.parent().ok_or_else(|| ActionError::Path(path.clone()))?;
+        let name = destination.file_name().ok_or_else(|| ActionError::Path(path.clone()))?;
+        let temp = parent.join(format!(".{}.restore-{}-{index}.tmp", name.to_string_lossy(), std::process::id()));
+        if solidcraft_io::safe_write::write_atomic_no_follow(&temp, bytes).is_err() {
+            cleanup_staged(&staged);
+            return Err(ActionError::Io(format!("could not stage `{path}`")));
+        }
+        staged.push((destination, temp, None::<PathBuf>));
+    }
+    for index in 0..staged.len() {
+        let destination = staged[index].0.clone();
+        let temp = staged[index].1.clone();
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            let parent = destination.parent().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
+            let name = destination.file_name().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
+            let backup = parent.join(format!(".{}.restore-backup-{}-{index}.tmp", name.to_string_lossy(), std::process::id()));
+            if std::fs::rename(&destination, &backup).is_err() {
+                cleanup_staged(&staged);
+                return Err(ActionError::Io(format!("could not back up `{}`", destination.display())));
+            }
+            staged[index].2 = Some(backup);
+        }
+        if std::fs::rename(&temp, &destination).is_err() {
+            cleanup_staged(&staged);
+            return Err(ActionError::Io(format!("could not replace `{}`", destination.display())));
+        }
+    }
+    for (_, _, backup) in staged {
+        if let Some(backup) = backup {
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_staged(staged: &[(PathBuf, PathBuf, Option<PathBuf>)]) {
+    for (destination, temp, backup) in staged {
+        let _ = std::fs::remove_file(temp);
+        if let Some(backup) = backup {
+            if destination.exists() {
+                let _ = std::fs::remove_file(destination);
+            }
+            let _ = std::fs::rename(backup, destination);
+        }
+    }
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn load_recovery_archive(git: &Git, action: &str) -> Result<(PathBuf, ArchiveManifest), ActionError> {

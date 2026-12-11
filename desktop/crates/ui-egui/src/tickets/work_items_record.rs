@@ -6,12 +6,15 @@
 //! read-only until the person clicks **Record now**; the record worker re-reads the list right
 //! before recording, so no path is accepted from the page or from an older refresh.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use intcad_project::work_items::{
-    Git, Lock, Presence, Recovery, RecoveryArchive, WorkItems, keep_recovery_archive,
-    recovery_archives, restore_recovery_archive, snapshot_saved, unrecorded_changes,
+    Git, Lock, Presence, Recovery, RecoveryArchive, RestoreConflict, RestoreOutcome, WorkItems,
+    keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
+    unrecorded_changes,
 };
 
 use crate::SolveApp;
@@ -56,6 +59,8 @@ pub struct State {
     pub manual: Vec<String>,
     /// Adoption archives a person can restore or keep from the banner.
     pub archives: Vec<RecoveryArchive>,
+    /// A differing current file waiting for the person's explicit replacement confirmation.
+    pub restore_confirm: Option<Vec<RestoreConflict>>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<String>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
@@ -64,6 +69,8 @@ pub struct State {
     pub recovered: Option<RecoveryNotice>,
     /// When a scan first found a save or load still writing.
     pub(crate) deferred_since: Option<std::time::Instant>,
+    /// The root the wait belongs to; a project change resets it.
+    pub(crate) deferred_root: Option<PathBuf>,
     /// The page's visible wait, or `None` when no scan is deferred.
     pub wait: Option<RecoveryWait>,
     /// The signed-in Recover anyway action asked to run despite the writer.
@@ -89,9 +96,30 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
+    let key = format!(
+        "{}|{}",
+        root.display(),
+        app.session.path.as_deref().unwrap_or_default()
+    );
+    {
+        let state = &mut app.tickets.work_items_record;
+        if state.deferred_root.as_deref() != Some(root.as_path()) {
+            state.deferred_since = None;
+            state.deferred_root = Some(root.clone());
+        }
+        // Only a due scan or an unfinished journal can need recovery. A normal save on the
+        // already-scanned checkout must not show a wait at all.
+        let pending = WorkItems::open(&root).map(|store| journal_exists(store.git())).unwrap_or(false);
+        if state.scanned.as_deref() == Some(key.as_str()) && !pending && !state.force_recovery {
+            state.wait = None;
+            return;
+        }
+    }
     // A save, record job or file load in this checkout may still write the files recovery would
-    // replace. Defer the whole scan; the next frame retries once the writer settles.
+    // replace. Defer the due scan; the next frame retries once the writer settles.
     let blocked = crate::save_job::save_in_progress_within(app, &root)
+        // RecordState is one job per window and runs for the active project; its busy flag is
+        // deliberately conservative for the current root.
         || app.save_record.busy()
         || app.file_load.busy_paths().any(|path| {
             intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
@@ -108,14 +136,6 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.deferred_since = None;
     app.tickets.work_items_record.wait = None;
     app.tickets.work_items_record.force_recovery = false;
-    let key = format!(
-        "{}|{}",
-        root.display(),
-        app.session.path.as_deref().unwrap_or_default()
-    );
-    if app.tickets.work_items_record.scanned.as_deref() == Some(key.as_str()) {
-        return;
-    }
     app.tickets.work_items_record.scanned = Some(key);
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.manual.clear();
@@ -240,6 +260,7 @@ fn clear(state: &mut State) {
     state.paths.clear();
     state.manual.clear();
     state.archives.clear();
+    state.restore_confirm = None;
     state.inspect = None;
     state.error = None;
     state.lock = None;
@@ -272,6 +293,7 @@ pub fn page(app: &SolveApp) -> Value {
         "recovered": state.recovered,
         "recoveryWait": state.wait,
         "recoveryArchives": state.archives,
+        "restoreConfirm": state.restore_confirm,
     })
 }
 
@@ -317,35 +339,55 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
 fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
     let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
     let id = action.get("action").and_then(Value::as_str).ok_or("no recovery archive")?;
+    let git = Git::open(&root).map_err(|error| error.to_string())?;
     if kind == "ticket_work_items_recovery_restore" {
-        let archive = app.tickets.work_items_record.archives.iter()
-            .find(|archive| archive.action == id)
-            .ok_or("the recovery archive is no longer current")?;
-        for file in &archive.files {
-            let path = root.join(&file.path);
-            if crate::documents::open_sessions(app).iter().any(|session| {
-                session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
-                    && session.is_dirty()
-            }) {
-                let relative = intcad_project::path::relative_within(&path, &root)
-                    .unwrap_or_else(|| path.clone());
-                let error = crate::i18n::format_reading(
-                    "ui.work_items_session_dirty",
-                    &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
-                );
-                app.tickets.work_items_record.error = Some(error.clone());
-                return Err(error);
+        let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
+        let outcome = restore_recovery_archive(&git, id, confirm, || {
+            if crate::save_job::save_in_progress_within(app, &root)
+                || app.save_record.busy()
+                || app.file_load.busy_paths().any(|path| {
+                    intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+                })
+            {
+                return Err(crate::i18n::format_reading("ui.work_items_session_busy", &[]));
             }
-        }
-        let git = Git::open(&root).map_err(|error| error.to_string())?;
-        let paths = restore_recovery_archive(&git, id).map_err(|error| error.to_string())?;
-        for path in paths {
-            if let Ok(Some(snapshot)) = snapshot_saved(&root.join(&path)) {
-                crate::save_job::after_save(app, Some(Ok(snapshot)));
+            let archives = recovery_archives(&git).map_err(|error| error.to_string())?;
+            let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
+                return Err("the recovery archive is no longer current".into());
+            };
+            for file in &archive.files {
+                let path = root.join(&file.path);
+                if crate::documents::open_sessions(app).iter().any(|session| {
+                    session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
+                        && session.is_dirty()
+                }) {
+                    let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
+                    return Err(crate::i18n::format_reading(
+                        "ui.work_items_session_dirty",
+                        &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
+                    ));
+                }
+            }
+            Ok(())
+        }).map_err(|error| error.to_string())?;
+        match outcome {
+            RestoreOutcome::ConfirmationRequired { files } => {
+                app.tickets.work_items_record.restore_confirm = Some(files);
+                app.tickets.work_items_record.error = Some(
+                    "The current file differs from the archive's base. Confirm replacing it with the saved version.".into(),
+                );
+                return Ok(());
+            }
+            RestoreOutcome::Restored { paths } => {
+                app.tickets.work_items_record.restore_confirm = None;
+                for path in paths {
+                    if let Ok(Some(snapshot)) = snapshot_saved(&root.join(&path)) {
+                        crate::save_job::after_save(app, Some(Ok(snapshot)));
+                    }
+                }
             }
         }
     } else {
-        let git = Git::open(&root).map_err(|error| error.to_string())?;
         keep_recovery_archive(&git, id).map_err(|error| error.to_string())?;
     }
     changed(app);
@@ -356,6 +398,11 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
 fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
     let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+    let waited = app.tickets.work_items_record.deferred_since
+        .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30));
+    if !waited {
+        return Err("Recovery has not waited 30 seconds for the save or file load".into());
+    }
     if crate::save_job::save_in_progress_within(app, &root)
         || app.save_record.busy()
         || app.file_load.busy_paths().any(|path| {
@@ -363,7 +410,6 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
         })
     {
         app.tickets.work_items_record.force_recovery = true;
-        app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
     }
     changed(app);
     tick(app);

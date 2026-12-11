@@ -651,6 +651,65 @@ fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
 }
 
 #[test]
+fn app_windows_and_modals_hide_both_web_views() {
+    let mut host = Host::new("app-windows");
+    let advance = |host: &mut Host| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            ..Default::default()
+        };
+        let mut output = host.ctx.run_ui(raw, |_| {});
+        output.textures_delta.clear();
+    };
+    let hidden = |host: &mut Host| {
+        let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+        assistant.is_none() && tickets.is_none()
+    };
+    host.app.prefs_window.open = true;
+    assert!(hidden(&mut host), "Preferences hides both");
+    host.app.prefs_window.open = false;
+    advance(&mut host);
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    eprintln!("after prefs: assistant={:?} tickets={:?} modal={} prefs={} recoverable={} signal={} frame={}", assistant.is_some(), tickets.is_some(), ui::app_modal_open(&host.app), host.app.prefs_window.open, host.app.recoverable.len(), ui::ui_kit::window_shown_recently(&host.ctx), host.ctx.cumulative_frame_nr());
+    assert!(assistant.is_some() && tickets.is_some(), "both return after Preferences");
+
+    host.app.recoverable.push(solidcraft_engine::recovery::Entry {
+        id: "test-recovery".into(), path: None, name: "Test".into(), saved_at: 0, features: 1,
+    });
+    assert!(hidden(&mut host), "the recovery window hides both");
+    host.app.recoverable.clear();
+    advance(&mut host);
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_some() && tickets.is_some(), "both return after recovery");
+
+    ui::tickets::test_discard_reload_modal(&mut host.app);
+    assert!(hidden(&mut host), "DiscardReload hides both");
+    ui::tickets::test_clear_file_tree_modal(&mut host.app);
+    advance(&mut host);
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_some() && tickets.is_some(), "both return after DiscardReload");
+
+    ui::ui_kit::Window::new(egui::Id::new("test_window_signal"), "settings", "Test").show_body(&host.ctx, |_| {});
+    assert!(hidden(&mut host), "a shared ui_kit window hides both this frame");
+    advance(&mut host);
+    advance(&mut host);
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_some() && tickets.is_some(), "both return after the window");
+}
+
+#[test]
+fn command_dialog_hides_both_web_views() {
+    let mut host = Host::new("command-dialog");
+    host.app.start("solid.extrude");
+    assert!(host.app.dialog.is_some(), "Extrude opens its command dialog");
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_none() && tickets.is_none(), "the command dialog hides both web views");
+    host.app.dialog = None;
+    let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
+    assert!(assistant.is_some() && tickets.is_some(), "both return after the dialog");
+}
+
+#[test]
 fn an_app_modal_hides_both_web_views() {
     let mut host = Host::new("modal-views");
     host.app.docs.closing = Some(0);
@@ -659,6 +718,25 @@ fn an_app_modal_hides_both_web_views() {
     host.app.docs.closing = None;
     let (assistant, tickets) = ui::tickets::test_web_placements(&mut host.app, &host.ctx);
     assert!(assistant.is_some() && tickets.is_some(), "both web views return after the modal");
+}
+
+#[test]
+fn a_normal_save_does_not_show_the_recovery_wait() {
+    let mut host = Host::new("recovery-quiet");
+    let _ = host.state();
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    ui::tickets::tick(&mut host.app);
+    assert!(host.state()["workItemsUnrecorded"]["recoveryWait"].is_null(), "a normal save does not wait");
+    ui::save_job::end_test_save(&mut host.app);
+}
+
+#[test]
+fn forced_recovery_refuses_before_thirty_seconds() {
+    let mut host = Host::new("recovery-early");
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap_err();
+    assert!(error.contains("30 seconds"), "{error}");
 }
 
 #[test]
@@ -711,6 +789,139 @@ fn manual_adoption(host: &mut Host, action: &str, saved: &[u8], worktree: &[u8])
         .any(|archive| archive["action"] == action), "{state}");
 }
 
+fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8], Option<&[u8]>)]) {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let mut paths = Vec::new();
+    for (path, saved, worktree, old) in files {
+        let destination = host.root.join(path);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&destination, worktree).unwrap();
+        let object = git.write_blob(saved).unwrap();
+        let old_object = old.map(|old| git.write_blob(old).unwrap()).unwrap_or_else(|| "0".repeat(40));
+        paths.push(json!({
+            "path": path,
+            "new_sha256": sha256_hex(saved),
+            "old_sha256": old.map(sha256_hex),
+            "old_exists": old.is_some(),
+            "object": object,
+            "old_object": old_object,
+            "old_mode": "100644",
+        }));
+    }
+    let journal = json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": "0".repeat(40),
+        "commit": null, "tree": null, "paths": paths, "started_unix_nanos": 0,
+    });
+    std::fs::write(git.private("journal").unwrap().join(format!("{action}.json")), serde_json::to_vec(&journal).unwrap()).unwrap();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+}
+
+#[test]
+fn recovery_archive_refuses_non_design_paths() {
+    let mut host = Host::new("archive-nondesign");
+    let saved = b"not a design";
+    let worktree = std::fs::read(host.root.join(".intcad/project.toml")).unwrap();
+    adoption_archive(&mut host, "nondesign", &[(".intcad/project.toml", saved, &worktree, Some(&worktree))]);
+    let state = host.state();
+    let archive = state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .find(|archive| archive["action"] == "nondesign").unwrap().clone();
+    assert_eq!(archive["manualOnly"], true, "{state}");
+    assert_eq!(std::fs::read(host.root.join(".intcad/project.toml")).unwrap(), worktree);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"nondesign","confirm":true})).unwrap_err();
+    assert!(error.contains("design") || error.contains("safe"), "{error}");
+    assert_eq!(std::fs::read(host.root.join(".intcad/project.toml")).unwrap(), worktree);
+
+    let mut source_host = Host::new("archive-source");
+    let source = b"fn main() {}\n";
+    std::fs::create_dir_all(source_host.root.join("src")).unwrap();
+    std::fs::write(source_host.root.join("src/main.rs"), b"old source\n").unwrap();
+    adoption_archive(&mut source_host, "sourcefile", &[("src/main.rs", source, b"old source\n", Some(b"old source\n"))]);
+    let state = source_host.state();
+    let archive = state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .find(|archive| archive["action"] == "sourcefile").unwrap().clone();
+    assert_eq!(archive["manualOnly"], true, "{state}");
+    let source_context = source_host.context();
+    let error = source_host.send(json!({"type":"ticket_work_items_recovery_restore","context":source_context,"action":"sourcefile","confirm":true})).unwrap_err();
+    assert!(error.contains("design") || error.contains("safe"), "{error}");
+    assert_eq!(std::fs::read(source_host.root.join("src/main.rs")).unwrap(), b"old source\n");
+}
+
+#[test]
+fn recovery_archive_restore_refuses_a_save_in_progress_and_a_held_lock() {
+    let mut host = Host::new("archive-guard");
+    let saved = b"saved design";
+    let worktree = b"current design";
+    adoption_archive(&mut host, "guardtest", &[("Box.sc", saved, worktree, Some(worktree))]);
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+    assert!(error.contains("Wait for the current save"), "{error}");
+    ui::save_job::end_test_save(&mut host.app);
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let held = intcad_project::work_items::Lock::acquire(&git).unwrap();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+    assert!(error.contains("lock") || error.contains("writer"), "{error}");
+    drop(held);
+}
+
+fn design_bytes(diameter: f64) -> Vec<u8> {
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": diameter})).unwrap();
+    solidcraft_engine::io::write_design_container(&session.doc).unwrap()
+}
+
+#[test]
+fn recovery_archive_restores_directly_when_current_matches_base() {
+    let mut host = Host::new("archive-base");
+    let saved = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "basetest", &[("Box.sc", &saved, &base, Some(&base))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"basetest"})).unwrap();
+    assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved, "a base match restores directly");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
+}
+
+#[test]
+fn recovery_archive_multi_file_failure_writes_nothing() {
+    let mut host = Host::new("archive-atomic");
+    let base = design_bytes(9.0);
+    let saved_a = design_bytes(7.0);
+    let saved_b = design_bytes(8.0);
+    adoption_archive(&mut host, "atomictest", &[
+        ("A.sc", &saved_a, &base, Some(&base)),
+        ("missing/B.sc", &saved_b, &base, Some(&base)),
+    ]);
+    std::fs::remove_dir_all(host.root.join("missing")).unwrap();
+    let before = std::fs::read(host.root.join("A.sc")).unwrap();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"atomictest","confirm":true})).unwrap_err();
+    assert!(error.contains("stage") || error.contains("could not"), "{error}");
+    assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), before, "the first file is unchanged");
+    assert!(!host.root.join("missing/B.sc").exists());
+}
+
+#[test]
+fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
+    let mut host = Host::new("archive-confirm");
+    let saved = b"saved design";
+    let worktree = b"current design";
+    adoption_archive(&mut host, "confirmtest", &[("Box.sc", saved, worktree, Some(b"base design"))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
+    let state = host.state();
+    assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), worktree, "nothing written before confirmation");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].as_array().is_some_and(|files| !files.is_empty()), "{state}");
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true})).unwrap();
+    assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved);
+}
+
 #[test]
 fn recovery_archive_restores_saved_bytes_and_records_them() {
     let mut host = Host::new("archive-restore");
@@ -724,6 +935,8 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree);
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
+    assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "nothing written before confirmation");
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
     host.wait_record();
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
