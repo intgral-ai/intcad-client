@@ -1,5 +1,9 @@
 //! The command surface the desktop and CLI call for Work Items.
 
+// Test fixtures compare owned commit ids with one-element slices; the clone is the clearest
+// spelling there and never reaches production code.
+#![allow(clippy::cloned_ref_to_slice_refs)]
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1600,6 +1604,7 @@ impl DeliveryChangeFixture {
         Self::build(false, false, change, later, old, delivered, executable_baseline, files)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         records: bool, requirement: bool, change: &str, later: &[(&str, Option<&[u8]>)], old: &[u8],
         delivered: &[u8], executable_baseline: bool, files: Vec<(String, Option<Vec<u8>>)>,
@@ -2117,7 +2122,7 @@ fn panel_delivery_result_undo_reopens_the_restored_model_and_preserves_later_dec
     assert_eq!(result.header.parent, f.tip);
     assert_eq!(result.header.commit, commit);
     assert_eq!(result.header.paths.iter().filter(|path| *path == "Delivered.sc").count(), 1);
-    assert!(result.header.paths.iter().any(|path| *path == f.receipt));
+    assert!(result.header.paths.contains(&f.receipt));
     assert!(!result.header.partial);
     assert_eq!(result.request.item, f.item);
     assert_eq!(result.request.operation, DeliveryChange::Undo);

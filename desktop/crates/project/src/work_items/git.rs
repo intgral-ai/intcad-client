@@ -512,6 +512,9 @@ impl Git {
     /// (`.git/config` of the common directory), so the identity applies to every checkout of
     /// this repository. That is the intended scope: an identity is a property of the person and
     /// the repository, not of one worktree.
+    ///
+    /// The name and email are two separate Git config writes, not one atomic write. A crash
+    /// between them can leave only one value; the form can be opened again and writes both.
     pub fn set_local_identity(&self, name: &str, email: &str) -> Result<(), GitError> {
         let name = name.trim();
         let email = email.trim();
@@ -1360,6 +1363,7 @@ mod tests {
     #[test]
     #[cfg(any(unix, windows))]
     #[ignore = "subprocess fixture for the bounded history pipe"]
+    #[allow(clippy::zombie_processes)] // the descendant outlives its parent on purpose
     fn history_pipe_child_fixture() {
         let Ok(role) = std::env::var("INTCAD_TEST_HISTORY_PIPE") else { return };
         let path = std::env::var_os("INTCAD_TEST_HISTORY_PIPE_PATH").unwrap();

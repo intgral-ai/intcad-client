@@ -605,6 +605,8 @@ fn new_project_identity_mode_child() {
     if std::env::var_os("INTCAD_IDENTITY_MODE_CHILD").is_none() {
         return;
     }
+    let global = PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").expect("the parent names an empty global configuration"));
+    let before = std::fs::read(&global).unwrap();
     let mut host = Host::new();
     let repo = host.root.join("identity-mode");
     init_repository(&repo);
@@ -628,6 +630,23 @@ fn new_project_identity_mode_child() {
     assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person");
     assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), prior, "no project-files commit was made");
     assert!(!git_text(&root, &["ls-files"]).contains(".intcad/project.toml"));
+
+    // Identity mode in a project without a repository refuses before writing: the form may not
+    // create a repository or global configuration behind the baseline step's back.
+    let no_repo = host.project("NoRepoIdentity");
+    assert!(!no_repo.join(".git").exists());
+    ui::tickets::project_changed(&mut host.app);
+    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
+    assert!(baseline.needs_identity);
+    assert!(!baseline.ready(), "the form cannot confirm without a repository");
+    baseline.name = "No Repository".into();
+    baseline.email = "no-repo@example.invalid".into();
+    let error = baseline.confirm().unwrap_err();
+    assert!(error.contains("no Git repository") || error.contains("version history"), "{error}");
+    assert!(!no_repo.join(".git").exists(), "identity mode never creates a repository");
+    assert!(!git(&no_repo, &["config", "--local", "user.name"]).status.success(), "no identity is written without a repository");
+    assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
 }
 
 #[test]
@@ -681,6 +700,18 @@ fn new_project_detached_identity_child() {
     assert!(applied.branch.is_empty() && applied.commit.is_empty());
     assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Detached Person");
     assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn new_project_unreadable_git_directory_is_refused_without_writing() {
+    let mut host = Host::new();
+    let parent = host.root.join("broken-repo");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(parent.join(".git"), b"not a git directory\n").unwrap();
+    let error = ui::new_project::create_project(&mut host.app, "Inner", &parent.to_string_lossy()).unwrap_err();
+    assert!(error.contains("could not inspect the Git repository"), "{error}");
+    assert!(!parent.join("Inner").exists(), "no project is written when the repository cannot be inspected");
+    assert!(!parent.join("Inner.sc").exists());
 }
 
 #[test]

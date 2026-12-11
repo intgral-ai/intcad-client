@@ -1162,7 +1162,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
         .finish_review(Some(item), "review an already reachable source\n").unwrap();
-    assert_eq!(candidate.parents, [restored.commit.clone()]);
+    assert_eq!(candidate.parents, std::slice::from_ref(&restored.commit));
     let repeated = Confirm {
         review: candidate.review,
         item: item.into(),
@@ -1237,7 +1237,7 @@ fn initialization_commits_the_pending_project_files_on_existing_history() {
     let store = WorkItems::apply_init(&plan).unwrap();
     let git = store.git();
     let head = git.resolve("HEAD").unwrap();
-    assert_eq!(git.parents(&head).unwrap(), [prior.clone()]);
+    assert_eq!(git.parents(&head).unwrap(), std::slice::from_ref(&prior));
     let changed = git.text(&["diff-tree", "-r", "--name-only", &prior, &head]).unwrap();
     let changed: BTreeSet<String> = changed.lines().map(str::to_string).collect();
     assert_eq!(changed, preview, "the project-files commit changes exactly the previewed paths");

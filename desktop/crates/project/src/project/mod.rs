@@ -347,7 +347,9 @@ impl Project {
 
     /// Find the nearest folder at or above `start` that holds `.intcad/project.toml`.
     ///
-    /// `start` may be a design file or a folder; a file is taken as its folder.
+    /// `start` may be a design file or a folder; a file is taken as its folder. The walk reaches
+    /// `/` and never treats a nested folder as a second project: the nearest ancestor project is
+    /// the project, so no project exists below any ancestor project.
     pub fn locate(start: &Path) -> Option<PathBuf> {
         let mut at = if start.is_dir() { start.to_path_buf() } else { start.parent()?.to_path_buf() };
         loop {
@@ -598,7 +600,20 @@ fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectEr
         }
     };
     if !output.status.success() {
-        return Ok(());
+        // Git's ordinary "not in a repository" answer is not a refusal. Any other non-zero
+        // result (a malformed `.git` file, a broken object store, a permission error) means the
+        // root cannot be proven safe: refuse with what Git said instead of guessing.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("not a git repository") || stderr.contains("not a git dir") {
+            return Ok(());
+        }
+        return Err(ProjectError::Io {
+            path: directory.display().to_string(),
+            message: format!(
+                "could not inspect the Git repository: {}",
+                if stderr.trim().is_empty() { "git rev-parse failed" } else { stderr.trim() }
+            ),
+        });
     }
     let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     let toplevel = fs::canonicalize(&toplevel).unwrap_or(toplevel);

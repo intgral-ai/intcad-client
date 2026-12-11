@@ -268,8 +268,7 @@ pub(super) struct ResultState {
 
 impl ResultState {
     pub(super) fn clear(&mut self) -> bool {
-        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
-        open
+        self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some()
     }
 }
 

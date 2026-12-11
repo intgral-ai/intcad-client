@@ -228,10 +228,10 @@ pub(super) fn capture_history_output(command: &mut Command, cap: usize, until: I
             let err = drain(&mut err_pipe, &mut stderr, &mut err_eof, cap - stdout.len())?;
             // Keep the Unix leader's process-group ID reserved while a
             // descendant can still hold either pipe.
-            if out_eof && err_eof {
-                if let Some(status) = child.try_wait().map_err(io_error)? {
-                    return Ok(Output { status, stdout, stderr });
-                }
+            if out_eof && err_eof
+                && let Some(status) = child.try_wait().map_err(io_error)?
+            {
+                return Ok(Output { status, stdout, stderr });
             }
             if !out && !err {
                 std::thread::sleep(remaining.min(Duration::from_millis(2)));

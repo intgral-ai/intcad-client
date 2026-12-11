@@ -1097,11 +1097,11 @@ mod tests {
         let check_id = format::new_id();
         let check_path = Item::event_path("goal", &check_id);
         let closure_path = Item::event_path("goal", &format::new_id());
-        let mut measurement = Event::new(MEASUREMENT.into(), "intcad.engine".into(), None);
+        let mut measurement = Event::new(MEASUREMENT, "intcad.engine".into(), None);
         measurement.extra.insert("candidate".into(), json!(tip));
         measurement.extra.insert("max_mm3".into(), json!(limit));
         measurement.extra.insert("check".into(), json!(check));
-        let mut decision = Event::new(CLOSURE.into(), "alice".into(), None);
+        let mut decision = Event::new(CLOSURE, "alice".into(), None);
         decision.extra.insert("actor_provenance".into(), json!(UNVERIFIED));
         decision.extra.insert("goal_ref".into(), json!("refs/heads/task/goal"));
         decision.extra.insert("candidate".into(), json!(tip));

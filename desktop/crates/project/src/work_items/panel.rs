@@ -963,6 +963,7 @@ impl Panel {
 
     /// Start a contribution from the copy the person saw. The worker writes the branch and the
     /// worktree; the native owner accepts the result only while the displayed task tip is current.
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_contribution_start(
         &mut self,
         host: &Host,
@@ -1860,6 +1861,134 @@ impl CommentPublication {
     }
 }
 
+
+/// Read the open checkout, not the page's selection. A read-only or unborn
+/// checkout yields no header rather than failing the Work Items snapshot. Only an item the
+/// snapshot discovered is named: `task/notes`, `work/t01`, `work/t01/x/y` and
+/// `work/t01/feature` are someone else's branches, not Work Items.
+fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> Option<Checkout> {
+    let git = Git::open(root).ok()?;
+    let head = git.resolve("HEAD").ok()?;
+    let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+        .filter(|name| name.starts_with("refs/heads/"));
+    let (mut kind, mut item, mut contribution) = branch.as_deref().map(branch_kind)
+        .unwrap_or(("detached", None, None));
+    // A branch name alone never claims a Work Item: the snapshot must have read its definition.
+    let found_item = item.as_deref()
+        .and_then(|id| items.iter().find(|entry| entry.id == id))
+        .filter(|entry| !entry.divergent() && entry.errors().is_empty())
+        .and_then(|entry| entry.found.iter().find_map(|found| found.item.as_ref()));
+    if found_item.is_none() {
+        kind = if kind == "detached" { "detached" } else { "other" };
+        item = None;
+        contribution = None;
+    }
+    let key = found_item.and_then(|found| found.key.clone());
+    let label = match (item.as_deref(), branch.as_deref(), kind) {
+        (Some(id), Some(reference), "contribution") => {
+            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+            git.resolve(reference).ok().and_then(|tip| {
+                cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
+            })
+        }
+        _ => None,
+    };
+    Some(Checkout {
+        root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
+    })
+}
+
+fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>) {
+    if let Some(rest) = reference.strip_prefix("refs/heads/work/")
+        && let Some((id, contribution)) = rest.split_once('/')
+        && format::safe_id(id).is_ok()
+        && contribution_uuid(contribution)
+    {
+        return ("contribution", Some(id.into()), Some(contribution.into()));
+    }
+    if let Some(id) = reference.strip_prefix("refs/heads/task/")
+        && format::safe_id(id).is_ok()
+    {
+        return ("task", Some(id.into()), None);
+    }
+    ("other", None, None)
+}
+
+fn locations(discovery: &Discovery) -> Vec<Location> {
+    discovery.found.iter().map(|found| Location {
+        reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
+    }).collect()
+}
+
+impl From<&Discovery> for Row {
+    fn from(discovery: &Discovery) -> Self {
+        let divergent = discovery.divergent();
+        let item = (!divergent && discovery.errors().is_empty())
+            .then(|| discovery.found.iter().find_map(|found| found.item.as_ref())).flatten();
+        Self {
+            id: discovery.id.clone(), key: item.and_then(|item| item.key.clone()),
+            title: item.map(|item| item.title.clone()), kind: item.map(|item| item.kind.clone()),
+            divergent, locations: locations(discovery),
+        }
+    }
+}
+
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
+    let mut view = Detail {
+        id: discovery.id.clone(), definition: None, edit_target: None,
+        requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
+        events: Vec::new(),
+        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
+        history_targets: HistoryTargets::Idle,
+    };
+    if !discovery.divergent() && discovery.errors().is_empty()
+        && let Some(found) = discovery.found.first()
+    {
+        match store.git().is_partial_clone() {
+            Ok(false) => {}
+            Ok(true) => {
+                view.error = Some("reading activity requires a complete local repository, not a partial clone".into());
+                return view;
+            }
+            Err(error) => {
+                view.error = Some(error.to_string());
+                return view;
+            }
+        }
+        view.definition = found.item.clone();
+        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
+                .unwrap_or_default();
+            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+                .err().map(|error| error.to_string());
+            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
+                .ok().flatten();
+        }
+        if writable {
+            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
+        }
+        view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
+        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+            .filter(|(reference, _)| is_panel_destination(reference))
+            .map(|(reference, tip)| Branch { reference, tip }).collect();
+        match store.events_at(&discovery.id, &found.tip) {
+            Ok(mut events) => {
+                for event in &mut events {
+                    check::label_git_check(event);
+                    if event.kind == "goal_closure" {
+                        event.extra.insert("actor_provenance".into(), "reported_unverified".into());
+                    }
+                }
+                view.events = events;
+            }
+            Err(error) => view.error = Some(error.to_string()),
+        }
+    }
+    view
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1936,7 +2065,7 @@ mod tests {
             volume_requirement: Some(VolumeRequirement {
                 id: "limit".into(), title: "Volume bound".into(), path: "Bracket.sc".into(), max_mm3: 25.0,
             }),
-            events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
+            events: vec![Event::new("comment", "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
             contributions: vec![Contribution {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
@@ -2629,131 +2758,4 @@ mod tests {
         drop(panel);
         std::fs::remove_dir_all(root).unwrap();
     }
-}
-
-/// Read the open checkout, not the page's selection. A read-only or unborn
-/// checkout yields no header rather than failing the Work Items snapshot. Only an item the
-/// snapshot discovered is named: `task/notes`, `work/t01`, `work/t01/x/y` and
-/// `work/t01/feature` are someone else's branches, not Work Items.
-fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> Option<Checkout> {
-    let git = Git::open(root).ok()?;
-    let head = git.resolve("HEAD").ok()?;
-    let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
-        .filter(|name| name.starts_with("refs/heads/"));
-    let (mut kind, mut item, mut contribution) = branch.as_deref().map(branch_kind)
-        .unwrap_or(("detached", None, None));
-    // A branch name alone never claims a Work Item: the snapshot must have read its definition.
-    let found_item = item.as_deref()
-        .and_then(|id| items.iter().find(|entry| entry.id == id))
-        .filter(|entry| !entry.divergent() && entry.errors().is_empty())
-        .and_then(|entry| entry.found.iter().find_map(|found| found.item.as_ref()));
-    if found_item.is_none() {
-        kind = if kind == "detached" { "detached" } else { "other" };
-        item = None;
-        contribution = None;
-    }
-    let key = found_item.and_then(|found| found.key.clone());
-    let label = match (item.as_deref(), branch.as_deref(), kind) {
-        (Some(id), Some(reference), "contribution") => {
-            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
-            git.resolve(reference).ok().and_then(|tip| {
-                cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
-            })
-        }
-        _ => None,
-    };
-    Some(Checkout {
-        root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
-    })
-}
-
-fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>) {
-    if let Some(rest) = reference.strip_prefix("refs/heads/work/")
-        && let Some((id, contribution)) = rest.split_once('/')
-        && format::safe_id(id).is_ok()
-        && contribution_uuid(contribution)
-    {
-        return ("contribution", Some(id.into()), Some(contribution.into()));
-    }
-    if let Some(id) = reference.strip_prefix("refs/heads/task/")
-        && format::safe_id(id).is_ok()
-    {
-        return ("task", Some(id.into()), None);
-    }
-    ("other", None, None)
-}
-
-fn locations(discovery: &Discovery) -> Vec<Location> {
-    discovery.found.iter().map(|found| Location {
-        reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
-    }).collect()
-}
-
-impl From<&Discovery> for Row {
-    fn from(discovery: &Discovery) -> Self {
-        let divergent = discovery.divergent();
-        let item = (!divergent && discovery.errors().is_empty())
-            .then(|| discovery.found.iter().find_map(|found| found.item.as_ref())).flatten();
-        Self {
-            id: discovery.id.clone(), key: item.and_then(|item| item.key.clone()),
-            title: item.map(|item| item.title.clone()), kind: item.map(|item| item.kind.clone()),
-            divergent, locations: locations(discovery),
-        }
-    }
-}
-
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
-    let mut view = Detail {
-        id: discovery.id.clone(), definition: None, edit_target: None,
-        requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
-        events: Vec::new(),
-        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
-        history_targets: HistoryTargets::Idle,
-    };
-    if !discovery.divergent() && discovery.errors().is_empty()
-        && let Some(found) = discovery.found.first()
-    {
-        match store.git().is_partial_clone() {
-            Ok(false) => {}
-            Ok(true) => {
-                view.error = Some("reading activity requires a complete local repository, not a partial clone".into());
-                return view;
-            }
-            Err(error) => {
-                view.error = Some(error.to_string());
-                return view;
-            }
-        }
-        view.definition = found.item.clone();
-        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
-            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
-                .unwrap_or_default();
-            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
-                .err().map(|error| error.to_string());
-            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
-                .ok().flatten();
-        }
-        if writable {
-            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
-        }
-        view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
-        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
-            .filter(|(reference, _)| is_panel_destination(reference))
-            .map(|(reference, tip)| Branch { reference, tip }).collect();
-        match store.events_at(&discovery.id, &found.tip) {
-            Ok(mut events) => {
-                for event in &mut events {
-                    check::label_git_check(event);
-                    if event.kind == "goal_closure" {
-                        event.extra.insert("actor_provenance".into(), "reported_unverified".into());
-                    }
-                }
-                view.events = events;
-            }
-            Err(error) => view.error = Some(error.to_string()),
-        }
-    }
-    view
 }
