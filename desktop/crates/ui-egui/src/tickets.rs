@@ -1757,6 +1757,16 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             crate::new_project_baseline::open(app, &root);
             Ok(())
         }
+        // The view offers "Set Git name and email" when a Work Items write or a save record is
+        // refused for a missing identity. It opens the same baseline form; on a repository that
+        // already has a baseline the form writes `user.name` and `user.email` locally only.
+        "ticket_work_items_identity" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open_identity(app, &root);
+            Ok(())
+        }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
             let accepted = match kind {

@@ -38,6 +38,8 @@ pub enum StoreError {
     Lock(lock::LockError),
     /// A file could not be read or written.
     Io(String),
+    /// The `git` executable could not be started at all (usually it is not installed).
+    GitMissing(String),
 }
 
 impl fmt::Display for StoreError {
@@ -63,6 +65,7 @@ impl fmt::Display for StoreError {
             Self::Action(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
+            Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
         }
     }
 }
@@ -164,16 +167,28 @@ impl Discovery {
 pub struct InitPlan {
     pub root: PathBuf,
     pub create_repository: bool,
+    /// Whether confirmation writes a baseline commit. This is a root commit in an unborn
+    /// repository, and a "project files" commit on top of HEAD when an existing repository
+    /// already has history but not this project's files.
     pub create_baseline: bool,
     pub tracked_files: usize,
     /// Changes already in the work tree that must be inspected or committed first.
     pub pending: Vec<String>,
     pub exclusions: Vec<String>,
-    /// The exact first-baseline files, with their byte digests and Git modes.
+    /// The exact baseline files, with their byte digests and Git modes. In an unborn
+    /// repository this is the whole root commit; with existing history it is only the project
+    /// files that are untracked or differ from HEAD.
     pub baseline_files: BTreeMap<String, BaselineFile>,
     pub target_ref: Option<String>,
     additional_paths: Vec<String>,
     observed_head: Option<String>,
+}
+
+impl InitPlan {
+    /// Whether the baseline commit goes on top of an existing HEAD instead of being rootless.
+    pub fn project_files_commit(&self) -> bool {
+        self.create_baseline && self.observed_head.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -256,9 +271,11 @@ impl WorkItems {
             .env("LC_ALL", "C")
             .output()
             .map_err(|error| {
-                StoreError::NotAProject(format!(
-                    "could not run `git`: {error}; install Git to use versioned Work Items"
-                ))
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    StoreError::GitMissing(format!("could not run `git`: {error}"))
+                } else {
+                    StoreError::NotAProject(format!("could not run `git`: {error}"))
+                }
             })?;
         let create_repository = if output.status.success() {
             let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
@@ -280,32 +297,52 @@ impl WorkItems {
             }
             true
         };
-        let (observed_head, target_ref, tracked_files, pending) = if create_repository {
-            (None, Some("refs/heads/main".into()), 0, Vec::new())
-        } else {
+        let mut observed_head = None;
+        let mut target_ref = create_repository.then(|| "refs/heads/main".to_string());
+        let mut tracked_files = 0;
+        let mut pending = Vec::new();
+        let mut existing_git = None;
+        if !create_repository {
             let git = Git::open(&root)?;
             let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
-            let target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
+            target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
                 Ok(target) => Some(target),
                 Err(_) if head.is_some() => None,
                 Err(error) => return Err(error.into()),
             };
-            let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
-            let pending = git.blocking_status()?
+            tracked_files = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
+            pending = git.blocking_status()?
                 .into_iter().map(|entry| format!("{} {}", entry.code, entry.path)).collect();
-            (head, target_ref, tracked, pending)
-        };
-        let create_baseline = observed_head.is_none();
+            observed_head = head;
+            existing_git = Some(git);
+        }
         let additional_paths: Vec<String> = additional_paths.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
-        let baseline_files = if create_baseline {
-            baseline_paths(&root, &project, &additional_paths)?.into_iter()
-                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
-                .collect::<Result<_, _>>()?
-        } else {
+        let (create_baseline, baseline_files) = if let Some(head) = observed_head.as_deref() {
+            // Existing history: include exactly the project baseline files that are untracked
+            // or differ from HEAD. Committing them is what makes Work Items writes possible;
+            // every other dirty path stays out of the commit (and blocks confirmation).
             if !additional_paths.is_empty() {
                 return Err(StoreError::NotAProject("an existing baseline cannot be extended by initialization".into()));
             }
-            BTreeMap::new()
+            let git = existing_git.as_ref().expect("an existing repository has a Git handle");
+            let mut files = BTreeMap::new();
+            for path in baseline_paths(&root, &project, &[])? {
+                let (file, bytes) = init_file(&root, &path)?;
+                let blob = git.hash_blob(&bytes)?;
+                let same = matches!(
+                    git.tree_entry(head, &path)?,
+                    Some((mode, object)) if mode == file.mode && object == blob
+                );
+                if !same {
+                    files.insert(path, file);
+                }
+            }
+            (!files.is_empty(), files)
+        } else {
+            let files = baseline_paths(&root, &project, &additional_paths)?.into_iter()
+                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
+                .collect::<Result<_, _>>()?;
+            (true, files)
         };
         let exclusions = vec![
             ".intcad/cache/ (local cache, never committed)".to_string(),
@@ -338,9 +375,11 @@ impl WorkItems {
                 .env("LC_ALL", "C")
                 .output()
                 .map_err(|error| {
-                    StoreError::NotAProject(format!(
-                        "could not run `git`: {error}; install Git to use versioned Work Items"
-                    ))
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        StoreError::GitMissing(format!("could not run `git`: {error}"))
+                    } else {
+                        StoreError::NotAProject(format!("could not run `git`: {error}"))
+                    }
                 })?;
             if !output.status.success() {
                 return Ok(false);
@@ -400,10 +439,6 @@ impl WorkItems {
             return Err(StoreError::NotAProject("the project baseline moved after the preview".into()));
         }
         if plan.create_baseline {
-            let status = git.status()?;
-            if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
-                return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
-            }
             let mut selected = Vec::with_capacity(plan.baseline_files.len());
             for (path, reviewed) in &plan.baseline_files {
                 let (file, bytes) = init_file(&plan.root, path)?;
@@ -412,19 +447,52 @@ impl WorkItems {
                 }
                 selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
             }
-            let tree = git.baseline_tree(&selected)?;
-            let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
             let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
             if plan.target_ref.as_deref() != Some(branch.as_str()) {
                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
             }
-            git.update_ref(&super::git::RefUpdate {
-                name: branch,
-                new: commit.clone(),
-                old: "0".repeat(40),
-            })?;
-            git.text(&["read-tree", &tree])?;
-        } else {
+            if let Some(parent) = head.as_deref() {
+                // Existing history: commit exactly the previewed project files on top of HEAD.
+                // Anything else dirty in the repository refuses with the list; no other path is
+                // ever part of this commit.
+                let status = git.blocking_status()?;
+                let unexpected: Vec<_> = status
+                    .iter()
+                    .filter(|entry| {
+                        !plan.baseline_files.contains_key(&entry.path)
+                            || !matches!(entry.code.as_str(), " M" | "??")
+                    })
+                    .cloned()
+                    .collect();
+                if !unexpected.is_empty() {
+                    return Err(StoreError::Action(ActionError::Dirty(unexpected)));
+                }
+                let tree = git.tree_with_base(parent, &selected)?;
+                let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
+                git.update_ref(&super::git::RefUpdate {
+                    name: branch,
+                    new: commit,
+                    old: parent.to_string(),
+                })?;
+                git.text_without_hooks(&["read-tree", &tree])?;
+            } else {
+                let status = git.status()?;
+                if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
+                    return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
+                }
+                let tree = git.baseline_tree(&selected)?;
+                let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
+                git.update_ref(&super::git::RefUpdate {
+                    name: branch,
+                    new: commit,
+                    old: "0".repeat(40),
+                })?;
+                git.text_without_hooks(&["read-tree", &tree])?;
+            }
+        } else if identity.is_none() {
+            // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
+            // the identity-only form must be usable precisely when a write is refused for a
+            // missing name and email, so writing the identity does not demand a clean tree.
             let dirty: Vec<_> = git.blocking_status()?;
             if !dirty.is_empty() {
                 return Err(StoreError::Action(ActionError::Dirty(dirty)));

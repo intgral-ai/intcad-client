@@ -482,12 +482,23 @@ impl Git {
     }
 
     /// Set the repository's own author and committer identity; never the user's global one.
+    ///
+    /// A control character (including a newline) is refused: Git stores these values in config
+    /// and the environment, and a line break would silently change the stored identity or the
+    /// commit headers. The window trims the fields first; inner whitespace is allowed.
     pub fn set_local_identity(&self, name: &str, email: &str) -> Result<(), GitError> {
-        if name.trim().is_empty() || email.trim().is_empty() {
+        let name = name.trim();
+        let email = email.trim();
+        if name.is_empty() || email.is_empty() {
             return Err(GitError::Repository("a name and email are needed for the first commit".into()));
         }
-        self.text(&["config", "--local", "user.name", name.trim()])?;
-        self.text(&["config", "--local", "user.email", email.trim()])?;
+        if name.chars().any(char::is_control) || email.chars().any(char::is_control) {
+            return Err(GitError::Repository(
+                "a Git name and email must not contain control characters or line breaks".into(),
+            ));
+        }
+        self.text(&["config", "--local", "user.name", name])?;
+        self.text(&["config", "--local", "user.email", email])?;
         Ok(())
     }
 
@@ -650,7 +661,26 @@ impl Git {
             for (path, mode, object) in entries {
                 scoped.text(&["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
             }
-            scoped.text(&["write-tree"])
+            scoped.text_without_hooks(&["write-tree"])
+        })
+    }
+
+    /// A tree that starts at `base` and replaces only the selected regular file entries.
+    /// Used for the project-files commit an attached project needs on existing history.
+    pub(super) fn tree_with_base(
+        &self, base: &str, entries: &[(String, String, String)],
+    ) -> Result<String, GitError> {
+        self.with_temporary_index(|scoped| {
+            scoped.text_without_hooks(&["read-tree", base])?;
+            for (path, mode, object) in entries {
+                scoped.text_without_hooks(&[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{mode},{object},{path}"),
+                ])?;
+            }
+            scoped.text_without_hooks(&["write-tree"])
         })
     }
 

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use intcad_project::work_items::{CreateDraft, WorkItems};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui as ui;
@@ -11,6 +12,7 @@ use solidcraft_ui_egui as ui;
 struct Host {
     app: ui::SolveApp,
     root: PathBuf,
+    ctx: egui::Context,
 }
 
 impl Host {
@@ -23,7 +25,9 @@ impl Host {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let app = ui::SolveApp::new(Session::default(), Default::default());
-        Self { app, root }
+        let ctx = egui::Context::default();
+        ui::fonts::setup_bundled_fonts(&ctx);
+        Self { app, root, ctx }
     }
 
     fn project(&mut self, name: &str) -> PathBuf {
@@ -35,6 +39,31 @@ impl Host {
     fn state(&mut self) -> Value {
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
     }
+
+    /// Draw the real desktop content, so a window's own action dispatch runs.
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(raw, |ui| crate::content_ui(&mut self.app, ui));
+        output.textures_delta.clear();
+    }
+}
+
+fn init_repository(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main", "."][..],
+        &["config", "user.name", "IntCAD Test"],
+        &["config", "user.email", "test@example.invalid"],
+    ] {
+        assert!(git(root, args).status.success(), "git {args:?}");
+    }
+    std::fs::write(root.join("README.md"), b"# Prior history\n").unwrap();
+    assert!(git(root, &["add", "README.md"]).status.success());
+    assert!(git(root, &["commit", "-qm", "prior history"]).status.success());
 }
 
 impl Drop for Host {
@@ -202,14 +231,248 @@ fn new_project_nested_repository_is_refused_without_writing() {
     let outer = host.root.join("outer");
     std::fs::create_dir_all(&outer).unwrap();
     assert!(git(&outer, &["init", "-q", "-b", "main"]).status.success());
-    let root = PathBuf::from(ui::new_project::create_project(&mut host.app, "Inner", &outer.to_string_lossy()).unwrap());
+    let error = ui::new_project::create_project(&mut host.app, "Inner", &outer.to_string_lossy()).unwrap_err();
+    assert!(error.contains("inside another Git repository"), "{error}");
+    assert!(!outer.join("Inner").exists(), "the project folder was never made");
+    assert!(!outer.join(".intcad").exists(), "no project files were written");
+    assert!(!outer.join("requirements.md").exists(), "no Spec file was written");
+    assert!(!outer.join("design-intent.md").exists(), "no Spec file was written");
+    assert!(!outer.join("Inner.sc").exists(), "no design was written");
+
+    // Beside mode on a subfolder of the same repository is refused before `.intcad/`.
+    let sub = outer.join("designs");
+    std::fs::create_dir_all(&sub).unwrap();
+    let design = sub.join("Beside.sc");
+    std::fs::write(&design, b"existing design\n").unwrap();
+    let error = ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap_err();
+    assert!(error.contains("inside another Git repository"), "{error}");
+    assert!(!sub.join(".intcad").exists());
+    assert!(!sub.join("requirements.md").exists());
+    assert_eq!(std::fs::read(&design).unwrap(), b"existing design\n");
+}
+
+#[test]
+fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
+    let mut host = Host::new();
+    let repo = host.root.join("attached");
+    init_repository(&repo);
+    let prior = git_text(&repo, &["rev-parse", "HEAD"]);
+    let design = repo.join("Part.sc");
+    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+    assert_eq!(std::fs::canonicalize(&root).unwrap(), std::fs::canonicalize(&repo).unwrap());
 
     let baseline = ui::new_project_baseline::Baseline::new(&root);
-    let error = baseline.error.as_ref().expect("the nested repository is refused");
-    assert!(error.contains("inside another Git repository"), "{error}");
+    let plan = baseline.plan.as_ref().expect("the preview is available");
+    assert!(!plan.create_repository);
+    assert!(plan.create_baseline, "project files need one commit on top of HEAD");
+    let preview: BTreeSet<String> = plan.baseline_files.keys().cloned().collect();
+    for expected in [
+        ".intcad/project.toml",
+        ".intcad/ci.toml",
+        ".intcad/.gitignore",
+        "Part.sc",
+        "requirements.md",
+        "design-intent.md",
+    ] {
+        assert!(preview.contains(expected), "{expected}: {preview:?}");
+    }
+    assert!(!preview.contains("README.md"));
+    for file in plan.baseline_files.values() {
+        assert_eq!(file.sha256.len(), 64, "the preview keeps the full digest");
+        assert!(file.mode == "100644" || file.mode == "100755", "{}", file.mode);
+    }
+
+    // Anything else dirty refuses with its path and leaves HEAD and the index untouched.
+    std::fs::write(repo.join("private-notes.txt"), b"not committed\n").unwrap();
+    let mut dirty = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut dirty);
+    assert!(dirty.ready());
+    let error = dirty.confirm().unwrap_err();
+    assert!(error.contains("private-notes.txt"), "{error}");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), prior);
+    assert!(!git_text(&root, &["ls-files"]).contains(".intcad/project.toml"));
+    std::fs::remove_file(repo.join("private-notes.txt")).unwrap();
+
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    let preview: BTreeSet<String> = baseline.plan.as_ref().unwrap().baseline_files.keys().cloned().collect();
+    enter_identity(&mut baseline);
+    let applied = baseline.confirm().unwrap();
+    assert_eq!(applied.branch, "main");
+    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2");
+    let head = git_text(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD^"]), prior);
+    let changed: BTreeSet<String> = git_text(&root, &["diff-tree", "-r", "--name-only", &prior, &head])
+        .lines().map(str::to_string).collect();
+    assert_eq!(changed, preview, "one commit holds exactly the previewed project files");
+    assert_eq!(git_text(&root, &["status", "--porcelain"]), "");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD~1"]), prior, "the earlier history is the parent");
+
+    let store = WorkItems::open(&root).unwrap();
+    store.create(CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
+}
+
+#[test]
+fn new_project_dialog_create_action_dispatches_without_engine_commands() {
+    let mut host = Host::new();
+    let parent = host.root.join("dialog");
+    std::fs::create_dir_all(&parent).unwrap();
+    ui::new_project::open(&mut host.app);
+    {
+        let dialog = host.app.new_project.as_mut().expect("the window is open");
+        dialog.name = "Dialog".into();
+        dialog.folder = parent.to_string_lossy().into_owned();
+    }
+    host.frame(vec![]);
+    host.frame(vec![]);
+    let at = ui::scenario::handle_at("dialog:ok").expect("the real Create button is laid out");
+    host.frame(vec![egui::Event::PointerMoved(at)]);
+    host.frame(vec![egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    }]);
+    host.frame(vec![egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+
+    let root = parent.join("Dialog");
+    let design = root.join("Dialog.sc");
+    assert!(root.join(".intcad/project.toml").is_file(), "the window's Create action made the project files");
+    assert!(design.is_file(), "the window's Create action saved the open design");
+    assert_eq!(host.app.session.path.as_deref(), Some(design.to_string_lossy().as_ref()));
+    assert!(host.app.new_project_baseline.is_some(), "the baseline step follows Create");
+}
+
+#[test]
+fn new_project_set_identity_action_opens_the_same_form() {
+    let mut host = Host::new();
+    let root = host.project("SetIdentity");
+    ui::tickets::project_changed(&mut host.app);
+    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    let baseline = host.app.new_project_baseline.as_ref().expect("the identity form opens");
+    assert_eq!(std::fs::canonicalize(&baseline.root).unwrap(), std::fs::canonicalize(&root).unwrap());
+}
+
+#[test]
+fn new_project_identity_is_offered_for_an_existing_baseline() {
+    let global = std::env::temp_dir().join(format!("intcad-new-project-identity-baseline-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    let global = global.join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_identity_existing_baseline_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_IDENTITY_BASELINE_CHILD", "1")
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the isolated identity-baseline test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the isolated identity-baseline test did not run:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn new_project_identity_existing_baseline_child() {
+    if std::env::var_os("INTCAD_IDENTITY_BASELINE_CHILD").is_none() {
+        return;
+    }
+    let global = PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").expect("the parent names an empty global configuration"));
+    let before = std::fs::read(&global).unwrap();
+    let mut host = Host::new();
+    let root = host.project("IdentityBaseline");
+    assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+    for args in [&["config", "user.name", "Temporary"][..], &["config", "user.email", "temporary@example.invalid"]] {
+        assert!(git(&root, args).status.success());
+    }
+    assert!(git(&root, &["add", "--all"]).status.success());
+    assert!(git(&root, &["commit", "-qm", "baseline with a temporary identity"]).status.success());
+    let head = git_text(&root, &["rev-parse", "HEAD"]);
+    for key in ["user.name", "user.email"] {
+        assert!(git(&root, &["config", "--unset", key]).status.success());
+    }
+
+    ui::tickets::project_changed(&mut host.app);
+    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    let mut baseline = host.app.new_project_baseline.take().expect("the set-identity action opens the form");
+    assert!(baseline.needs_identity, "an existing baseline still offers the identity form");
+    assert!(!baseline.has_work(), "there is no repository or baseline to create");
+    assert!(!baseline.ready());
+    baseline.name = "Bad\nName".into();
+    baseline.email = "local@example.invalid".into();
+    assert!(baseline.ready());
+    let error = baseline.confirm().unwrap_err();
+    assert!(error.contains("control") || error.contains("line break"), "{error}");
+    assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "no partial identity is written");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+
+    baseline.name = "Local Person".into();
+    let applied = baseline.confirm();
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person");
+    assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid");
+    assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
+    WorkItems::open(&root).unwrap()
+        .create(CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() })
+        .unwrap();
+}
+
+#[test]
+fn new_project_missing_git_is_reported_by_error_kind() {
+    let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_MISSING_GIT_CHILD", "1")
+        .env("PATH", &empty)
+        .env("HOME", &empty)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the isolated missing-Git test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the isolated missing-Git test did not run:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn new_project_missing_git_child() {
+    if std::env::var_os("INTCAD_MISSING_GIT_CHILD").is_none() {
+        return;
+    }
+    let mut host = Host::new();
+    let root = host.project("NoGit");
+    assert!(root.join(".intcad/project.toml").is_file(), "project files do not need Git");
+    assert!(root.join("NoGit.sc").is_file());
+    let baseline = ui::new_project_baseline::Baseline::new(&root);
+    assert!(baseline.git_missing, "the missing executable is recognised by error kind");
     assert!(baseline.plan.is_none());
-    assert!(!baseline.has_work() && !baseline.ready());
-    assert!(!root.join(".git").exists(), "no nested repository is made");
+    assert!(baseline.error.as_deref().is_some_and(|error| error.contains("install Git")), "{:?}", baseline.error);
+    assert!(!root.join(".git").exists());
 }
 
 #[test]
