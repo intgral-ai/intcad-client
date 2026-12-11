@@ -1470,6 +1470,16 @@ pub fn tick(app: &mut SolveApp) {
 #[cfg(target_arch = "wasm32")]
 pub fn tick(_app: &mut SolveApp) {}
 
+/// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<String>) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_record_changed(_app: &mut SolveApp) {}
+
 /// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
 /// store attaches it under the project's `attachments/`.
