@@ -1382,9 +1382,17 @@ impl Panel {
     }
 
     /// The repository identity was just saved, so a comparison refusal that asked for it no
-    /// longer needs the identity action. The comparison itself stays open.
-    pub fn clear_comparison_identity(&mut self) {
-        if let Some(view) = self.snapshot.as_mut().filter(|view| view.comparison_identity) {
+    /// longer needs the identity action. Clear it only for the panel's own project and, when
+    /// given, the context whose review is current: the baseline form is not modal and its
+    /// stored root may no longer be the project the panel observes.
+    pub fn clear_comparison_identity(&mut self, root: &Path, context: Option<&str>) {
+        let Some(current_root) = self.root.as_deref() else { return };
+        if !super::contribution::same_path(current_root, root) {
+            return;
+        }
+        if let Some(view) = self.snapshot.as_mut().filter(|view| {
+            view.comparison_identity && context.is_none_or(|context| view.context == context)
+        }) {
             view.comparison_identity = false;
             view.comparison_error = None;
         }

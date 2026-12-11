@@ -77,8 +77,9 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
 }
 
 /// A `git` command whose working directory is the ordinary spelling. Every production Git spawn
-/// that needs a working directory starts here; path arguments are reduced with [`plain_path`]
-/// where they are built. The version probe has no working directory and starts Git directly.
+/// that needs a working directory starts here. This helper reduces only `directory`; each
+/// argument that is itself a path is reduced by the caller where it is built. The version probe
+/// has no working directory and starts Git directly.
 pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
     let mut command = std::process::Command::new("git");
     command.current_dir(plain_path(directory)?);

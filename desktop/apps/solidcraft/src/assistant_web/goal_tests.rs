@@ -1422,6 +1422,14 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     assert!(refused["workItems"]["comparisonError"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
     assert_eq!(refused["workItems"]["comparison"]["id"], comparison, "the refused comparison stays open");
 
+    // An identity form can outlive the project it was opened for. Saving another project's
+    // identity must not clear this project's comparison refusal.
+    ui::tickets::work_items_identity_saved(&mut goal.app, &goal.root.with_file_name("other-project"));
+    let untouched = goal.state();
+    assert_eq!(untouched["workItems"]["comparisonIdentity"], true,
+        "another project's identity save must leave this refusal untouched: {untouched}");
+    assert!(untouched["workItems"]["comparisonError"].as_str().is_some(), "{untouched}");
+
     // The identity-only form is what that refusal opens. Saving it must not re-observe the
     // project panel: that would discard the comparison the person is reviewing.
     let mut baseline = ui::new_project_baseline::Baseline::new(&goal.root);

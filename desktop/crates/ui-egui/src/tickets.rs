@@ -345,10 +345,12 @@ pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
     app.tickets.work_items_setup_error = error;
 }
 
-/// The repository identity was saved: clear a comparison's identity refusal without closing it.
+/// The repository identity was saved: clear a comparison's identity refusal without closing it,
+/// but only in the project whose identity was saved.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_identity_saved(app: &mut SolveApp) {
-    app.tickets.work_items.clear_comparison_identity();
+pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.clear_comparison_identity(root, Some(&context));
 }
 
 /// Read the saved-changes banner again after a record, recovery or refresh.
