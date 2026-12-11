@@ -335,6 +335,15 @@ pub fn switch(app: &mut SolveApp, i: usize) {
     if app.file_picker_busy() {
         return;
     }
+    switch_unchecked(app, i);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_switch(app: &mut SolveApp, i: usize) {
+    switch_unchecked(app, i);
+}
+
+fn switch_unchecked(app: &mut SolveApp, i: usize) {
     app.home.open = false;
     if i == app.docs.active || i >= app.docs.slots.len() {
         return;

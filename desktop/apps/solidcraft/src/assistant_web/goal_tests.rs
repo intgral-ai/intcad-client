@@ -1441,6 +1441,49 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_save_lands_in_the_tab_that_started_it() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})), "the save runs on a worker");
+    let mut other = Session::default();
+    other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    ui::documents::test_switch(&mut goal.app, 1);
+    let active = goal.app.session.uid;
+    ui::save_job::tick(&mut goal.app, true);
+    assert_eq!(goal.app.session.uid, active, "the save switched tabs");
+    assert!(goal.app.status.as_ref().is_none_or(|(text, _, _)| !text.contains("replaced")),
+        "{:?}", goal.app.status);
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+    assert!(!goal.app.session.is_dirty(), "the save was taken up in its own tab");
+}
+
+#[test]
+fn tickets_unrelated_project_save_does_not_block_delivery() {
+    let mut goal = Goal::with_branches(&[]);
+    let other = std::env::temp_dir().join(format!("intcad-other-project-{}-{}.sc", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    session.path = Some(other.to_string_lossy().into_owned());
+    let uid = session.uid;
+    ui::documents::open_tab(&mut goal.app, session).unwrap();
+    ui::documents::switch(&mut goal.app, 0);
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let result = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    }));
+    ui::save_job::end_test_save(&mut goal.app);
+    assert!(result.is_ok(), "an unrelated project's save must not block: {result:?}");
+}
+
+#[test]
 fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
     let (mut fixture, tip, _) = prepare_delivery(|fixture| {
         fixture.git.text(&["checkout", "-q", "main"]).unwrap();

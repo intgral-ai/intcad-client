@@ -321,6 +321,35 @@ mod tests {
         assert_eq!(plain(r"//?/UNC/server/share").unwrap(), r"\\server\share");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn relative_within_resolves_symlinks_and_relative_spellings() {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-path-within-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("Box.sc"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        assert!(
+            relative_within(&root.join("link").join("Box.sc"), &root).is_some(),
+            "a symlinked spelling stays inside the root"
+        );
+        std::os::unix::fs::symlink(root.join("real"), root.join("root-link")).unwrap();
+        assert_eq!(
+            relative_within(&root.join("real").join("Box.sc"), &root.join("root-link")),
+            Some(PathBuf::from("Box.sc")),
+            "a symlinked root and a real candidate are the same checkout"
+        );
+        assert_eq!(
+            relative_within(Path::new("Box.sc"), &root),
+            Some(PathBuf::from("Box.sc")),
+            "a relative spelling is taken below the root"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn ordinary_and_non_windows_paths_are_unchanged() {
         assert_eq!(plain(r"C:\Users\intcad\Bracket").unwrap(), r"C:\Users\intcad\Bracket");
