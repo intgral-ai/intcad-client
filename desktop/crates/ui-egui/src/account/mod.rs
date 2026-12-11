@@ -25,6 +25,13 @@ pub(crate) use panel::refusal_id;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(pub u64);
 
+/// The time left for a device code as `m:ss`, clamped to `"0:00"` at or after expiry. The waiting
+/// panel shows it beside the code so the person knows how long the comparison stays valid.
+pub fn countdown(expires_at: Timestamp, now_unix: u64) -> String {
+    let remaining = expires_at.0.saturating_sub(now_unix);
+    format!("{}:{:02}", remaining / 60, remaining % 60)
+}
+
 /// An explicit account action. Rendering only enqueues it; [`State::process_actions`] calls the
 /// port outside a frame. Task 11's runtime must keep networking asynchronous and call the processing
 /// step from its own loop, never from a paint pass.
@@ -445,6 +452,13 @@ pub struct State {
     /// Sampled before the cached view is adopted on each logic tick, so a bounded startup check
     /// that finishes with the new view still requests one more wake.
     startup_waiting: bool,
+    /// A completed explicit sign-in the window has not announced yet.
+    signed_in_event: bool,
+    /// The panel's **Signed in as …** confirmation; it lasts until the panel closes or a new
+    /// attempt starts.
+    signed_in_confirmation: bool,
+    /// The account panel painted in the last frame.
+    panel_visible: bool,
 }
 
 impl Default for AccountView {
@@ -452,6 +466,21 @@ impl Default for AccountView {
     fn default() -> Self {
         Self::unavailable()
     }
+}
+
+/// Adopt a view produced by the host. A sign-in that completes here is the one event the window
+/// announces, and the panel keeps its confirmation until it closes or a new attempt starts. A
+/// restored or re-verified saved sign-in (`Recovering`/`PendingVerification`) is not a new
+/// sign-in and shows no confirmation.
+fn adopt_view(current: &mut AccountView, event: &mut bool, confirmation: &mut bool, next: AccountView) {
+    if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() {
+        *event = true;
+        *confirmation = true;
+    }
+    if !next.signed_in || next.sign_in_state.pending() {
+        *confirmation = false;
+    }
+    *current = next;
 }
 
 /// Adopt a successful explicit action's fresh view and guidance, or keep its refusal.
@@ -487,7 +516,17 @@ impl State {
         let startup_waiting = port.startup_waiting();
         let view = port.view();
         let guide = port.delete_account_guide();
-        Self { port: Some(port), view, guide: Some(guide), pending: Vec::new(), notice: None, startup_waiting }
+        Self {
+            port: Some(port),
+            view,
+            guide: Some(guide),
+            pending: Vec::new(),
+            notice: None,
+            startup_waiting,
+            signed_in_event: false,
+            signed_in_confirmation: false,
+            panel_visible: false,
+        }
     }
 
     /// The browser stays anonymous and offline even if a desktop composition root is reused.
@@ -507,6 +546,9 @@ impl State {
         self.port = Some(port);
         self.pending.clear();
         self.notice = None;
+        self.signed_in_event = false;
+        self.signed_in_confirmation = false;
+        self.panel_visible = false;
     }
 
     /// No web build may install an account port, even through a shared host entry point.
@@ -534,6 +576,17 @@ impl State {
         if self.port.is_none() || self.pending.contains(&action) {
             return;
         }
+        if matches!(
+            action,
+            Action::SignIn
+                | Action::SignInWithBrowser
+                | Action::RetrySignIn { .. }
+                | Action::SwitchAccount
+                | Action::SwitchAccountWithBrowser
+        ) {
+            // A new attempt replaces the confirmation of the sign-in it follows.
+            self.signed_in_confirmation = false;
+        }
         self.pending.push(action);
     }
 
@@ -554,13 +607,18 @@ impl State {
         let Some(port) = self.port.as_mut() else { return };
         // Poll before actions so an already-finished login cannot be opened or canceled from
         // the previous frame's prompt.
-        self.view = port.poll().unwrap_or_else(|| port.view());
+        adopt_view(
+            &mut self.view,
+            &mut self.signed_in_event,
+            &mut self.signed_in_confirmation,
+            port.poll().unwrap_or_else(|| port.view()),
+        );
         self.guide = Some(port.delete_account_guide());
         for action in actions {
             match action {
                 Action::RefreshStatus => match port.refresh_status() {
                     Ok(view) => {
-                        self.view = view;
+                        adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.signed_in_confirmation, view);
                         self.guide = Some(port.delete_account_guide());
                         self.notice = None;
                     }
@@ -600,12 +658,22 @@ impl State {
                 }
                 Action::PanelOpened => {
                     port.panel_opened();
-                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    adopt_view(
+                        &mut self.view,
+                        &mut self.signed_in_event,
+                        &mut self.signed_in_confirmation,
+                        port.poll().unwrap_or_else(|| port.view()),
+                    );
                     self.guide = Some(port.delete_account_guide());
                 }
                 Action::RefreshCredits => {
                     port.refresh_credits();
-                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    adopt_view(
+                        &mut self.view,
+                        &mut self.signed_in_event,
+                        &mut self.signed_in_confirmation,
+                        port.poll().unwrap_or_else(|| port.view()),
+                    );
                     self.guide = Some(port.delete_account_guide());
                 }
             }
@@ -625,6 +693,41 @@ impl State {
         self.startup_waiting
     }
 
+    /// Take the completed explicit sign-in the window has not announced, once. A completion with
+    /// the panel closed also ends the panel confirmation, because the host announces that case
+    /// through the status surface instead.
+    pub fn take_signed_in_event(&mut self) -> bool {
+        if !self.signed_in_event {
+            return false;
+        }
+        self.signed_in_event = false;
+        if !self.panel_visible {
+            self.signed_in_confirmation = false;
+        }
+        true
+    }
+
+    /// Whether the signed-in panel shows its **Signed in as …** confirmation. It lasts until the
+    /// panel closes or a new attempt starts.
+    pub fn signed_in_confirmation(&self) -> bool {
+        self.signed_in_confirmation
+    }
+
+    /// Whether the account panel painted in the last frame. The host uses it to choose between
+    /// the panel's confirmation and the status surface.
+    pub fn panel_visible(&self) -> bool {
+        self.panel_visible
+    }
+
+    /// Record whether the account panel painted in this frame. Closing the panel ends the
+    /// confirmation of a sign-in that completed while it was open.
+    pub fn set_panel_visible(&mut self, visible: bool) {
+        self.panel_visible = visible;
+        if !visible {
+            self.signed_in_confirmation = false;
+        }
+    }
+
     /// Drain the host's end-of-session event after [`State::process_actions`], never from a
     /// frame. `None` means the current account session still owns any authority it admitted.
     ///
@@ -633,6 +736,7 @@ impl State {
     /// even when the action itself surfaced a storage refusal.
     pub fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
         let event = self.port.as_mut()?.take_lifecycle_event()?;
+        self.signed_in_confirmation = false;
         if let Some(port) = self.port.as_ref() {
             self.view = port.view();
             self.guide = Some(port.delete_account_guide());

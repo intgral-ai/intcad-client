@@ -10,7 +10,7 @@ use crate::SolveApp;
 use crate::theme::Tokens;
 use crate::ui_kit::{BackingTooltipExt as _, Button, Container, FileView, Menu, Surface, Text, button, text};
 
-use super::{AccountView, Action, SignInState};
+use super::{AccountView, Action, SignInState, countdown};
 
 /// The product-account context an in-place prompt belongs to. Model authentication is a separate
 /// provider concern and never uses this prompt.
@@ -246,6 +246,9 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         let focus_on_open = !ui.is_sizing_pass() && ui.data_mut(|data| data.remove_temp::<bool>(enter_focus).unwrap_or(false));
         crate::ui_kit::scope(ui, |ui| account_panel(app, ui, focus_on_open))
     });
+    // The host needs to know whether a completed sign-in found the panel open: the panel shows
+    // the confirmation itself, while a closed panel leaves it to the status surface.
+    app.account.set_panel_visible(panel.is_some());
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     // A click on the open button toggles the popup closed; an outside click is left to the control
     // the person clicked. Escape and the toggle return focus to the account button, so a keyboard
@@ -289,6 +292,7 @@ const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
+    let confirmation = app.account.signed_in_confirmation();
     let mut notice = app.account.notice().map(|refusal| refusal.code);
     let upgrade_required = upgrade_required(&view, notice);
     let pending = app.account.pending_action();
@@ -320,7 +324,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
             action = true;
         }
     } else if view.signed_in {
-        (action, notice) = signed_in_panel(app, ui, &view, notice, busy, focus_on_open);
+        (action, notice) = signed_in_panel(app, ui, &view, notice, busy, focus_on_open, confirmation);
     } else if view.sign_in_visible {
         action |= signed_out_panel(app, ui, &view, busy, focus_on_open);
     } else {
@@ -371,10 +375,17 @@ fn signed_in_panel(
     notice: Option<RefusalCode>,
     pending: Option<Action>,
     focus_on_open: bool,
+    confirmation: bool,
 ) -> (bool, Option<RefusalCode>) {
     let t = Tokens::get();
     let mut action = false;
     ui.add_space(t.space_8);
+    if confirmation {
+        sign_in_steps(app, ui, 2);
+        ui.add_space(t.space_8);
+        sign_in_confirmation(app, ui, view);
+        ui.add_space(t.space_16);
+    }
     account_row(app, ui, view);
     ui.add_space(t.space_16);
     let heading = app.tr("account.credits").to_string();
@@ -447,6 +458,75 @@ fn signed_in_panel(
     delete_account_disclosure(app, ui);
     let notice = notice.filter(|&code| Some(code) != balance_reason && Some(code) != blocked);
     (action, notice)
+}
+
+/// The three sign-in steps in reading order: Browser, Confirm, Done.
+const SIGN_IN_STEPS: [&str; 3] = ["account.steps_browser", "account.steps_confirm", "account.steps_done"];
+
+/// Draw the step indicator with `current` (0-based) marked by weight, ink, a filled dot and an
+/// underline, so the state is readable without colour. Completed steps carry a check mark. The
+/// whole row is one accessible label: "Sign-in steps: step 2 of 3, Confirm".
+fn sign_in_steps(app: &SolveApp, ui: &mut Ui, current: usize) {
+    let t = Tokens::get();
+    let height = t.space_24;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let rtl = crate::i18n::right_to_left(crate::i18n::language());
+    let cell_width = rect.width() / SIGN_IN_STEPS.len() as f32;
+    for (index, id) in SIGN_IN_STEPS.iter().enumerate() {
+        let column = if rtl { SIGN_IN_STEPS.len() - 1 - index } else { index };
+        let cell = Rect::from_min_size(pos2(rect.left() + cell_width * column as f32, rect.top()), vec2(cell_width, height));
+        let is_current = index == current;
+        let completed = index < current;
+        let ink = if is_current { t.text } else { t.text_dim };
+        let dot_radius = t.space_16 / 2.0;
+        let dot_x = if rtl { cell.right() - t.space_8 } else { cell.left() + t.space_8 };
+        let dot = Rect::from_center_size(pos2(dot_x, cell.center().y), vec2(t.space_16, t.space_16));
+        if is_current {
+            ui.painter().circle_filled(dot.center(), dot_radius, t.accent_soft);
+        } else {
+            ui.painter().circle_stroke(dot.center(), dot_radius, egui::Stroke::new(1.0, t.text_dim));
+        }
+        let glyph = if completed { "✓".to_string() } else { (index + 1).to_string() };
+        let glyph_font = if is_current { crate::fonts::semibold(t.font_small) } else { FontId::proportional(t.font_small) };
+        ui.painter().text(dot.center(), Align2::CENTER_CENTER, glyph, glyph_font, ink);
+        let font = if is_current { crate::fonts::semibold(t.font_body) } else { FontId::proportional(t.font_body) };
+        let galley = ui.painter().layout_no_wrap(app.tr(id).to_string(), font, ink);
+        let text_x = if rtl { dot.left() - t.space_4 - galley.size().x } else { dot.right() + t.space_4 };
+        let text_y = cell.center().y - galley.size().y / 2.0;
+        ui.painter().galley(pos2(text_x, text_y), galley.clone(), ink);
+        if is_current {
+            let line_y = cell.bottom() - 2.0;
+            ui.painter().line_segment([pos2(text_x, line_y), pos2(text_x + galley.size().x, line_y)], egui::Stroke::new(2.0, t.accent));
+        }
+    }
+    let label = {
+        let _reading = crate::i18n::reading_order();
+        let name = crate::i18n::tr_reading(SIGN_IN_STEPS.get(current).copied().unwrap_or(SIGN_IN_STEPS[0]));
+        crate::i18n::format("account.steps_a11y", &[("step", &(current + 1).to_string()), ("name", name)])
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
+}
+
+/// **Signed in as …** or **Still signed in as …** with the email, in the success ink. The generic
+/// wording stands in when the host knows no email.
+fn sign_in_confirmation(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
+    let t = Tokens::get();
+    let (shown, label) = if let Some(email) = view.account_email.as_deref() {
+        let id = if view.same_account_returned { "account.still_signed_in_as" } else { "account.signed_in_as" };
+        let shown = crate::i18n::format(id, &[("email", email)]);
+        let label = {
+            let _reading = crate::i18n::reading_order();
+            crate::i18n::format(id, &[("email", email)])
+        };
+        (shown, label)
+    } else {
+        (
+            app.tr("account.signed_in_confirmation").to_string(),
+            crate::i18n::tr_reading("account.signed_in_confirmation").to_string(),
+        )
+    };
+    let response = ui.add(egui::Label::new(egui::RichText::new(shown).font(FontId::proportional(t.font_body)).color(t.form_success)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
 }
 
 /// The account mark, email and product name. With no known email, the product name stands in and
@@ -693,7 +773,9 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
     });
     if let Some(code) = prompt {
         ui.add_space(t.space_8);
-        ui.horizontal(|ui| {
+        let rtl = crate::i18n::right_to_left(crate::i18n::language());
+        let layout = if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), t.control_height), layout, |ui| {
             ui.add(egui::Label::new(
                 egui::RichText::new(&code.user_code).font(FontId::monospace(t.font_heading)).color(t.form_ink),
             ));
@@ -702,11 +784,19 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                 copy_device_code(app, ui, code, &mut copied);
             }
         });
+        ui.add_space(t.space_8);
+        countdown_row(app, ui, code);
     }
     ui.add_space(t.space_8);
     let action = ui
         .add_enabled_ui(app.account.pending_action().is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| {
+            let rtl = crate::i18n::right_to_left(crate::i18n::language());
+            let layout = if rtl {
+                Layout::right_to_left(Align::Center).with_main_wrap(true)
+            } else {
+                Layout::left_to_right(Align::Center).with_main_wrap(true)
+            };
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), t.control_height), layout, |ui| {
                 let mut action = None;
                 if let Some(code) = prompt {
                     let label = if view.sign_in_browser_opened { "account.open_page_again" } else { "account.sign_in_browser" };
@@ -762,6 +852,41 @@ fn copy_device_code(app: &SolveApp, ui: &mut Ui, code: &super::DeviceCode, copie
         ui.ctx().copy_text(code.user_code.clone());
         *copied = true;
     }
+}
+
+/// **Code expires in** with the time left in the theme's monospace family, so the digits stay in
+/// place while the countdown ticks. The pattern keeps the time where the translation puts it.
+fn countdown_row(app: &SolveApp, ui: &mut Ui, code: &super::DeviceCode) {
+    let t = Tokens::get();
+    let time = countdown(code.expires_at, unix_now());
+    let pattern = app.tr("account.code_expires");
+    let (before, after) = pattern.split_once("{time}").unwrap_or((pattern, ""));
+    let body = FontId::proportional(t.font_body);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), t.control_height), Sense::hover());
+    let runs = [
+        (before.trim().to_string(), body.clone(), t.text_dim),
+        (time.clone(), FontId::monospace(t.font_body), t.text),
+        (after.trim().to_string(), body, t.text_dim),
+    ];
+    let runs: Vec<_> = runs
+        .into_iter()
+        .filter(|(words, _, _)| !words.is_empty())
+        .map(|(words, font, ink)| {
+            let galley = ui.painter().layout_no_wrap(words, font, ink);
+            (galley, ink)
+        })
+        .collect();
+    let gap = t.space_4;
+    let width = runs.iter().map(|(galley, _)| galley.size().x).sum::<f32>() + gap * runs.len().saturating_sub(1) as f32;
+    let rtl = crate::i18n::right_to_left(crate::i18n::language());
+    let mut x = if rtl { (rect.right() - width).max(rect.left()) } else { rect.left() };
+    for (galley, ink) in runs {
+        let size = galley.size();
+        ui.painter().galley(pos2(x, rect.center().y - size.y / 2.0), galley, ink);
+        x += size.x + gap;
+    }
+    let label = crate::i18n::format_reading("account.code_expires", &[("time", &time)]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
 }
 
 /// The manual fallback shows only a safe HTTPS origin and path. Query and fragment can carry the
@@ -863,13 +988,27 @@ pub(crate) fn take_prompt_focus_return(app: &SolveApp, ctx: &egui::Context, cont
     false
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+}
+
 fn device_code_expired(code: &super::DeviceCode) -> bool {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    code.expires_at.0 <= now
+    code.expires_at.0 <= unix_now()
 }
 
 fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
     let pending = app.account.pending_action();
+    let t = Tokens::get();
+    let step = match view.sign_in_state {
+        SignInState::Waiting | SignInState::Expired | SignInState::Failed => Some(1),
+        SignInState::Starting | SignInState::IdentityExpired => Some(0),
+        SignInState::Idle if starts_sign_in(pending) => Some(0),
+        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification => None,
+    };
+    if let Some(step) = step {
+        sign_in_steps(app, ui, step);
+        ui.add_space(t.space_8);
+    }
     let mut described = false;
     let mut retry = false;
     let label = match view.sign_in_state {

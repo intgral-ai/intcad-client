@@ -2512,6 +2512,26 @@ pub fn poll_repaint_after(view: &AccountView) -> Option<Duration> {
     }
 }
 
+/// The time left for the device code as `m:ss`, clamped to `"0:00"` at or after expiry. The
+/// waiting panel paints it in the theme's monospace family while the bounded poll ticks.
+#[cfg(test)]
+pub(crate) fn countdown(expires_at: Timestamp, now_unix: u64) -> String {
+    solidcraft_ui_egui::account::countdown(expires_at, now_unix)
+}
+
+/// Take the completed explicit sign-in the window has not announced yet, once. The panel keeps
+/// its **Signed in as …** confirmation when it is open; a completion with the panel closed is
+/// announced through the status surface instead.
+pub fn take_signed_in_event(app: &mut SolveApp) -> bool {
+    app.account.take_signed_in_event()
+}
+
+/// The catalog message for a completed sign-in that found the account panel closed. It never
+/// carries the email: status text can reach the scenario and control channel and the logs.
+pub(crate) fn signed_in_status(app: &SolveApp) -> Option<&'static str> {
+    (!app.account.panel_visible()).then_some("account.signed_in_confirmation")
+}
+
 impl AccountPort for DesktopAccountPort {
     fn take_commit_authority(&mut self) -> Option<CommitAuthority> {
         if !self.runtime.identity_ready.load(Ordering::Acquire) {
@@ -5871,6 +5891,113 @@ mod tests {
         assert_eq!(poll_repaint_after(&recovery), None, "recovery waits for a person, not a worker");
         let refreshing = AccountView { credits_refreshing: true, ..signed_in_view("alice".into(), None) };
         assert_eq!(poll_repaint_after(&refreshing), Some(Duration::from_secs(1)), "a credit refresh needs a bounded poll");
+    }
+
+    #[test]
+    fn countdown_formats_minutes_and_seconds() {
+        assert_eq!(countdown(Timestamp(272), 0), "4:32");
+        assert_eq!(countdown(Timestamp(271), 0), "4:31");
+        assert_eq!(countdown(Timestamp(3_600), 0), "60:00");
+        assert_eq!(countdown(Timestamp(9), 9), "0:00", "the countdown stops at zero at expiry");
+        assert_eq!(countdown(Timestamp(9), 10), "0:00", "a late tick never counts below zero");
+    }
+
+    /// A port whose view the test moves; every poll republishes the current state.
+    struct MovablePort {
+        view: Arc<Mutex<AccountView>>,
+    }
+
+    impl AccountPort for MovablePort {
+        fn view(&self) -> AccountView {
+            self.view.lock().unwrap().clone()
+        }
+
+        fn poll(&mut self) -> Option<AccountView> {
+            Some(self.view())
+        }
+
+        fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+            Ok(self.view())
+        }
+
+        fn sign_in(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn sign_out(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn switch_account(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn delete_account_guide(&self) -> DeleteAccountGuide {
+            DeleteAccountGuide { help_url: "", steps: &[] }
+        }
+
+        fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
+            Err(account_unavailable("no device code in this test"))
+        }
+
+        fn own_model_view(&self) -> Option<OwnModelView> {
+            None
+        }
+    }
+
+    fn movable_account_app() -> (SolveApp, Arc<Mutex<AccountView>>) {
+        let view = Arc::new(Mutex::new(AccountView::signed_out()));
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), solidcraft_ui_egui::Services::default());
+        app.account = State::with_port(Box::new(MovablePort { view: view.clone() }));
+        (app, view)
+    }
+
+    fn complete_sign_in(view: &mut AccountView) {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    }
+
+    #[test]
+    fn signed_in_event_fires_once() {
+        let (mut app, view) = movable_account_app();
+        app.account.process_actions();
+        assert!(!take_signed_in_event(&mut app), "a signed-out start reports no event");
+        complete_sign_in(&mut view.lock().unwrap());
+        app.account.process_actions();
+        assert!(app.account.view().signed_in, "the completed view is adopted");
+        assert!(take_signed_in_event(&mut app), "a completed sign-in reports one event");
+        assert!(!take_signed_in_event(&mut app), "the completed sign-in is reported only once");
+    }
+
+    #[test]
+    fn a_closed_panel_confirms_through_status_without_the_email() {
+        let (mut app, view) = movable_account_app();
+        app.account.process_actions();
+        complete_sign_in(&mut view.lock().unwrap());
+        app.account.process_actions();
+        assert!(take_signed_in_event(&mut app));
+        let id = signed_in_status(&app).expect("a completion with the panel closed uses the status surface");
+        let text = app.tr(id);
+        assert!(!text.contains('@'), "the status text carries no email: {text:?}");
+        assert!(!text.contains("name@example.com"), "the status text never carries the display email");
+        assert!(!app.account.signed_in_confirmation(), "the confirmation waits for the panel, not the status");
+    }
+
+    #[test]
+    fn an_open_panel_keeps_the_confirmation_instead_of_the_status() {
+        let (mut app, view) = movable_account_app();
+        app.account.process_actions();
+        app.account.set_panel_visible(true);
+        complete_sign_in(&mut view.lock().unwrap());
+        app.account.process_actions();
+        assert!(take_signed_in_event(&mut app));
+        assert!(signed_in_status(&app).is_none(), "the open panel shows the confirmation itself");
+        assert!(app.account.signed_in_confirmation(), "the open panel keeps the confirmation until it closes");
+        app.account.set_panel_visible(false);
+        assert!(!app.account.signed_in_confirmation(), "closing the panel clears the confirmation");
     }
 
     #[test]

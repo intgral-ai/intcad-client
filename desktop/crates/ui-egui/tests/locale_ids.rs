@@ -416,7 +416,7 @@ const PANEL_LINE: usize = 30;
 fn right_to_left_sign_in_instructions_stay_in_order_in_the_panel() {
     for locale in ["ar", "he"] {
         let catalog = merged(locale);
-        for id in ["account.sign_in_compare", "account.sign_in_enter", "account.use_another_device", "account.page_address"] {
+        for id in ["account.sign_in_compare", "account.sign_in_enter", "account.use_another_device", "account.page_address", "account.switch_same_account_hint"] {
             for line in catalog[id].lines() {
                 assert!(line.chars().count() <= PANEL_LINE, "{locale}: {id} has a line the panel would wrap out of order: {line:?}");
             }

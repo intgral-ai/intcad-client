@@ -170,6 +170,30 @@ fn painted_ink(h: &Harness, text: &str) -> Option<egui::Color32> {
     })
 }
 
+/// The section colour of the last frame's painted `text` (the colour a galley was laid out with).
+fn painted_color(h: &Harness, text: &str) -> Option<egui::Color32> {
+    h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == text => drawn.galley.job.sections.first().map(|section| section.format.color),
+        _ => None,
+    })
+}
+
+/// The section colour of the painted `text` whose centre is nearest `y`, so a word painted by
+/// another surface cannot shadow the panel's own line.
+fn painted_color_near(h: &Harness, text: &str, y: f32) -> Option<egui::Color32> {
+    h.shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(drawn) if drawn.galley.text() == text => {
+                let center = drawn.pos.y + drawn.galley.size().y / 2.0;
+                Some((center, drawn.galley.job.sections.first().map(|section| section.format.color)))
+            }
+            _ => None,
+        })
+        .min_by(|left, right| (left.0 - y).abs().total_cmp(&(right.0 - y).abs()))
+        .and_then(|(_, color)| color)
+}
+
 #[test]
 fn harness_draws_a_signed_out_window() {
     let (mut h, _view, calls) = harness(AccountView::signed_out(), 1400.0);
@@ -729,6 +753,14 @@ fn no_own_model_row() {
 
 /// A waiting device sign-in. The shown address carries the code when `code_in_page`.
 fn waiting_view(code_in_page: bool) -> AccountView {
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+        .saturating_add(272);
+    waiting_view_at(code_in_page, Timestamp(expires_at))
+}
+
+fn waiting_view_at(code_in_page: bool, expires_at: Timestamp) -> AccountView {
     let mut view = AccountView::signed_out();
     view.sign_in_state = SignInState::Waiting;
     view.sign_in_prompt = Some(DeviceCode {
@@ -739,35 +771,48 @@ fn waiting_view(code_in_page: bool) -> AccountView {
             "https://intcad.example/device".into()
         },
         code_in_page,
-        expires_at: Timestamp(u64::MAX),
+        expires_at,
     });
     view
 }
 
 #[test]
 fn waiting_controls_keep_a_group_gap() {
-    let (mut h, _view, _calls) = harness(waiting_view(false), 800.0);
-    open_panel(&mut h);
-    let space = Tokens::get().space_8;
-    let browser = scenario::rect_of("account:sign_in_browser").expect("the waiting panel offers Open sign-in page");
-    let cancel = scenario::rect_of("account:sign_in_cancel").expect("the waiting panel offers Cancel");
-    assert!(
-        cancel.left() - browser.right() >= space - 1.0,
-        "Open sign-in page and Cancel are {space_8} px apart: {browser:?} {cancel:?}",
-        space_8 = space
-    );
-    let instruction = painted_rect(&h, "Enter this code on the page").expect("the waiting panel states the instruction");
-    let code = painted_rect(&h, "ABCD-1234").expect("the waiting panel shows the code");
-    assert!(
-        code.top() - instruction.bottom() >= space - 1.0,
-        "the instruction and the code are {space_8} px apart: {instruction:?} {code:?}",
-        space_8 = space
-    );
-    assert!(
-        browser.top() - code.bottom() >= space - 1.0,
-        "the code and the actions are {space_8} px apart: {code:?} {browser:?}",
-        space_8 = space
-    );
+    for code_in_page in [false, true] {
+        let (mut h, _view, _calls) = harness(waiting_view(code_in_page), 800.0);
+        open_panel(&mut h);
+        let space = Tokens::get().space_8;
+        let browser = scenario::rect_of("account:sign_in_browser").expect("the waiting panel offers Open sign-in page");
+        let cancel = scenario::rect_of("account:sign_in_cancel").expect("the waiting panel offers Cancel");
+        assert!(
+            cancel.left() - browser.right() >= space - 1.0,
+            "Open sign-in page and Cancel are {space_8} px apart (code_in_page={code_in_page}): {browser:?} {cancel:?}",
+            space_8 = space
+        );
+        let instruction_text = if code_in_page {
+            "Your browser shows this code. Check that it matches, then confirm there."
+        } else {
+            "Enter this code on the page"
+        };
+        let instruction = painted_rect(&h, instruction_text).expect("the waiting panel states the instruction");
+        let code = painted_rect(&h, "ABCD-1234").expect("the waiting panel shows the code");
+        assert!(
+            code.top() - instruction.bottom() >= space - 1.0,
+            "the instruction and the code are {space_8} px apart (code_in_page={code_in_page}): {instruction:?} {code:?}",
+            space_8 = space
+        );
+        let countdown = painted_rect(&h, "Code expires in").expect("the waiting panel states the expiry");
+        assert!(
+            countdown.top() - code.bottom() >= space - 1.0,
+            "the code and the countdown are {space_8} px apart (code_in_page={code_in_page}): {code:?} {countdown:?}",
+            space_8 = space
+        );
+        assert!(
+            browser.top() - countdown.bottom() >= space - 1.0,
+            "the countdown and the actions are {space_8} px apart (code_in_page={code_in_page}): {countdown:?} {browser:?}",
+            space_8 = space
+        );
+    }
 }
 
 #[test]
@@ -860,6 +905,140 @@ fn a_switch_attempt_asks_to_sign_out_on_the_page_first() {
     assert!(!painted(&h, hint), "a plain attempt shows no switch hint");
 }
 
+/// Move a view into the signed-in state the panel shows after a completed sign-in.
+fn signed_in(view: &mut AccountView) {
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.account_email = Some("name@example.com".into());
+    view.available = Some(128);
+    view.tool_blocked = None;
+}
+
+#[test]
+fn steps_follow_the_sign_in_state() {
+    for (state, step, name) in [(SignInState::Starting, 1, "Browser"), (SignInState::Waiting, 2, "Confirm")] {
+        let mut view = waiting_view(true);
+        view.sign_in_state = state;
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        let label = format!("Sign-in steps: step {step} of 3, {name}");
+        let at = h.widget(&label).unwrap_or_else(|| panic!("the {state:?} panel exposes {label:?}"));
+        let y = at[1] as f32;
+        assert_eq!(painted_color_near(&h, name, y), Some(Tokens::get().text), "the current step {name:?} uses the stronger ink");
+        let other = if step == 1 { "Confirm" } else { "Browser" };
+        assert_eq!(
+            painted_color_near(&h, other, y),
+            Some(Tokens::get().text_dim),
+            "the step that is not current stays dim"
+        );
+    }
+
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, signed_in);
+    let at = h.widget("Sign-in steps: step 3 of 3, Done").expect("a completed sign-in marks the Done step");
+    assert_eq!(
+        painted_color_near(&h, "Done", at[1] as f32),
+        Some(Tokens::get().text),
+        "Done is the current step"
+    );
+}
+
+#[test]
+fn waiting_panel_shows_a_countdown_in_monospace() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let (mut h, _, _) = harness(waiting_view_at(true, Timestamp(now + 272)), 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, "Code expires in"), "the waiting panel states when the code expires");
+    let painted_time = h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn)
+            if drawn.galley.job.sections.iter().any(|section| section.format.font_id.family == egui::FontFamily::Monospace)
+                && drawn.galley.text().split_once(':').is_some_and(|(minutes, seconds)| {
+                    !minutes.is_empty()
+                        && seconds.len() == 2
+                        && minutes.chars().all(|c| c.is_ascii_digit())
+                        && seconds.chars().all(|c| c.is_ascii_digit())
+                }) =>
+        {
+            Some(drawn.galley.text().to_string())
+        }
+        _ => None,
+    });
+    assert!(painted_time.is_some(), "the time left is painted as m:ss in the theme's monospace family");
+}
+
+#[test]
+fn success_names_the_email() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, signed_in);
+    let success = "Signed in as name@example.com";
+    assert!(painted(&h, success), "the panel confirms who signed in");
+    assert_eq!(painted_color(&h, success), Some(Tokens::get().form_success), "the confirmation uses the success ink");
+    assert!(h.widget(success).is_some(), "the confirmation is exposed to accessibility");
+}
+
+#[test]
+fn a_switch_that_returns_the_same_account_says_still() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, |view| {
+        signed_in(view);
+        view.same_account_returned = true;
+    });
+    assert!(painted(&h, "Still signed in as name@example.com"), "a switch that returns the same account says so");
+}
+
+#[test]
+fn the_success_confirmation_clears_when_the_panel_closes() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, signed_in);
+    assert!(painted(&h, "Signed in as name@example.com"));
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    open_panel(&mut h);
+    assert!(!painted(&h, "Signed in as name@example.com"), "reopening the panel does not repeat the confirmation");
+    assert!(painted(&h, "name@example.com"), "the signed-in panel still names the account");
+}
+
+#[test]
+fn hebrew_waiting_rows_mirror() {
+    let (mut h, _, _) = harness(waiting_view(false), 800.0);
+    h.app.preferences.language = "he".into();
+    tick(&mut h, 3);
+    open_panel(&mut h);
+    let browser = scenario::rect_of("account:sign_in_browser").expect("the Hebrew panel offers the browser action");
+    let cancel = scenario::rect_of("account:sign_in_cancel").expect("the Hebrew panel offers Cancel");
+    let same_row = (browser.center().y - cancel.center().y).abs() < 2.0;
+    if same_row {
+        assert!(browser.left() >= cancel.right(), "the leading browser action is to the right of Cancel: {browser:?} {cancel:?}");
+    } else {
+        assert!(
+            browser.right() >= cancel.right() - 1.0 && browser.left() <= cancel.left(),
+            "each wrapped Hebrew row starts at the right: {browser:?} {cancel:?}"
+        );
+    }
+    let code = painted_rect(&h, "ABCD-1234").expect("the Hebrew panel paints the code");
+    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the Hebrew panel offers Copy code");
+    assert!(copy.center().x < code.center().x, "Copy code is at the left of the Hebrew code row: {copy:?} {code:?}");
+
+    let (mut h, _, _) = harness(waiting_view(true), 800.0);
+    h.app.preferences.language = "he".into();
+    tick(&mut h, 3);
+    open_panel(&mut h);
+    let browser = scenario::rect_of("account:sign_in_browser").expect("the Hebrew panel offers the browser action");
+    let cancel = scenario::rect_of("account:sign_in_cancel").expect("the Hebrew panel offers Cancel");
+    let same_row = (browser.center().y - cancel.center().y).abs() < 2.0;
+    if same_row {
+        assert!(browser.left() >= cancel.right(), "the compare row mirrors too: {browser:?} {cancel:?}");
+    } else {
+        assert!(
+            browser.right() >= cancel.right() - 1.0 && browser.left() <= cancel.left(),
+            "the wrapped compare row still starts at the right: {browser:?} {cancel:?}"
+        );
+    }
+}
 
 #[test]
 fn recovering_controls_keep_a_group_gap() {
