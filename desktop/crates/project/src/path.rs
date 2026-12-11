@@ -250,8 +250,11 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
 /// `candidate` relative to `root`, using the same plain and case-insensitive Windows rule as the
 /// other Work Items path comparisons. `None` when it is not below the root.
 pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
-    let candidate = plain_path(candidate).ok()?;
-    let root = plain_path(root).ok()?;
+    // Resolve a relative spelling below the root, then both through symlinks. A missing file
+    // keeps its unresolved suffix, so a design that the delivery removes is still compared.
+    let candidate = if candidate.is_absolute() { candidate.to_path_buf() } else { root.join(candidate) };
+    let candidate = canonical_with_missing(&candidate)?;
+    let root = canonical_with_missing(root)?;
     #[cfg(windows)]
     {
         windows_relative_text(&candidate.to_string_lossy(), &root.to_string_lossy()).map(PathBuf::from)
@@ -259,6 +262,31 @@ pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         candidate.strip_prefix(&root).ok().map(Path::to_path_buf)
+    }
+}
+
+/// The ordinary spelling of `path` with every existing ancestor resolved through symlinks.
+/// Components below the deepest existing ancestor stay as written.
+fn canonical_with_missing(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        match std::fs::canonicalize(&current) {
+            Ok(real) => {
+                let mut out = plain_path(&real).ok()?;
+                for part in suffix.iter().rev() {
+                    out.push(part);
+                }
+                return Some(out);
+            }
+            Err(_) => {
+                let name = current.file_name()?.to_os_string();
+                suffix.push(name);
+                if !current.pop() {
+                    return None;
+                }
+            }
+        }
     }
 }
 

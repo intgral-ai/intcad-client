@@ -413,6 +413,13 @@ pub(crate) fn record_stamps_at(app: &mut SolveApp, path: &str, stamps: &[(u64, c
 }
 
 /// [`session_at`], to change it.
+pub(crate) fn session_by_uid_mut<'a>(app: &'a mut SolveApp, uid: u64) -> Option<&'a mut Session> {
+    if app.session.uid == uid {
+        return Some(&mut app.session);
+    }
+    app.docs.slots.iter_mut().flatten().map(|slot| &mut slot.session).find(|session| session.uid == uid)
+}
+
 pub(crate) fn session_at_mut<'a>(app: &'a mut SolveApp, path: &str) -> Option<&'a mut Session> {
     let saved_at = |s: &Session| s.path.as_deref().is_some_and(|p| same_path(p, path));
     if saved_at(&app.session) {

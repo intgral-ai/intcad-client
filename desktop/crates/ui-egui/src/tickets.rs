@@ -1399,7 +1399,11 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
     if current != target {
         return None;
     }
-    if crate::save_job::save_in_progress(app) || app.file_load.busy() {
+    if crate::save_job::save_in_progress_within(app, root)
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+        })
+    {
         return Some("Wait for the current save or file load to finish; this operation updates this window's files".into());
     }
     for session in crate::documents::open_sessions(app) {

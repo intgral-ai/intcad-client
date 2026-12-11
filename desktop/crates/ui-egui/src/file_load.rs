@@ -237,6 +237,11 @@ impl FileLoad {
     pub fn busy(&self) -> bool {
         self.running.as_ref().is_some_and(|r| !r.cancelled()) || !self.queued.is_empty()
     }
+    /// The paths of running and queued file operations, for the Work Items window guard.
+    pub fn busy_paths(&self) -> impl Iterator<Item = &str> {
+        self.running.iter().map(|running| running.request.path.as_str())
+            .chain(self.queued.iter().map(|request| request.path.as_str()))
+    }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {
         self.running.as_ref().map(Running::features)
