@@ -575,6 +575,10 @@ impl FileTree {
             );
         }
         self.root = root;
+        self.reloads.clear();
+        if matches!(self.modal, Some(Modal::DiscardReload)) {
+            self.modal = None;
+        }
         self.root_started = self.root.as_ref().map(|_| std::time::Instant::now());
         self.root_ms = None;
         self.dirs.clear();
@@ -1748,6 +1752,9 @@ pub(crate) fn reload_removed(app: &mut SolveApp, path: &str, dirty: bool) {
 }
 
 fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
+    if app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path)) {
+        return;
+    }
     app.file_tree.reloads.push_back(ReloadRequest { path: path.to_string(), missing });
     show_next_reload(app);
 }
@@ -1763,10 +1770,21 @@ fn show_next_reload(app: &mut SolveApp) {
 pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
     let Some(request) = app.file_tree.reloads.pop_front() else { return };
     app.file_tree.modal = None;
-    if discard {
+    let open = crate::documents::open_sessions(app).iter().any(|session| {
+        session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
+    });
+    if discard && open {
         reload_now(app, &request.path);
     }
     show_next_reload(app);
+}
+
+/// A tab closed: its queued reload must not reopen it, and its question must go.
+pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
+    app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
+    if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
+        app.file_tree.modal = None;
+    }
 }
 
 /// The designs waiting for the reload question, for host tests.

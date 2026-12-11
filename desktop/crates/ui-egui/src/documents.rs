@@ -697,6 +697,11 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     if i >= n {
         return;
     }
+    let closed_path = if i == app.docs.active || app.docs.slots.is_empty() {
+        app.session.path.clone()
+    } else {
+        app.docs.slots.get(i).and_then(Option::as_ref).and_then(|slot| slot.session.path.clone())
+    };
     if !force && dirty(app, i) {
         app.docs.closing = Some(i);
         return;
@@ -727,6 +732,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         app.docs = Documents::default();
         app.edit_in_place = Default::default();
         app.home.open = true;
+        if let Some(path) = closed_path {
+            crate::file_tree::forget_reload(app, &path);
+        }
         return;
     }
     if i == app.docs.active {
@@ -742,6 +750,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     }
     if app.docs.active > i {
         app.docs.active -= 1;
+    }
+    if let Some(path) = closed_path {
+        crate::file_tree::forget_reload(app, &path);
     }
 }
 

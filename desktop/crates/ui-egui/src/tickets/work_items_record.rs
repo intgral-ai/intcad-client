@@ -30,11 +30,10 @@ pub struct LockNotice {
 }
 
 /// What an interrupted checked-out publication left for the person to see.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoveryNotice {
-    Completed,
-    Undone,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryNotice {
+    pub completed: bool,
+    pub undone: bool,
 }
 
 /// The saved changes banner, read once per project open or panel refresh.
@@ -50,6 +49,9 @@ pub struct State {
     pub lock: Option<LockNotice>,
     /// A checked-out publication this scan finished or restored.
     pub recovered: Option<RecoveryNotice>,
+    /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
+    #[cfg(feature = "test-support")]
+    pub test_recovery: Option<Vec<Recovery>>,
 }
 
 /// Read the banner again after a save recorded, a recovery ran, or the project changed.
@@ -68,6 +70,15 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
+    // A save or file load in this checkout may still write the files recovery would replace.
+    // Defer the whole scan; the next frame retries once the writer settles.
+    if crate::save_job::save_in_progress_within(app, &root)
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+        })
+    {
+        return;
+    }
     let key = format!(
         "{}|{}",
         root.display(),
@@ -115,10 +126,17 @@ pub fn tick(app: &mut SolveApp) {
             Some(LockNotice { pid: None, error: Some(error.to_string()) })
         }
     };
+    #[cfg(feature = "test-support")]
+    let injected = state.test_recovery.take();
+    #[cfg(not(feature = "test-support"))]
+    let injected: Option<Vec<Recovery>> = None;
+    let journals = journals || injected.is_some();
     // Resolve an interrupted adoption before listing: a journal from a crash between save and
     // record must not hide the saved bytes, and a journal that already committed must not leave
     // a second record for the person to make. With no journal this only reads a directory.
-    let recovered = if journals {
+    let recovered = if let Some(outcomes) = injected {
+        outcomes
+    } else if journals {
         match store.recover() {
             Ok(outcomes) => {
                 lock = None;
@@ -163,24 +181,24 @@ fn journal_exists(git: &Git) -> bool {
 /// Take up the typed recovery outcomes: list preserved directories, name a finished or restored
 /// checked-out publication, and return the files its owner must reload.
 pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Option<RecoveryNotice>, Vec<String>) {
-    let mut notice = None;
+    let mut notice = RecoveryNotice::default();
     let mut reload_paths = Vec::new();
     for outcome in outcomes {
         match outcome {
             // `Manual` is a typed outcome, never a directory name or message test.
             Recovery::Manual { directory, .. } => state.manual.push(directory.display().to_string()),
             Recovery::PublicationCompleted { paths, .. } => {
-                notice = Some(RecoveryNotice::Completed);
+                notice.completed = true;
                 reload_paths.extend(paths);
             }
             Recovery::PublicationRestored { paths, .. } => {
-                notice = Some(RecoveryNotice::Undone);
+                notice.undone = true;
                 reload_paths.extend(paths);
             }
             _ => {}
         }
     }
-    (notice, reload_paths)
+    ((notice.completed || notice.undone).then_some(notice), reload_paths)
 }
 
 fn clear(state: &mut State) {

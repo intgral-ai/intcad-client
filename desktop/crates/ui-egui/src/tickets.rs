@@ -1408,10 +1408,8 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            return Some(trf(
-                "ui.work_items_session_dirty",
-                &[("path", &relative.display().to_string())],
-            ));
+            let path = format!("\u{2068}{}\u{2069}", relative.display());
+            return Some(trf("ui.work_items_session_dirty", &[("path", &path)]));
         }
     }
     None
@@ -1459,6 +1457,22 @@ pub fn test_reload_queue(app: &SolveApp) -> Vec<(String, bool)> {
 #[cfg(feature = "test-support")]
 pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
     crate::file_tree::answer_reload(app, discard);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    app.tickets.work_items_record.test_recovery = Some(outcomes);
+    work_items_record::changed(app);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.test_recovery.is_some()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
+    app.file_tree.set_root(root);
 }
 
 #[cfg(feature = "test-support")]

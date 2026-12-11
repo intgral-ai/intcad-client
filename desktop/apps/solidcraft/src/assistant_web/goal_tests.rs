@@ -78,6 +78,8 @@ impl Goal {
         let git = Git::open(&root).unwrap();
         git.text(&["config", "user.name", "Goal Host Test"]).unwrap();
         git.text(&["config", "user.email", "goal-host@example.invalid"]).unwrap();
+        git.text(&["config", "gc.auto", "0"]).unwrap();
+        git.text(&["config", "maintenance.auto", "false"]).unwrap();
         let path = root.join("Box.sc");
         let mut session = Session::default();
         session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
@@ -1441,6 +1443,47 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_closed_tab_leaves_the_reload_queue() {
+    let mut goal = Goal::with_branches(&[]);
+    let mut opened = Vec::new();
+    for name in ["A.sc", "B.sc"] {
+        let path = goal.root.join(name);
+        let mut session = Session::default();
+        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        session.path = Some(path.to_string_lossy().into_owned());
+        std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+        ui::documents::open_tab(&mut goal.app, session).unwrap();
+        opened.push(path.to_string_lossy().into_owned());
+    }
+    ui::documents::switch(&mut goal.app, 1);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    ui::documents::switch(&mut goal.app, 2);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 2, "one request per path");
+    let index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref() == Some(opened[0].as_str())).unwrap();
+    ui::documents::close(&mut goal.app, index, true);
+    assert!(!ui::tickets::test_reload_queue(&goal.app).iter().any(|(path, _)| path == &opened[0]),
+        "closing a tab removes its queued request");
+    let tabs = ui::documents::open_sessions(&goal.app).len();
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the queued design did not reload");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(opened[0].as_str())), "a closed tab is not reopened");
+    assert_eq!(ui::documents::open_sessions(&goal.app).len(), tabs, "no tab was reopened");
+    ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
+    ui::tickets::test_set_file_tree_root(&mut goal.app, None);
+    assert!(ui::tickets::test_reload_queue(&goal.app).is_empty(), "a project change clears the queue");
+}
+
+#[test]
 fn tickets_removed_dirty_design_prompts_as_removed() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
@@ -1448,10 +1491,39 @@ fn tickets_removed_dirty_design_prompts_as_removed() {
     std::fs::remove_file(&path).unwrap();
     ui::tickets::test_reload_after_delivery(&mut goal.app, std::slice::from_ref(&path));
     assert_eq!(ui::tickets::test_reload_queue(&goal.app), vec![(path.clone(), true)]);
+    let tabs = ui::documents::open_sessions(&goal.app).len();
     ui::tickets::test_answer_reload(&mut goal.app, false);
     assert!(ui::tickets::test_reload_queue(&goal.app).is_empty());
+    assert_eq!(ui::documents::open_sessions(&goal.app).len(), tabs, "keeping the design keeps its tab");
     assert_eq!(goal.app.session.path.as_deref(), Some(path.as_str()));
     assert!(goal.app.session.is_dirty(), "keeping the design keeps its edits");
+}
+
+#[test]
+fn tickets_recovery_waits_for_a_save_in_this_checkout() {
+    let mut goal = Goal::with_branches(&[]);
+    let _ = goal.state();
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    let uid = goal.app.session.uid;
+    ui::tickets::test_pending_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "waiting".into(), paths: vec![path] },
+    ]);
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_recovery_pending(&goal.app), "recovery waits for the save");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], serde_json::Value::Null);
+    ui::save_job::end_test_save(&mut goal.app);
+    ui::tickets::tick(&mut goal.app);
+    assert!(!ui::tickets::test_recovery_pending(&goal.app), "recovery runs once the save is done");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["completed"], true);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the recovered design did not reload");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, uid, "the open design reloaded");
 }
 
 #[test]
@@ -1462,7 +1534,7 @@ fn tickets_recovery_notice_and_reload_follow_the_publication() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "recovered".into(), paths: vec![path.clone()] },
     ]);
-    assert_eq!(goal.state()["workItemsUnrecorded"]["recovered"], "completed");
+    assert_eq!(goal.state()["workItemsUnrecorded"]["recovered"]["completed"], true);
     ui::tickets::tick(&mut goal.app);
     let until = Instant::now() + Duration::from_secs(10);
     while !goal.app.file_load.idle() {
@@ -1475,7 +1547,14 @@ fn tickets_recovery_notice_and_reload_follow_the_publication() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationRestored { action: "restored".into(), paths: vec![path] },
     ]);
-    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], "undone");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["undone"], true);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "again".into(), paths: Vec::new() },
+        intcad_project::work_items::Recovery::PublicationRestored { action: "again".into(), paths: Vec::new() },
+    ]);
+    let combined = ui::tickets::test_recovery_page(&goal.app);
+    assert_eq!(combined["recovered"]["completed"], true, "{combined}");
+    assert_eq!(combined["recovered"]["undone"], true, "{combined}");
 }
 
 #[test]
@@ -1581,6 +1660,47 @@ fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
 }
 
 #[test]
+fn tickets_guard_isolates_a_right_to_left_path() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("עברית.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    session.path = Some(path.to_string_lossy().into_owned());
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    ui::documents::open_tab(&mut goal.app, session).unwrap();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap_err();
+    assert!(error.contains("עברית.sc"), "{error}");
+    assert!(error.contains('\u{2068}') && error.contains('\u{2069}'), "the path is bidi-isolated: {error}");
+}
+
+#[test]
+fn tickets_guard_refusal_clears_after_a_successful_open() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let open = |goal: &mut Goal| goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    }));
+    open(&mut goal).unwrap_err();
+    assert!(goal.state()["workItems"]["comparisonError"].as_str()
+        .is_some_and(|error| error.contains("Save or discard")), "the refusal is shown");
+    goal.app.run("file.save", json!({})).unwrap();
+    assert!(!goal.app.session.is_dirty());
+    open(&mut goal).unwrap();
+    assert!(goal.state()["workItems"]["comparisonError"].is_null(), "the next open clears the refusal");
+}
+
+#[test]
 fn tickets_guard_sees_saves_and_loads_in_this_checkout() {
     let mut goal = Goal::with_branches(&[]);
     let state = goal.state();
@@ -1593,8 +1713,13 @@ fn tickets_guard_sees_saves_and_loads_in_this_checkout() {
     let uid = goal.app.session.uid;
     ui::save_job::begin_test_save(&mut goal.app, uid);
     let error = open(&mut goal).unwrap_err();
-    ui::save_job::end_test_save(&mut goal.app);
     assert!(error.contains("Wait for the current save"), "{error}");
+    let mut replacement = Session::default();
+    replacement.path = Some(goal.root.join("Box.sc").to_string_lossy().into_owned());
+    goal.app.session = replacement;
+    let error = open(&mut goal).unwrap_err();
+    assert!(error.contains("Wait for the current save"), "a replaced session's save still holds its file: {error}");
+    ui::save_job::end_test_save(&mut goal.app);
     ui::tickets::test_file_load_busy(&mut goal.app, Some(&goal.root.join("Box.sc").to_string_lossy()));
     let error = open(&mut goal).unwrap_err();
     ui::tickets::test_file_load_busy(&mut goal.app, None);
@@ -1634,7 +1759,7 @@ fn tickets_formal_delivery_confirmation_guard_is_visible() {
         "type": "ticket_work_items_delivery_confirm", "context": context, "comparison": comparison,
         "targetTip": main, "tree": candidate,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
     assert!(state["workItems"]["comparisonError"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "{state}");
@@ -1652,10 +1777,10 @@ fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
         "type": "ticket_work_items_delivery_open", "context": context,
         "target": "refs/heads/main", "targetTip": main, "ask": 41,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
     assert!(state["workItems"]["comparisonError"].as_str()
-        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+        .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
         "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
 }
@@ -1668,12 +1793,12 @@ fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
     let mut preview = delivery_preview(&mut fixture, &history);
     preview["ask"] = 42.into();
     let error = fixture.send(preview).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = fixture.state();
     let reply = &state["workItemsDeliveryChange"];
     assert_eq!(reply["status"], "failed", "{state}");
     assert!(reply["error"].as_str()
-        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+        .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
         "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
 }
@@ -1709,7 +1834,7 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
         "type": "ticket_work_items_delivery_open", "context": context,
         "target": "refs/heads/main", "targetTip": main,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     assert!(goal.app.session.is_dirty());
     assert_eq!(goal.app.session.doc.features.len(), features);
 
@@ -1719,11 +1844,11 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
     let dirty_features = undo.app.session.doc.features.len();
     let preview = delivery_preview(&mut undo, &history);
     let error = undo.send(preview.clone()).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let mut restore = preview;
     restore["change"] = json!({"operation": "restore", "version": "delivery", "path": "Box.sc"});
     let error = undo.send(restore).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     assert!(undo.app.session.is_dirty());
     assert_eq!(undo.app.session.doc.features.len(), dirty_features);
 }

@@ -41,21 +41,17 @@ pub struct RecordStatus {
 pub struct Saving {
     command: &'static str,
     session_uid: u64,
+    /// The file this save writes, recorded when it starts: it still names the checkout after a
+    /// delivery or reload replaces the session.
+    path: Option<String>,
     done: std::sync::mpsc::Receiver<(Session, Result<Value, String>, SavedCapture)>,
-}
-
-/// The design whose save worker is still writing, for the Work Items guard.
-pub(crate) fn saving_session_uid(app: &SolveApp) -> Option<u64> {
-    app.saving.as_ref().map(|saving| saving.session_uid)
 }
 
 /// Whether a save still writing belongs to an open design in this checkout. A save in another
 /// project, or one whose design was already replaced, does not hold this window's files.
 pub(crate) fn save_in_progress_within(app: &SolveApp, root: &Path) -> bool {
-    let Some(uid) = saving_session_uid(app) else { return false };
-    crate::documents::open_sessions(app).into_iter()
-        .find(|session| session.uid == uid)
-        .and_then(|session| session.path.as_deref())
+    app.saving.as_ref()
+        .and_then(|saving| saving.path.as_deref())
         .is_some_and(|path| intcad_project::path::relative_within(Path::new(path), root).is_some())
 }
 
@@ -65,7 +61,10 @@ pub(crate) fn save_in_progress_within(app: &SolveApp, root: &Path) -> bool {
 pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
     let (send, done) = std::sync::mpsc::channel();
     std::mem::forget(send);
-    app.saving = Some(Saving { command: "file.save", session_uid, done });
+    let path = crate::documents::open_sessions(app).into_iter()
+        .find(|session| session.uid == session_uid)
+        .and_then(|session| session.path.clone());
+    app.saving = Some(Saving { command: "file.save", session_uid, path, done });
 }
 
 #[cfg(feature = "test-support")]
@@ -176,7 +175,12 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
             let _ = tx.send((copy, r, capture));
         });
         if job.is_ok() {
-            app.saving = Some(Saving { command, session_uid: app.session.uid, done: rx });
+            let path = if command == "file.save_as" {
+                params.get("path").and_then(Value::as_str).map(str::to_string).or_else(|| app.session.path.clone())
+            } else {
+                app.session.path.clone()
+            };
+            app.saving = Some(Saving { command, session_uid: app.session.uid, path, done: rx });
             return true;
         }
         // No thread to write on: save here, as before.
@@ -684,7 +688,7 @@ mod tests {
         let document = h.app.session.doc.clone();
         let history = h.app.session.undo.len();
         let (_save_finish, save_done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save", session_uid: h.app.session.uid, done: save_done });
+        h.app.saving = Some(super::Saving { command: "file.save", session_uid: h.app.session.uid, path: h.app.session.path.clone(), done: save_done });
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         assert!(crate::dialogs::begin_applying(&h.app, &dialog).is_none());
         assert!(crate::dialogs::run_dialog(&mut h.app, &dialog).unwrap_err().contains("file operation"));
@@ -722,7 +726,7 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, path: h.app.session.path.clone(), done });
         let (tx, rx) = std::sync::mpsc::channel();
         h.app.control_rx = Some(rx);
         let (req, reply) =
@@ -751,7 +755,7 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, path: h.app.session.path.clone(), done });
         // A change that reaches the session past the window's guards.
         h.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
         finish.send((copy, Ok(json!({})), None)).unwrap();

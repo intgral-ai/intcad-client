@@ -1149,7 +1149,7 @@ fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context) {
     let path = request.path.clone();
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
     let message = if request.missing {
-        format!("{} {}", trf("ui.files_reload_dirty", &[("name", &name)]), trf("ui.files_missing_on_disk", &[("name", &name)]))
+        trf("ui.files_missing_on_disk", &[("name", &name)])
     } else {
         trf("ui.files_reload_dirty", &[("name", &name)])
     };

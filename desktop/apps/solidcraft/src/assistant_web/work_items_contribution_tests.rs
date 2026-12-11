@@ -66,6 +66,8 @@ impl Contribution {
         let git = Git::open(&root).unwrap();
         git.text(&["config", "user.name", "Contribution Host Test"]).unwrap();
         git.text(&["config", "user.email", "contribution-host@example.invalid"]).unwrap();
+        git.text(&["config", "gc.auto", "0"]).unwrap();
+        git.text(&["config", "maintenance.auto", "false"]).unwrap();
         let path = root.join("Box.sc");
         let mut session = Session::default();
         session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
