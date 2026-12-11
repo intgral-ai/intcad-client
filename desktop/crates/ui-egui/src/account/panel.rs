@@ -171,13 +171,15 @@ pub fn show_summary(app: &mut SolveApp, ui: &mut Ui) -> bool {
 }
 
 /// What the permanent account button shows. Text carries the meaning; colour only reinforces it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// It deliberately has no `Debug`: the credits form holds the display email, which must never be
+/// printed, and the account view's own redacted `Debug` is the only place that describes it.
+#[derive(Clone, PartialEq, Eq)]
 enum AccountButton {
     SignIn,
     SigningIn,
     Checking,
     Attention,
-    Credits { email: Option<String>, credits: Option<u64> },
+    Credits { email: Option<String>, credits: Option<u64>, stale: bool },
 }
 
 /// The account button's compact square and app-bar height: the same size and hover as Settings.
@@ -200,7 +202,7 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
         return Some(AccountButton::Attention);
     }
     if view.signed_in {
-        return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available });
+        return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available, stale: view.credits_stale });
     }
     if matches!(view.sign_in_state, SignInState::Starting | SignInState::Waiting | SignInState::Expired | SignInState::Failed)
         || matches!(app.account.pending_action(), Some(Action::SignIn | Action::OpenSignInBrowser))
@@ -246,16 +248,16 @@ pub(crate) fn account_label(app: &SolveApp, view: &AccountView) -> Option<String
         AccountButton::SigningIn => app.tr("account.a11y_signing_in").to_string(),
         AccountButton::Checking => app.tr("account.a11y_checking").to_string(),
         AccountButton::Attention => app.tr("account.a11y_attention").to_string(),
-        AccountButton::Credits { email: Some(email), credits: Some(credits) } => {
+        AccountButton::Credits { email: Some(email), credits: Some(credits), .. } => {
             crate::i18n::format("account.a11y_credits", &[("email", &email), ("credits", &credits.to_string())])
         }
-        AccountButton::Credits { email: Some(email), credits: None } => {
+        AccountButton::Credits { email: Some(email), credits: None, .. } => {
             crate::i18n::format("account.a11y_credits_unknown", &[("email", &email)])
         }
-        AccountButton::Credits { email: None, credits: Some(credits) } => {
+        AccountButton::Credits { email: None, credits: Some(credits), .. } => {
             crate::i18n::format("account.a11y_credits_no_email", &[("credits", &credits.to_string())])
         }
-        AccountButton::Credits { email: None, credits: None } => app.tr("account.a11y_credits_unknown_no_email").to_string(),
+        AccountButton::Credits { email: None, credits: None, .. } => app.tr("account.a11y_credits_unknown_no_email").to_string(),
     })
 }
 
@@ -307,7 +309,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     }
     if !compact {
         let text = account_text(app, &state);
-        let zero = matches!(state, AccountButton::Credits { credits: Some(0), .. });
+        let zero = matches!(state, AccountButton::Credits { credits: Some(0), stale: false, .. });
         let ink = if zero { t.form_error } else { t.app_bar_text };
         let galley = ui.painter().layout_no_wrap(text, account_font(&t, &state), ink);
         let at = pos2(mark.right() + ACCOUNT_GAP, slot.center().y - galley.size().y / 2.0);

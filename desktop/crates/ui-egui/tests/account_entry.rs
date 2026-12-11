@@ -13,6 +13,7 @@ use intcad_entitlement::Refusal;
 use serde_json::json;
 use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView, State, Timestamp};
 use solidcraft_ui_egui::scenario::{self, Harness};
+use solidcraft_ui_egui::theme::Tokens;
 use solidcraft_ui_egui::titlebar;
 
 /// A port that shows the view the test shares with it and records every explicit action the UI
@@ -121,7 +122,15 @@ fn set_view(h: &mut Harness, view: &Arc<Mutex<AccountView>>, change: impl FnOnce
 
 /// Whether the last frame painted `text` (a painter galley, not a widget label).
 fn painted(h: &Harness, text: &str) -> bool {
-    h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(drawn) if drawn.galley.text() == text))
+    painted_ink(h, text).is_some()
+}
+
+/// The ink of the last frame's painted `text`.
+fn painted_ink(h: &Harness, text: &str) -> Option<egui::Color32> {
+    h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == text => Some(drawn.fallback_color),
+        _ => None,
+    })
 }
 
 #[test]
@@ -211,6 +220,25 @@ fn zero_credits_reads_zero() {
     });
     assert!(h.widget("Account: name@example.com, 0 credits available").is_some());
     assert!(painted(&h, "0"), "the button itself says zero, not just its tooltip");
+    assert_eq!(painted_ink(&h, "0"), Some(Tokens::get().form_error), "a fresh zero uses the error ink");
+}
+
+#[test]
+fn a_stale_zero_keeps_neutral_ink() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(0);
+        view.credits_stale = true;
+    });
+    assert!(h.widget("Account: name@example.com, 0 credits available").is_some());
+    assert_eq!(
+        painted_ink(&h, "0"),
+        Some(Tokens::get().app_bar_text),
+        "a stale last-known zero is neutral, not an error"
+    );
 }
 
 #[test]
