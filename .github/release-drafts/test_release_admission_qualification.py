@@ -25,7 +25,7 @@ CONTRACT = "sha256:" + "4" * 64
 ARCHIVE = "sha256:" + "5" * 64
 RECORD = "sha256:" + "6" * 64
 RELEASE_CALLER = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
-SIGNED_HOST = "productionresultssa0.blob.core.windows.net"
+SIGNED_HOST = "productionresultssa19.blob.core.windows.net"
 
 
 def release_event():
@@ -328,7 +328,12 @@ class ReleaseAdmissionTests(unittest.TestCase):
 
     def test_provider_redirects_are_limited_and_drop_the_bearer_token(self):
         handler = admission._BoundedGitHubRedirect()
-        for host in ("pipelines.actions.githubusercontent.com", SIGNED_HOST):
+        for host in (
+            "pipelines.actions.githubusercontent.com",
+            "productionresultssa0.blob.core.windows.net",
+            SIGNED_HOST,
+            "productionresultssa123.blob.core.windows.net",
+        ):
             with self.subTest(host=host):
                 followed = handler.redirect_request(
                     None, None, 302, "Found", {}, f"https://{host}/signed/download",
@@ -337,19 +342,21 @@ class ReleaseAdmissionTests(unittest.TestCase):
                 self.assertEqual(followed.get_header("User-agent"), admission._USER_AGENT)
         for url in (
             "https://example.test/signed/download",
-            "http://productionresultssa0.blob.core.windows.net/signed/download",
-            "https://user:secret@productionresultssa0.blob.core.windows.net/signed/download",
-            "https://productionresultssa0.blob.core.windows.net:8443/signed/download",
-            "https://productionresultssa1.blob.core.windows.net/signed/download",
-            "https://productionresultssa0.blob.core.windows.net.evil.test/signed/download",
+            "http://productionresultssa19.blob.core.windows.net/signed/download",
+            "https://user:secret@productionresultssa19.blob.core.windows.net/signed/download",
+            "https://productionresultssa19.blob.core.windows.net:8443/signed/download",
+            "https://productionresultssa1234.blob.core.windows.net/signed/download",
+            "https://productionresultssa.blob.core.windows.net/signed/download",
+            "https://xproductionresultssa1.blob.core.windows.net/signed/download",
+            "https://productionresultssa1.blob.core.windows.net.evil.test/signed/download",
         ):
             with self.subTest(url=url), self.assertRaises(admission.AdmissionError):
                 handler.redirect_request(None, None, 302, "Found", {}, url)
 
     def test_provider_fetch_accepts_the_observed_signed_host_for_both_routes(self):
         for route, limit in (
-            ("artifacts/15988266976/zip", 64 * 1024),
-            ("jobs/146085786682/logs", 2 * 1024 * 1024),
+            ("artifacts/16469545983/zip", 64 * 1024),
+            ("jobs/149609126882/logs", 2 * 1024 * 1024),
         ):
             with self.subTest(route=route):
                 opener = FakeOpener(f"https://{SIGNED_HOST}/signed/{route}", b"bounded payload")
@@ -364,7 +371,7 @@ class ReleaseAdmissionTests(unittest.TestCase):
                 self.assertLessEqual(opener.timeout, 30)
 
     def test_provider_fetch_bounds_bytes_and_refuses_a_late_response(self):
-        route = admission._API + "artifacts/15988266976/zip"
+        route = admission._API + "artifacts/16469545983/zip"
         opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
         with patch.object(admission, "build_opener", return_value=opener):
             with self.assertRaises(admission.AdmissionError):

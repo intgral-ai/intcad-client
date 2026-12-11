@@ -8,11 +8,11 @@ from pathlib import Path
 import desktop_build_policy as policy
 
 
-SOURCE = "628ad5cf3336213f5859f098e184078a6e1da869"
-TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
+SOURCE = "acfca17121591acb2c7096188ce6679698c72783"
+TREE = "25a3fefd1be320602141a02a2ab0597013385756"
 REF = "refs/heads/int1501/desktop-test-0.1.4"
 CONTROL = "a" * 40
-ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 
 
 class DesktopBuildPolicyTests(unittest.TestCase):
@@ -155,7 +155,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "ecd9cecbb54940ec4bc4e9eaa5eced3a529a7470c38c68b75304b99bb9a61bd3"
+        lock = "a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):
@@ -183,16 +183,16 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.require_qualification(record + b"\n")
         artifact = {
-            "id": 15806466215,
-            "name": "qualification-record-faa84cc929e6c6055af43af3562e24d1bf76bf9674952754c3d3481932201391",
+            "id": 16444314125,
+            "name": "qualification-record-cd54ed9b651976f84a18bb4d5d7176607f8fd38672e5ea8a36db80ea6750c769",
             "expired": False,
             "workflow_run": {
-                "id": 47258570109, "repository_id": 1472230006,
-                "head_sha": "bf8988db47105666e33d29a5fad32d4d95d857db",
+                "id": 48622176063, "repository_id": 1472230006,
+                "head_sha": "e8c576e144d40e69d2875eac7c4b4da5d28adede",
             },
         }
         policy.require_qualification_artifact(artifact)
-        for key, value in [("id", 15806466216), ("expired", True), ("name", ""), ("workflow_run", None)]:
+        for key, value in [("id", 16444314126), ("expired", True), ("name", ""), ("workflow_run", None)]:
             with self.subTest(key=key), self.assertRaises(policy.PolicyError):
                 policy.require_qualification_artifact(artifact | {key: value})
 

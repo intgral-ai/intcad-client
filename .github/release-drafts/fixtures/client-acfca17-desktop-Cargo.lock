@@ -4839,7 +4839,7 @@ dependencies = [
 [[package]]
 name = "solidcore"
 version = "1.0.1"
-source = "git+https://github.com/intgral-ai/solidcore?rev=b8847093a112c576a5da026969be3a409e37cc39#b8847093a112c576a5da026969be3a409e37cc39"
+source = "git+https://github.com/intgral-ai/solidcore?rev=8f9c2dbc83ca7f14b2ca27602614bd1c91a95ea5#8f9c2dbc83ca7f14b2ca27602614bd1c91a95ea5"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4965,7 +4965,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-derive"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4985,7 +4985,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-doc"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "log",
  "serde",
@@ -5005,7 +5005,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-engine"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "image",
  "log",
@@ -5031,7 +5031,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-geom"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "serde",
  "solidcore-record",
@@ -5056,7 +5056,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-io"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "atomicwrites",
  "cadmpeg-core",
@@ -5086,7 +5086,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-kernel"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "log",
  "rayon",
@@ -5115,7 +5115,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-profile"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "serde_json",
  "web-time",
@@ -5124,7 +5124,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-render"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "image",
  "moxcms",
@@ -5140,7 +5140,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-sketch"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "harfrust",
  "serde",
@@ -5154,7 +5154,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-smlib"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "log",
  "serde_json",
@@ -5174,7 +5174,7 @@ dependencies = [
 [[package]]
 name = "solidcraft-step"
 version = "0.1.3"
-source = "git+https://github.com/intgral-ai/intcad-platform?rev=bf8988db47105666e33d29a5fad32d4d95d857db#bf8988db47105666e33d29a5fad32d4d95d857db"
+source = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 dependencies = [
  "solidcore-record",
  "solidcraft-geom",
