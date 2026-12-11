@@ -687,6 +687,18 @@ fn app_windows_and_modals_hide_both_web_views() {
 }
 
 #[test]
+fn a_required_window_is_blocking() {
+    let mut host = Host::new("required-window");
+    host.frame(vec![]);
+    ui::ui_kit::Window::new(egui::Id::new("r7_required"), "restore", "Recover unsaved design?")
+        .required().show_body(&host.ctx, |_| {});
+    let assistant = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+    let tickets = egui::Rect::from_min_size(egui::pos2(2000.0, 2000.0), egui::vec2(10.0, 10.0));
+    let (a, t) = ui::tickets::test_web_placements_at(&mut host.app, &host.ctx, assistant, tickets);
+    assert!(a.is_none() && t.is_none(), "a required window hides both web views");
+}
+
+#[test]
 fn command_dialog_hides_both_web_views() {
     let mut host = Host::new("command-dialog");
     host.app.start("solid.extrude");
