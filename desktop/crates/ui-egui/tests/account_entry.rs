@@ -269,6 +269,33 @@ fn open_panel(h: &mut Harness) {
     tick(h, 3);
 }
 
+/// Open the Assistant (Chat) panel. The native page has no view headless, so the panel draws
+/// its own surface with the host's view marked available: the reserved strip above the page is
+/// the Chat prompt the desktop shows.
+fn open_chat(h: &mut Harness) {
+    h.app.preferences.ai_features = true;
+    solidcraft_ui_egui::agent_chat::web::set_host(&mut h.app, true);
+    h.app.agent_chat.open = true;
+    tick(h, 3);
+}
+
+/// Open Review's panel beside the right rail.
+fn open_review(h: &mut Harness) {
+    h.app.preferences.right_rail = true;
+    h.app.preferences.right_rail_open = "review".into();
+    tick(h, 3);
+}
+
+/// The rect of the last frame's painted `text`, when it is a single painter galley.
+fn painted_rect(h: &Harness, text: &str) -> Option<egui::Rect> {
+    h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == text => {
+            Some(egui::Rect::from_min_size(drawn.pos, drawn.galley.size()))
+        }
+        _ => None,
+    })
+}
+
 #[test]
 fn panel_opening_is_reported_once() {
     let (mut h, _view, calls) = harness(AccountView::signed_out(), 800.0);
@@ -405,6 +432,150 @@ fn recovering_controls_keep_a_group_gap() {
     assert!(
         gap >= Tokens::get().space_8 - 1.0,
         "Try again and Sign out are {gap} px apart, less than the panel's 8 px group gap: {retry:?} {sign_out:?}"
+    );
+}
+
+#[test]
+fn start_page_has_no_account_controls() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    h.app.home.open = true;
+    tick(&mut h, 3);
+    assert!(
+        scenario::handles("account:").is_empty(),
+        "the Start page shows no account controls: {:?}",
+        scenario::handles("account:")
+    );
+}
+
+/// The prompt row is one line: the message and its action share a row, and the message is not
+/// wrapped. The old full sign-in controls published `:browser`, `:cancel` and `:copy` handles.
+fn assert_one_line_prompt(h: &Harness, prefix: &str, message: &str) {
+    let button = scenario::rect_of(&format!("{prefix}:sign_in")).unwrap_or_else(|| panic!("`{prefix}:sign_in` is not on screen"));
+    assert!(painted(h, message), "the prompt says {message:?}");
+    let text = painted_rect(h, message).unwrap_or_else(|| panic!("{message:?} is not painted"));
+    let drawn = h
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(galley) if galley.galley.text() == message => Some(galley),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(drawn.galley.rows.len(), 1, "the prompt message stays on one line: {message:?}");
+    assert!(
+        text.center().y >= button.top() && text.center().y <= button.bottom(),
+        "the message {text:?} and its action {button:?} share one row"
+    );
+    for suffix in [":browser", ":cancel", ":copy"] {
+        assert!(
+            scenario::handles(&format!("{prefix}:sign_in{suffix}")).is_empty(),
+            "the prompt repeats no sign-in control `{prefix}:sign_in{suffix}`"
+        );
+    }
+}
+
+#[test]
+fn chat_prompt_is_one_line() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_chat(&mut h);
+    assert_one_line_prompt(&h, "agent_chat", "Sign in to your Intcad account to use Chat.");
+}
+
+#[test]
+fn review_prompt_is_one_line() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    assert_one_line_prompt(&h, "review", "Sign in to your Intcad account to use Review.");
+}
+
+#[test]
+fn prompt_sign_in_opens_the_panel() {
+    let (mut h, _view, calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    click(&mut h, "review:sign_in");
+    tick(&mut h, 3);
+    assert!(calls.lock().unwrap().contains(&"sign_in"), "Sign in starts the attempt: {:?}", calls.lock().unwrap());
+    assert!(
+        scenario::handle_at("account:sign_in").is_some() || scenario::handle_at("account:sign_in_browser").is_some(),
+        "the same press opens the account panel"
+    );
+}
+
+#[test]
+fn pending_prompt_offers_show_sign_in() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_state = SignInState::Waiting;
+    view.sign_in_prompt = Some(DeviceCode {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://intcad.example/device".into(),
+        expires_at: Timestamp(u64::MAX),
+    });
+    let (mut h, _view, calls) = harness(view, 1400.0);
+    open_review(&mut h);
+    assert!(painted(&h, "Finish signing in in your browser"), "the pending prompt says where to look");
+    assert!(scenario::handle_at("review:sign_in").is_none(), "a pending prompt does not start a second attempt");
+    for suffix in [":sign_in:browser", ":sign_in:cancel", ":sign_in:browser:copy"] {
+        assert!(scenario::handles(&format!("review{suffix}")).is_empty(), "the pending prompt has no `review{suffix}` control");
+    }
+    let show = scenario::handle_at("review:show_sign_in").expect("the pending prompt offers Show sign-in");
+    h.call("ui.move", json!({"x": show.x, "y": show.y}));
+    h.call("ui.click", json!({"x": show.x, "y": show.y}));
+    tick(&mut h, 3);
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        ["panel_opened"],
+        "Show sign-in only opens the panel; it does not start another attempt"
+    );
+    assert!(scenario::handle_at("account:sign_in_browser").is_some(), "the opened panel holds the waiting controls");
+}
+
+#[test]
+fn chat_prompt_completion_returns_focus_to_the_panel() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_chat(&mut h);
+    click(&mut h, "agent_chat:sign_in");
+    tick(&mut h, 2);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Waiting);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("agent_chat:sign_in").is_none(), "the prompt disappears after sign-in");
+    assert_eq!(
+        h.ctx.memory(|memory| memory.focused()),
+        Some(egui::Id::new("agent_chat:panel")),
+        "focus returns to the Chat panel the prompt disappeared from"
+    );
+}
+
+#[test]
+fn review_prompt_completion_returns_focus_to_its_first_control() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    click(&mut h, "review:sign_in");
+    tick(&mut h, 2);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Waiting);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("review:sign_in").is_none(), "the prompt disappears after sign-in");
+    let focused = h.ctx.memory(|memory| memory.focused()).expect("focus returns to the Review panel");
+    let rect = h.ctx.read_response(focused).map(|response| response.rect);
+    let run = scenario::rect_of("review:run").expect("the Review panel's first control is on screen");
+    assert!(
+        rect.is_some_and(|rect| rect.intersects(run)),
+        "focus returns to the Review panel's first control {run:?}, not {focused:?}"
     );
 }
 

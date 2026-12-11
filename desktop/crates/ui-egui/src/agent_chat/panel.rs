@@ -901,6 +901,7 @@ fn dock_drag(app: &mut SolveApp, ui: &egui::Ui, drag: &egui::Response, left: boo
 /// Deliberately not a conversation: the conversation has one interface, the page.
 #[cfg(not(target_arch = "wasm32"))]
 fn unavailable(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
     let problem = app.agent_chat.web_problem.unwrap_or(web::Problem::Failed);
     let (title, body, settings, page, retry) = match problem {
         web::Problem::NativeWayland => (
@@ -942,6 +943,12 @@ fn unavailable(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         });
         crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat);
+        // No page and no composer here: the panel itself takes the keyboard back. The anchor
+        // stands every frame: egui drops focus for a widget it no longer sees.
+        let anchor = ui.interact(ui.max_rect(), Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
     });
 }
 
@@ -977,6 +984,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
     // conversation and the message box.
     #[cfg(not(target_arch = "wasm32"))]
     if web::active(app, ui.ctx()) {
+        let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
         if app.agent_chat.detection.is_none() && app.agent_chat.detecting.is_none() {
             refresh(app, ui.ctx());
         }
@@ -984,6 +992,12 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
         // app's own entry, so it stays above the page and never becomes model authentication.
         let mut rect = ui.available_rect_before_wrap();
         web_sign_in_strip(app, ui, &mut rect);
+        // The page owns the composer, so the panel itself is the return target. The anchor stands
+        // every frame: egui drops focus for a widget it no longer sees.
+        let anchor = ui.interact(rect, Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
         ui.allocate_rect(rect, Sense::hover());
         // Floating, the strip at the panel's inner edge stays the app's: it is what one drags to
         // make the panel wider, and a native view over it would take the drag.
@@ -1023,6 +1037,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn desktop_body(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
     if app.agent_chat.detection.is_none() && app.agent_chat.detecting.is_none() {
         refresh(app, ui.ctx());
     }
@@ -1055,6 +1070,10 @@ fn desktop_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     // The product account is separate from the selected agent/model's own authentication.
     if crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat) {
         ui.add_space(crate::theme::Tokens::get().space_8);
+    }
+    if return_focus {
+        // The prompt disappears after sign-in: the composer is the conversation's first control.
+        ui.memory_mut(|memory| memory.request_focus(Id::new("sc_agent_chat_input")));
     }
     if state == State::NeedsAuth {
         inset(ui, |ui| auth_box(app, ui));

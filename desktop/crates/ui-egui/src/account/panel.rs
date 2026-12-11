@@ -14,8 +14,9 @@ use super::{AccountView, Action, SignInState};
 
 /// The product-account context an in-place prompt belongs to. Model authentication is a separate
 /// provider concern and never uses this prompt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PromptContext {
+    #[default]
     Chat,
     Review,
 }
@@ -34,140 +35,13 @@ impl PromptContext {
             Self::Review => "review:sign_in",
         }
     }
-}
 
-/// Draw the product account and available credits on the start page.
-///
-/// Returns whether anything was drawn, so the caller can keep the page spacing unchanged when
-/// no account port is installed (the default, and the browser build).
-pub fn show_summary(app: &mut SolveApp, ui: &mut Ui) -> bool {
-    if !app.account.is_installed() {
-        return false;
-    }
-    let t = Tokens::get();
-    let view = app.account.view().clone();
-    let notice = app.account.notice().map(|refusal| refusal.code);
-    let upgrade_required = upgrade_required(&view, notice);
-    let guide = app.account.delete_account_guide();
-    let pending = app.account.pending_action();
-    let title = app.tr("account.title").to_string();
-    let signed_in = app.tr("account.signed_in").to_string();
-    let unknown = app.tr("account.credits_unknown").to_string();
-    let zero = app.tr("account.zero_credits").to_string();
-    let zero_chat = app.tr("account.zero_credits_chat").to_string();
-    let held = app.tr("account.credits_held").to_string();
-    let chat_unavailable = app.tr("account.chat_unavailable").to_string();
-    let unavailable = app.tr("account.unavailable").to_string();
-    let sign_out_label = app.tr("account.sign_out").to_string();
-    let switch_label = app.tr("account.switch_account").to_string();
-    let signing_out = app.tr("account.signing_out").to_string();
-    let switching = app.tr("account.switching").to_string();
-    let action_pending = app.tr("account.action_pending").to_string();
-    let chat_review_sign_in = app.tr("account.chat_review_sign_in").to_string();
-    let blocked = view
-        .tool_blocked
-        .filter(|code| !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld | RefusalCode::VersionUnsupported))
-        .map(|code| refusal_text(app, code));
-    let mut retry_sign_out_clicked = false;
-    let mut sign_out_clicked = false;
-    let mut switch_clicked = false;
-
-    FileView::section(ui, &title, t.space_10, |ui| {
-        if view.sign_in_state.recovering() {
-            let (retry, sign_out) = identity_recovery_controls(app, ui, &view);
-            if retry {
-                app.account.request(Action::RefreshStatus);
-            }
-            sign_out_clicked = sign_out;
-        } else if view.signed_in {
-            match view.account_label.as_deref() {
-                Some(label) => FileView::detail(ui, &crate::i18n::format("account.signed_in_as", &[("account", label)])),
-                None => FileView::detail(ui, &signed_in),
-            }
-            match view.available {
-                Some(credits) if credits > 0 => FileView::detail(ui, &crate::i18n::format("account.available", &[("credits", &credits.to_string())])),
-                Some(_) => {}
-                None => FileView::detail(ui, &unknown),
-            }
-            // Settling is only reported while credits are actually held, and then it is the one
-            // explanation for the missing available amount.
-            if view.held > 0 {
-                FileView::detail(ui, &crate::i18n::format("account.settling", &[("held", &view.held.to_string())]));
-            } else if matches!(view.tool_blocked, Some(RefusalCode::CreditsHeld)) {
-                FileView::detail(ui, &held);
-            }
-            if view.no_credits() && view.held == 0 && !matches!(view.tool_blocked, Some(RefusalCode::CreditsHeld)) {
-                FileView::detail(ui, if view.chat_available { &zero_chat } else { &zero });
-            }
-            if let Some(blocked) = &blocked {
-                FileView::detail(ui, blocked);
-            }
-            if !view.chat_available {
-                FileView::detail(ui, &chat_unavailable);
-            }
-            ui.add_space(t.space_8);
-            let enabled = pending.is_none();
-            ui.horizontal(|ui| {
-                let label = if pending == Some(Action::SignOut) { &signing_out } else { &sign_out_label };
-                let response = ui.add_enabled_ui(enabled, |ui| button(ui, label, Button::Small)).inner;
-                publish("account:sign_out", &response);
-                sign_out_clicked = response.clicked();
-                ui.add_space(t.space_8);
-                let label = if pending == Some(Action::SwitchAccount) { &switching } else { &switch_label };
-                let response = ui.add_enabled_ui(enabled, |ui| button(ui, label, Button::Small)).inner;
-                publish("account:switch_account", &response);
-                switch_clicked = response.clicked();
-            });
-            if pending.is_some() {
-                FileView::detail(ui, &action_pending);
-            }
-            if let Some(guide) = &guide {
-                if !guide.help_url.is_empty() {
-                    FileView::detail(ui, &crate::i18n::format("account.delete_guide_help", &[("url", guide.help_url)]));
-                }
-                for step in guide.steps {
-                    // The host may pass a catalog id (localized here) or host-authored text.
-                    FileView::detail(ui, app.tr(step));
-                }
-            }
-        } else if needs_sign_out_attention(&view) {
-            retry_sign_out_clicked = sign_out_controls(app, ui, &view);
-        } else if view.sign_in_visible && !upgrade_required {
-            if view.sign_in_state == SignInState::Idle && pending.is_none() {
-                FileView::detail(ui, &chat_review_sign_in);
-            }
-            sign_in_controls(app, ui, &view, "account:start", "account:sign_in", "account:sign_in_browser", "account:sign_in_cancel");
-            if pending.is_some() {
-                FileView::detail(ui, &action_pending);
-            }
-        } else if !upgrade_required {
-            FileView::detail(ui, &unavailable);
+    fn show_handle(self) -> &'static str {
+        match self {
+            Self::Chat => "agent_chat:show_sign_in",
+            Self::Review => "review:show_sign_in",
         }
-        if upgrade_required {
-            show_upgrade_prompt(app, ui, "account_upgrade", "account:upgrade");
-        }
-        if let Some(code) = notice.filter(|code| *code != RefusalCode::VersionUnsupported) {
-            text(ui, &refusal_text(app, code), Text::Error("account_notice"));
-        }
-    });
-
-    if let Some(label) = &view.own_model_label {
-        let own_title = app.tr("account.own_model_title").to_string();
-        FileView::section(ui, &own_title, t.space_10, |ui| {
-            FileView::detail(ui, label);
-        });
     }
-
-    if retry_sign_out_clicked {
-        app.account.request(Action::SignOut);
-    }
-    if sign_out_clicked {
-        app.account.request(Action::SignOut);
-    }
-    if switch_clicked {
-        app.account.request(Action::SwitchAccount);
-    }
-    true
 }
 
 /// What the permanent account button shows. Text carries the meaning; colour only reinforces it.
@@ -192,7 +66,15 @@ const ACCOUNT_PADDING: f32 = 8.0;
 /// The state the permanent account entry is in, or `None` when this build offers no entry (no
 /// installed port, or no sign-in action to offer).
 fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
-    if !menu_available(app) {
+    // The entry exists only where this build offers an account: an installed port and either a
+    // signed-in account, an explicit sign-in action or sign-out cleanup.
+    if !app.account.is_installed()
+        || !(view.signed_in
+            || view.sign_in_visible
+            || view.sign_in_state.recovering()
+            || needs_sign_out_attention(view)
+            || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)))
+    {
         return None;
     }
     if view.sign_in_state.recovering() {
@@ -327,11 +209,15 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     let reported = Id::new("account_panel_opened");
     let restore_focus = Id::new("account_panel_restore_focus");
     let was_open = ui.ctx().data(|data| data.get_temp::<bool>(reported).unwrap_or(false));
-    let panel = Container::new(ui.ctx(), Surface::Popup)
+    // A feature prompt asked for the panel in the same press that started sign-in. The popup is
+    // opened through its remembered state, so it opens without a second press on the button.
+    let requested = ui.ctx().data_mut(|data| data.remove_temp::<bool>(Id::new("account_panel_requested")).unwrap_or(false));
+    let popup = Container::new(ui.ctx(), Surface::Popup)
         .menu(&response)
         .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
-        .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK)
-        .show(|ui| super::account_panel(app, ui));
+        .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK);
+    let popup = if requested { popup.open_memory(Some(egui::SetOpenCommand::Bool(true))) } else { popup };
+    let panel = popup.show(|ui| super::account_panel(app, ui));
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     // A click on the open button toggles the popup closed; an outside click is left to the control
     // the person clicked. Escape and the toggle return focus to the account button, so a keyboard
@@ -358,20 +244,6 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
             data.remove_temp::<bool>(restore_focus);
         });
     }
-}
-
-/// Whether this build offers the permanent account entry at all: an installed port and either a
-/// signed-in account, an explicit sign-in action or sign-out cleanup.
-pub(crate) fn menu_available(app: &SolveApp) -> bool {
-    if !app.account.is_installed() {
-        return false;
-    }
-    let view = app.account.view();
-    view.signed_in
-        || view.sign_in_visible
-        || view.sign_in_state.recovering()
-        || needs_sign_out_attention(view)
-        || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
 }
 
 /// The account panel's fixed width, borders and inner padding included.
@@ -682,15 +554,16 @@ fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView) -> bool {
 }
 
 /// An in-place product-account prompt for AI Chat or Review. It never replaces or speaks for the
-/// selected agent/model's own authentication.
+/// selected agent/model's own authentication. The prompt is one line and holds no sign-in code,
+/// copy, cancel or browser control: it leads to the account panel, where the flow continues.
 pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptContext) -> bool {
-    show_inline_sign_in(app, ui, context.message(), context.handle())
+    show_inline_sign_in(app, ui, context)
 }
 
-/// The short code and explicit actions, with a manual address behind a disclosure. Shared by the
-/// account menu and the Chat/Review inline prompts so both surfaces can finish the same flow.
-/// The browser action is requested only on the platform gesture that activated this button; an
-/// app-injected press, a mixed gesture, or a replayed synthetic key cannot launch it.
+/// The short code and explicit actions, with a manual address behind a disclosure. The account
+/// panel is the one surface that finishes a device-code sign-in, so Chat and Review prompts only
+/// lead here. The browser action is requested only on the platform gesture that activated this
+/// button; an app-injected press, a mixed gesture, or a replayed synthetic key cannot launch it.
 fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, surface: &str, browser_handle: &str, cancel_handle: &str) -> bool {
     let t = Tokens::get();
     let prompt = view.sign_in_prompt.as_ref();
@@ -764,33 +637,99 @@ pub(super) fn manual_address(uri: &str) -> Option<&str> {
         .then_some(address)
 }
 
-/// A local, in-place sign-in prompt for a refusal surface such as Chat or Review. It only
-/// enqueues the same explicit action the account menu uses; it never opens a browser itself.
-/// While a login waits it shows the same code, copy, browser and cancel controls
-/// as the account menu, so the surface that refused the operation can complete the flow.
-/// `handle` must be unique on the surface so scripted UI checks can address the button.
-pub fn show_inline_sign_in(app: &mut SolveApp, ui: &mut Ui, message_id: &str, handle: &str) -> bool {
+/// The one-line product-account prompt for Chat or Review.
+///
+/// Signed out it shows the context message with a lock mark and **Sign in**: that press asks the
+/// account button to open its panel and enqueues the same explicit sign-in action the panel uses.
+/// While the attempt this surface started is running it says to finish in the browser and offers
+/// **Show sign-in**, which only opens the panel. It never repeats the code, copy, cancel or
+/// browser controls; those belong to the panel. It never opens a browser itself.
+fn show_inline_sign_in(app: &mut SolveApp, ui: &mut Ui, context: PromptContext) -> bool {
     if !app.account.is_installed() {
         return false;
     }
     if upgrade_required(app.account.view(), app.account.notice().map(|refusal| refusal.code)) {
-        show_upgrade_prompt(app, ui, "account_context_upgrade", &format!("{handle}:upgrade"));
+        show_upgrade_prompt(app, ui, "account_context_upgrade", &format!("{}:upgrade", context.handle()));
         ui.add_space(Tokens::get().space_4);
         return true;
     }
     if !app.account.view().product_sign_in_required() {
         return false;
     }
-    let view = app.account.view().clone();
-    if view.sign_in_state == SignInState::Idle {
-        FileView::detail(ui, app.tr(message_id));
-    }
-    sign_in_controls(app, ui, &view, handle, handle, &format!("{handle}:browser"), &format!("{handle}:cancel"));
-    if let Some(notice) = app.account.notice() {
-        text(ui, &refusal_text(app, notice.code), Text::Error("account_context_notice"));
-    }
-    ui.add_space(Tokens::get().space_4);
+    let in_progress = app.account.view().sign_in_state.pending() || app.account.pending_action() == Some(Action::SignIn);
+    prompt_line(app, ui, context, in_progress);
     true
+}
+
+/// The prompt's single row: a lock mark, the context message from the catalogs, and the one
+/// action at the row's end. The message is elided rather than wrapped, so the Chat strip above
+/// the page and the Review panel keep one line.
+fn prompt_line(app: &mut SolveApp, ui: &mut Ui, context: PromptContext, in_progress: bool) {
+    let t = Tokens::get();
+    let height = t.control_height;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mark = Rect::from_center_size(pos2(rect.left() + t.space_16, rect.center().y), vec2(t.space_16, t.space_16));
+    crate::icons::glyphs::badge(ui.painter(), mark, "lock", t.text_dim);
+    let action = app.tr(if in_progress { "account.show_sign_in" } else { "account.sign_in" }).to_string();
+    let font = FontId::proportional(t.font_button);
+    let action_width = ui.painter().layout_no_wrap(action.clone(), font, t.form_ink).size().x + t.space_16 * 2.0;
+    let button_rect =
+        Rect::from_min_max(pos2(rect.right() - action_width.min(rect.width() * 0.5), rect.top()), pos2(rect.right(), rect.bottom()));
+    let handle = if in_progress { context.show_handle() } else { context.handle() };
+    let response = crate::ui_kit::button_at(ui, handle, button_rect, action, Button::Small);
+    publish(handle, &response);
+    if response.clicked() {
+        request_account_panel(ui.ctx());
+        if !in_progress {
+            start_prompt_sign_in(ui.ctx(), context);
+            app.account.request(Action::SignIn);
+        }
+    }
+    let text_left = mark.right() + t.space_8;
+    let text_right = (button_rect.left() - t.space_8).max(text_left);
+    if text_right <= text_left {
+        return;
+    }
+    let message_id = if in_progress { "account.sign_in_in_browser" } else { context.message() };
+    let message = app.tr(message_id).to_string();
+    let text_rect = Rect::from_min_max(pos2(text_left, rect.top()), pos2(text_right, rect.bottom()));
+    let label = ui.put(
+        text_rect,
+        egui::Label::new(egui::RichText::new(&message).font(FontId::proportional(t.font_body)).color(t.text)).truncate(),
+    );
+    label.backing_on_hover_text(&message);
+}
+
+/// Ask the permanent account button to open its panel on the next frame. Feature prompts use it
+/// when their one button is pressed; the button owns the panel and its remembered open state.
+pub(crate) fn request_account_panel(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(Id::new("account_panel_requested"), true));
+    ctx.request_repaint();
+}
+
+/// Remember that the person started sign-in from a feature prompt, so that completing it returns
+/// keyboard focus to that surface.
+fn start_prompt_sign_in(ctx: &egui::Context, context: PromptContext) {
+    ctx.data_mut(|data| data.insert_temp(Id::new("account_prompt_started"), context));
+}
+
+/// Whether the sign-in this prompt started has just completed, once. The Chat and Review panels
+/// call it every frame, including after the prompt disappears, and move keyboard focus back into
+/// their own surface. A failed, expired or closed attempt stops tracking here.
+pub(crate) fn take_prompt_focus_return(app: &SolveApp, ctx: &egui::Context, context: PromptContext) -> bool {
+    let started = Id::new("account_prompt_started");
+    if ctx.data(|data| data.get_temp::<PromptContext>(started)) != Some(context) {
+        return false;
+    }
+    let view = app.account.view();
+    if view.signed_in {
+        ctx.data_mut(|data| data.remove_temp::<PromptContext>(started));
+        return true;
+    }
+    if !view.sign_in_visible || matches!(view.sign_in_state, SignInState::Expired | SignInState::Failed) {
+        ctx.data_mut(|data| data.remove_temp::<PromptContext>(started));
+    }
+    false
 }
 
 fn device_code_expired(code: &super::DeviceCode) -> bool {
