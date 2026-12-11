@@ -1511,7 +1511,7 @@ fn tickets_recovery_waits_for_a_save_in_this_checkout() {
     ui::save_job::end_test_save(&mut goal.app);
     ui::tickets::tick(&mut goal.app);
     assert!(!ui::tickets::test_recovery_pending(&goal.app), "recovery runs once the save is done");
-    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], "completed");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["completed"], true);
     ui::tickets::tick(&mut goal.app);
     let until = Instant::now() + Duration::from_secs(10);
     while !goal.app.file_load.idle() {
@@ -1530,7 +1530,7 @@ fn tickets_recovery_notice_and_reload_follow_the_publication() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "recovered".into(), paths: vec![path.clone()] },
     ]);
-    assert_eq!(goal.state()["workItemsUnrecorded"]["recovered"], "completed");
+    assert_eq!(goal.state()["workItemsUnrecorded"]["recovered"]["completed"], true);
     ui::tickets::tick(&mut goal.app);
     let until = Instant::now() + Duration::from_secs(10);
     while !goal.app.file_load.idle() {
@@ -1543,7 +1543,14 @@ fn tickets_recovery_notice_and_reload_follow_the_publication() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationRestored { action: "restored".into(), paths: vec![path] },
     ]);
-    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], "undone");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["undone"], true);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "again".into(), paths: Vec::new() },
+        intcad_project::work_items::Recovery::PublicationRestored { action: "again".into(), paths: Vec::new() },
+    ]);
+    let combined = ui::tickets::test_recovery_page(&goal.app);
+    assert_eq!(combined["recovered"]["completed"], true, "{combined}");
+    assert_eq!(combined["recovered"]["undone"], true, "{combined}");
 }
 
 #[test]
@@ -1646,6 +1653,47 @@ fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
     assert_eq!(state["workItemsDeliveryChange"]["status"], "failed", "{state}");
     assert!(state["workItemsDeliveryChange"]["error"].as_str()
         .is_some_and(|error| error.contains("Wait for the current save")), "{state}");
+}
+
+#[test]
+fn tickets_guard_isolates_a_right_to_left_path() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("עברית.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    session.path = Some(path.to_string_lossy().into_owned());
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    ui::documents::open_tab(&mut goal.app, session).unwrap();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap_err();
+    assert!(error.contains("עברית.sc"), "{error}");
+    assert!(error.contains('\u{2068}') && error.contains('\u{2069}'), "the path is bidi-isolated: {error}");
+}
+
+#[test]
+fn tickets_guard_refusal_clears_after_a_successful_open() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let open = |goal: &mut Goal| goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    }));
+    open(&mut goal).unwrap_err();
+    assert!(goal.state()["workItems"]["comparisonError"].as_str()
+        .is_some_and(|error| error.contains("Save or discard")), "the refusal is shown");
+    goal.app.run("file.save", json!({})).unwrap();
+    assert!(!goal.app.session.is_dirty());
+    open(&mut goal).unwrap();
+    assert!(goal.state()["workItems"]["comparisonError"].is_null(), "the next open clears the refusal");
 }
 
 #[test]
