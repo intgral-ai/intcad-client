@@ -313,11 +313,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
             action = true;
         }
     } else if view.signed_in {
-        let blocked = view.tool_blocked.filter(|code| {
-            !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld | RefusalCode::VersionUnsupported)
-        });
-        action |= signed_in_panel(app, ui, &view, blocked, busy, focus_on_open);
-        notice = notice.filter(|code| Some(*code) != blocked);
+        (action, notice) = signed_in_panel(app, ui, &view, notice, busy, focus_on_open);
     } else if view.sign_in_visible {
         action |= signed_out_panel(app, ui, &view, busy, focus_on_open);
     } else {
@@ -366,10 +362,10 @@ fn signed_in_panel(
     app: &mut SolveApp,
     ui: &mut Ui,
     view: &AccountView,
-    blocked: Option<RefusalCode>,
+    notice: Option<RefusalCode>,
     pending: Option<Action>,
     focus_on_open: bool,
-) -> bool {
+) -> (bool, Option<RefusalCode>) {
     let t = Tokens::get();
     let mut action = false;
     ui.add_space(t.space_8);
@@ -379,13 +375,20 @@ fn signed_in_panel(
     text(ui, &heading, Text::Heading("account_panel_credits"));
     ui.add_space(t.space_4);
     balance_row(app, ui, view);
-    if view.held > 0 {
+    let balance_reason = if view.held > 0 {
         let held = crate::i18n::format("account.panel_held", &[("held", &view.held.to_string())]);
         text(ui, &held, Text::Note("account_panel_held"));
+        Some(RefusalCode::CreditsHeld)
     } else if view.available == Some(0) && !view.credits_stale {
         let zero = app.tr(if view.chat_available { "account.zero_credits_chat" } else { "account.zero_credits" }).to_string();
         text(ui, &zero, Text::Error("account_panel_zero"));
-    }
+        Some(RefusalCode::CreditsExhausted)
+    } else {
+        None
+    };
+    let blocked = view.tool_blocked.filter(|code| {
+        !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld | RefusalCode::VersionUnsupported)
+    });
     if let Some(code) = blocked {
         ui.add_space(t.space_8);
         text(ui, &refusal_text(app, code), Text::Error("account_panel_blocked"));
@@ -432,7 +435,8 @@ fn signed_in_panel(
     });
     ui.add_space(t.space_16);
     delete_account_disclosure(app, ui);
-    action
+    let notice = notice.filter(|&code| Some(code) != balance_reason && Some(code) != blocked);
+    (action, notice)
 }
 
 /// The account mark, email and product name. With no known email, the product name stands in and

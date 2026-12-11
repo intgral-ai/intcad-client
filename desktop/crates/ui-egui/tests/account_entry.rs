@@ -489,6 +489,76 @@ fn signed_in_panel_shows_a_matching_action_notice_only_in_the_balance_group() {
 }
 
 #[test]
+fn exhausted_credit_notice_is_suppressed_only_when_the_zero_line_is_visible() {
+    let message = "No credits are available for new billed operations.";
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(0);
+    view.tool_blocked = Some(RefusalCode::CreditsExhausted);
+    let (mut port, view, _) = ScriptPort::new(view);
+    port.refresh_refusal = Some(RefusalCode::CreditsExhausted);
+    let mut h = harness_with_port(port, 800.0);
+    h.app.account.request(Action::RefreshStatus);
+    tick(&mut h, 1);
+    open_panel(&mut h);
+
+    for (available, stale, held, shows_zero) in [
+        (Some(0), false, 0, true),
+        (Some(0), true, 0, false),
+        (None, false, 0, false),
+        (Some(5), false, 0, false),
+        (Some(0), false, 5, false),
+    ] {
+        set_view(&mut h, &view, |view| {
+            view.available = available;
+            view.credits_stale = stale;
+            view.held = held;
+        });
+        let occurrences = h
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == message))
+            .count();
+        assert_eq!(occurrences, 1, "one exhausted explanation with available={available:?}, stale={stale}, held={held}");
+        assert_eq!(scenario::rect_of("dialog:report:account_panel_zero").is_some(), shows_zero);
+        assert_eq!(scenario::rect_of("dialog:report:account_panel_notice").is_some(), !shows_zero);
+    }
+}
+
+#[test]
+fn held_credit_notice_is_suppressed_only_when_the_held_line_is_visible() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(0);
+    view.held = 5;
+    view.tool_blocked = Some(RefusalCode::CreditsHeld);
+    let (mut port, view, _) = ScriptPort::new(view);
+    port.refresh_refusal = Some(RefusalCode::CreditsHeld);
+    let mut h = harness_with_port(port, 800.0);
+    h.app.account.request(Action::RefreshStatus);
+    tick(&mut h, 1);
+    open_panel(&mut h);
+
+    for (available, stale, held) in [(Some(0), false, 5), (Some(5), false, 5), (Some(0), true, 5), (Some(0), false, 0), (None, false, 0)] {
+        set_view(&mut h, &view, |view| {
+            view.available = available;
+            view.credits_stale = stale;
+            view.held = held;
+        });
+        let shows_held = held > 0;
+        assert_eq!(painted(&h, "5 held until earlier work settles"), shows_held);
+        assert_eq!(
+            painted(&h, "Credits are held until earlier operations settle."),
+            !shows_held,
+            "the held notice is needed only when there is no held line: available={available:?}, stale={stale}, held={held}"
+        );
+        assert_eq!(scenario::rect_of("dialog:report:account_panel_notice").is_some(), !shows_held);
+    }
+}
+
+#[test]
 fn zero_balance_mentions_chat_only_when_available() {
     let mut view = AccountView::signed_out();
     view.signed_in = true;
