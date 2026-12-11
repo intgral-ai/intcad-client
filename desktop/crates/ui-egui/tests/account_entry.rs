@@ -1,0 +1,911 @@
+//! The account entry's integration harness (Client #139).
+//!
+//! The account button, panel and prompts are drawn by the real app headless, with a
+//! [`ScriptPort`] in place of the host's account port. Later tests in this file drive the
+//! surfaces by clicking them and reading the recorded explicit actions; these checks prove the
+//! harness draws the signed-out desktop window and that the account button stays present, names
+//! the account and its credits, and compacts without hiding.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::sync::{Arc, Mutex};
+
+use intcad_entitlement::Refusal;
+use intcad_entitlement::RefusalCode;
+use serde_json::json;
+use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView, SignInState, State, Timestamp};
+use solidcraft_ui_egui::i18n::Locale;
+use solidcraft_ui_egui::scenario::{self, Harness};
+use solidcraft_ui_egui::theme::Tokens;
+use solidcraft_ui_egui::titlebar;
+
+/// A port that shows the view the test shares with it and records every explicit action the UI
+/// sends it.
+struct ScriptPort {
+    view: Arc<Mutex<AccountView>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl ScriptPort {
+    fn new(view: AccountView) -> (Self, Arc<Mutex<AccountView>>, Arc<Mutex<Vec<&'static str>>>) {
+        let view = Arc::new(Mutex::new(view));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        (Self { view: view.clone(), calls: calls.clone() }, view, calls)
+    }
+
+    /// One explicit action, in the order the UI sent it.
+    fn record(&self, call: &'static str) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl AccountPort for ScriptPort {
+    fn view(&self) -> AccountView {
+        self.view.lock().unwrap().clone()
+    }
+
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+        Ok(self.view())
+    }
+
+    fn sign_in(&mut self) -> Result<(), Refusal> {
+        self.record("sign_in");
+        self.view.lock().unwrap().sign_in_state = SignInState::Starting;
+        Ok(())
+    }
+
+    fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
+        self.record("cancel_sign_in");
+        let mut view = self.view.lock().unwrap();
+        view.sign_in_state = SignInState::Idle;
+        view.sign_in_prompt = None;
+        Ok(())
+    }
+
+    fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
+        self.record("open_sign_in_browser");
+        Ok(())
+    }
+
+    fn sign_out(&mut self) -> Result<(), Refusal> {
+        self.record("sign_out");
+        Ok(())
+    }
+
+    fn switch_account(&mut self) -> Result<(), Refusal> {
+        self.record("switch_account");
+        Ok(())
+    }
+
+    fn delete_account_guide(&self) -> DeleteAccountGuide {
+        DeleteAccountGuide {
+            help_url: "https://intcad.example/help/account",
+            steps: &["Open the Intcad account page.", "Delete the account."],
+        }
+    }
+
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
+        Ok(DeviceCode {
+            user_code: "ABCD-1234".into(),
+            verification_uri: "https://intcad.example/device".into(),
+            expires_at: Timestamp(0),
+        })
+    }
+
+    fn own_model_view(&self) -> Option<OwnModelView> {
+        None
+    }
+
+    fn panel_opened(&mut self) {
+        self.record("panel_opened");
+    }
+
+    fn refresh_credits(&mut self) {
+        self.record("refresh_credits");
+    }
+}
+
+/// The real app in a headless egui context, its home page closed and its custom title bar drawn
+/// at `width`, with the script port installed as the account host. The test shares the port's
+/// mutable view, so later checks can move the window between account states.
+fn harness(view: AccountView, width: f32) -> (Harness, Arc<Mutex<AccountView>>, Arc<Mutex<Vec<&'static str>>>) {
+    let (port, view, calls) = ScriptPort::new(view);
+    let mut h = Harness::new();
+    h.app.account = State::with_port(Box::new(port));
+    h.app.home.open = false;
+    h.app.custom_titlebar = true;
+    h.call("ui.resize", json!({"width": width, "height": 720}));
+    (h, view, calls)
+}
+
+/// The desktop host's logic tick: draw `frames` frames, then give the account state the chance to
+/// poll the port and run queued actions outside a paint pass.
+fn tick(h: &mut Harness, frames: usize) {
+    h.frames(frames);
+    h.app.account.process_actions();
+}
+
+/// Replace the scripted view, adopt it outside a frame, then draw the adopted state.
+fn set_view(h: &mut Harness, view: &Arc<Mutex<AccountView>>, change: impl FnOnce(&mut AccountView)) {
+    change(&mut view.lock().unwrap());
+    tick(h, 1);
+    h.frames(1);
+}
+
+/// Whether the last frame painted `text` (a painter galley, not a widget label).
+fn painted(h: &Harness, text: &str) -> bool {
+    painted_ink(h, text).is_some()
+}
+
+/// The ink of the last frame's painted `text`.
+fn painted_ink(h: &Harness, text: &str) -> Option<egui::Color32> {
+    h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == text => Some(drawn.fallback_color),
+        _ => None,
+    })
+}
+
+#[test]
+fn harness_draws_a_signed_out_window() {
+    let (mut h, _view, calls) = harness(AccountView::signed_out(), 1400.0);
+    h.frames(3);
+    assert!(scenario::rect_of("titlebar:report").is_some(), "the custom title bar is drawn");
+    assert!(calls.lock().unwrap().is_empty(), "drawing a window sends the host no action");
+}
+
+#[test]
+fn account_button_is_present_at_every_width() {
+    for width in [520.0, 700.0, 800.0, 1100.0, 1600.0] {
+        let (mut h, _view, _calls) = harness(AccountView::signed_out(), width);
+        tick(&mut h, 3);
+        let account = scenario::rect_of("titlebar:account").unwrap_or_else(|| panic!("no account button at {width} px"));
+        let report = scenario::rect_of("titlebar:report").unwrap_or_else(|| panic!("no Report a bug at {width} px"));
+        assert!(h.widget("Account: Sign in").is_some(), "at {width} px the button is named for the sign-in action");
+        assert!(!account.intersects(report), "at {width} px the account button {account:?} covers Report a bug {report:?}");
+        if let Some(version) = scenario::rect_of("titlebar:version") {
+            assert!(!account.intersects(version), "at {width} px the account button {account:?} covers the version {version:?}");
+        }
+        assert!(
+            account.right() <= width - titlebar::WIDTH,
+            "at {width} px the account button {account:?} runs into the window buttons starting at {}",
+            width - titlebar::WIDTH
+        );
+    }
+}
+
+#[test]
+fn at_520_px_the_widest_translated_sign_in_compacts() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    let (language, _, _) = ["en", "ar", "he", "ja", "vi", "zh"]
+        .into_iter()
+        .map(|language| {
+            h.app.preferences.language = language.into();
+            tick(&mut h, 3);
+            let label = Locale::for_language(language).text("account.sign_in");
+            let width = painted_rect(&h, label).expect("the wide entry paints the translated label").width();
+            (language, label, width)
+        })
+        .max_by(|(_, _, left), (_, _, right)| left.total_cmp(right))
+        .unwrap();
+    h.app.preferences.language = language.into();
+    h.call("ui.resize", json!({"width": 520, "height": 720}));
+    tick(&mut h, 3);
+    let account = scenario::rect_of("titlebar:account").expect("the narrow entry remains available");
+    assert_eq!(account.width(), 32.0, "the widest label ({language}) falls back to the compact entry");
+    assert!(account.right() <= 520.0 - titlebar::WIDTH, "the account entry overlaps the window controls");
+}
+
+#[test]
+fn signed_in_button_names_the_account_and_credits() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    assert!(
+        h.widget("Account: name@example.com, 128 credits available").is_some(),
+        "the button's accessible name states the account and its available credits"
+    );
+}
+
+#[test]
+fn the_button_compacts_to_its_mark_without_hiding() {
+    for width in [520.0, 1600.0] {
+        let (mut h, view, _calls) = harness(AccountView::signed_out(), width);
+        tick(&mut h, 2);
+        let account = scenario::rect_of("titlebar:account").unwrap();
+        if width < 640.0 {
+            assert_eq!(account.width(), 32.0, "the compact entry is one 32 px square");
+            assert!(!painted(&h, "Sign in"), "the compact entry does not paint its full label");
+        } else {
+            assert!(account.width() > 32.0, "the full label fits at {width} px");
+            assert!(painted(&h, "Sign in"), "the full entry paints Sign in");
+        }
+        set_view(&mut h, &view, |view| {
+            view.signed_in = true;
+            view.sign_in_visible = false;
+            view.account_email = Some("name@example.com".into());
+            view.available = Some(128);
+            view.tool_blocked = None;
+        });
+        let account = scenario::rect_of("titlebar:account").unwrap();
+        if width < 640.0 {
+            assert_eq!(account.width(), 32.0, "the signed-in compact entry keeps its 32 px square");
+            assert!(painted(&h, "N"), "the initial identifies the signed-in account");
+            assert!(!painted(&h, "128"), "the compact entry does not paint the balance");
+        } else {
+            assert!(painted(&h, "128"), "the full entry paints the available credits");
+        }
+    }
+}
+
+#[test]
+fn zero_credits_reads_zero() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(0);
+        view.tool_blocked = Some(intcad_entitlement::RefusalCode::CreditsExhausted);
+    });
+    assert!(h.widget("Account: name@example.com, 0 credits available").is_some());
+    assert!(painted(&h, "0"), "the button itself says zero, not just its tooltip");
+    assert_eq!(painted_ink(&h, "0"), Some(Tokens::get().form_error), "a fresh zero uses the error ink");
+}
+
+#[test]
+fn a_stale_zero_keeps_neutral_ink() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(0);
+        view.credits_stale = true;
+    });
+    assert!(h.widget("Account: name@example.com, 0 credits available").is_some());
+    assert_eq!(
+        painted_ink(&h, "0"),
+        Some(Tokens::get().app_bar_text),
+        "a stale last-known zero is neutral, not an error"
+    );
+}
+
+#[test]
+fn unknown_credits_are_not_an_error() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = None;
+        view.tool_blocked = None;
+    });
+    assert!(h.widget("Account: name@example.com, credits unknown").is_some());
+    assert!(painted(&h, "…"), "an unknown balance reads as an ellipsis, never as zero");
+    assert!(h.widget("Account: name@example.com, 0 credits available").is_none());
+}
+
+/// Click the control published at `handle`, as a person would.
+fn click(h: &mut Harness, handle: &str) {
+    let at = scenario::handle_at(handle).unwrap_or_else(|| panic!("`{handle}` is not on screen"));
+    h.call("ui.move", json!({"x": at.x, "y": at.y}));
+    h.call("ui.click", json!({"x": at.x, "y": at.y}));
+}
+
+/// Open the account panel from the title-bar button and settle the new surface.
+fn open_panel(h: &mut Harness) {
+    click(h, "titlebar:account");
+    tick(h, 3);
+}
+
+/// Open the Assistant (Chat) panel. The native page has no view headless, so the panel draws
+/// its own surface with the host's view marked available: the reserved strip above the page is
+/// the Chat prompt the desktop shows.
+fn open_chat(h: &mut Harness) {
+    h.app.preferences.ai_features = true;
+    solidcraft_ui_egui::agent_chat::web::set_host(&mut h.app, true);
+    h.app.agent_chat.open = true;
+    tick(h, 3);
+}
+
+/// Open Review's panel beside the right rail.
+fn open_review(h: &mut Harness) {
+    h.app.preferences.right_rail = true;
+    h.app.preferences.right_rail_open = "review".into();
+    tick(h, 3);
+}
+
+/// The rect of the last frame's painted `text`, when it is a single painter galley.
+fn painted_rect(h: &Harness, text: &str) -> Option<egui::Rect> {
+    h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == text => Some(drawn.galley.rect.translate(drawn.pos.to_vec2())),
+        _ => None,
+    })
+}
+
+#[test]
+fn panel_opening_is_reported_once() {
+    let (mut h, _view, calls) = harness(AccountView::signed_out(), 800.0);
+    click(&mut h, "titlebar:account");
+    tick(&mut h, 3);
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+        recorded.iter().filter(|call| **call == "panel_opened").count(),
+        1,
+        "opening the panel once reports it once, not on every frame: {recorded:?}"
+    );
+    tick(&mut h, 2);
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.iter().filter(|call| **call == "panel_opened").count(), 1, "the open panel does not keep reporting itself: {recorded:?}");
+}
+
+#[test]
+fn signed_out_panel_has_one_primary_action() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the signed-out panel offers sign-in");
+    assert!(h.widget("Sign in with browser").is_some(), "the panel names the browser action");
+    assert!(scenario::handle_at("account:sign_out").is_none(), "the signed-out panel offers no sign-out");
+    assert!(scenario::handle_at("account:switch_account").is_none(), "the signed-out panel offers no account switch");
+}
+
+#[test]
+fn account_panel_sign_in_buttons_use_form_geometry() {
+    for (state, label) in [(SignInState::Idle, "Sign in with browser"), (SignInState::Failed, "Try signing in again")] {
+        let mut view = AccountView::signed_out();
+        view.sign_in_state = state;
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        let primary = scenario::rect_of("account:sign_in").expect("the panel offers a primary action");
+        let t = Tokens::get();
+        assert!(h.widget(label).is_some(), "the panel offers {label}");
+        assert!(
+            primary.width() < 320.0 - 2.0 * t.space_16 && primary.height() >= t.control_height,
+            "{label} uses content width and standard control height, got {primary:?}"
+        );
+    }
+}
+
+#[test]
+fn the_panel_stays_open_when_the_window_loses_focus() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the panel is open before the browser takes focus");
+    h.frame_with(vec![egui::Event::WindowFocused(false)]);
+    h.frames(2);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the panel remains while another window has focus");
+}
+
+#[test]
+fn signed_in_panel_shows_email_and_credits() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("name@example.com").is_some(), "the panel names the signed-in account");
+    assert!(h.widget("128 available").is_some(), "the panel states the available credits");
+    assert!(scenario::handle_at("account:sign_out").is_some(), "the signed-in panel offers sign-out");
+    assert!(scenario::handle_at("account:switch_account").is_some(), "the signed-in panel offers an account switch");
+    assert!(scenario::handle_at("account:refresh_credits").is_none(), "fresh credits offer no refresh");
+}
+
+#[test]
+fn zero_balance_mentions_chat_only_when_available() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(0);
+    view.chat_available = true;
+    let (mut h, view, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    let chat = "No credits are available for billed tools. Chat still works.";
+    let neutral = "No credits are available for new billed operations.";
+    assert!(painted(&h, chat));
+    assert!(!painted(&h, neutral));
+    set_view(&mut h, &view, |view| view.chat_available = false);
+    assert!(!painted(&h, chat), "a fresh zero cannot promise Chat while it is unavailable");
+    assert!(painted(&h, neutral));
+}
+
+#[test]
+fn hebrew_account_button_has_a_reading_order_name() {
+    let (mut h, _, _) = harness(AccountView::signed_out(), 800.0);
+    h.app.preferences.language = "he".into();
+    tick(&mut h, 3);
+    let label = Locale::for_language("he").reading("account.a11y_signed_out");
+    let [x, y] = h.widget(label).expect("the button exposes the reading-order Hebrew name");
+    assert!(scenario::rect_of("titlebar:account").unwrap().contains(egui::pos2(x as f32, y as f32)));
+}
+
+#[test]
+fn hebrew_panel_places_the_mark_to_the_right_of_the_email() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.account_email = Some("name@example.com".into());
+    let (mut h, _, _) = harness(view, 800.0);
+    h.app.preferences.language = "he".into();
+    tick(&mut h, 3);
+    open_panel(&mut h);
+    let email = painted_rect(&h, "name@example.com").expect("the signed-in panel paints the email");
+    let mark = h
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Circle(circle) if circle.radius == Tokens::get().space_24 / 2.0 && (circle.center.y - email.center().y).abs() < 24.0 => {
+                Some(circle.center)
+            }
+            _ => None,
+        })
+        .expect("the signed-in panel paints the account mark");
+    assert!(mark.x > email.right(), "the Hebrew mark {mark:?} is to the right of the email {email:?}");
+}
+
+#[test]
+fn chinese_balance_paints_the_label_before_the_number() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(128);
+    let (mut h, _, _) = harness(view, 800.0);
+    h.app.preferences.language = "zh".into();
+    tick(&mut h, 3);
+    open_panel(&mut h);
+    let label = painted_rect(&h, "可用点数：").expect("the balance paints the label in the Chinese catalog pattern");
+    let number = h.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(drawn) if drawn.galley.text() == "128" && drawn.pos.y >= label.top() - Tokens::get().space_8 => Some(drawn.pos),
+        _ => None,
+    });
+    assert!(number.is_some_and(|number| label.right() <= number.x), "the label precedes the balance on its row");
+    assert!(h.widget("可用点数：128").is_some(), "the accessible balance matches the catalog pattern");
+}
+
+#[test]
+fn stale_credits_offer_refresh() {
+    let (mut h, view, calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.credits_stale = true;
+        view.credits_at = Some(Timestamp(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+        ));
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("128 available").is_some(), "a stale snapshot keeps its last known value");
+    assert!(painted(&h, "Not updated · Last checked just now"), "a stale snapshot says when it was last checked");
+    click(&mut h, "account:refresh_credits");
+    tick(&mut h, 1);
+    assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "refresh_credits"], "Refresh asks the host for fresh credits");
+}
+
+#[test]
+fn no_own_model_row() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.own_model_label = Some("Own model: local".into());
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("Your own model").is_none(), "the panel has no own-model section");
+    assert!(h.widget("Own model: local").is_none(), "the panel does not show the own-model label");
+}
+
+#[test]
+fn waiting_controls_keep_a_group_gap() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_state = SignInState::Waiting;
+    view.sign_in_prompt = Some(DeviceCode {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://intcad.example/device".into(),
+        expires_at: Timestamp(u64::MAX),
+    });
+    let (mut h, _view, _calls) = harness(view, 800.0);
+    open_panel(&mut h);
+    let space = Tokens::get().space_8;
+    let browser = scenario::rect_of("account:sign_in_browser").expect("the waiting panel offers Open sign-in page");
+    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the waiting panel offers Copy code");
+    let cancel = scenario::rect_of("account:sign_in_cancel").expect("the waiting panel offers Cancel");
+    assert!(
+        copy.left() - browser.right() >= space - 1.0,
+        "Open sign-in page and Copy code are {space_8} px apart: {browser:?} {copy:?}",
+        space_8 = space
+    );
+    assert!(
+        cancel.left() - copy.right() >= space - 1.0,
+        "Copy code and Cancel are {space_8} px apart: {copy:?} {cancel:?}",
+        space_8 = space
+    );
+}
+
+#[test]
+fn recovering_controls_keep_a_group_gap() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_visible = false;
+    view.sign_in_state = SignInState::Recovering;
+    let (mut h, _view, _calls) = harness(view, 800.0);
+    open_panel(&mut h);
+    let retry = scenario::rect_of("account:identity_retry").expect("the recovery panel offers Try again");
+    let sign_out = scenario::rect_of("account:sign_out").expect("the recovery panel offers Sign out");
+    let gap = sign_out.top() - retry.bottom();
+    assert!(
+        gap >= Tokens::get().space_8 - 1.0,
+        "Try again and Sign out are {gap} px apart, less than the panel's 8 px group gap: {retry:?} {sign_out:?}"
+    );
+}
+
+#[test]
+fn start_page_has_no_account_controls() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    h.app.home.open = true;
+    tick(&mut h, 3);
+    assert!(
+        scenario::handles("account:").is_empty(),
+        "the Start page shows no account controls: {:?}",
+        scenario::handles("account:")
+    );
+}
+
+/// The prompt row is one line: the message and its action share a row, and the message is not
+/// wrapped. The old full sign-in controls published `:browser`, `:cancel` and `:copy` handles.
+fn assert_one_line_prompt(h: &Harness, handle: &str, message: &str, action: &str) {
+    let button = scenario::rect_of(handle).unwrap_or_else(|| panic!("`{handle}` is not on screen"));
+    assert!(painted(h, message), "the prompt says {message:?}");
+    let text = painted_rect(h, message).unwrap_or_else(|| panic!("{message:?} is not painted"));
+    let drawn = h
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(galley) if galley.galley.text() == message => Some(galley),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(drawn.galley.rows.len(), 1, "the prompt message stays on one line: {message:?}");
+    assert!(!drawn.galley.elided, "the whole message is visible: {message:?}, width budget {} and action {button:?}", drawn.galley.job.wrap.max_width);
+    assert!(
+        h.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(drawn) if drawn.galley.text() == action => {
+                let bounds = drawn.galley.rect.translate(drawn.pos.to_vec2());
+                !drawn.galley.elided && button.contains_rect(bounds) && shape.clip_rect.contains_rect(bounds)
+            }
+            _ => false,
+        }),
+        "the full action label fits within the button: {action:?}"
+    );
+    assert!(text.center().y >= button.top() && text.center().y <= button.bottom(), "the message {text:?} and its action {button:?} share one row");
+    let (prefix, _) = handle.rsplit_once(':').unwrap();
+    for suffix in [":browser", ":cancel", ":copy"] {
+        assert!(
+            scenario::handles(&format!("{prefix}:sign_in{suffix}")).is_empty(),
+            "the prompt repeats no sign-in control `{prefix}:sign_in{suffix}`"
+        );
+    }
+}
+
+#[test]
+fn chat_prompt_is_one_line() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_chat(&mut h);
+    assert_one_line_prompt(&h, "agent_chat:sign_in", Locale::for_language("en").text("account.chat_prompt"), "Sign in");
+}
+
+#[test]
+fn centred_chat_sign_in_is_above_the_native_box_and_returns_focus() {
+    let (mut h, view, calls) = harness(AccountView::signed_out(), 1400.0);
+    h.app.preferences.agent_chat_centre = true;
+    open_chat(&mut h);
+    let panel = scenario::rect_of("agent_chat:panel").expect("the centred Chat box has a rectangle");
+    let grip = scenario::rect_of("agent_chat:centre_top").expect("the Chat box has a top resize edge");
+    let prompt = scenario::rect_of("agent_chat:sign_in").expect("the centred Chat box offers product sign-in");
+    assert_one_line_prompt(&h, "agent_chat:sign_in", "Sign in to use Chat.", "Sign in");
+    assert!(prompt.bottom() < grip.top() && !prompt.intersects(panel), "the prompt is above the box and its drag edge");
+    assert!(prompt.left() >= panel.left() && prompt.right() <= panel.right(), "the prompt aligns with the box");
+    click(&mut h, "agent_chat:sign_in");
+    tick(&mut h, 3);
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded.contains(&"sign_in") && recorded.contains(&"panel_opened"), "{recorded:?}");
+    assert!(scenario::rect_of("agent_chat:show_sign_in").is_some());
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::rect_of("agent_chat:sign_in").is_none());
+    assert!(scenario::rect_of("agent_chat:show_sign_in").is_none());
+    assert_eq!(scenario::rect_of("agent_chat:panel"), Some(panel), "normal-height Chat keeps its position");
+    let anchor = egui::Id::new("agent_chat:panel");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(anchor));
+    assert_eq!(h.ctx.read_response(anchor).map(|response| response.rect), Some(panel));
+}
+
+#[test]
+fn centred_chat_reserves_prompt_room_only_above_its_minimum_height() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 1400.0);
+    h.app.preferences.agent_chat_centre = true;
+    h.app.preferences.agent_chat_centre_height = 10_000.0;
+    solidcraft_ui_egui::agent_chat::web::set_clips(&mut h.app, true);
+    open_chat(&mut h);
+    let prompt = scenario::rect_of("agent_chat:sign_in").expect("a tall Chat box leaves room for sign-in");
+    let compact = scenario::rect_of("agent_chat:panel").unwrap();
+    let native = scenario::rect_of("agent_chat:web").unwrap();
+    assert!(prompt.bottom() < native.top(), "the prompt is outside the full native rectangle, even on a host that clips");
+    assert!(compact.height() >= 140.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.tool_blocked = None;
+    });
+    let expanded = scenario::rect_of("agent_chat:panel").unwrap();
+    assert_eq!(compact.bottom(), expanded.bottom());
+    assert!(compact.height() < expanded.height(), "only a visible prompt reserves room");
+
+    // Reduce the window by the space above the minimum box. The existing window chrome stays put.
+    h.call("ui.resize", json!({"width": 1400, "height": 720.0 - (expanded.height() - 140.0)}));
+    tick(&mut h, 3);
+    let short = scenario::rect_of("agent_chat:panel").unwrap();
+    assert!(short.height() <= 140.0 + Tokens::get().control_height);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = false;
+        view.sign_in_visible = true;
+    });
+    assert!(scenario::rect_of("agent_chat:sign_in").is_none(), "no prompt when the box and its grip use the available room");
+    assert_eq!(scenario::rect_of("agent_chat:panel"), Some(short), "the prompt never shrinks a minimum-height box");
+}
+
+#[test]
+fn review_prompt_is_one_line() {
+    for (state, handle, message, action) in [
+        (SignInState::Idle, "review:sign_in", "account.review_prompt", "account.prompt_sign_in"),
+        (SignInState::Starting, "review:show_sign_in", "account.prompt_sign_in_pending", "account.show_sign_in"),
+        (SignInState::Waiting, "review:show_sign_in", "account.prompt_sign_in_pending", "account.show_sign_in"),
+    ] {
+        let mut view = AccountView::signed_out();
+        view.sign_in_state = state;
+        let (mut h, _, _) = harness(view, 1400.0);
+        for language in ["en", "ar", "he", "ja", "vi", "zh"] {
+            h.app.preferences.language = language.into();
+            open_review(&mut h);
+            let locale = Locale::for_language(language);
+            assert_one_line_prompt(&h, handle, locale.text(message), locale.text(action));
+        }
+    }
+}
+
+#[test]
+fn hebrew_review_prompt_places_the_action_to_the_left_of_the_message() {
+    let (mut h, _, _) = harness(AccountView::signed_out(), 1400.0);
+    h.app.preferences.language = "he".into();
+    open_review(&mut h);
+    let message = Locale::for_language("he").text("account.review_prompt");
+    let text = painted_rect(&h, message).expect("the prompt paints its Hebrew message");
+    let action = scenario::rect_of("review:sign_in").unwrap();
+    assert!(action.right() <= text.left(), "the action is at the reading end of the Hebrew prompt");
+}
+
+#[test]
+fn contextual_upgrade_prompts_only_open_the_account_panel() {
+    for (open, prefix, handle, centred) in [
+        (open_chat as fn(&mut Harness), "agent_chat", "agent_chat:account", false),
+        (open_chat, "agent_chat", "agent_chat:account", true),
+        (open_review, "review", "review:show_account", false),
+    ] {
+        let mut view = AccountView::signed_out();
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.tool_blocked = Some(RefusalCode::VersionUnsupported);
+        let (mut h, _, calls) = harness(view, 1400.0);
+        h.app.preferences.agent_chat_centre = centred;
+        open(&mut h);
+        assert!(scenario::handles(prefix).iter().all(|(name, _)| !name.ends_with(":upgrade")), "{prefix} offers no upgrade action");
+        assert!(h.widget("Get the latest version").is_none());
+        assert_one_line_prompt(&h, handle, "Update required", "Account");
+        click(&mut h, handle);
+        tick(&mut h, 3);
+        assert!(scenario::handle_at("account:upgrade").is_some(), "the account panel owns the upgrade action");
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened"]);
+    }
+}
+
+#[test]
+fn prompt_sign_in_opens_the_panel() {
+    let (mut h, _view, calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    click(&mut h, "review:sign_in");
+    tick(&mut h, 3);
+    assert!(calls.lock().unwrap().contains(&"sign_in"), "Sign in starts the attempt: {:?}", calls.lock().unwrap());
+    assert!(
+        scenario::handle_at("account:sign_in").is_some() || scenario::handle_at("account:sign_in_browser").is_some(),
+        "the same press opens the account panel"
+    );
+}
+
+#[test]
+fn pending_prompt_offers_show_sign_in() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_state = SignInState::Waiting;
+    view.sign_in_prompt = Some(DeviceCode {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://intcad.example/device".into(),
+        expires_at: Timestamp(u64::MAX),
+    });
+    let (mut h, _view, calls) = harness(view, 1400.0);
+    open_review(&mut h);
+    assert!(painted(&h, "Sign-in in progress"), "the pending prompt describes progress before the browser opens");
+    assert!(scenario::handle_at("review:sign_in").is_none(), "a pending prompt does not start a second attempt");
+    for suffix in [":sign_in:browser", ":sign_in:cancel", ":sign_in:browser:copy"] {
+        assert!(scenario::handles(&format!("review{suffix}")).is_empty(), "the pending prompt has no `review{suffix}` control");
+    }
+    let show = scenario::handle_at("review:show_sign_in").expect("the pending prompt offers Show sign-in");
+    h.call("ui.move", json!({"x": show.x, "y": show.y}));
+    h.call("ui.click", json!({"x": show.x, "y": show.y}));
+    tick(&mut h, 3);
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        ["panel_opened"],
+        "Show sign-in only opens the panel; it does not start another attempt"
+    );
+    assert!(scenario::handle_at("account:sign_in_browser").is_some(), "the opened panel holds the waiting controls");
+}
+
+#[test]
+fn chat_prompt_completion_returns_focus_to_the_panel() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_chat(&mut h);
+    click(&mut h, "agent_chat:sign_in");
+    tick(&mut h, 2);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Waiting);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("agent_chat:sign_in").is_none(), "the prompt disappears after sign-in");
+    assert_eq!(
+        h.ctx.memory(|memory| memory.focused()),
+        Some(egui::Id::new("agent_chat:panel")),
+        "focus returns to the Chat panel the prompt disappeared from"
+    );
+}
+
+#[test]
+fn review_prompt_completion_returns_focus_to_its_first_control() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    click(&mut h, "review:sign_in");
+    tick(&mut h, 2);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Waiting);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("review:sign_in").is_none(), "the prompt disappears after sign-in");
+    let focused = h.ctx.memory(|memory| memory.focused()).expect("focus returns to the Review panel");
+    let rect = h.ctx.read_response(focused).map(|response| response.rect);
+    let run = scenario::rect_of("review:run").expect("the Review panel's first control is on screen");
+    assert!(
+        rect.is_some_and(|rect| rect.intersects(run)),
+        "focus returns to the Review panel's first control {run:?}, not {focused:?}"
+    );
+}
+
+#[test]
+fn escape_returns_focus_to_the_account_button() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 800.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    click(&mut h, "account:delete_account");
+    tick(&mut h, 1);
+    let account = egui::Id::new("titlebar:account");
+    let focused = h.ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some() && focused != Some(account), "focus moved into the panel: {focused:?}");
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("account:delete_account").is_none(), "Escape closes the panel");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(account), "Escape returns focus to the account button");
+}
+
+#[test]
+fn a_cancelled_review_attempt_cannot_move_focus_on_a_later_sign_in() {
+    let (mut h, view, calls) = harness(AccountView::signed_out(), 1400.0);
+    open_review(&mut h);
+    click(&mut h, "review:sign_in");
+    tick(&mut h, 3);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Waiting);
+    click(&mut h, "account:sign_in_cancel");
+    tick(&mut h, 3);
+    assert!(calls.lock().unwrap().contains(&"cancel_sign_in"));
+    assert_eq!(h.app.account.view().sign_in_state, SignInState::Idle);
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    open_panel(&mut h);
+    click(&mut h, "account:sign_in");
+    tick(&mut h, 3);
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    let titlebar = Some(egui::Id::new("titlebar:account"));
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), titlebar);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.sign_in_state = SignInState::Idle;
+    });
+    tick(&mut h, 2);
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), titlebar, "the old attempt no longer owns focus");
+}
+
+#[test]
+fn titlebar_account_paints_an_outline_when_focused() {
+    let (mut h, _, _) = harness(AccountView::signed_out(), 800.0);
+    tick(&mut h, 3);
+    h.ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("titlebar:account")));
+    tick(&mut h, 2);
+    let account = scenario::rect_of("titlebar:account").unwrap();
+    assert!(
+        h.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => account.contains_rect(rect.rect) && rect.rect.center() == account.center() && rect.stroke.width > 0.0,
+            _ => false,
+        }),
+        "keyboard focus paints a distinct account outline"
+    );
+}
+
+#[test]
+fn keyboard_opens_the_panel_activates_sign_in_and_escapes() {
+    let (mut h, _, calls) = harness(AccountView::signed_out(), 800.0);
+    tick(&mut h, 3);
+    let titlebar = egui::Id::new("titlebar:account");
+    h.ctx.memory_mut(|memory| memory.request_focus(titlebar));
+    h.call("ui.key", json!({"key": "Enter"}));
+    tick(&mut h, 2);
+    let sign_in = scenario::rect_of("account:sign_in").expect("Enter opens the account panel");
+    let focused_action = |h: &Harness| h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
+    let after_open = focused_action(&h).map(|response| (response.id, response.rect));
+    if !focused_action(&h).is_some_and(|response| response.rect == sign_in) {
+        h.call("ui.key", json!({"key": "Tab"}));
+    }
+    assert!(
+        focused_action(&h).is_some_and(|response| response.rect == sign_in),
+        "the keyboard reaches Sign in with browser at {sign_in:?}; after opening: {after_open:?}; after Tab: {:?}",
+        focused_action(&h).map(|response| (response.id, response.rect))
+    );
+    h.call("ui.key", json!({"key": "Space"}));
+    tick(&mut h, 2);
+    assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "sign_in"]);
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    assert!(scenario::handles("account:").is_empty(), "Escape closes the panel");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(titlebar), "Escape returns focus to the account button");
+}
