@@ -470,11 +470,11 @@ mod tests {
         let result = h.app.agent_chat.task.as_ref().and_then(|runtime| runtime.task.result()).cloned().expect("a host terminal");
         assert_eq!(result.terminal, task::TaskTerminal::ValidatedSuccess, "{result:?}");
         let terminal = h.app.agent_chat.items.iter().rev().find_map(|item| match item {
-            Item::Skill { terminal, .. } => terminal.clone(),
+            Item::Skill { terminal, .. } => terminal.as_ref().map(Phrase::words),
             _ => None,
         });
         let snapshot = result.artifacts.iter().find(|artifact| artifact.kind == "validation_snapshot").map(|artifact| artifact.id.as_str());
-        assert!(terminal.as_deref().is_some_and(|text| snapshot.is_some_and(|id| text.contains(id))), "{terminal:?}");
+        assert!(terminal.as_ref().is_some_and(|text| snapshot.is_some_and(|id| text.contains(id))), "{terminal:?}");
     }
 
     struct Recording {
@@ -525,10 +525,10 @@ mod tests {
         assert!(sent[0].contains(BETA_CONTRACT), "the repair prompt states the acceptance contract: {}", sent[0]);
         assert_eq!(h.app.agent_chat.turn.as_ref().map(|turn| turn.active.load(Ordering::Relaxed)), Some(true));
         let terminal = h.app.agent_chat.items.iter().rev().find_map(|item| match item {
-            Item::Skill { terminal, .. } => terminal.clone(),
+            Item::Skill { terminal, .. } => terminal.as_ref().map(Phrase::words),
             _ => None,
         });
-        assert!(terminal.as_deref().is_some_and(|text| text.contains("repair round 1")), "{terminal:?}");
+        assert!(terminal.as_ref().is_some_and(|text| text.contains("repair round 1")), "{terminal:?}");
         assert!(h.app.agent_chat.task.as_ref().and_then(|runtime| runtime.task.result()).is_none());
     }
 

@@ -6239,11 +6239,11 @@ mod tests {
     #[test]
     fn the_replay_happens_once_and_only_for_that_refusal() {
         let (mut w, seen) = scripted_worker(vec![refusal(), refusal()]);
-        let e = w.request().unwrap_err();
+        let e = w.request().unwrap_err().words();
         assert!(e.starts_with("HTTP 400") && !e.contains("reasoning_effort") && !e.contains("sk-secret"), "{e}");
         assert_eq!(seen.lock().unwrap().len(), 2);
         let (mut w, seen) = scripted_worker(vec![(400, json!({"error": {"message": "context length exceeded"}}))]);
-        let e = w.request().unwrap_err();
+        let e = w.request().unwrap_err().words();
         assert!(e.starts_with("HTTP 400") && !e.contains("context length"));
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
@@ -6272,7 +6272,7 @@ mod tests {
     #[test]
     fn a_chosen_reasoning_effort_wins_over_the_none_retry() {
         let (mut w, seen) = scripted_worker_effort(vec![refusal()], "max");
-        let e = w.request().unwrap_err();
+        let e = w.request().unwrap_err().words();
         assert!(e.starts_with("HTTP 400") && !e.contains("reasoning_effort"), "{e}");
         let sent = seen.lock().unwrap();
         assert_eq!(sent.len(), 1, "the refusal is shown, not replayed with none");

@@ -670,7 +670,7 @@ mod tests {
         ] {
             let path = d.join(file);
             image::DynamicImage::ImageRgba8(img.clone()).save_with_format(&path, format).unwrap();
-            let a = read(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let a = read(&path).unwrap_or_else(|e| panic!("{file}: {}", e.words()));
             let Content::Picture { mime: m, size, bytes } = &a.content else { panic!("{file}: a picture") };
             assert_eq!((*m, *size), (mime, [30, 20]), "{file}");
             if mime != "image/png" {
