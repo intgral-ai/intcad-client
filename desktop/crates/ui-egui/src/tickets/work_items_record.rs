@@ -136,6 +136,9 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.wait = None;
     app.tickets.work_items_record.force_recovery = false;
     app.tickets.work_items_record.scanned = Some(key);
+    // A rescan, including a project/root change with the same archive id, invalidates a
+    // confirmation whose digests came from the previous scan.
+    app.tickets.work_items_record.restore_confirm = None;
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.manual.clear();
     app.tickets.work_items_record.error = None;

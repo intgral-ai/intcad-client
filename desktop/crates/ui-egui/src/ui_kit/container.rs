@@ -158,12 +158,17 @@ impl<'a> BackingPopup<'a> {
         self.0.get_expected_size()
     }
     pub fn show<R>(self, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<R>> {
+        let ctx = self.0.ctx().clone();
         let slot =
             self.0.is_open().then(|| BackingSlot::reserve(self.0.ctx(), egui::LayerId::new(egui::Order::Foreground, self.0.get_id()))).flatten();
-        self.0.show(|ui| match slot {
+        let shown = self.0.show(|ui| match slot {
             Some(slot) => slot.body(ui, body),
             None => body(ui),
-        })
+        });
+        if let Some(shown) = &shown {
+            note_surface(&ctx, shown.response.rect, false);
+        }
+        shown
     }
 }
 
