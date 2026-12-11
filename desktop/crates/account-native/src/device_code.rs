@@ -47,13 +47,73 @@ fn safe_uri(value: &str) -> bool {
 }
 
 /// One public-client device authorization request returned by WorkOS.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceCodePrompt {
     user_code: String,
     verification_uri: String,
     verification_uri_complete: Option<String>,
     expires_in: Duration,
     interval: Duration,
+}
+
+impl fmt::Debug for DeviceCodePrompt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceCodePrompt")
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn device_code_prompt_debug_redacts_the_code_and_addresses() {
+    let prompt = DeviceCodePrompt {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://auth.example/device".into(),
+        verification_uri_complete: Some("https://auth.example/device?user_code=ABCD-1234".into()),
+        expires_in: Duration::from_secs(600),
+        interval: Duration::from_secs(5),
+    };
+    let debug = format!("{prompt:?}");
+    assert!(!debug.contains("ABCD-1234"));
+    assert!(!debug.contains("https://"));
+    assert!(debug.contains("expires_in: 600s") && debug.contains("interval: 5s"));
+}
+
+#[cfg(test)]
+#[test]
+fn device_code_interval_defaults_only_when_missing() {
+    struct Authorization(serde_json::Value);
+    impl DeviceCodeTransport for Authorization {
+        fn post(&self, _: &str, _: &str, _: &[u8]) -> Result<(u16, Vec<u8>), CredentialError> {
+            Ok((200, self.0.to_string().into_bytes()))
+        }
+    }
+
+    let mut response = serde_json::json!({
+        "device_code": "device_code_fixture_000000000000",
+        "user_code": "ABCD-1234",
+        "verification_uri": "https://auth.example/device",
+        "expires_in": 600
+    });
+    let start = |response| {
+        DeviceCodeFlow::new(
+            WorkOsPublicClient::new("client_fixture").unwrap(),
+            Authorization(response),
+            CredentialSession::new(Box::new(crate::credentials::NoPersistentStore)),
+            DeviceCodeMode::Explicit,
+        )
+        .start()
+    };
+    assert_eq!(start(response.clone()).unwrap().interval(), Duration::from_secs(5));
+    for malformed in [Value::Null, serde_json::json!(0), serde_json::json!("5"), serde_json::json!(3601)] {
+        response["interval"] = malformed;
+        assert!(start(response.clone()).is_err());
+    }
+    response["interval"] = serde_json::json!(7);
+    assert_eq!(start(response).unwrap().interval(), Duration::from_secs(7));
 }
 
 impl DeviceCodePrompt {
@@ -262,7 +322,7 @@ impl<T: DeviceCodeTransport> DeviceCodeFlow<T> {
         let verification_uri = required_uri(&value, "verification_uri")?;
         let verification_uri_complete = optional_uri(&value, "verification_uri_complete")?;
         let expires_in = required_seconds(&value, "expires_in")?;
-        let interval = required_seconds(&value, "interval")?;
+        let interval = if value.get("interval").is_some() { required_seconds(&value, "interval")? } else { Duration::from_secs(5) };
         self.pending = Some(PendingDeviceCode { device_code, interval });
         Ok(DeviceCodePrompt { user_code, verification_uri, verification_uri_complete, expires_in, interval })
     }
