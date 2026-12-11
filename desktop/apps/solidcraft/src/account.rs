@@ -471,6 +471,7 @@ struct LoginStatus {
     attempt: u64,
     phase: LoginPhase,
     challenge: Option<LoginChallenge>,
+    challenge_received: bool,
     account: Option<String>,
     binding: Option<RestartBinding>,
 }
@@ -483,7 +484,7 @@ struct LoginChallenge {
 
 impl Default for LoginStatus {
     fn default() -> Self {
-        Self { attempt: 0, phase: LoginPhase::Idle, challenge: None, account: None, binding: None }
+        Self { attempt: 0, phase: LoginPhase::Idle, challenge: None, challenge_received: false, account: None, binding: None }
     }
 }
 
@@ -573,8 +574,8 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
     let expires_at = Timestamp(unix_seconds().saturating_add(prompt.expires_in().as_secs()));
     let code = DeviceCode {
         user_code: prompt.user_code().to_owned(),
-        verification_uri: prompt.verification_uri_complete().unwrap_or_else(|| prompt.verification_uri()).to_owned(),
-        code_in_page: prompt.verification_uri_complete().is_some(),
+        verification_uri: prompt.verification_uri().to_owned(),
+        verification_uri_complete: prompt.verification_uri_complete().map(str::to_owned),
         expires_at,
     };
     if !publish_challenge(&status, attempt, LoginChallenge { prompt: code, received_at, deadline }) {
@@ -750,6 +751,7 @@ fn publish_challenge(status: &Arc<Mutex<LoginStatus>>, attempt: u64, challenge: 
     }
     status.phase = LoginPhase::Waiting;
     status.challenge = Some(challenge);
+    status.challenge_received = true;
     true
 }
 
@@ -2078,6 +2080,7 @@ impl DesktopAccountPort {
         self.switch_pending = None;
         self.view.sign_in_state = SignInState::Idle;
         self.view.sign_in_prompt = None;
+        self.view.sign_in_challenge_received = false;
         self.view.sign_in_browser_opened = false;
         self.view.switch_account_pending = false;
         self.view.same_account_returned = false;
@@ -2105,6 +2108,7 @@ impl DesktopAccountPort {
             LoginPhase::Waiting => {
                 self.view.sign_in_state = SignInState::Waiting;
                 self.view.sign_in_prompt = status.challenge.as_ref().map(|challenge| challenge.prompt.clone());
+                self.view.sign_in_challenge_received = status.challenge_received;
                 self.view.sign_in_error = None;
                 self.view.switch_account_pending = self.switch_from.as_ref().is_some_and(|(attempt, _)| *attempt == status.attempt);
                 None
@@ -2127,7 +2131,11 @@ impl DesktopAccountPort {
                 self.open_when_ready = None;
                 self.switch_retry =
                     self.switch_from.take().filter(|(attempt, _)| *attempt == status.attempt).map(|(_, account)| account);
-                self.view = AccountView { sign_in_state: SignInState::Expired, ..AccountView::signed_out() };
+                self.view = AccountView {
+                    sign_in_state: SignInState::Expired,
+                    sign_in_challenge_received: status.challenge_received,
+                    ..AccountView::signed_out()
+                };
                 Some(())
             }
             LoginPhase::Failed(code) => {
@@ -2138,7 +2146,12 @@ impl DesktopAccountPort {
                 self.view = if self.runtime.credentials.is_revoked() {
                     AccountView { sign_out_error: Some(code), ..AccountView::unavailable() }
                 } else {
-                    AccountView { sign_in_state: SignInState::Failed, sign_in_error: Some(code), ..AccountView::signed_out() }
+                    AccountView {
+                        sign_in_state: SignInState::Failed,
+                        sign_in_error: Some(code),
+                        sign_in_challenge_received: status.challenge_received,
+                        ..AccountView::signed_out()
+                    }
                 };
                 Some(())
             }
@@ -2476,6 +2489,7 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
         sign_in_visible: false,
         sign_in_state: SignInState::Idle,
         sign_in_prompt: None,
+        sign_in_challenge_received: false,
         sign_in_browser_opened: false,
         switch_account_pending: false,
         same_account_returned: false,
@@ -2794,7 +2808,7 @@ impl DesktopAccountPort {
         if Instant::now() >= challenge.deadline || challenge.prompt.expires_at.0 <= unix_seconds() {
             return Err(Refusal::new(RefusalCode::AuthRequired, "the sign-in code expired"));
         }
-        let url = challenge.prompt.verification_uri.as_str();
+        let url = challenge.prompt.verification_uri_complete.as_deref().unwrap_or(&challenge.prompt.verification_uri);
         // Re-check the exact configured origin at the launch boundary, not only when the prompt
         // was published.
         if !trusted_browser_url(url, &config.verification_origin) {
@@ -7501,6 +7515,8 @@ mod tests {
         port.sign_in().unwrap();
         wait_for_login(&mut port, false);
         assert_eq!(port.view().sign_in_state, SignInState::Expired);
+        assert!(port.view().sign_in_challenge_received);
+        assert!(port.view().sign_in_prompt.is_none());
 
         // A second explicit click starts a fresh attempt instead of replaying the old one.
         port.sign_in().unwrap();
@@ -8223,6 +8239,7 @@ mod tests {
         wait_for_login(&mut port, false);
         assert_eq!(port.view().sign_in_state, SignInState::Failed);
         assert!(port.view().sign_in_prompt.is_none(), "a foreign provider origin reached the UI");
+        assert!(!port.view().sign_in_challenge_received);
         assert!(browser.opened.lock().unwrap().is_empty());
         assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired);
     }
@@ -8563,11 +8580,11 @@ mod tests {
     }
 
     #[test]
-    fn device_code_marks_a_code_carrying_page() {
-        for (complete, code_in_page) in
-            [(Some("https://auth.example/device?user_code=BCDF-GHJK"), true), (None, false)]
-        {
+    fn device_code_keeps_the_provider_base_address_even_with_a_complete_address() {
+        let base = "https://auth.example/other-device?screen=manual#start";
+        for complete in [Some("https://auth.example/device?user_code=BCDF-GHJK"), Some("https://auth.example/verify/BCDF-GHJK"), None] {
             let mut body = device_body();
+            body["verification_uri"] = json!(base);
             body["verification_uri_complete"] = complete.map_or(json!(null), |url| json!(url));
             let device = ScriptedDevice::scripted(vec![(200, body), (200, token_body())]);
             let (gate_tx, gate_rx) = channel();
@@ -8582,14 +8599,11 @@ mod tests {
             port.sign_in().unwrap();
             wait_until("the device prompt", || port.begin_device_code().is_ok());
             let prompt = port.begin_device_code().unwrap();
-            assert_eq!(prompt.code_in_page, code_in_page, "the shown address carries the code only when the provider returned a complete one");
-            assert_eq!(
-                prompt.verification_uri,
-                complete.unwrap_or("https://auth.example/device"),
-                "the prompt shows the complete address when it exists and the bare page otherwise"
-            );
+            assert_eq!(prompt.verification_uri, base, "the prompt retains the provider's base verification address");
+            port.open_sign_in_browser().unwrap();
+            assert_eq!(opener.urls(), [complete.unwrap_or(base)], "only launch prefers the complete address");
             assert!(!format!("{prompt:?}").contains("BCDF-GHJK"), "the sign-in code never appears in Debug output: {prompt:?}");
-            assert!(!format!("{prompt:?}").contains("user_code="), "the address's code never appears in Debug output: {prompt:?}");
+            assert!(!format!("{prompt:?}").contains("https://"), "verification addresses never appear in Debug output");
             gate_tx.send(()).unwrap();
             wait_for_login(&mut port, true);
             port.shutdown();
@@ -8598,27 +8612,35 @@ mod tests {
 
     #[test]
     fn an_untrusted_verification_origin_reports_an_in_place_refusal_and_never_opens_a_browser() {
-        let mut body = device_body();
-        body["verification_uri"] = json!("https://untrusted.example/device");
-        body["verification_uri_complete"] = json!("https://untrusted.example/device?user_code=BCDF-GHJK");
-        let device = ScriptedDevice::scripted(vec![(200, body)]);
-        let product = ScriptedProduct::ok();
-        let timing = Arc::new(VirtualTiming::default());
-        let opener = RecordingOpener::default();
-        let runtime = harness_runtime(installed_session(), device.clone(), product.clone(), timing, &opener);
-        let startup = runtime.startup();
-        let mut port = DesktopAccountPort::new(runtime, &startup);
+        for foreign in ["verification_uri", "verification_uri_complete"] {
+            let mut body = device_body();
+            body[foreign] = json!("https://untrusted.example/device");
+            let device = ScriptedDevice::scripted(vec![(200, body)]);
+            let opener = RecordingOpener::default();
+            let runtime = harness_runtime(
+                installed_session(),
+                device.clone(),
+                ScriptedProduct::ok(),
+                Arc::new(VirtualTiming::default()),
+                &opener,
+            );
+            let startup = runtime.startup();
+            let mut port = DesktopAccountPort::new(runtime, &startup);
 
-        port.sign_in().unwrap();
-        wait_until("the origin refusal", || matches!(port.login_status.lock().unwrap().phase, LoginPhase::Failed(_)));
-        assert!(!port.view().signed_in);
-        assert!(opener.urls().is_empty(), "an untrusted origin is never opened");
-        assert_eq!(port.begin_device_code().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow keeps no prompt");
-        assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow opens no browser");
-        assert!(opener.urls().is_empty());
-        assert_eq!(device.requests().len(), 1, "only the authorization request is sent");
-        assert_eq!(device.requests()[0], solidcraft_account_native::WORKOS_DEVICE_AUTHORIZATION_URL);
-        port.shutdown();
+            port.sign_in_with_browser(Instant::now()).unwrap();
+            wait_until("the origin refusal", || {
+                port.poll();
+                port.finish_actions();
+                port.view().sign_in_state == SignInState::Failed
+            });
+            assert!(!port.view().signed_in);
+            assert!(!port.view().sign_in_challenge_received);
+            assert_eq!(port.begin_device_code().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow keeps no prompt");
+            assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow opens no browser");
+            assert!(opener.urls().is_empty(), "neither verification address may have a foreign origin");
+            assert_eq!(device.requests(), [solidcraft_account_native::WORKOS_DEVICE_AUTHORIZATION_URL]);
+            port.shutdown();
+        }
     }
 
     #[test]

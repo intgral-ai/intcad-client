@@ -3294,6 +3294,8 @@ impl SolveApp {
     }
 
     /// Timestamp the trusted activation before the action crosses into the host queue.
+    /// OS-authorized accessibility can already drive the real mouse and keyboard, so its clicks
+    /// are treated as the user. App-injected input and auto-repeat are not fresh activations.
     pub(crate) fn trusted_press(&self, response: &egui::Response) -> Option<web_time::Instant> {
         if !self.trusted_click(response) {
             return None;
@@ -3726,6 +3728,7 @@ impl SolveApp {
                 let _ = reply.send(json!({"ok": false, "hidden": true, "error": "no frame was presented (window hidden?); use ui.render"}));
             }
             control::Outcome::Screenshot { path } => {
+                account::close_account_panel(ctx);
                 self.shot_token += 1;
                 let token = self.shot_token;
                 if let Some(turn) = req.chat_turn {

@@ -18,6 +18,15 @@ const PANEL_REQUEST: &str = "account_panel_requested";
 const PANEL_ORIGIN: &str = "account_panel_keyboard_origin";
 const RESTORE_PROMPT: &str = "account_panel_restore_prompt";
 const ENTER_FOCUS: &str = "account_panel_enter_focus";
+const PANEL_SIGN_IN_STATE: &str = "account_panel_sign_in_state";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PanelFocus {
+    #[default]
+    None,
+    Opening,
+    Transfer,
+}
 
 #[derive(Clone, Copy, Default)]
 struct PanelRequest {
@@ -235,7 +244,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     });
     crate::scenario::publish_handle("titlebar:account", slot.center());
     crate::scenario::publish_rect("titlebar:account", slot);
-    let capturing = crate::issue_report::pending(app);
+    let capturing = crate::issue_report::pending(app) || !app.pending_shots.is_empty();
     let response = if capturing { response } else { response.backing_on_hover_text(account_label(&state)) };
     // The panel hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
@@ -257,20 +266,20 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         if let Some(origin) = requested.keyboard_origin {
             ui.data_mut(|data| {
                 data.insert_temp(Id::new(PANEL_ORIGIN), origin);
-                data.insert_temp(enter_focus, true);
+                data.insert_temp(enter_focus, PanelFocus::Opening);
             });
         }
         popup.open_memory(Some(egui::SetOpenCommand::Bool(true)))
     } else {
         if !was_open && response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
-            ui.data_mut(|data| data.insert_temp(enter_focus, true));
+            ui.data_mut(|data| data.insert_temp(enter_focus, PanelFocus::Opening));
         }
         popup
     };
     popup.show(|ui| {
         // The first pass sizes the popup with disabled widgets; transfer focus when it is usable.
-        let focus_on_open = !ui.is_sizing_pass() && ui.data(|data| data.get_temp::<bool>(enter_focus).unwrap_or(false));
-        crate::ui_kit::scope(ui, |ui| account_panel(app, ui, focus_on_open))
+        let focus = panel_focus(app, ui);
+        crate::ui_kit::scope(ui, |ui| account_panel(app, ui, focus))
     });
     if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
         if !was_open {
@@ -282,7 +291,8 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     app.account.confirmation_frame = ConfirmationFrame::NotShown;
     let origin = ui.data_mut(|data| {
         data.remove_temp::<bool>(reported);
-        data.remove_temp::<bool>(enter_focus);
+        data.remove_temp::<PanelFocus>(enter_focus);
+        data.remove_temp::<(SignInState, bool)>(Id::new(PANEL_SIGN_IN_STATE));
         data.remove_temp::<PromptContext>(Id::new(PANEL_ORIGIN))
     });
     // Pointer dismissal leaves focus on the clicked control. Escape returns to the contextual
@@ -294,6 +304,32 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         let pass = ui.ctx().cumulative_pass_nr();
         ui.data_mut(|data| data.insert_temp(Id::new(RESTORE_PROMPT), (pass, origin)));
     }
+}
+
+fn panel_focus(app: &SolveApp, ui: &Ui) -> PanelFocus {
+    if ui.is_sizing_pass() {
+        return PanelFocus::None;
+    }
+    let view = app.account.view();
+    let state = (view.sign_in_state, view.signed_in);
+    let focused = ui.memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id));
+    let inside = focused.as_ref().is_some_and(|response| response.layer_id == ui.layer_id());
+    ui.data_mut(|data| {
+        let state_id = Id::new(PANEL_SIGN_IN_STATE);
+        let previous = data.get_temp::<(SignInState, bool)>(state_id);
+        data.insert_temp(state_id, state);
+        let entry = Id::new(ENTER_FOCUS);
+        if inside && previous.is_some_and(|previous| previous != state) {
+            data.insert_temp(entry, PanelFocus::Transfer);
+        }
+        let focus = data.get_temp::<PanelFocus>(entry).unwrap_or_default();
+        if focus == PanelFocus::Transfer && focused.is_some() && !inside {
+            data.remove_temp::<PanelFocus>(entry);
+            PanelFocus::None
+        } else {
+            focus
+        }
+    })
 }
 
 /// Close the sensitive account popup before an issue-report screenshot is queued.
@@ -315,7 +351,7 @@ const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 /// shows the provider code for comparison, the page address and copy fallback behind its
 /// disclosure, and the trusted browser action; every state follows the approved account-entry
 /// design.
-fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
+fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: PanelFocus) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
     let confirmation = app.account.signed_in_confirmation();
@@ -328,6 +364,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     ui.set_width((ACCOUNT_PANEL_WIDTH - t.space_16 * 2.0).max(t.space_24 * 4.0));
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let mut action = false;
+    let focus_on_open = focus != PanelFocus::None;
     let title = app.tr("account.panel_title").to_string();
     text(ui, &title, Text::Heading("account_panel_title"));
     if upgrade_required {
@@ -352,44 +389,42 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     } else if view.signed_in {
         (action, notice) = signed_in_panel(app, ui, &view, notice, busy, focus_on_open, confirmation);
     } else if view.sign_in_visible {
-        action |= signed_out_panel(app, ui, &view, busy, focus_on_open);
+        action |= signed_out_panel(app, ui, &view, busy, focus);
     } else {
         ui.add_space(t.space_16);
-        let unavailable = app.tr("account.unavailable").to_string();
-        text(ui, &unavailable, Text::Hint("account_panel_unavailable"));
+        panel_paragraph(ui, crate::i18n::tr_reading("account.unavailable"), Text::Hint("account_panel_unavailable"));
     }
     if let Some(code) = notice.filter(|code| *code != RefusalCode::VersionUnsupported) {
         ui.add_space(t.space_16);
-        text(ui, &refusal_text(app, code), Text::Error("account_panel_notice"));
+        panel_paragraph(ui, crate::i18n::tr_reading(refusal_id(code)), Text::Error("account_panel_notice"));
     }
     if busy.is_some() {
         ui.add_space(t.space_8);
-        let waiting = app.tr("account.action_pending").to_string();
-        text(ui, &waiting, Text::Note("account_panel_pending"));
+        panel_paragraph(ui, crate::i18n::tr_reading("account.action_pending"), Text::Note("account_panel_pending"));
     }
     action
 }
 
 /// Signed out: why an account matters and the one primary browser sign-in action. Starting,
 /// waiting, expired and failed attempts share the code, browser and retry controls below.
-fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus_on_open: bool) -> bool {
+fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus: PanelFocus) -> bool {
     let t = Tokens::get();
     ui.add_space(t.space_16);
     if view.sign_in_state == SignInState::Idle && !starts_sign_in(pending) {
-        let why = app.tr("account.panel_signed_out").to_string();
-        text(ui, &why, Text::Hint("account_panel_signed_out"));
+        panel_paragraph(ui, crate::i18n::tr_reading("account.panel_signed_out"), Text::Hint("account_panel_signed_out"));
         ui.add_space(t.space_24);
         let label = app.tr("account.sign_in_with_browser").to_string();
         let response = button(ui, label, Button::Primary);
         publish("account:sign_in", &response);
-        focus_on_entry(&response, focus_on_open);
+        focus_on_entry(&response, focus != PanelFocus::None);
         if response.clicked() {
+            preserve_sign_in_focus(&response);
             start_panel_sign_in(app, ui.ctx(), app.trusted_press(&response), false);
             return true;
         }
         return false;
     }
-    sign_in_controls(app, ui, view, focus_on_open)
+    sign_in_controls(app, ui, view, focus)
 }
 
 /// Signed in: the account mark and email, the balance with any account or credits status,
@@ -400,7 +435,7 @@ fn signed_in_panel(
     view: &AccountView,
     notice: Option<RefusalCode>,
     pending: Option<Action>,
-    focus_on_open: bool,
+    mut focus_on_open: bool,
     confirmation: bool,
 ) -> (bool, Option<RefusalCode>) {
     let t = Tokens::get();
@@ -409,7 +444,7 @@ fn signed_in_panel(
     if confirmation {
         sign_in_steps(app, ui, 2);
         ui.add_space(t.space_8);
-        sign_in_confirmation(app, ui, view);
+        sign_in_confirmation(ui, view);
         app.account.confirmation_frame = if ui.is_sizing_pass() { ConfirmationFrame::Sizing } else { ConfirmationFrame::Drawn };
         ui.add_space(t.space_16);
     }
@@ -420,12 +455,12 @@ fn signed_in_panel(
     ui.add_space(t.space_4);
     balance_row(app, ui, view);
     let balance_reason = if view.held > 0 {
-        let held = crate::i18n::format("account.panel_held", &[("held", &view.held.to_string())]);
-        text(ui, &held, Text::Note("account_panel_held"));
+        let held = crate::i18n::format_reading("account.panel_held", &[("held", &view.held.to_string())]);
+        panel_paragraph(ui, &held, Text::Note("account_panel_held"));
         Some(RefusalCode::CreditsHeld)
     } else if view.available == Some(0) && !view.credits_stale {
-        let zero = app.tr(if view.chat_available { "account.zero_credits_chat" } else { "account.zero_credits" }).to_string();
-        text(ui, &zero, Text::Error("account_panel_zero"));
+        let zero = crate::i18n::tr_reading(if view.chat_available { "account.zero_credits_chat" } else { "account.zero_credits" });
+        panel_paragraph(ui, zero, Text::Error("account_panel_zero"));
         Some(RefusalCode::CreditsExhausted)
     } else {
         None
@@ -435,14 +470,14 @@ fn signed_in_panel(
     });
     if let Some(code) = blocked {
         ui.add_space(t.space_8);
-        text(ui, &refusal_text(app, code), Text::Error("account_panel_blocked"));
+        panel_paragraph(ui, crate::i18n::tr_reading(refusal_id(code)), Text::Error("account_panel_blocked"));
     }
     let unknown = view.available.is_none();
     if view.credits_stale || view.credits_refreshing || unknown {
         ui.add_space(t.space_8);
         if view.credits_stale || unknown {
-            let status = credits_status(app, view);
-            text(ui, &status, Text::Note("account_panel_status"));
+            let status = credits_status(view);
+            panel_paragraph(ui, &status, Text::Note("account_panel_status"));
             ui.add_space(t.space_8);
         }
         let label = if view.credits_refreshing {
@@ -453,6 +488,9 @@ fn signed_in_panel(
         let enabled = pending.is_none() && !view.credits_refreshing;
         let response = ui.add_enabled_ui(enabled, |ui| button(ui, label, Button::Small)).inner;
         publish("account:refresh_credits", &response);
+        if focus_on_entry(&response, focus_on_open) {
+            focus_on_open = false;
+        }
         if response.clicked() {
             app.account.request(Action::RefreshCredits);
             action = true;
@@ -464,6 +502,7 @@ fn signed_in_panel(
     ui.horizontal(|ui| {
         let switch = button(ui, app.tr("account.switch_account"), options);
         publish("account:switch_account", &switch);
+        focus_on_entry(&switch, focus_on_open && enabled);
         if switch.clicked() {
             app.account.request(if let Some(pressed_at) = app.trusted_press(&switch) {
                 Action::SwitchAccountWithBrowser { pressed_at }
@@ -475,7 +514,6 @@ fn signed_in_panel(
         ui.add_space(t.space_8);
         let sign_out = button(ui, app.tr("account.sign_out"), options);
         publish("account:sign_out", &sign_out);
-        focus_on_entry(&sign_out, focus_on_open);
         if sign_out.clicked() {
             app.account.request(Action::SignOut);
             action = true;
@@ -536,21 +574,17 @@ fn sign_in_steps(app: &SolveApp, ui: &mut Ui, current: usize) {
 
 /// **Signed in as …** or **Still signed in as …** with the email, in the success ink. The generic
 /// wording stands in when the host knows no email.
-fn sign_in_confirmation(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
+fn sign_in_confirmation(ui: &mut Ui, view: &AccountView) {
     let t = Tokens::get();
-    let (shown, label) = if let Some(email) = view.account_email.as_deref() {
+    let label = if let Some(email) = view.account_email.as_deref() {
         let id = if view.same_account_returned { "account.still_signed_in_as" } else { "account.signed_in_as" };
-        let shown = crate::i18n::format(id, &[("email", email)]);
-        let label = {
-            let _reading = crate::i18n::reading_order();
-            crate::i18n::format(id, &[("email", email)])
-        };
-        (shown, label)
+        crate::i18n::format_reading(id, &[("email", email)])
     } else {
         let id = if view.same_account_returned { "account.still_signed_in" } else { "account.signed_in_confirmation" };
-        (app.tr(id).to_string(), crate::i18n::tr_reading(id).to_string())
+        crate::i18n::tr_reading(id).to_string()
     };
-    let response = ui.add(egui::Label::new(egui::RichText::new(shown).font(FontId::proportional(t.font_body)).color(t.form_success)));
+    let shown = wrap_panel_rtl(ui, &label, t.font_body, 0.0);
+    let response = ui.add(egui::Label::new(egui::RichText::new(shown.as_ref()).font(FontId::proportional(t.font_body)).color(t.form_success)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
 }
 
@@ -619,22 +653,22 @@ fn balance_row(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
 }
 
 /// "Not updated · …" with the snapshot's age, or that there is no snapshot yet.
-fn credits_status(app: &SolveApp, view: &AccountView) -> String {
+fn credits_status(view: &AccountView) -> String {
     let Some(at) = view.credits_at else {
-        return app.tr("account.credits_not_updated").to_string();
+        return crate::i18n::tr_reading("account.credits_not_updated").to_string();
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
     let age = now.saturating_sub(at.0);
     let when = if age < 60 {
-        app.tr("account.checked_just_now").to_string()
+        crate::i18n::tr_reading("account.checked_just_now").to_string()
     } else if age < 3_600 {
-        crate::i18n::format("account.checked_minutes_ago", &[("count", &(age / 60).to_string())])
+        crate::i18n::format_reading("account.checked_minutes_ago", &[("count", &(age / 60).to_string())])
     } else if age < 86_400 {
-        crate::i18n::format("account.checked_hours_ago", &[("count", &(age / 3_600).to_string())])
+        crate::i18n::format_reading("account.checked_hours_ago", &[("count", &(age / 3_600).to_string())])
     } else {
-        crate::i18n::format("account.checked_days_ago", &[("count", &(age / 86_400).to_string())])
+        crate::i18n::format_reading("account.checked_days_ago", &[("count", &(age / 86_400).to_string())])
     };
-    crate::i18n::format("account.credits_checked", &[("when", &when)])
+    crate::i18n::format_reading("account.credits_checked", &[("when", &when)])
 }
 
 /// The account deletion guide, behind the panel's last quiet disclosure.
@@ -655,17 +689,15 @@ fn delete_account_disclosure(app: &SolveApp, ui: &mut Ui) {
     ui.add_space(t.space_8);
     if let Some(guide) = app.account.delete_account_guide() {
         if !guide.help_url.is_empty() {
-            let help = crate::i18n::format("account.delete_guide_help", &[("url", guide.help_url)]);
-            text(ui, &help, Text::Note("account_panel_delete_help"));
+            let help = crate::i18n::format_reading("account.delete_guide_help", &[("url", guide.help_url)]);
+            panel_paragraph(ui, &help, Text::Note("account_panel_delete_help"));
         }
         for step in guide.steps {
             // The host may pass a catalog id (localized here) or host-authored text.
-            let step = app.tr(step).to_string();
-            text(ui, &step, Text::Note("account_panel_delete_step"));
+            panel_paragraph(ui, crate::i18n::tr_reading(step), Text::Note("account_panel_delete_step"));
         }
     }
-    let safety = app.tr("account.delete_request_safety").to_string();
-    text(ui, &safety, Text::Note("account_panel_delete_safety"));
+    panel_paragraph(ui, crate::i18n::tr_reading("account.delete_request_safety"), Text::Note("account_panel_delete_safety"));
 }
 
 fn needs_sign_out_attention(view: &AccountView) -> bool {
@@ -675,9 +707,9 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
 fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> (bool, bool) {
     let t = Tokens::get();
     let message = if view.sign_in_state == SignInState::PendingVerification { "account.identity_pending" } else { "account.identity_recovering" };
-    FileView::detail(ui, app.tr(message));
+    panel_detail(ui, crate::i18n::tr_reading(message));
     if let Some(label) = &view.account_label {
-        FileView::detail(ui, label);
+        panel_detail(ui, label);
     }
     ui.add_space(t.space_8);
     ui.add_enabled_ui(app.account.pending_action().is_none(), |ui| {
@@ -698,7 +730,7 @@ fn upgrade_required(view: &AccountView, notice: Option<RefusalCode>) -> bool {
 
 fn upgrade_controls(app: &SolveApp, ui: &mut Ui, focus_on_open: bool) {
     let t = Tokens::get();
-    text(ui, &refusal_text(app, RefusalCode::VersionUnsupported), Text::Error("account_panel_upgrade"));
+    panel_paragraph(ui, crate::i18n::tr_reading(refusal_id(RefusalCode::VersionUnsupported)), Text::Error("account_panel_upgrade"));
     ui.add_space(t.space_8);
     let response = button(ui, app.tr("account.upgrade"), Button::Small);
     publish("account:upgrade", &response);
@@ -711,14 +743,14 @@ fn upgrade_controls(app: &SolveApp, ui: &mut Ui, focus_on_open: bool) {
 fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     if view.sign_out_pending {
-        FileView::detail(ui, app.tr("account.signing_out"));
+        panel_detail(ui, crate::i18n::tr_reading("account.signing_out"));
         return false;
     }
     let (label, handle) = if view.sign_out_recovery {
-        FileView::detail(ui, app.tr("account.sign_out_recovery"));
+        panel_detail(ui, crate::i18n::tr_reading("account.sign_out_recovery"));
         ("account.finish_sign_out", "account:finish_sign_out")
     } else if let Some(code) = view.sign_out_error {
-        text(ui, &refusal_text(app, code), Text::Error("account_sign_out_error"));
+        panel_paragraph(ui, crate::i18n::tr_reading(refusal_id(code)), Text::Error("account_sign_out_error"));
         ("account.retry_sign_out", "account:retry_sign_out")
     } else {
         return false;
@@ -796,10 +828,12 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
 /// prompts only lead here. The browser action is requested only on the platform gesture that
 /// activated this button; an app-injected press, a mixed gesture, or a replayed synthetic key
 /// cannot launch it.
-fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
+fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: PanelFocus) -> bool {
     let t = Tokens::get();
     let prompt = view.sign_in_prompt.as_ref();
-    let prompt_id = prompt.map(|code| egui::Id::new((&code.user_code, &code.verification_uri, code.expires_at.0)));
+    let prompt_id = prompt.map(|code| {
+        egui::Id::new((&code.user_code, &code.verification_uri, &code.verification_uri_complete, code.expires_at.0))
+    });
     // Copy feedback and the manual disclosure belong to one surface and this exact challenge. A
     // replacement attempt starts collapsed and uncopied, even when the prior prompt is still cached.
     let state_id = ui.make_persistent_id("sign_in_controls");
@@ -817,7 +851,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                 egui::RichText::new(&code.user_code).font(FontId::monospace(t.font_heading)).color(t.form_ink),
             ));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &code.user_code));
-            if !code.code_in_page {
+            if code.verification_uri_complete.is_none() {
                 ui.add_space(t.space_8);
                 copy_device_code(app, ui, code, &mut copied);
             }
@@ -841,7 +875,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                     let label = if view.sign_in_browser_opened { "account.open_page_again" } else { "account.sign_in_browser" };
                     let response = ui.add_enabled_ui(!expired, |ui| button(ui, app.tr(label), Button::Normal)).inner;
                     publish("account:sign_in_browser", &response);
-                    focus_on_entry(&response, focus_on_open);
+                    focus_on_entry(&response, focus == PanelFocus::Opening);
                     if app.trusted_press(&response).is_some() && !expired {
                         action = Some(Action::OpenSignInBrowser);
                     }
@@ -855,7 +889,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                     })
                     .inner;
                 publish("account:sign_in_cancel", &response);
-                focus_on_entry(&response, focus_on_open && (prompt.is_none() || expired));
+                focus_on_entry(&response, focus == PanelFocus::Transfer || focus == PanelFocus::Opening && (prompt.is_none() || expired));
                 if response.clicked() { Some(Action::CancelSignIn) } else { action }
             })
             .inner
@@ -873,7 +907,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
             let label = app.tr("account.page_address").to_string();
             text(ui, &label, Text::Note("account_panel_page_address"));
             text(ui, address, Text::MonoNote("account_panel_page_address_value"));
-            if let Some(code) = prompt.filter(|code| code.code_in_page) {
+            if let Some(code) = prompt.filter(|code| code.verification_uri_complete.is_some()) {
                 ui.add_space(t.space_8);
                 copy_device_code(app, ui, code, &mut copied);
             }
@@ -1032,11 +1066,12 @@ fn device_code_expired(code: &super::DeviceCode) -> bool {
     code.expires_at.0 <= unix_now()
 }
 
-fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
+fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: PanelFocus) -> bool {
     let pending = app.account.pending_action();
     let t = Tokens::get();
     let step = match view.sign_in_state {
-        SignInState::Waiting | SignInState::Expired | SignInState::Failed => Some(1),
+        SignInState::Waiting => Some(1),
+        SignInState::Expired | SignInState::Failed => Some(usize::from(view.sign_in_challenge_received)),
         SignInState::Starting | SignInState::IdentityExpired => Some(0),
         SignInState::Idle if starts_sign_in(pending) => Some(0),
         SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification => None,
@@ -1050,36 +1085,34 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
     let label = match view.sign_in_state {
         SignInState::Recovering | SignInState::PendingVerification => return false,
         SignInState::IdentityExpired => {
-            FileView::detail(ui, app.tr("account.identity_expired"));
+            panel_detail(ui, crate::i18n::tr_reading("account.identity_expired"));
             described = true;
             "account.sign_in"
         }
         SignInState::Starting => {
-            FileView::detail(ui, app.tr("account.sign_in_starting"));
-            return waiting_sign_in_controls(app, ui, view, focus_on_open);
+            panel_detail(ui, crate::i18n::tr_reading("account.sign_in_starting"));
+            return waiting_sign_in_controls(app, ui, view, focus);
         }
         SignInState::Waiting => {
-            let message = if view.sign_in_prompt.as_ref().is_some_and(|code| code.code_in_page) {
+            let message = if view.sign_in_prompt.as_ref().is_some_and(|code| code.verification_uri_complete.is_some()) {
                 "account.sign_in_compare"
             } else {
                 "account.sign_in_enter"
             };
-            FileView::detail(ui, app.tr(message))
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), crate::i18n::tr_reading(message)));
+            panel_detail(ui, crate::i18n::tr_reading(message));
             if view.switch_account_pending {
                 let hint = "account.switch_same_account_hint";
-                FileView::detail(ui, app.tr(hint))
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), crate::i18n::tr_reading(hint)));
+                panel_detail(ui, crate::i18n::tr_reading(hint));
             }
-            return waiting_sign_in_controls(app, ui, view, focus_on_open);
+            return waiting_sign_in_controls(app, ui, view, focus);
         }
         SignInState::Expired | SignInState::Failed => {
-            let text = if view.sign_in_state != SignInState::Failed {
-                app.tr("account.sign_in_expired").to_string()
+            let id = if view.sign_in_state == SignInState::Failed {
+                view.sign_in_error.map_or("account.sign_in_failed", refusal_id)
             } else {
-                view.sign_in_error.map(|code| refusal_text(app, code)).unwrap_or_else(|| app.tr("account.sign_in_failed").to_string())
+                "account.sign_in_expired"
             };
-            FileView::detail(ui, &text);
+            panel_detail(ui, crate::i18n::tr_reading(id));
             described = true;
             retry = true;
             "account.sign_in_retry"
@@ -1092,17 +1125,84 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
     }
     let response = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr(label), Button::Primary)).inner;
     publish("account:sign_in", &response);
-    focus_on_entry(&response, focus_on_open);
+    focus_on_entry(&response, focus != PanelFocus::None);
     if response.clicked() {
+        preserve_sign_in_focus(&response);
         start_panel_sign_in(app, ui.ctx(), app.trusted_press(&response), retry);
     }
     response.clicked()
 }
 
-fn focus_on_entry(response: &egui::Response, focus_on_open: bool) {
+fn panel_detail(ui: &mut Ui, reading: &str) {
+    let shown = wrap_panel_rtl(ui, reading, Tokens::get().font_label, 0.0);
+    FileView::detail(ui, &shown)
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), reading));
+}
+
+fn panel_paragraph(ui: &mut Ui, reading: &str, style: Text<'_>) {
+    let t = Tokens::get();
+    let (size, inset) = match style {
+        Text::Error(_) => (t.font_body, t.form_inset),
+        Text::Note(_) => (t.font_small, 0.0),
+        _ => (t.font_body, 0.0),
+    };
+    let shown = wrap_panel_rtl(ui, reading, size, inset);
+    text(ui, &shown, style).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), reading));
+}
+
+/// Break paragraphs in logical order, then put each fitted line in egui's visual order.
+/// Reordering the whole paragraph first sends its opening words to the last wrapped line.
+fn wrap_panel_rtl<'a>(ui: &Ui, reading: &'a str, font_size: f32, inset: f32) -> std::borrow::Cow<'a, str> {
+    if !crate::bidi::has_rtl(reading) {
+        return std::borrow::Cow::Borrowed(reading);
+    }
+    let width = ui.available_width() - 2.0 * inset;
+    let font = FontId::proportional(font_size);
+    let visual_line = |line: &str| {
+        if crate::bidi::has_rtl(line) {
+            // Keep the paragraph's direction when a later line begins with a Latin word.
+            crate::bidi::visual(&format!("\u{200f}{line}")).into_owned()
+        } else {
+            line.to_owned()
+        }
+    };
+    let mut shown = String::new();
+    for (index, paragraph) in reading.split('\n').enumerate() {
+        if index > 0 {
+            shown.push('\n');
+        }
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() {
+                let candidate = format!("{line} {word}");
+                if ui.painter().layout_no_wrap(visual_line(&candidate), font.clone(), egui::Color32::PLACEHOLDER).size().x <= width {
+                    line = candidate;
+                    continue;
+                }
+                shown.push_str(&visual_line(&line));
+                shown.push('\n');
+                line.clear();
+            }
+            line.push_str(word);
+        }
+        shown.push_str(&visual_line(&line));
+    }
+    std::borrow::Cow::Owned(shown)
+}
+
+fn focus_on_entry(response: &egui::Response, focus_on_open: bool) -> bool {
     if focus_on_open && response.enabled() {
         response.request_focus();
-        response.ctx.data_mut(|data| data.remove_temp::<bool>(Id::new(ENTER_FOCUS)));
+        response.ctx.data_mut(|data| data.remove_temp::<PanelFocus>(Id::new(ENTER_FOCUS)));
+        return true;
+    }
+    false
+}
+
+/// Keep a focused sign-in button's hand-off through a paint that still has only the queued start.
+fn preserve_sign_in_focus(response: &egui::Response) {
+    if response.has_focus() {
+        response.ctx.data_mut(|data| data.insert_temp(Id::new(ENTER_FOCUS), PanelFocus::Transfer));
     }
 }
 
@@ -1111,11 +1211,7 @@ fn publish(name: &str, response: &egui::Response) {
     crate::scenario::publish_rect(name, response.rect);
 }
 
-pub(crate) fn refusal_text(app: &SolveApp, code: RefusalCode) -> String {
-    app.tr(refusal_id(code)).to_string()
-}
-
-/// The message id of [`refusal_text`], for words shown later (#122).
+/// The message ID for a refusal, for wording at the display surface (#122).
 pub(crate) fn refusal_id(code: RefusalCode) -> &'static str {
     match code {
         RefusalCode::AuthRequired => "account.reason_auth_required",

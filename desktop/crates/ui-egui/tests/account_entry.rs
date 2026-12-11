@@ -109,7 +109,7 @@ impl AccountPort for ScriptPort {
         Ok(DeviceCode {
             user_code: "ABCD-1234".into(),
             verification_uri: "https://intcad.example/device".into(),
-            code_in_page: false,
+            verification_uri_complete: None,
             expires_at: Timestamp(0),
         })
     }
@@ -766,12 +766,8 @@ fn waiting_view_at(code_in_page: bool, expires_at: Timestamp) -> AccountView {
     view.sign_in_state = SignInState::Waiting;
     view.sign_in_prompt = Some(DeviceCode {
         user_code: "ABCD-1234".into(),
-        verification_uri: if code_in_page {
-            "https://intcad.example/device?user_code=ABCD-1234".into()
-        } else {
-            "https://intcad.example/device".into()
-        },
-        code_in_page,
+        verification_uri: "https://intcad.example/device".into(),
+        verification_uri_complete: code_in_page.then(|| "https://intcad.example/device?user_code=ABCD-1234".into()),
         expires_at,
     });
     view
@@ -848,8 +844,8 @@ fn a_new_attempt_closes_the_manual_disclosure() {
     set_view(&mut h, &view, |view| {
         view.sign_in_prompt = Some(DeviceCode {
             user_code: "EFGH-5678".into(),
-            verification_uri: "https://intcad.example/device?user_code=EFGH-5678".into(),
-            code_in_page: true,
+            verification_uri: "https://intcad.example/device".into(),
+            verification_uri_complete: Some("https://intcad.example/device?user_code=EFGH-5678".into()),
             expires_at: Timestamp(u64::MAX),
         });
     });
@@ -1075,6 +1071,164 @@ fn issue_report_capture_closes_the_account_panel() {
     assert!(!egui::Popup::is_id_open(&h.ctx, popup), "the report closes the popup before requesting the screenshot");
     h.frames(3);
     assert!(!painted(&h, "ABCD-1234"), "the account code cannot appear in the report capture");
+}
+
+#[test]
+fn control_screenshot_closes_the_account_panel_while_the_frame_is_pending() {
+    let (mut h, _, _) = harness(waiting_view(true), 800.0);
+    let (send, recv) = std::sync::mpsc::channel();
+    let app = std::mem::replace(&mut h.app, solidcraft_ui_egui::SolveApp::new(Default::default(), Default::default()));
+    h.app = app.with_control(recv);
+    open_panel(&mut h);
+    click(&mut h, "account:sign_in_browser:manual");
+    assert!(painted(&h, "https://intcad.example/device"));
+    let (request, reply) = solidcraft_ui_egui::control::ControlRequest::trusted_control("ui.screenshot", json!({}));
+    send.send(request).unwrap();
+    h.frame();
+    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "the real frame is pending");
+    assert!(!egui::Popup::is_id_open(&h.ctx, egui::Id::new("titlebar:account").with("popup")));
+    assert!(!painted(&h, "ABCD-1234") && !painted(&h, "https://intcad.example/device"));
+    click(&mut h, "titlebar:account");
+    assert!(scenario::handles("account:").is_empty(), "the account stays closed while a capture is pending");
+}
+
+#[test]
+fn a_failure_before_a_challenge_keeps_the_browser_step_current() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::Failed);
+    assert!(h.widget("Sign-in steps: step 1 of 3, Browser").is_some());
+}
+
+#[test]
+fn failure_and_expiry_after_a_challenge_keep_the_confirm_step_current() {
+    for sign_in_state in [SignInState::Failed, SignInState::Expired] {
+        let view = AccountView { sign_in_state, sign_in_challenge_received: true, ..AccountView::signed_out() };
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        assert!(h.widget("Sign-in steps: step 2 of 3, Confirm").is_some());
+    }
+}
+
+#[test]
+fn manual_sign_in_discloses_only_the_sanitized_base_address() {
+    for complete in ["https://intcad.example/verify/ABCD-1234", "https://intcad.example/verify?user_code=ABCD-1234"] {
+        let mut view = waiting_view(true);
+        let prompt = view.sign_in_prompt.as_mut().unwrap();
+        prompt.verification_uri = "https://intcad.example/manual?source=private#fragment".into();
+        prompt.verification_uri_complete = Some(complete.into());
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        click(&mut h, "account:sign_in_browser:manual");
+        assert!(painted(&h, "https://intcad.example/manual"));
+        assert!(!painted(&h, "https://intcad.example/verify/ABCD-1234"));
+        assert!(!painted(&h, "https://intcad.example/verify"));
+        let pos = scenario::handle_at("account:sign_in_browser:copy").unwrap();
+        let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with(vec![egui::Event::PointerMoved(pos), pointer(true)]);
+        h.frame_with(vec![pointer(false)]);
+        assert!(h.output.commands.contains(&egui::OutputCommand::CopyText("ABCD-1234".into())));
+    }
+}
+
+#[test]
+fn rtl_signed_out_explanation_wraps_the_first_words_onto_the_first_line() {
+    for (locale, opening) in [("ar", "تحتاج"), ("he", "צ׳אט")] {
+        let (mut h, _, _) = harness(AccountView::signed_out(), 800.0);
+        h.app.preferences.language = locale.into();
+        tick(&mut h, 3);
+        open_panel(&mut h);
+        let galley = h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(drawn) if drawn.galley.text().contains(opening) && drawn.galley.text().contains("Intcad") => Some(&drawn.galley),
+            _ => None,
+        }).expect("the account explanation was painted");
+        assert!(galley.rows.len() > 1);
+        assert!(galley.rows[0].text().contains(opening), "{locale}: the explanation starts on the first line");
+    }
+}
+
+#[test]
+fn rtl_account_reasons_and_guides_keep_their_reading_order() {
+    fn assert_first_line(h: &Harness, locale: Locale, id: &str) {
+        let reading = locale.reading(id);
+        let mut words = reading.split_whitespace().map(|word| word.trim_matches(|ch: char| !ch.is_alphanumeric()));
+        let first = words.next().unwrap();
+        let last = words.last().unwrap();
+        let galley = h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(drawn) if drawn.galley.text().contains(first) && drawn.galley.text().contains(last) => Some(&drawn.galley),
+            _ => None,
+        }).expect("the account paragraph was painted");
+        assert!(galley.rows[0].text().contains(first), "{}: {id} starts on the first line", locale.name());
+    }
+
+    for language in ["ar", "he"] {
+        let locale = Locale::for_language(language);
+        let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+        h.app.preferences.language = language.into();
+        tick(&mut h, 3);
+        open_panel(&mut h);
+        set_view(&mut h, &view, |view| {
+            view.sign_in_state = SignInState::Failed;
+            view.sign_in_error = Some(RefusalCode::AuthUnavailable);
+        });
+        assert_first_line(&h, locale, "account.reason_auth_unavailable");
+        set_view(&mut h, &view, |view| {
+            *view = waiting_view(true);
+            view.switch_account_pending = true;
+        });
+        assert_first_line(&h, locale, "account.switch_same_account_hint");
+        set_view(&mut h, &view, |view| {
+            *view = AccountView::signed_out();
+            signed_in(view);
+            view.available = Some(0);
+            view.chat_available = true;
+            view.tool_blocked = Some(RefusalCode::UnsafeToStart);
+        });
+        assert_first_line(&h, locale, "account.zero_credits_chat");
+        assert_first_line(&h, locale, "account.reason_unsafe_to_start");
+        click(&mut h, "account:delete_account");
+        assert_first_line(&h, locale, "account.delete_request_safety");
+    }
+}
+
+#[test]
+fn titlebar_keyboard_sign_in_keeps_focus_in_the_panel_as_states_change() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    tick(&mut h, 3);
+    h.ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("titlebar:account")));
+    h.call("ui.key", json!({"key": "Enter"}));
+    tick(&mut h, 2);
+    let assert_focus = |h: &Harness, handle| {
+        let rect = scenario::rect_of(handle).expect("the panel offers the expected control");
+        let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
+        assert!(focused.is_some_and(|response| response.rect == rect), "focus is on {handle}");
+    };
+    assert_focus(&h, "account:sign_in");
+    for end in [SignInState::Failed, SignInState::Waiting] {
+        h.call("ui.key", json!({"key": "Space"}));
+        tick(&mut h, 1);
+        h.frames(2);
+        assert_eq!(h.app.account.view().sign_in_state, SignInState::Starting);
+        assert_focus(&h, "account:sign_in_cancel");
+        set_view(&mut h, &view, |view| {
+            *view = if end == SignInState::Waiting { waiting_view(true) } else { AccountView { sign_in_state: end, ..AccountView::signed_out() } };
+        });
+        h.frames(2);
+        assert_focus(&h, if end == SignInState::Waiting { "account:sign_in_cancel" } else { "account:sign_in" });
+    }
+    set_view(&mut h, &view, signed_in);
+    h.frames(2);
+    assert_focus(&h, "account:switch_account");
+}
+
+#[test]
+fn account_state_changes_do_not_take_focus_from_the_titlebar() {
+    let (mut h, view, _) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    let titlebar = egui::Id::new("titlebar:account");
+    h.ctx.memory_mut(|memory| memory.request_focus(titlebar));
+    set_view(&mut h, &view, |view| *view = AccountView { sign_in_state: SignInState::Failed, ..AccountView::signed_out() });
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(titlebar));
 }
 
 #[test]
@@ -1444,7 +1598,7 @@ fn pending_prompt_offers_show_sign_in() {
     view.sign_in_prompt = Some(DeviceCode {
         user_code: "ABCD-1234".into(),
         verification_uri: "https://intcad.example/device".into(),
-        code_in_page: false,
+        verification_uri_complete: None,
         expires_at: Timestamp(u64::MAX),
     });
     let (mut h, _view, calls) = harness(view, 1400.0);

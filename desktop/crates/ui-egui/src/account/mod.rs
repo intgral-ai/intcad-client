@@ -116,24 +116,21 @@ pub struct DeleteAccountGuide {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceCode {
     pub user_code: String,
-    /// The address the host opens or shows: the provider's complete verification address when it
-    /// returned one, otherwise the bare verification page.
+    /// The provider's base HTTPS address, used for manual sign-in.
     pub verification_uri: String,
-    /// Whether [`DeviceCode::verification_uri`] already carries the code, so the person compares
-    /// the code with the page instead of typing or copying it.
-    pub code_in_page: bool,
+    /// The code-carrying address, preferred only when launching the browser.
+    pub verification_uri_complete: Option<String>,
     pub expires_at: Timestamp,
 }
 
 impl std::fmt::Debug for DeviceCode {
-    /// The user code admits one sign-in, and a complete address carries it in its query: print
-    /// only whether each is known, never its value.
+    /// Print no user code or verification addresses.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("DeviceCode")
             .field("user_code", &"<redacted>")
             .field("verification_uri", &"<redacted>")
-            .field("code_in_page", &self.code_in_page)
+            .field("code_in_page", &self.verification_uri_complete.is_some())
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -157,6 +154,8 @@ pub struct AccountView {
     pub sign_in_state: SignInState,
     /// The provider's code and verification address while a login waits for the person.
     pub sign_in_prompt: Option<DeviceCode>,
+    /// A challenge was received for this attempt, even if a terminal state retired it.
+    pub sign_in_challenge_received: bool,
     /// The browser was opened for this attempt, automatically or by the person. The waiting
     /// panel then offers **Open page again** instead of **Open sign-in page**.
     pub sign_in_browser_opened: bool,
@@ -209,6 +208,7 @@ impl std::fmt::Debug for AccountView {
             .field("sign_in_visible", &self.sign_in_visible)
             .field("sign_in_state", &self.sign_in_state)
             .field("sign_in_prompt", &self.sign_in_prompt)
+            .field("sign_in_challenge_received", &self.sign_in_challenge_received)
             .field("sign_in_browser_opened", &self.sign_in_browser_opened)
             .field("switch_account_pending", &self.switch_account_pending)
             .field("same_account_returned", &self.same_account_returned)
@@ -239,6 +239,7 @@ impl AccountView {
             sign_in_visible: true,
             sign_in_state: SignInState::Idle,
             sign_in_prompt: None,
+            sign_in_challenge_received: false,
             sign_in_browser_opened: false,
             switch_account_pending: false,
             same_account_returned: false,
@@ -267,6 +268,7 @@ impl AccountView {
             sign_in_visible: false,
             sign_in_state: SignInState::Idle,
             sign_in_prompt: None,
+            sign_in_challenge_received: false,
             sign_in_browser_opened: false,
             switch_account_pending: false,
             same_account_returned: false,
