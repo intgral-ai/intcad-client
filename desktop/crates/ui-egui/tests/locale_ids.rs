@@ -50,7 +50,8 @@ const SAME_IN_EVERY_LANGUAGE: &[&str] = &["ui.tickets_actor_app"];
 const RIGHT_WITHOUT_SCRIPT: &[(&str, &str, &str)] = &[("vi", "ai.prefs.follow_camera", "Theo camera"), ("vi", "ui.agent_chat_pick", "AI Agent")];
 
 /// The places the Tickets and Assistant pages fill in their words themselves (packages/assistant-web),
-/// which no Rust call shows: each catalog must keep them, or the page shows the bare template.
+/// which the formatted-message check cannot see when no Rust call fills them too: each catalog must
+/// keep them, or the page shows the bare template.
 const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_back_title", &["state"]),
     ("ui.tickets_confirm_with_subs", &["n"]),
@@ -387,7 +388,7 @@ fn every_required_catalog_keeps_the_english_placeholders() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The Tickets page fills these places itself, so every required catalog must carry them.
+/// The Tickets and Assistant pages fill these places themselves, so every required catalog must carry them.
 #[test]
 fn every_page_placeholder_is_in_every_required_catalog() {
     let ids = requested();
