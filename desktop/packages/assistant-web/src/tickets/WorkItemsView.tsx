@@ -33,10 +33,14 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
         <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
         <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
+      {state.workItemsSetupError && (
+        <p role="alert" className="shrink-0 break-words border-b border-border bg-card px-3 py-2 text-xs text-destructive-foreground">
+          {state.workItemsSetupError}
+        </p>
+      )}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
-          {state.workItemsSetupError && <p role="alert" className="w-full break-words text-xs text-destructive-foreground">{state.workItemsSetupError}</p>}
           <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {words.workItemsSetupAction}
           </Button>

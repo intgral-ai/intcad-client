@@ -260,23 +260,28 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if action == ui_kit::Action::Ok && baseline.ready() {
         match baseline.confirm() {
             Ok(applied) => {
-                crate::tickets::work_items_setup_changed(app, None);
                 if applied.identity_saved {
                     // The form's OK wrote the repository's own identity. A save record that was
                     // refused only for that identity retries now, without another click, and the
-                    // page's record status is refreshed.
+                    // page's record status is refreshed. Nothing about the repository or its
+                    // baseline changed, so the panel keeps an open comparison, goal review,
+                    // contribution or delivery.
                     crate::save_job::after_identity(app);
                     crate::tickets::work_items_record_changed(app);
                     return;
                 }
+                crate::tickets::work_items_setup_changed(app, None);
             }
             Err(error) => {
                 baseline.confirm_error = Some(error.clone());
                 baseline.scroll_to_confirm_error = true;
-                // The attempt may have made a repository before it failed. Re-read the repository
-                // now: the page must keep its setup banner and show a disabled New Work Item
-                // instead of the pre-attempt state.
-                crate::tickets::work_items_setup_changed(app, Some(error));
+                // An identity-only failure wrote nothing into the repository or its baseline,
+                // so the panel state stays as it was. Any other attempt may have made a
+                // repository before it failed: re-read the state so the page keeps its setup
+                // banner and shows a disabled New Work Item instead of the pre-attempt view.
+                if !baseline.identity_mode && !baseline.identity_only() {
+                    crate::tickets::work_items_setup_changed(app, Some(error));
+                }
             }
         }
     }

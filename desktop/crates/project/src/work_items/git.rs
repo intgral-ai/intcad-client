@@ -1300,6 +1300,11 @@ fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
     Ok(directory.join(format!("{}.index", crate::work_items::format::new_id())))
 }
 
+/// Every Git spawn goes through here. Paths are plain (never `\\?\`), because Git for Windows
+/// refuses to create an index lock below a verbatim index path. A project whose absolute path is
+/// longer than Windows `MAX_PATH` therefore needs Windows long-path support enabled
+/// (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`); this layer never adds
+/// the verbatim prefix back itself.
 fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
     let mut command = Command::new("git");
     command

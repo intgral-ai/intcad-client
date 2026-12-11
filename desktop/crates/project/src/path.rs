@@ -4,9 +4,11 @@
 //! file below a `GIT_INDEX_FILE` that keeps that prefix (it fails with `Invalid argument`), so
 //! every project and repository path is reduced to the ordinary spelling before it reaches Git,
 //! a child process, or the page. A form that only the verbatim API can name (a volume GUID, a
-//! name ending in a dot or space, a reserved device name) is refused instead of being handed on
-//! in a spelling that would name something else.
+//! device namespace, a name ending in a dot or space, a reserved device name) is refused instead
+//! of being handed on in a spelling that would name something else.
 
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -36,18 +38,40 @@ impl std::error::Error for UnsupportedFolderPath {}
 /// becomes `\\server\share\…`. Other paths are unchanged. On non-Windows releases this is a
 /// no-op; tests exercise the Windows rule on every platform.
 pub fn plain_path(path: &Path) -> Result<PathBuf, UnsupportedFolderPath> {
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     {
-        Ok(PathBuf::from(plain_path_text(&path.to_string_lossy())?))
+        plain_path_os(path.as_os_str())
     }
-    #[cfg(not(any(windows, test)))]
+    #[cfg(all(not(windows), test))]
+    {
+        // A Windows spelling is exercised by the tests from ordinary UTF-8 strings. Bytes that
+        // are not Unicode stay untouched, exactly like the non-Windows release no-op.
+        match path.to_str() {
+            Some(text) => Ok(PathBuf::from(plain_path_text(text)?)),
+            None => Ok(path.to_path_buf()),
+        }
+    }
+    #[cfg(all(not(windows), not(test)))]
     {
         Ok(path.to_path_buf())
     }
 }
 
+/// The Windows rule over `OsStr`, refusing a path that is not Unicode instead of replacing the
+/// bad bytes (which `to_string_lossy` would turn into U+FFFD and name a different path).
+#[cfg(any(windows, test))]
+pub(crate) fn plain_path_os(path: &OsStr) -> Result<PathBuf, UnsupportedFolderPath> {
+    let Some(text) = path.to_str() else {
+        return Err(UnsupportedFolderPath::new(
+            &path.to_string_lossy(),
+            "the path is not valid Unicode and cannot be named without the Windows verbatim prefix",
+        ));
+    };
+    Ok(PathBuf::from(plain_path_text(text)?))
+}
+
 /// Like [`plain_path`], for callers that can only show the path and have nothing better to do
-/// with a refusal. A path that cannot be made plain is returned verbatim.
+/// with a refusal. A path that cannot be made plain is returned unchanged.
 pub fn plain_path_or_self(path: &Path) -> PathBuf {
     plain_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -55,20 +79,30 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
 /// The Windows rule over text, so it is testable on every platform.
 #[cfg(any(windows, test))]
 pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPath> {
+    if text.starts_with(r"\\.\") {
+        return Err(UnsupportedFolderPath::new(
+            text,
+            "the Windows device namespace (`\\.\\`) cannot be passed to Git",
+        ));
+    }
     let Some(rest) = text.strip_prefix(r"\\?\") else {
         return Ok(text.to_string());
     };
-    if let Some(share) = rest.strip_prefix(r"UNC\") {
-        let mut names = share.split('\\');
-        let server = names.next().unwrap_or_default();
-        let name = names.next().unwrap_or_default();
+    if rest.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\")) {
+        let share = &rest[4..];
+        let (server, after) = match share.find(['\\', '/']) {
+            Some(at) => (&share[..at], &share[at + 1..]),
+            None => (share, ""),
+        };
+        let name = after.split(['\\', '/']).next().unwrap_or_default();
         if server.is_empty() || name.is_empty() {
             return Err(UnsupportedFolderPath::new(
                 text,
                 "a UNC share needs a server and a share name",
             ));
         }
-        plain_components(text, share)?;
+        plain_unc_server(text, server)?;
+        plain_components(text, after)?;
         return Ok(format!(r"\\{share}"));
     }
     let bytes = rest.as_bytes();
@@ -86,54 +120,92 @@ pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPat
     ))
 }
 
-/// Refuse components an ordinary Win32 spelling would interpret differently: a trailing dot or
-/// space is stripped, `.` and `..` are resolved, a colon starts an alternate stream, and a
-/// reserved device name opens a device. The drive or share itself is checked by the caller.
+/// Refuse a single folder or file name an ordinary Win32 spelling would interpret differently: a
+/// trailing dot or space is stripped, `.` and `..` are resolved, a colon starts an alternate
+/// stream, and a reserved device name opens a device. Used for every new project or contribution
+/// folder name, on every platform, so the same folders open on Windows.
+pub fn component_problem(component: &str) -> Option<&'static str> {
+    if component.is_empty() {
+        return Some("a folder or file name is empty");
+    }
+    if component == "." || component == ".." {
+        return Some("a folder or file name is `.` or `..`");
+    }
+    if component.ends_with('.') || component.ends_with(' ') {
+        return Some("a folder or file name ends with a dot or space");
+    }
+    if component.contains(':') {
+        return Some("a folder or file name contains a colon");
+    }
+    let stem = component.split('.').next().unwrap_or(component).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (upper.len() == 4
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.as_bytes()[3].is_ascii_digit()
+        && upper.as_bytes()[3] != b'0');
+    reserved.then_some("a folder or file name is a reserved Windows device name")
+}
+
+/// Refuse components an ordinary Win32 spelling would interpret differently. The drive or share
+/// itself is checked by the caller.
 #[cfg(any(windows, test))]
 fn plain_components(original: &str, relative: &str) -> Result<(), UnsupportedFolderPath> {
     for component in relative.split(['\\', '/']) {
         if component.is_empty() {
             continue;
         }
-        if component == "." || component == ".." {
-            return Err(UnsupportedFolderPath::new(
-                original,
-                "a folder or file name is `.` or `..`",
-            ));
-        }
-        if component.ends_with('.') || component.ends_with(' ') {
-            return Err(UnsupportedFolderPath::new(
-                original,
-                "a folder or file name ends with a dot or space",
-            ));
-        }
-        if component.contains(':') {
-            return Err(UnsupportedFolderPath::new(
-                original,
-                "a folder or file name contains a colon",
-            ));
-        }
-        let stem = component
-            .split('.')
-            .next()
-            .unwrap_or(component)
-            .trim_end_matches(' ');
-        let upper = stem.to_ascii_uppercase();
-        let reserved = matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit()
-            && upper.as_bytes()[3] != b'0');
-        if reserved {
-            return Err(UnsupportedFolderPath::new(
-                original,
-                "a folder or file name is a reserved Windows device name",
-            ));
+        if let Some(reason) = component_problem(component) {
+            return Err(UnsupportedFolderPath::new(original, reason));
         }
     }
     Ok(())
+}
+
+/// A UNC server is either a DNS/NetBIOS name (the ordinary component rule) or an IPv6 literal in
+/// brackets, whose colons are part of the address rather than an alternate stream.
+#[cfg(any(windows, test))]
+fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolderPath> {
+    if let Some(inside) = server.strip_prefix('[') {
+        let Some(address) = inside.strip_suffix(']') else {
+            return Err(UnsupportedFolderPath::new(
+                original,
+                "an IPv6-literal UNC server name must be enclosed in `[...]`",
+            ));
+        };
+        if address.is_empty() || address.contains(['\\', '/', '[', ']']) {
+            return Err(UnsupportedFolderPath::new(
+                original,
+                "an IPv6-literal UNC server name is not a bracketed address",
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(reason) = component_problem(server) {
+        return Err(UnsupportedFolderPath::new(original, reason));
+    }
+    Ok(())
+}
+
+/// A path below `root` with `/` between names, compared with the Windows case-insensitive rule.
+/// `None` when the candidate is not below the root. Pure, so the Windows rule is testable on
+/// every platform.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_relative_text(candidate: &str, root: &str) -> Option<String> {
+    let candidate = plain_path_text(candidate).ok()?;
+    let root = plain_path_text(root).ok()?;
+    let split = |text: &str| text.split(['\\', '/']).filter(|part| !part.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let candidate = split(&candidate);
+    let root = split(&root);
+    if root.is_empty() || candidate.len() <= root.len() {
+        return None;
+    }
+    if !root.iter().zip(&candidate).all(|(left, right)| left.to_lowercase() == right.to_lowercase()) {
+        return None;
+    }
+    Some(candidate[root.len()..].join("/"))
 }
 
 #[cfg(test)]
@@ -155,6 +227,16 @@ mod tests {
     fn a_unc_path_becomes_an_ordinary_share_path() {
         assert_eq!(plain(r"\\?\UNC\server\share\folder\file.sc").unwrap(), r"\\server\share\folder\file.sc");
         assert_eq!(plain(r"\\?\UNC\server\share").unwrap(), r"\\server\share");
+        assert_eq!(plain(r"\\?\unc\server\share\file.sc").unwrap(), r"\\server\share\file.sc");
+    }
+
+    #[test]
+    fn an_ipv6_literal_unc_server_keeps_its_colons() {
+        assert_eq!(plain(r"\\?\UNC\[fe80::1]\share\folder\file.sc").unwrap(), r"\\[fe80::1]\share\folder\file.sc");
+        assert_eq!(plain(r"\\?\UNC\[fe80::1]\share").unwrap(), r"\\[fe80::1]\share");
+        assert!(plain(r"\\?\UNC\[fe80::1\share").is_err(), "the bracket must close");
+        assert!(plain(r"\\?\UNC\bad:name\share").is_err(), "a DNS server has no colon");
+        assert!(plain(r"\\?\UNC\server\bad:share").is_err(), "a share has no colon");
     }
 
     #[test]
@@ -166,11 +248,13 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_or_device_path_is_refused_instead_of_passed_on() {
+    fn a_volume_or_device_namespace_path_is_refused_instead_of_passed_on() {
         for path in [
             r"\\?\Volume{4c1b02c1-0000-0000-0000-100000000000}\project",
             r"\\?\GLOBALROOT\Device\HarddiskVolume1\project",
             r"\\?\pipe\name",
+            r"\\.\C:\Repo",
+            r"\\.\pipe\name",
         ] {
             let error = plain(path).unwrap_err();
             assert!(error.to_string().starts_with("unsupported folder path"), "{error}");
@@ -194,5 +278,38 @@ mod tests {
     #[test]
     fn a_drive_path_with_a_dot_in_the_middle_is_kept() {
         assert_eq!(plain(r"\\?\C:\Repo.v1\Bracket.sc").unwrap(), r"C:\Repo.v1\Bracket.sc");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_unicode_path_is_untouched_on_linux_and_refused_by_the_windows_rule() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(OsStr::from_bytes(b"/tmp/intcad-\xff/Bracket.sc"));
+        assert_eq!(plain_path(path).unwrap().as_os_str(), path.as_os_str(), "the non-Windows release is a no-op");
+        let lossy = path.to_string_lossy();
+        assert!(lossy.contains('\u{fffd}'), "lossy conversion would replace the bad byte: {lossy}");
+        let error = plain_path_os(path.as_os_str()).unwrap_err();
+        assert!(error.to_string().contains("not valid Unicode"), "{error}");
+        // A real U+FFFD character is Unicode and stays part of the name; only bad bytes are refused.
+        assert_eq!(plain(r"\\?\C:\Repo\real-�.sc").unwrap(), r"C:\Repo\real-�.sc");
+    }
+
+    #[test]
+    fn component_problems_are_shared_by_paths_and_new_folder_names() {
+        for name in ["trailing.", "trailing ", "CON", "com1.txt", "name:stream", ".", ".."] {
+            assert!(component_problem(name).is_some(), "{name}");
+        }
+        assert!(component_problem("Bracket").is_none());
+        assert!(component_problem("Repo.v1").is_none());
+    }
+
+    #[test]
+    fn windows_relative_uses_case_insensitive_components() {
+        assert_eq!(windows_relative_text(r"C:\Repo\A.sc", r"c:\repo").as_deref(), Some("A.sc"));
+        assert_eq!(windows_relative_text(r"\\?\C:\Repo\Nested\A.sc", r"C:\Repo").as_deref(), Some("Nested/A.sc"));
+        assert_eq!(windows_relative_text(r"\\server\share\A.sc", r"\\SERVER\Share").as_deref(), Some("A.sc"));
+        assert_eq!(windows_relative_text(r"C:\Repository\A.sc", r"C:\Repo"), None);
+        assert_eq!(windows_relative_text(r"D:\Repo\A.sc", r"C:\Repo"), None);
+        assert_eq!(windows_relative_text(r"C:\Repo", r"C:\Repo"), None);
     }
 }

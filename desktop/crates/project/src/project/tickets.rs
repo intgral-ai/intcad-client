@@ -871,8 +871,24 @@ pub fn relative_design(root: &Path, path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    let inside = path.strip_prefix(&root).ok()?;
-    Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    #[cfg(windows)]
+    {
+        // Windows compares folder and file names case-insensitively, like `same_path` and
+        // `path_within`; the candidate keeps the spelling the person opened.
+        windows_relative_design(&root.to_string_lossy(), &path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        let inside = path.strip_prefix(&root).ok()?;
+        Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    }
+}
+
+/// The Windows relative rule used by [`relative_design`], split out so it is testable on every
+/// platform.
+#[cfg(any(windows, test))]
+fn windows_relative_design(root: &str, path: &str) -> Option<String> {
+    crate::path::windows_relative_text(path, root)
 }
 
 /// How far `goal` is among `tickets`.
@@ -2718,6 +2734,14 @@ mod compound_write_tests {
     use crate::work_items::{Git, lock::{Lock, LockError}, test_support::scratch_repo};
 
     thread_local! { static PROBE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+    #[test]
+    fn relative_design_uses_the_shared_case_insensitive_windows_rule() {
+        assert_eq!(windows_relative_design(r"C:\Repo", r"c:\repo\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"\\?\C:\Repo", r"C:\Repo\Nested\Part.sc").as_deref(), Some("Nested/Part.sc"));
+        assert_eq!(windows_relative_design(r"\\server\share", r"\\SERVER\Share\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"C:\Repo", r"C:\Repository\Part.sc"), None);
+    }
 
     pub(super) fn probe(root: &Path) {
         PROBE.with(|remaining| {

@@ -503,6 +503,12 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if name.contains(['/', '\\']) || name.contains('\0') || name == "." || name == ".." {
         return Err(ProjectError::Invalid { file: "project".into(), message: "the project name cannot contain a path separator".into() });
     }
+    if let Some(reason) = crate::path::component_problem(name) {
+        return Err(ProjectError::Invalid {
+            file: "project".into(),
+            message: format!("the project name cannot be used as a folder name: {reason}"),
+        });
+    }
     if !parent.is_dir() {
         return Err(ProjectError::Io { path: parent.display().to_string(), message: "the chosen folder is not a folder".into() });
     }
@@ -1048,4 +1054,28 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
     })?;
     let mut file = fs::File::create(path).map_err(|error| ProjectError::io(path, &error))?;
     file.write_all(&bytes).map_err(|error| ProjectError::io(path, &error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_refuses_a_folder_name_windows_cannot_name_plainly() {
+        let parent = std::env::temp_dir().join(format!(
+            "intcad-project-name-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        for name in ["CON", "com1.txt", "trailing.", "name:stream"] {
+            let error = create(&parent, name, "Box").unwrap_err().to_string();
+            assert!(
+                error.contains("cannot be used as a folder name"),
+                "{name}: {error}"
+            );
+            assert!(!parent.join(name).exists(), "{name} must not be created");
+        }
+        fs::remove_dir_all(parent).unwrap();
+    }
 }

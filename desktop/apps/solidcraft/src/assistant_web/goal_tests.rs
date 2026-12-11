@@ -1392,6 +1392,121 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
 }
 
 #[test]
+fn tickets_identity_save_keeps_an_open_delivery_comparison() {
+    let mut goal = Goal::with_branches(&["release"]);
+    let release = goal.git.resolve("refs/heads/release").unwrap();
+    let state = goal.state();
+    goal.post(json!({
+        "type": "ticket_work_items_delivery_open",
+        "context": state["workItemsContext"],
+        "target": "refs/heads/release",
+        "targetTip": release,
+    }));
+    let state = goal.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str()
+        .unwrap_or_else(|| panic!("the delivery comparison is open: {state}"))
+        .to_string();
+
+    // A write refused for the missing identity: preparing the comparison needs a commit.
+    for key in ["user.name", "user.email"] {
+        goal.git.text(&["config", "--unset", key]).unwrap();
+    }
+    let prepare = json!({
+        "type": "ticket_work_items_compare_prepare",
+        "context": state["workItemsContext"],
+        "comparison": comparison,
+    });
+    goal.post(prepare.clone());
+    let refused = goal.state();
+    assert_eq!(refused["workItems"]["comparisonIdentity"], true, "the refusal is typed as identity: {refused}");
+    assert!(refused["workItems"]["comparisonError"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
+    assert_eq!(refused["workItems"]["comparison"]["id"], comparison, "the refused comparison stays open");
+
+    // The identity-only form is what that refusal opens. Saving it must not re-observe the
+    // project panel: that would discard the comparison the person is reviewing.
+    let mut baseline = ui::new_project_baseline::Baseline::new(&goal.root);
+    assert!(baseline.needs_identity, "the repository has no identity now");
+    baseline.identity_mode = true;
+    baseline.name = "Local Person".into();
+    baseline.email = "local@example.invalid".into();
+    assert!(baseline.identity_only() && baseline.ready());
+    goal.app.new_project_baseline = Some(baseline);
+    goal.frame(vec![], false, |_| {});
+    goal.frame(vec![], false, |_| {});
+    let at = ui::scenario::handle_at("dialog:ok").expect("the identity form's OK is laid out");
+    for event in [
+        egui::Event::PointerMoved(at),
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ] {
+        goal.frame(vec![event], false, |_| {});
+    }
+    goal.frame(vec![], false, |_| {});
+
+    assert_eq!(goal.git.text(&["config", "--local", "user.name"]).unwrap(), "Local Person");
+    let state = goal.state();
+    assert_eq!(state["workItems"]["comparison"]["id"], comparison,
+        "an identity-only save must keep the open comparison: {state}");
+
+    goal.post(prepare);
+    let retried = goal.state();
+    assert_eq!(retried["workItems"]["comparison"]["id"], comparison, "the refused write can be retried: {retried}");
+    assert!(retried["workItems"]["comparisonError"].is_null(), "{retried}");
+    assert_eq!(retried["workItems"]["comparisonIdentity"], false, "{retried}");
+    // The failure path is identity-only too: it writes no repository or baseline state, so the
+    // comparison also survives a refused identity save.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(std::path::PathBuf, u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+            }
+        }
+        // Preview while the repository is still writable; the failure comes from the save.
+        for key in ["user.name", "user.email"] {
+            goal.git.text(&["config", "--unset", key]).unwrap();
+        }
+        let mut failed = ui::new_project_baseline::Baseline::new(&goal.root);
+        assert!(failed.needs_identity, "no identity after the unset");
+        failed.identity_mode = true;
+        failed.name = "Local Person".into();
+        failed.email = "local@example.invalid".into();
+        assert!(failed.identity_only() && failed.ready());
+        let git_dir = goal.root.join(".git");
+        let original = std::fs::metadata(&git_dir).unwrap().permissions().mode();
+        let _restore = Restore(git_dir.clone(), original);
+        std::fs::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        goal.app.new_project_baseline = Some(failed);
+        goal.frame(vec![], false, |_| {});
+        goal.frame(vec![], false, |_| {});
+        let at = ui::scenario::handle_at("dialog:ok").expect("the identity form's OK is laid out");
+        for event in [
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        ] {
+            goal.frame(vec![event], false, |_| {});
+        }
+        goal.frame(vec![], false, |_| {});
+        assert!(goal.app.new_project_baseline.as_ref().is_some_and(|baseline| baseline.confirm_error.is_some()),
+            "the read-only Git directory refuses the identity save");
+        goal.app.new_project_baseline = None;
+        assert_eq!(goal.state()["workItems"]["comparison"]["id"], comparison,
+            "a failed identity-only save must keep the open comparison");
+    }
+
+    let retried = goal.state();
+    goal.post(json!({
+        "type": "ticket_work_items_compare_cancel",
+        "context": retried["workItemsContext"],
+        "comparison": comparison,
+    }));
+    assert!(goal.state()["workItems"]["comparison"].is_null(), "the preserved comparison can still be closed");
+}
+
+#[test]
 fn tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_beside_the_design() {
     let mut goal = Goal::new();
     std::fs::write(goal.root.join(".~Box.sc.lock"), b"desktop editor lock").unwrap();

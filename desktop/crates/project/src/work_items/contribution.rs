@@ -527,6 +527,14 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         .file_name()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| refused("the contribution folder must name a new or empty folder"))?;
+    let name_text = name
+        .to_str()
+        .ok_or_else(|| refused("the contribution folder name is not valid Unicode"))?;
+    if let Some(reason) = crate::path::component_problem(name_text) {
+        return Err(refused(format!(
+            "the contribution folder name `{name_text}` cannot be used: {reason}"
+        )));
+    }
     let parent = directory
         .parent()
         .ok_or_else(|| refused("the contribution folder needs a parent folder"))?;
@@ -845,6 +853,17 @@ mod tests {
         git(&["add", "README.md"]);
         git(&["commit", "-q", "-m", "baseline"]);
         root.to_path_buf()
+    }
+
+    #[test]
+    fn a_contribution_folder_name_that_windows_cannot_name_plainly_is_refused() {
+        let fixture = Fixture::new();
+        for name in ["CON", "com1.txt", "trailing.", "name:stream"] {
+            let directory = fixture.parent.join(name);
+            let error = validate_directory(&fixture.git, &directory).unwrap_err().to_string();
+            assert!(error.contains("contribution folder name") && error.contains("cannot be used"), "{name}: {error}");
+            assert!(!directory.exists(), "{name} must not be created");
+        }
     }
 
     #[test]
