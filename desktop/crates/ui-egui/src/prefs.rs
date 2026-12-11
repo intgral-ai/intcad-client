@@ -1330,10 +1330,9 @@ preference_settings! {
     /// A thin bar along the window's bottom edge: what is being edited, the open sketch's state
     /// and the design's units (#7243). Off by default.
     status_bar: bool = false, PAGE_LAYOUT;
-    /// The project's part tickets, not finished yet: on, the rail has its Tickets item and every
-    /// message to the Assistant carries the note on the project's tickets. Off, the default: no
-    /// Tickets item (a stored `right_rail_open` of `tickets` opens nothing) and no note, as before
-    /// part tickets.
+    /// Show the project's Tickets item in the right rail (Preferences › Layout). Off by default;
+    /// the third-result editor always forces it off. Turning it off also clears a stored
+    /// `right_rail_open` of `tickets`, so turning it back on does not silently reopen the panel.
     part_tickets: bool = false, PAGE_LAYOUT;
     /// A rail along the window's right edge with the Assistant's button, Files, then Review,
     /// Simulation and Autocomplete; an item opens its panel beside the rail. Off: no rail and
@@ -2330,11 +2329,22 @@ pub(crate) fn reset_preferences_for_test(p: &mut Prefs, page: usize) {
     reset_preferences(p, page);
 }
 
+/// Keep a stored open panel and the availability of its item in step: when the Tickets
+/// preference is off, a stored `right_rail_open` of `tickets` is cleared so turning it back on
+/// does not silently reopen Tickets. Called after a dialog toggle, Restore Defaults, a load and
+/// the third-result editor's forced-off state.
+pub fn reconcile_layout(app: &mut SolveApp) {
+    if !app.preferences.part_tickets && app.preferences.right_rail_open == "tickets" {
+        app.preferences.right_rail_open.clear();
+    }
+}
+
 /// Restore Defaults for one page.
 fn defaults(app: &mut SolveApp, page: usize) {
     let (msaa, window_system, adapter) = (app.preferences.msaa, app.preferences.window_system.clone(), app.preferences.graphics_adapter.clone());
     let units = app.preferences.default_units.clone();
     reset_preferences(&mut app.preferences, page);
+    reconcile_layout(app);
     sync_surface_analysis(app);
     if app.preferences.default_units != units {
         default_units_changed(app);
@@ -4065,22 +4075,29 @@ fn limit_toolbar_tabs(mut p: Prefs) -> Prefs {
 /// understand (a setting a newer or older release saved differently, a hand edit) falls back to
 /// its default on its own instead of discarding all of them.
 pub fn lenient(saved: &serde_json::Value) -> Prefs {
-    if let Ok(p) = serde_json::from_value::<Prefs>(saved.clone()) {
-        return limit_toolbar_tabs(limit_disabled_plugins(migrate(p)));
-    }
-    let Ok(mut cur) = serde_json::to_value(Prefs::default()) else { return Prefs::default() };
-    if let (Some(o), Some(src)) = (cur.as_object_mut(), saved.as_object()) {
-        for (k, v) in src.iter().take(1000) {
-            // Keys this version doesn't have are ignored anyway.
-            let Some(old) = o.get(k).cloned() else { continue };
-            o.insert(k.clone(), v.clone());
-            if serde_json::from_value::<Prefs>(serde_json::Value::Object(o.clone())).is_err() {
-                log::warn!("preferences: `{k}` is not understood by this version; using its default");
-                o.insert(k.clone(), old);
+    let mut p = if let Ok(p) = serde_json::from_value::<Prefs>(saved.clone()) {
+        limit_toolbar_tabs(limit_disabled_plugins(migrate(p)))
+    } else {
+        let Ok(mut cur) = serde_json::to_value(Prefs::default()) else { return Prefs::default() };
+        if let (Some(o), Some(src)) = (cur.as_object_mut(), saved.as_object()) {
+            for (k, v) in src.iter().take(1000) {
+                // Keys this version doesn't have are ignored anyway.
+                let Some(old) = o.get(k).cloned() else { continue };
+                o.insert(k.clone(), v.clone());
+                if serde_json::from_value::<Prefs>(serde_json::Value::Object(o.clone())).is_err() {
+                    log::warn!("preferences: `{k}` is not understood by this version; using its default");
+                    o.insert(k.clone(), old);
+                }
             }
         }
+        serde_json::from_value(cur).map(migrate).map(limit_disabled_plugins).map(limit_toolbar_tabs).unwrap_or_default()
+    };
+    // A stored open Tickets panel is forgotten when its preference is off, so loading an older
+    // preferences file and later turning Tickets on does not reopen the panel by itself.
+    if !p.part_tickets && p.right_rail_open == "tickets" {
+        p.right_rail_open.clear();
     }
-    serde_json::from_value(cur).map(migrate).map(limit_disabled_plugins).map(limit_toolbar_tabs).unwrap_or_default()
+    p
 }
 
 /// Validate a proposed preference state without applying it or performing writes.
@@ -6219,6 +6236,7 @@ mod tests {
             ("view_confirm_corner", json!(true), PAGE_LAYOUT),
             ("status_bar", json!(true), PAGE_LAYOUT),
             ("right_rail", json!(false), PAGE_LAYOUT),
+            ("part_tickets", json!(true), PAGE_LAYOUT),
             ("browser_eye_left", json!(true), PAGE_LAYOUT),
             ("browser_components_open", json!(true), PAGE_LAYOUT),
             ("browser_rows_start_closed", json!(true), PAGE_LAYOUT),
@@ -6271,6 +6289,18 @@ mod tests {
                 assert_eq!(result[field], if page == owner { defaults[field].clone() } else { value.clone() }, "{field}, page {page}");
             }
         }
+    }
+
+    #[test]
+    fn loading_preferences_keeps_tickets_on_only_without_a_stale_open_panel() {
+        let on = lenient(&json!({"part_tickets": true, "right_rail_open": "tickets"}));
+        assert!(on.part_tickets, "an existing part_tickets:true survives a reload");
+        assert_eq!(on.right_rail_open, "tickets");
+        let off = lenient(&json!({"part_tickets": false, "right_rail_open": "tickets"}));
+        assert!(!off.part_tickets);
+        assert!(off.right_rail_open.is_empty(), "a stored tickets panel is forgotten while the row is off");
+        let other = lenient(&json!({"part_tickets": false, "right_rail_open": "files"}));
+        assert_eq!(other.right_rail_open, "files", "another item's panel is untouched");
     }
 
     #[test]

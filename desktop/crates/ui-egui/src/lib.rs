@@ -1441,6 +1441,9 @@ impl SolveApp {
         self.work_item_editor = Some(path);
         self.preferences.ai_features = false;
         self.preferences.part_tickets = false;
+        if self.preferences.right_rail_open == "tickets" {
+            self.preferences.right_rail_open.clear();
+        }
         self.preferences.right_rail = false;
     }
 
