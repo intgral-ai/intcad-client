@@ -1,11 +1,14 @@
-//! The account surfaces, the right rail and the Tickets view must never show a raw message id
-//! (#115).
+//! The account surfaces, the right rail, the Tickets view and the Assistant must never show a raw
+//! message id (#115, #123).
 //!
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
 //! `ui.tickets_*` ids. When no catalog defined them, the window showed the ids themselves, so
 //! during a device sign-in it read `account.sign_in_code` instead of the code and the address to
-//! enter it at, and the Tickets view read `ui.tickets_title`.
+//! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
+//! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
+//! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
+//! `ui.agent_chat_skill_plain` and its like the same way (#123).
 //!
 //! The ids are read from the source of those surfaces, so an id added there without an entry in
 //! English and in every catalog delivered complete fails here. This is an integration test
@@ -26,18 +29,29 @@ const SURFACES: &[&str] = &[
     "apps/solidcraft/src/account.rs",
     // The Tickets view's words (`page_strings`), its host's messages, and the chat card's button.
     "crates/ui-egui/src/tickets.rs",
-    "crates/ui-egui/src/agent_chat/web.rs",
+    // The Assistant: its page's words, its panel, agents, connections, runtime and next steps,
+    // its preferences page, its model picker and the viewport's Stop.
+    "crates/ui-egui/src/agent_chat",
+    "crates/ui-egui/src/ui_kit/preferences_assistant.rs",
+    "crates/ui-egui/src/ui_kit/fields.rs",
+    "crates/ui-egui/src/viewport.rs",
 ];
 
 /// The id families the surfaces own.
-const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_"];
+const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_", "ui.agent_chat_", "ui.mastra_", "ui.host_", "ui.next_step_", "ai.prefs."];
 
 /// Messages that read the same in every language: the app's own name, which the record shows for
 /// a step the app took. Every other message must be written in each catalog's script.
 const SAME_IN_EVERY_LANGUAGE: &[&str] = &["ui.tickets_actor_app"];
 
-/// The places the Tickets page fills in its words (`fill` in packages/assistant-web/src/tickets),
-/// which no Rust call shows: each catalog must keep them, or the page shows the bare template.
+/// Translations that are right but have no letter particular to their catalog's script, exactly
+/// as written: the Vietnamese "Theo camera" (follow the camera) needs no diacritic, and the
+/// Vietnamese catalog names the agent picker "AI Agent", as many of its Assistant messages do.
+const RIGHT_WITHOUT_SCRIPT: &[(&str, &str, &str)] = &[("vi", "ai.prefs.follow_camera", "Theo camera"), ("vi", "ui.agent_chat_pick", "AI Agent")];
+
+/// The places the Tickets and Assistant pages fill in their words themselves (packages/assistant-web),
+/// which the formatted-message check cannot see when no Rust call fills them too: each catalog must
+/// keep them, or the page shows the bare template.
 const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_back_title", &["state"]),
     ("ui.tickets_confirm_with_subs", &["n"]),
@@ -59,6 +73,13 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_why_subs", &["n"]),
     ("ui.tickets_why_waits", &["ids"]),
     ("ui.tickets_with_ticket", &["id"]),
+    // The Assistant page's own fills.
+    ("ui.agent_chat_model_custom", &["model"]),
+    ("ui.agent_chat_review_changed", &["bodies"]),
+    ("ui.agent_chat_review_made", &["bodies"]),
+    ("ui.agent_chat_review_more_steps", &["n"]),
+    ("ui.agent_chat_review_removed", &["bodies"]),
+    ("ui.agent_chat_web_turn", &["n"]),
 ];
 
 /// The catalogs every id must be defined in: English and the catalogs `i18n.rs` lists as
@@ -108,7 +129,7 @@ fn sources() -> Vec<String> {
     let mut files = Vec::new();
     for surface in SURFACES {
         let path = root.join(surface);
-        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where the account UI, the right rail or the Tickets host moved");
+        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where that surface moved");
         rust_files(&path, &mut files);
     }
     files.sort();
@@ -139,11 +160,13 @@ fn ids_in(source: &str) -> BTreeSet<String> {
 /// argument names the call substitutes.
 fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order).
+    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order);
+    // `Phrase::with` formats a notice where it is shown (`Phrase::format` is a `format(` call too).
     let calls_at = source
         .match_indices("format(\"")
         .chain(source.match_indices("trf(\""))
         .chain(source.match_indices("format_reading(\""))
+        .chain(source.match_indices("Phrase::with(\""))
         .map(|(at, call)| at + call.len());
     for start in calls_at {
         let rest = &source[start..];
@@ -153,7 +176,10 @@ fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
             continue;
         }
         let after = rest[end + 1..].trim_start();
-        let Some(args) = after.strip_prefix(',').map(str::trim_start).and_then(|a| a.strip_prefix("&[")) else { continue };
+        // `&[…]` for `format`, `[…]` for `Phrase::with`.
+        let Some(args) = after.strip_prefix(',').map(str::trim_start).and_then(|a| a.strip_prefix("&[").or_else(|| a.strip_prefix('['))) else {
+            continue;
+        };
         let mut depth = 1usize;
         let close = args
             .char_indices()
@@ -192,8 +218,13 @@ fn formatted() -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// Whether `text` is written in `locale`'s own script, so an English text copied into a
-/// translated catalog is caught. English and unknown locales need nothing.
+/// translated catalog is caught. English and unknown locales need nothing, nor does a text with no
+/// letters outside its placeholders (`{name}: {error}`).
 fn in_script(locale: &str, text: &str) -> bool {
+    let words: String = text.split('{').map(|part| part.split_once('}').map_or(part, |(_, rest)| rest)).collect();
+    if !words.chars().any(char::is_alphabetic) {
+        return true;
+    }
     let any = |ranges: &[(char, char)]| text.chars().any(|c| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)));
     match locale {
         "ar" => any(&[('\u{0600}', '\u{06ff}')]),
@@ -221,10 +252,21 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "ui.tickets_title",
         "ui.tickets_show",
         "ui.tickets_start_message",
+        "ui.agent_chat_skill_plain",
+        "ui.mastra_runtime_failed",
+        "ai.prefs.direct_streaming",
+        "ui.agent_chat_models_heading",
     ] {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }
     let formatted = formatted();
+    // A notice formatted where it is shown (`Phrase::with`, #122) is read as a `format` call is.
+    let with = formatted_in(r#"Phrase::with("ui.agent_chat_failed_start", [("error", Phrase::id("ui.ai_no_http"))])"#);
+    assert_eq!(
+        with.get("ui.agent_chat_failed_start").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["error"]),
+        "the scan must read `Phrase::with` calls too"
+    );
     assert_eq!(formatted.get("account.sign_in_code").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["code"]));
     assert_eq!(formatted.get("account.sign_in_address").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["url"]));
     assert_eq!(
@@ -245,7 +287,11 @@ fn every_requested_id_is_defined_in_english_and_every_complete_catalog() {
                 None => missing.push(format!("{locale}: {id} is not defined")),
                 Some(text) if text.trim().is_empty() => missing.push(format!("{locale}: {id} is empty")),
                 Some(text) if text == id => missing.push(format!("{locale}: {id} is defined as its own id")),
-                Some(text) if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str()) && !in_script(locale, text) => {
+                Some(text)
+                    if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str())
+                        && !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str(), text.as_str()))
+                        && !in_script(locale, text) =>
+                {
                     missing.push(format!("{locale}: {id} is not translated: {text:?}"))
                 }
                 Some(_) => {}
@@ -354,9 +400,9 @@ fn every_required_catalog_keeps_the_english_placeholders() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The Tickets page fills these places itself, so every required catalog must carry them.
+/// The Tickets and Assistant pages fill these places themselves, so every required catalog must carry them.
 #[test]
-fn every_tickets_page_placeholder_is_in_every_required_catalog() {
+fn every_page_placeholder_is_in_every_required_catalog() {
     let ids = requested();
     let mut wrong = Vec::new();
     for (id, names) in PAGE_PLACEHOLDERS {
