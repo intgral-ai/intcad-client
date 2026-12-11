@@ -160,11 +160,13 @@ fn ids_in(source: &str) -> BTreeSet<String> {
 /// argument names the call substitutes.
 fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order).
+    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order);
+    // `Phrase::with` formats a notice where it is shown (`Phrase::format` is a `format(` call too).
     let calls_at = source
         .match_indices("format(\"")
         .chain(source.match_indices("trf(\""))
         .chain(source.match_indices("format_reading(\""))
+        .chain(source.match_indices("Phrase::with(\""))
         .map(|(at, call)| at + call.len());
     for start in calls_at {
         let rest = &source[start..];
@@ -174,7 +176,10 @@ fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
             continue;
         }
         let after = rest[end + 1..].trim_start();
-        let Some(args) = after.strip_prefix(',').map(str::trim_start).and_then(|a| a.strip_prefix("&[")) else { continue };
+        // `&[…]` for `format`, `[…]` for `Phrase::with`.
+        let Some(args) = after.strip_prefix(',').map(str::trim_start).and_then(|a| a.strip_prefix("&[").or_else(|| a.strip_prefix('['))) else {
+            continue;
+        };
         let mut depth = 1usize;
         let close = args
             .char_indices()
@@ -255,6 +260,13 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }
     let formatted = formatted();
+    // A notice formatted where it is shown (`Phrase::with`, #122) is read as a `format` call is.
+    let with = formatted_in(r#"Phrase::with("ui.agent_chat_failed_start", [("error", Phrase::id("ui.ai_no_http"))])"#);
+    assert_eq!(
+        with.get("ui.agent_chat_failed_start").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["error"]),
+        "the scan must read `Phrase::with` calls too"
+    );
     assert_eq!(formatted.get("account.sign_in_code").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["code"]));
     assert_eq!(formatted.get("account.sign_in_address").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["url"]));
     assert_eq!(
