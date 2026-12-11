@@ -2013,6 +2013,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
                 }
             }
+            if !opening && result.is_err() {
+                // A failed publication may already have written its journal; rescan so the
+                // recovery banner appears without a manual Refresh.
+                work_items_record::changed(app);
+            }
             if result.is_ok() && !opening
                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
             {

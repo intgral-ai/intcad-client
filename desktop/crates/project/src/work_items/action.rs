@@ -894,6 +894,10 @@ fn publish_checkout(
             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
     };
     write_publication_journal(git, &journal_path, &journal)?;
+    #[cfg(feature = "test-support")]
+    if TEST_FAIL_PUBLICATION.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(ActionError::Io("injected publication failure after the journal".into()));
+    }
     #[cfg(test)]
     tests::interrupt_at("publication-journal");
     ensure_target_checkout(git, &update.name)?;
@@ -3050,6 +3054,14 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
         return Err(ActionError::UnsafeFile(format!("`{}` exceeds the design size limit", path.display())));
     }
     Ok(Some(bytes))
+}
+
+#[cfg(feature = "test-support")]
+static TEST_FAIL_PUBLICATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub fn set_test_publication_failure(fail: bool) {
+    TEST_FAIL_PUBLICATION.store(fail, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(feature = "test-support")]

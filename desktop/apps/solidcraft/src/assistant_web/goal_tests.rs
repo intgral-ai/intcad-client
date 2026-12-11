@@ -1882,8 +1882,9 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
     intcad_project::work_items::set_test_publication_failure(false);
     assert!(error.contains("injected publication failure"), "{error}");
     ui::tickets::tick(&mut goal.app);
-    let state = goal.state();
-    assert!(state["workItemsUnrecorded"]["manual"].as_array().is_some_and(|manual| !manual.is_empty()), "recovery is shown without Refresh: {state}");
+    let journals = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+        .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")).count();
+    assert_eq!(journals, 0, "the failed delivery journal is recovered without Refresh");
 }
 
 #[test]
