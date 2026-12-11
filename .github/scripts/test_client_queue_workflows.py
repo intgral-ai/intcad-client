@@ -89,6 +89,23 @@ class ClientQueueWorkflowTests(unittest.TestCase):
         )
         self.assertNotRegex(workflow, r"(?m)^ +continue-on-error:|^        if:")
 
+    def test_batch_runs_the_message_id_guard_after_the_check(self) -> None:
+        """A raw message id in the account UI, the right rail or the Tickets view fails the batch."""
+        workflow = self.workflow("develop-batch.yml")
+        check = re.search(r"(?m)^        run: cargo check --locked ", workflow)
+        guard = re.search(
+            r"(?m)^        working-directory: desktop\n"
+            r"        run: cargo test --locked --target x86_64-unknown-linux-gnu "
+            r"-p solidcraft-ui-egui --test locale_ids$",
+            workflow,
+        )
+        self.assertIsNotNone(guard, "the batch does not run the message id guard")
+        self.assertIsNotNone(check)
+        self.assertLess(check.start(), guard.start(), "the guard runs after the locked check")
+        minutes = re.search(r"(?m)^    timeout-minutes: (\d+)$", workflow)
+        self.assertIsNotNone(minutes)
+        self.assertGreaterEqual(int(minutes.group(1)), 40, "the check and the guard's test build need the time")
+
 
 if __name__ == "__main__":
     unittest.main()

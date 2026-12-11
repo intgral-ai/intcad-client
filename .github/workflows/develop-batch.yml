@@ -18,7 +18,8 @@ jobs:
       github.event.pull_request.user.login == 'mergify[bot]' &&
       github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    # The locked check takes about seven minutes; the guard adds a test build.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -44,3 +45,8 @@ jobs:
       - name: Check the locked desktop app and CLI
         working-directory: desktop
         run: cargo check --locked --target x86_64-unknown-linux-gnu -p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli
+      - name: Check that the desktop shows no raw message ids
+        # The account UI, the right rail and the Tickets view must find every message id they
+        # request in English and in each catalog i18n.rs delivers complete (#115).
+        working-directory: desktop
+        run: cargo test --locked --target x86_64-unknown-linux-gnu -p solidcraft-ui-egui --test locale_ids
