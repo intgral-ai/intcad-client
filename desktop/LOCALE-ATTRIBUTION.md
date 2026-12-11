@@ -86,5 +86,13 @@ Frozen revision: `70e6855475aa55906128f8b7fd022259fbf062a4`. The UI build consum
 The held files are not restored. The `account.*` and `rail.*` ids that the
 account UI and the right rail request are defined by the Client-authored overlay
 `assets/locales/pending/issue115-account-and-right-rail.json` in `en`, `ar`,
-`he`, `ja`, `vi` and `zh`. It was written for #115 from the UI source, without
-the held files. See SOURCES.md.
+`he`, `ja`, `vi` and `zh`. The `ui.tickets_*` ids of the Tickets view are defined
+by the Client-authored overlay `assets/locales/pending/issue115-tickets.json` in
+the same catalogs. Both were written for #115 from the UI source, without the
+held files. The Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`,
+`ui.next_step_*` and `ai.prefs.*` ids that no catalog defined are defined by the
+Client-authored overlay `assets/locales/pending/issue123-assistant.json`, written
+the same way for #123. The ids of the Files panel and file tree, the DFM review,
+the New Project dialog, project settings, the surface dialogs, update verification
+and a few preferences are defined by `assets/locales/pending/issue123-panels.json`,
+written the same way. See SOURCES.md.

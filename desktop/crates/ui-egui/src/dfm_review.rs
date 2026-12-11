@@ -808,17 +808,17 @@ fn adopt(app: &mut SolveApp, card: Card) {
 
 /// The report card's run as the Assistant's attachment: the run to read again when the message is
 /// sent, and what the chip says.
-pub fn attachment(app: &mut SolveApp, run: &str) -> Result<crate::agent_chat::attach::Attachment, String> {
+pub fn attachment(app: &mut SolveApp, run: &str) -> Result<crate::agent_chat::attach::Attachment, crate::i18n::Phrase> {
     // The card on show is the report itself; only a run the panel does not show is read back.
     let card = match app.dfm_review.card.clone().filter(|card| card.run_id == run) {
         Some(card) => card,
         None => crate::dfm_chat::refresh_run(app, Some(run)),
     };
     if card.status == "error" {
-        return Err(card.error.unwrap_or_else(|| tr("ui.dfm_review_unreadable").to_string()));
+        return Err(card.error.map_or_else(|| crate::i18n::Phrase::id("ui.dfm_review_unreadable"), crate::i18n::Phrase::theirs));
     }
     if card.run_id.is_empty() || card.run_id != run {
-        return Err(trf("ui.dfm_review_no_such_run", &[("run", run)]));
+        return Err(crate::i18n::Phrase::format("ui.dfm_review_no_such_run", &[("run", run)]));
     }
     Ok(crate::agent_chat::attach::Attachment::dfm_report(&card))
 }
@@ -885,10 +885,13 @@ pub fn panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
         resume_review(app);
     }
     let t = Tokens::get();
+    // A sign-in that started at Review's prompt returns keyboard focus to the panel's first
+    // control when it completes and the prompt disappears.
+    let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Review);
     let mut child =
         ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(vec2(t.space_12, t.space_8))).layout(egui::Layout::top_down(egui::Align::Min)));
     let ui = &mut child;
-    actions(app, ui);
+    actions(app, ui, return_focus);
     ui.add_space(t.space_8);
     // Product sign-in is a structured account state, independent of the check's refusal.
     if crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Review) {
@@ -930,15 +933,20 @@ pub fn panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
     }
 }
 
-/// Run, cancel and the running state.
-fn actions(app: &mut SolveApp, ui: &mut egui::Ui) {
+/// Run, cancel and the running state. `return_focus` moves keyboard focus from a completed
+/// product sign-in prompt to the panel's first control.
+fn actions(app: &mut SolveApp, ui: &mut egui::Ui, return_focus: bool) {
     let t = Tokens::get();
     if app.dfm_review.running {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(RichText::new(tr("ui.dfm_review_running")).font(egui::FontId::proportional(t.font_small)).color(t.text_dim));
         });
-        if crate::ui_kit::button(ui, tr("ui.dfm_review_cancel"), crate::ui_kit::Button::Normal).clicked() {
+        let cancel_button = crate::ui_kit::button(ui, tr("ui.dfm_review_cancel"), crate::ui_kit::Button::Normal);
+        if return_focus {
+            cancel_button.request_focus();
+        }
+        if cancel_button.clicked() {
             cancel(app);
         }
         return;
@@ -946,6 +954,9 @@ fn actions(app: &mut SolveApp, ui: &mut egui::Ui) {
     let label = if app.dfm_review.card.is_some() { tr("ui.dfm_review_run_again") } else { tr("ui.dfm_review_run") };
     let response = crate::ui_kit::button(ui, label, crate::ui_kit::Button::Primary);
     crate::scenario::publish_target("review:run", response.rect);
+    if return_focus {
+        response.request_focus();
+    }
     if response.clicked() {
         start(app);
     }

@@ -13,6 +13,7 @@ mod billing;
 // Offline contract-vector verification is withheld pending the private pin disposition.
 mod credentials;
 mod device_code;
+mod display_email;
 mod form;
 mod http;
 mod identity;
@@ -35,6 +36,7 @@ pub use device_code::{
     DeviceCodeError, DeviceCodeFlow, DeviceCodeMode, DeviceCodePoll, DeviceCodePrompt, DeviceCodeTransport, UreqDeviceCodeTransport,
     WORKOS_DEVICE_AUTHORIZATION_URL, WORKOS_DEVICE_GRANT_TYPE, WORKOS_TOKEN_URL, WorkOsPublicClient,
 };
+pub use display_email::display_email;
 pub use http::{
     BootstrapPlatform, CredentialHandoff, FixedCredentials, HttpAccountService, HttpConfigError, InstallationBootstrap, OperationRenewal, Secret,
     Transport, TransportFailure, UreqTransport, WireConnection, WireCredentials, WireRequest, WireResponse,
