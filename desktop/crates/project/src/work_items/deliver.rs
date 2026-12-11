@@ -112,6 +112,13 @@ pub struct Delivery {
     pub tree: String,
     pub receipt: String,
     pub candidate: String,
+    /// The delivery target was checked out in the project window that requested it, so its
+    /// files were installed there and the session must reload.
+    #[serde(skip)]
+    pub checked_out: bool,
+    /// The work-tree paths the delivery changed, for the checked-out session reload.
+    #[serde(skip)]
+    pub paths: Vec<String>,
 }
 
 /// One receipt read back from history.
@@ -169,9 +176,9 @@ fn deliver_with_review(
     git.require_identity()?;
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
-    ensure_target_checkout(&git, &target_ref)?;
-    if shown.is_some() && (current_ref(&git, &target_ref) || !is_panel_destination(&target_ref)) {
-        return Err(DeliveryError::Invalid("choose a local delivery branch that is not checked out; a task or contribution branch is not a destination".into()));
+    ensure_delivery_checkout(&git, &target_ref)?;
+    if shown.is_some() && !is_panel_destination(&target_ref) {
+        return Err(DeliveryError::Invalid("choose a local delivery branch; a task or contribution branch is not a destination".into()));
     }
     let target_tip = git.ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
@@ -250,10 +257,16 @@ fn deliver_with_review(
             confirm.candidate
         )));
     }
+    let checked_out = current_ref(&git, &target_ref);
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
-    let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
-    publish(
-        &git, RefUpdate { name: target_ref, new: commit.clone(), old: target_tip },
+    #[cfg(test)]
+    super::action::tests::interrupt_at("delivery-commit");
+    let paths = super::action::checkout_write_set(&git, &target_tip, &commit)?;
+    // `publish_target` installs a checked-out target through the publication journal and
+    // synchronizes its index and files; an unchecked target is one expected-old ref update
+    // transaction with the source and candidate checks.
+    publish_target(
+        &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, &frozen.source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
@@ -264,7 +277,27 @@ fn deliver_with_review(
         tree,
         receipt: path,
         candidate: confirm.candidate.clone(),
+        checked_out,
+        paths,
     })
+}
+
+/// A delivery or undo target checked out by another worktree is refused with the folder that
+/// owns it. The current project window may deliver into its own checkout; the publication path
+/// installs that index and work tree under the writer lock.
+fn ensure_delivery_checkout(git: &Git, reference: &str) -> Result<(), DeliveryError> {
+    let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    for entry in git.worktrees()? {
+        if entry.branch.as_deref() == Some(reference)
+            && !super::contribution::same_path(&entry.path, git.root())
+        {
+            return Err(DeliveryError::Invalid(format!(
+                "`{branch}` is open in {}; deliver from the window that has it open",
+                entry.path.display()
+            )));
+        }
+    }
+    ensure_target_checkout(git, reference).map_err(Into::into)
 }
 
 pub(super) fn is_panel_destination(reference: &str) -> bool {
@@ -700,7 +733,7 @@ pub fn revert(
     git.require_identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
-    ensure_target_checkout(&git, &target_ref)?;
+    ensure_delivery_checkout(&git, &target_ref)?;
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
@@ -778,7 +811,7 @@ pub fn restore(
     git.require_identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
-    ensure_target_checkout(&git, &target_ref)?;
+    ensure_delivery_checkout(&git, &target_ref)?;
     let tip = git
         .ref_target(&target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
@@ -882,5 +915,120 @@ mod panel_history_tests {
             Ok(history)
         });
         assert!(matches!(result, PanelHistoryResult::Stale));
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::work_items::{Item, Recovery, WorkItems, integrate, recover, test_support::Temp};
+
+    fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
+        let parent = Temp::new("deliver-checked-out").keep();
+        let created = crate::project::create(&parent, "project", "Box").unwrap();
+        let root = created.project.root().to_path_buf();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(&root).args(args)
+                .env("LC_ALL", "C").output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        run(&["init", "-q", "-b", "main", "."]);
+        run(&["config", "user.name", "IntCAD Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "gc.auto", "0"]);
+        run(&["config", "maintenance.auto", "false"]);
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project baseline"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let item = format::new_id();
+        let definition = Item::new(item.clone(), "ticket", "Deliver the bracket".into());
+        let mut changed = solidcraft_engine::Session::default();
+        changed.execute("solid.box", &serde_json::json!({"length": 10, "width": 6, "height": 2})).unwrap();
+        let design = solidcraft_engine::io::write_design(&changed.doc);
+        let tree = git.tree_from(Some(&base), &[
+            (Item::path(&item), Some(format::item_bytes(&definition).unwrap())),
+            ("Box.sc".into(), Some(design)),
+        ]).unwrap();
+        let source = git.commit_object(&tree, &[base.clone()], "task change\n").unwrap();
+        let reference = WorkItems::task_ref_for(&item);
+        git.text(&["update-ref", &reference, &source]).unwrap();
+        let candidate = integrate::Integration::start(&root, &reference, "main").unwrap()
+            .finish_review(Some(&item), "review\n").unwrap();
+        let confirm = Confirm {
+            item, source, target_ref: "refs/heads/main".into(), target: base,
+            candidate: candidate.tree, review: candidate.review,
+        };
+        (root, git, confirm, parent)
+    }
+
+    #[test]
+    #[ignore = "launched by delivery_recovery_at_each_checked_out_publication_step"]
+    fn checked_out_delivery_crash_child() {
+        let env = |name: &str| std::env::var(name).unwrap();
+        let confirm = Confirm {
+            item: env("INTCAD_TEST_DELIVERY_ITEM"),
+            source: env("INTCAD_TEST_DELIVERY_SOURCE"),
+            target_ref: env("INTCAD_TEST_DELIVERY_TARGET_REF"),
+            target: env("INTCAD_TEST_DELIVERY_TARGET"),
+            candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
+            review: env("INTCAD_TEST_DELIVERY_REVIEW"),
+        };
+        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, "reported-actor", "approved", None).unwrap();
+    }
+
+    #[test]
+    fn delivery_recovery_at_each_checked_out_publication_step() {
+        for stop in ["delivery-commit", "publication-journal", "publication-checkout", "publication-ref", "publication-retire"] {
+            let (root, git, confirm, parent) = fixture();
+            let base = git.resolve("refs/heads/main").unwrap();
+            let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "work_items::deliver::delivery_tests::checked_out_delivery_crash_child"])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_ACTION_STOP", stop)
+                .env("INTCAD_TEST_DELIVERY_ITEM", &confirm.item)
+                .env("INTCAD_TEST_DELIVERY_SOURCE", &confirm.source)
+                .env("INTCAD_TEST_DELIVERY_TARGET_REF", &confirm.target_ref)
+                .env("INTCAD_TEST_DELIVERY_TARGET", &confirm.target)
+                .env("INTCAD_TEST_DELIVERY_CANDIDATE", &confirm.candidate)
+                .env("INTCAD_TEST_DELIVERY_REVIEW", &confirm.review)
+                .status().unwrap();
+            assert_eq!(status.code(), Some(77), "{stop}");
+            let consistent = |git: &Git| git.status().unwrap().iter()
+                .all(|entry| entry.code.as_bytes().get(1) == Some(&b' '));
+            assert!(consistent(&git), "{stop}: index and work tree must agree");
+            let outcomes = recover(&git).unwrap();
+            match stop {
+                "delivery-commit" => {
+                    assert!(outcomes.is_empty(), "{stop}: {outcomes:?}");
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
+                }
+                "publication-journal" => {
+                    assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{stop}: {outcomes:?}");
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
+                }
+                "publication-checkout" => {
+                    assert!(matches!(outcomes.as_slice(), [Recovery::Manual { .. }]), "{stop}: {outcomes:?}");
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                }
+                "publication-ref" | "publication-retire" => {
+                    assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{stop}: {outcomes:?}");
+                    assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                }
+                _ => unreachable!(),
+            }
+            assert!(consistent(&git), "{stop}: recovery leaves a consistent checkout");
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+
+    fn created_design(root: &Path) -> Vec<u8> {
+        let git = Git::open(root).unwrap();
+        git.blob(&git.resolve("refs/heads/main").unwrap(), "Box.sc").unwrap().unwrap()
     }
 }

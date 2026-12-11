@@ -756,7 +756,7 @@ fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
     Ok(())
 }
 
-fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<String>, ActionError> {
+pub(super) fn checkout_write_set(git: &Git, from: &str, to: &str) -> Result<Vec<String>, ActionError> {
     let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to])?;
     if !diff.status.success() {
         return Err(ActionError::Verification("could not determine the checkout write set".into()));
@@ -880,6 +880,8 @@ fn publish_checkout(
     if !published_checkout_matches(git, &journal)? {
         return Err(ActionError::Verification("the ref advanced but its checkout needs recovery".into()));
     }
+    #[cfg(test)]
+    tests::interrupt_at("publication-retire");
     retire_published(git, &journal, &journal_path, &backups, &staging)
 }
 
@@ -3595,10 +3597,10 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    pub(super) fn interrupt_at(point: &str) {
+    pub(crate) fn interrupt_at(point: &str) {
         if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
             // Exit without unwinding the writer or unlinking its lock and journals.
             std::process::exit(77);

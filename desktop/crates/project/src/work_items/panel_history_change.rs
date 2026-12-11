@@ -93,6 +93,9 @@ pub enum DeliveryChangeOutcome {
     Recorded {
         target: String,
         commit: String,
+        /// Files installed in this window's checked-out target; empty for another checkout.
+        #[serde(skip)]
+        paths: Vec<String>,
     },
     NoChange,
     Conflict {
@@ -239,23 +242,17 @@ fn unchanged(git: &Git, view: &DeliveryChangePreview) -> Result<bool, GitError> 
         && checkout(git)? == (view.checkout_ref.clone(), view.checkout_tip.clone()))
 }
 
-fn require_unchecked(git: &Git, target: &str) -> Result<(), GitError> {
-    let listing = git.output(&["worktree", "list", "--porcelain"])?;
-    // Porcelain C-quotes paths containing unusual bytes. Branch records
-    // contain neither spaces nor newlines and name the resolved checkout ref.
-    if !listing.status.success() || !listing.stderr.is_empty() {
-        return Err(invalid(
-            "could not verify local worktree ownership of the delivery target",
-        ));
-    }
-    if listing.stdout.split(|&byte| byte == b'\n').any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        line.strip_prefix(b"branch ")
-            .is_some_and(|name| name.eq_ignore_ascii_case(target.as_bytes()))
-    }) {
-        return Err(invalid(
-            "the delivery target is checked out; switch off it before confirming",
-        ));
+fn require_delivery_target(git: &Git, target: &str) -> Result<(), GitError> {
+    let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
+    for entry in git.worktrees()? {
+        if entry.branch.as_deref() == Some(target)
+            && !super::contribution::same_path(&entry.path, git.root())
+        {
+            return Err(invalid(format!(
+                "`{branch}` is open in {}; deliver from the window that has it open",
+                entry.path.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -332,8 +329,9 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     if !unchanged(&read, &view)? {
         return Err(Stale);
     }
-    // History can always be read while checked out; a write review cannot.
-    require_unchecked(&read, &request.target)?;
+    // History can always be read while checked out; a write review may target this window's
+    // own checkout, but not another worktree's.
+    require_delivery_target(&read, &request.target)?;
     Ok(Review { view })
 }
 
@@ -473,7 +471,7 @@ fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitErr
         action::ActionError::Git(error) => error,
         other => invalid(other.to_string()),
     })?;
-    require_unchecked(git, target)?;
+    require_delivery_target(git, target)?;
     if action::bounded_worktree_operation_owns(git, target, until)
         .map_err(|error| invalid(error.to_string()))?
     {
@@ -814,10 +812,28 @@ fn publish_with_ack(
         new: commit.clone(),
         old: request.tip.clone(),
     };
-    // Other Git clients do not honor the Work Items lock. Confirmation requires
-    // exclusive repository editing access; also recheck ownership with the
-    // target and current checkout locked, immediately before the commit command.
-    let ack =
+    // A target checked out in this window is installed through the publication journal; another
+    // checkout was already refused by `write_admission`. Other Git clients do not honor the
+    // Work Items lock, so confirmation requires exclusive repository editing access.
+    let checked_out = action::current_ref(&read, &request.target);
+    let paths = if checked_out {
+        action::checkout_write_set(&read, &request.tip, &commit).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let ack = if checked_out {
+        receive(action::publish_target(git, update.clone(), &[]).map_err(|error| {
+            let error = match error {
+                action::ActionError::Git(error) => error,
+                other => GitError::Repository(other.to_string()),
+            };
+            if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                DefinitionRefError::PossiblyCommitted(error)
+            } else {
+                DefinitionRefError::BeforeCommit(error)
+            }
+        }))
+    } else {
         receive(
             read.publish_definition_ref_bounded(&update, &view.checkout_tip, until, || {
                 if !unchanged(&read, view)? {
@@ -825,7 +841,8 @@ fn publish_with_ack(
                 }
                 write_admission(&read, &request.target, until)
             }),
-        );
+        )
+    };
     let target = update.name;
     Ok(match ack {
         Err(DefinitionRefError::BeforeCommit(_))
@@ -839,7 +856,7 @@ fn publish_with_ack(
             commit,
             error: error.to_string(),
         },
-        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit },
+        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
         Ok(()) => Uncertain {
             target,
             commit,

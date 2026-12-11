@@ -1934,7 +1934,9 @@ fn selected_path_restore_defers_to_the_worktree_that_owns_the_target() {
 
     let result = deliver::restore(&repo.path, "review", &first, &["README.md".into()], "restore file");
 
-    assert!(result.unwrap_err().to_string().contains("another worktree"));
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(&format!("`review` is open in {}", checkout.display())), "{error}");
+    assert!(error.contains("deliver from the window that has it open"), "{error}");
     assert_eq!(git.resolve("refs/heads/review").unwrap(), target_tip);
     assert_eq!(std::fs::read(checkout.join("README.md")).unwrap(), b"updated\n");
 }
