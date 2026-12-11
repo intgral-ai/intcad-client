@@ -124,6 +124,11 @@ pub struct SavedSnapshot {
     pub base_commit: String,
     /// The full local branch ref, such as `refs/heads/main`.
     pub branch_ref: String,
+    /// Whether the snapshot's bytes are the product's native design format. `snapshot_saved`
+    /// parses a JSON design once and carries the answer here; a replayed snapshot without it
+    /// deserializes as `false` and is refused rather than parsed again.
+    #[serde(default)]
+    native_design: bool,
 }
 
 /// What an adoption attempt did with one or more saved files.
@@ -888,17 +893,39 @@ fn install(staged: &[Staged]) -> Result<(), ActionError> {
 
 /// The safe form of a path this action may write.
 pub fn safe_path(path: &str) -> Result<(), ActionError> {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
-        return Err(ActionError::Path(path.into()));
-    }
-    if path == ".git"
-        || path.starts_with(".git/")
-        || path.contains("/../")
-        || path == ".."
-        || path.starts_with("../")
+    // A repository-relative path is a sequence of ordinary components. Refuse anything a
+    // platform could reinterpret: an absolute or drive/UNC prefix, a backslash separator, a
+    // control character (including NUL), an empty component, `.`/`..`, a trailing separator, or
+    // a `.git` component in any case. `Path::components` is the platform's own parser, so a
+    // Windows drive prefix is refused even when this build runs on Unix.
+    let refuse = || ActionError::Path(path.into());
+    if path.is_empty()
         || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains("//")
+        || path.chars().any(char::is_control)
+        || (path.len() >= 2 && path.as_bytes()[1] == b':')
     {
-        return Err(ActionError::Path(path.into()));
+        return Err(refuse());
+    }
+    if path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(refuse());
+    }
+    let mut any = false;
+    for component in Path::new(path).components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(refuse());
+        };
+        let Some(text) = part.to_str() else {
+            return Err(refuse());
+        };
+        if text.is_empty() || text.eq_ignore_ascii_case(".git") {
+            return Err(refuse());
+        }
+        any = true;
+    }
+    if !any {
+        return Err(refuse());
     }
     Ok(())
 }
@@ -1017,18 +1044,20 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
         Ok(_) => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    // Refuse a link or special file before opening it: a symlink's target may be outside the
-    // repository, and a FIFO would block the save worker while it holds the project lock.
-    if !std::fs::symlink_metadata(design_path).is_ok_and(|metadata| metadata.is_file()) {
-        return Ok(None);
-    }
+    // Open with no-follow/non-blocking and check the size before reading. A symlink, FIFO or
+    // oversize file is simply "not a saved design" for the save worker.
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    let file = match open_regular_no_follow(design_path, Some(limit)) {
+        Ok(file) => file,
+        Err(_) => return Ok(None),
+    };
     let canonical = std::fs::canonicalize(design_path).map_err(|error| {
         ActionError::Io(format!(
             "could not read the saved design `{}`: {error}",
             design_path.display()
         ))
     })?;
-    if !canonical.is_file() || !canonical.starts_with(git.root()) {
+    if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Ok(None);
     }
     let Ok(relative) = canonical.strip_prefix(git.root()) else {
@@ -1047,13 +1076,12 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
         return Ok(None);
     }
     let path = normalize_index_path(git, &path)?;
-    let bytes = std::fs::read(&canonical).map_err(|error| {
-        ActionError::Io(format!(
-            "could not read the saved design `{}`: {error}",
-            design_path.display()
-        ))
-    })?;
-    if git.tree_entry(&base_commit, &path)?.is_none() && !native_new_design(&path, &bytes) {
+    let tracked = git.tree_entry(&base_commit, &path)?.is_some();
+    let bytes = read_opened(file, &path)?;
+    // Parse a JSON design at most once, and carry the answer to `record_saved`; a new file is
+    // recordable only when this succeeds, and a tracked JSON file is held to the same rule.
+    let native_design = native_design_file(&path, &bytes, tracked);
+    if !native_design {
         return Ok(None);
     }
     let blob = git.write_blob(&bytes)?;
@@ -1063,6 +1091,7 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
         blob,
         base_commit,
         branch_ref,
+        native_design,
     }))
 }
 
@@ -1075,39 +1104,50 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
 /// legacy container extension is accepted only when the bytes really start as a design
 /// container (`is_design_container`). This check applies to new files only: a tracked project
 /// file is already content the repository chose to hold.
-fn native_new_design(path: &str, bytes: &[u8]) -> bool {
+fn native_design_file(path: &str, bytes: &[u8], tracked: bool) -> bool {
     let path = Path::new(path);
-    if solidcraft_io::is_design_container_path(path) {
-        return solidcraft_io::is_design_container(bytes);
-    }
     if path
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
     {
+        // JSON is a design format only when the document actually parses as one. A tracked
+        // arbitrary `credentials.json` is held to the same rule as a new one.
         return solidcraft_io::read_design(bytes).is_ok();
+    }
+    if solidcraft_io::is_design_container_path(path) {
+        // A tracked container-extension file is already project content (older tests and
+        // projects may hold non-container bytes); a new one must really start as a container.
+        return tracked || solidcraft_io::is_design_container(bytes);
     }
     false
 }
 
-/// The index (or HEAD) spelling of `path`, so a case-insensitive file system's selected spelling
-/// is never compared literally with the repository's spelling. Falls back to the selected path
-/// when no single match exists (an exact match always wins).
+/// The index (or HEAD) spelling of `path`, only when the repository itself is case-insensitive
+/// (`core.ignorecase` is true). On a case-sensitive repository the selected spelling is kept:
+/// folding `box.sc` to `Box.sc` would record a different file. An exact tracked path returns
+/// immediately, so the usual save path never scans the whole index or tree.
 fn normalize_index_path(git: &Git, path: &str) -> Result<String, ActionError> {
     let literal = format!(":(literal){path}");
     let output = git.output(&["ls-files", "-z", "--", &literal])?;
+    let mut exact_found = Vec::new();
     if output.status.success() {
-        let found: Vec<String> = output
+        exact_found = output
             .stdout
             .split(|byte| *byte == 0)
             .filter(|field| !field.is_empty())
             .map(|field| String::from_utf8_lossy(field).into_owned())
             .collect();
-        if found.len() == 1
-            && let Some(normalized) = unique_index_spelling(path, found.iter().map(String::as_str))
-        {
-            return Ok(normalized);
+        if exact_found.len() == 1 && exact_found[0] == path {
+            return Ok(path.to_string());
         }
+    }
+    let ignore_case = git_ignorecase(git)?;
+    if !ignore_case {
+        return Ok(path.to_string());
+    }
+    if exact_found.len() == 1 {
+        return Ok(exact_found.remove(0));
     }
     let output = git.output(&["ls-files", "-z"])?;
     if output.status.success() {
@@ -1117,7 +1157,7 @@ fn normalize_index_path(git: &Git, path: &str) -> Result<String, ActionError> {
             .filter(|field| !field.is_empty())
             .map(|field| String::from_utf8_lossy(field).into_owned())
             .collect();
-        if let Some(normalized) = unique_index_spelling(path, candidates.iter().map(String::as_str)) {
+        if let Some(normalized) = unique_index_spelling(path, candidates.iter().map(String::as_str), true) {
             return Ok(normalized);
         }
     }
@@ -1129,63 +1169,156 @@ fn normalize_index_path(git: &Git, path: &str) -> Result<String, ActionError> {
             .filter(|field| !field.is_empty())
             .map(|field| String::from_utf8_lossy(field).into_owned())
             .collect();
-        if let Some(normalized) = unique_index_spelling(path, candidates.iter().map(String::as_str)) {
+        if let Some(normalized) = unique_index_spelling(path, candidates.iter().map(String::as_str), true) {
             return Ok(normalized);
         }
     }
     Ok(path.to_string())
 }
 
-/// Read a work-tree path only when it is a regular file inside the repository.
+fn git_ignorecase(git: &Git) -> Result<bool, ActionError> {
+    let output = git.output(&["config", "--get", "--bool", "core.ignorecase"])?;
+    Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
+}
+
+/// Open a regular file without following a final symlink, without blocking on a FIFO, and with
+/// the opened handle (not a second path lookup) as the source of the bytes.
 ///
-/// `symlink_metadata` refuses a symlink before its target is opened, so a link's target bytes are
-/// never hashed into the object database and are never recorded under the link's name. A FIFO or
-/// device is refused for the same reason: opening one would block this thread while it holds the
-/// project lock. The canonical path is checked against the canonical root so a symlinked parent
-/// cannot redirect the read outside the project.
+/// Unix opens with `O_NOFOLLOW | O_NONBLOCK`, `fstat`s the handle and compares its dev/inode with
+/// `symlink_metadata` of the path; a swapped file is refused before any read. Other platforms open
+/// and compare the handle's metadata with the path's metadata. `max` refuses an oversized file
+/// from metadata before reading.
+fn open_regular_no_follow(path: &Path, max: Option<u64>) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    tests::swap_to_fifo(path);
+    let invalid = |message: &'static str| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::MetadataExt;
+        let fd = rustix::fs::open(
+            path,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let file = std::fs::File::from(fd);
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid("not a regular file"));
+        }
+        let path_metadata = std::fs::symlink_metadata(path)?;
+        if !path_metadata.is_file()
+            || path_metadata.dev() != metadata.dev()
+            || path_metadata.ino() != metadata.ino()
+        {
+            return Err(invalid("the file changed while it was opened"));
+        }
+        file
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let file = std::fs::File::open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid("not a regular file"));
+        }
+        let path_metadata = std::fs::symlink_metadata(path)?;
+        if !path_metadata.is_file() || path_metadata.len() != metadata.len() {
+            return Err(invalid("the file changed while it was opened"));
+        }
+        file
+    };
+    if let Some(max) = max {
+        let metadata = file.metadata()?;
+        if metadata.len() > max {
+            return Err(invalid("larger than the design limit"));
+        }
+    }
+    Ok(file)
+}
+
+fn read_opened(mut file: std::fs::File, path: &str) -> Result<Vec<u8>, ActionError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| ActionError::Io(format!("could not read `{path}`: {error}")))?;
+    Ok(bytes)
+}
+
+fn same_file_as(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    let opened = file.metadata()?;
+    let named = std::fs::symlink_metadata(path)?;
+    if !named.is_file() || !opened.is_file() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(named.dev() == opened.dev() && named.ino() == opened.ino())
+    }
+    #[cfg(not(unix))]
+    Ok(named.len() == opened.len())
+}
+
+/// Read a work-tree path only when it is a regular file inside the repository, without following
+/// a link and without blocking on a special file. The handle is checked against the path and
+/// read directly, so a file swapped in after the check is never read.
 fn read_regular_worktree_file(git: &Git, path: &str) -> Result<Vec<u8>, ActionError> {
     let candidate = git.root().join(path);
-    let metadata = std::fs::symlink_metadata(&candidate)
-        .map_err(|error| ActionError::Io(format!("could not inspect `{path}`: {error}")))?;
-    if !metadata.is_file() {
-        return Err(ActionError::UnsafeFile(format!(
-            "`{path}` is not a regular file; links, folders and special files are never recorded"
-        )));
-    }
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    let file = match open_regular_no_follow(&candidate, Some(limit)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ActionError::Io(format!("`{path}` does not exist")));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{path}` is not a regular file inside the project; links, folders and special files are never recorded ({error})"
+            )));
+        }
+        Err(error) => {
+            return Err(ActionError::Io(format!("could not open `{path}`: {error}")));
+        }
+    };
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|error| ActionError::Io(format!("could not resolve `{path}`: {error}")))?;
-    if !canonical.starts_with(git.root()) {
+    if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Err(ActionError::UnsafeFile(format!(
-            "`{path}` resolves outside the project; it is never recorded"
+            "`{path}` resolves outside the project or changed while it was opened; it is never recorded"
         )));
     }
-    std::fs::read(&canonical).map_err(|error| ActionError::Io(format!("could not read `{path}`: {error}")))
+    read_opened(file, path)
 }
 
 /// Read a work-tree path for recovery: `None` when it is absent, an error when it is not a
-/// regular file. Recovery must not follow a replaced link or block on a FIFO either.
+/// regular file or cannot be read safely. Recovery must not follow a replaced link or block on
+/// a FIFO either.
 fn read_recovery_file(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionError> {
     let candidate = git.root().join(path);
-    match std::fs::symlink_metadata(&candidate) {
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    let file = match open_regular_no_follow(&candidate, Some(limit)) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ActionError::Io(format!("could not inspect `{path}`: {error}"))),
-        Ok(metadata) if !metadata.is_file() => {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
             return Err(ActionError::UnsafeFile(format!(
-                "`{path}` is not a regular file during recovery"
-            )))
+                "`{path}` is not a regular file during recovery ({error})"
+            )));
         }
-        Ok(_) => {}
-    }
+        Err(error) => {
+            return Err(ActionError::Io(format!("could not open `{path}`: {error}")));
+        }
+    };
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|error| ActionError::Io(format!("could not resolve `{path}`: {error}")))?;
-    if !canonical.starts_with(git.root()) {
+    if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Err(ActionError::UnsafeFile(format!(
-            "`{path}` resolves outside the project during recovery"
+            "`{path}` resolves outside the project or changed while it was opened"
         )));
     }
-    std::fs::read(&canonical)
-        .map(Some)
-        .map_err(|error| ActionError::Io(format!("could not read `{path}`: {error}")))
+    read_opened(file, path).map(Some)
 }
 
 /// Adopt the bytes a save already wrote into one local commit.
@@ -1217,6 +1350,15 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
             false,
         );
     }
+    if !snapshot.native_design {
+        return not_recorded(
+            format!(
+                "`{}` is not a native IntCAD design; an arbitrary project file is never adopted as a design",
+                snapshot.path
+            ),
+            false,
+        );
+    }
     if !is_object_id(&snapshot.blob) {
         return not_recorded("the saved design snapshot has no valid Git blob", false);
     }
@@ -1228,18 +1370,19 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
         Some((&snapshot.branch_ref, &snapshot.base_commit)),
         vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
         message,
+        Some(snapshot.native_design),
     )
 }
 
 /// Saved changes left in the work tree with no unfinished adoption journal.
 ///
-/// Only a tracked regular file with an unstaged work-tree modification (` M`) is offered.
-/// That is exactly what [`record_current`] accepts: a staged-only, conflicted, type-changed or
-/// untracked path is not a saved file awaiting adoption. Cache paths are never listed, and a
-/// symlink, submodule or other non-regular HEAD entry is not a project file. A brand-new design
-/// is recorded through the save path ([`snapshot_saved`] + [`record_saved`]) with the saved
-/// path, never through "Record now": that route cannot tell a saved design from an arbitrary
-/// untracked file. An active journal means explicit recovery is needed instead.
+/// Only a tracked regular native-design file with an unstaged work-tree modification (` M`) is
+/// offered. A tracked `credentials.json`, cache path, symlink, submodule or other non-regular
+/// HEAD entry is never listed. A brand-new design is recorded through the save path
+/// ([`snapshot_saved`] + [`record_saved`]) with the saved path, never through "Record now": that
+/// route cannot tell a saved design from an arbitrary untracked file. An active journal means
+/// explicit recovery is needed instead. This only reads metadata and containment; it never opens
+/// or reads the files, so a large or special file cannot slow the Tickets refresh.
 pub fn unrecorded_changes(git: &Git) -> Vec<String> {
     if active_journal_exists(git) {
         return Vec::new();
@@ -1252,7 +1395,10 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
     };
     let mut paths = std::collections::BTreeSet::new();
     for entry in entries {
-        if entry.code != " M" || git.runtime_only(&entry.path) {
+        if entry.code != " M"
+            || git.runtime_only(&entry.path)
+            || !solidcraft_io::is_design_container_path(Path::new(&entry.path))
+        {
             continue;
         }
         let regular = match git.tree_entry(&head, &entry.path) {
@@ -1263,9 +1409,13 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
         if !regular {
             continue;
         }
-        // The same regular-file and containment checks `record_current` will apply. A tracked
-        // file replaced by a symlink or FIFO in the work tree is not offered.
-        if read_regular_worktree_file(git, &entry.path).is_ok() {
+        let candidate = git.root().join(&entry.path);
+        let Ok(metadata) = std::fs::symlink_metadata(&candidate) else { continue };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(canonical) = std::fs::canonicalize(&candidate) else { continue };
+        if canonical.starts_with(git.root()) {
             paths.insert(entry.path);
         }
     }
@@ -1280,6 +1430,11 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
 /// concurrent later save turns the attempt into [`RecordOutcome::Superseded`] rather than
 /// recording the wrong bytes.
 pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
+    // An unfinished journal is the first thing the caller must resolve; without this, the
+    // empty `unrecorded_changes` list would turn the real reason into "not a saved change".
+    if let Err(error) = require_no_unfinished_action(git) {
+        return not_recorded(format!("{error}; run recovery before recording again"), false);
+    }
     if paths.is_empty() {
         return not_recorded("there are no saved project files to record", false);
     }
@@ -1307,7 +1462,7 @@ pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
         }
         requests.push((path, None));
     }
-    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
+    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE, None)
 }
 
 fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
@@ -1329,10 +1484,19 @@ fn is_object_id(value: &str) -> bool {
 /// the index path. An exact match always wins; two different spellings are ambiguous and are left
 /// to the ordinary "not a pending project change" refusal. No Windows host is available in this
 /// checkout's tests; the pure match is unit-tested with a case-different spelling.
-fn unique_index_spelling<'a>(path: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+fn unique_index_spelling<'a>(
+    path: &str,
+    candidates: impl Iterator<Item = &'a str>,
+    ignore_case: bool,
+) -> Option<String> {
     let candidates: Vec<&str> = candidates.collect();
     if candidates.iter().any(|candidate| *candidate == path) {
         return Some(path.to_string());
+    }
+    if !ignore_case {
+        // A case-sensitive repository keeps the selected spelling: `box.sc` and `Box.sc` are
+        // different files, and folding them would record the wrong one.
+        return None;
     }
     let mut found: Option<&str> = None;
     for candidate in candidates {
@@ -1362,6 +1526,7 @@ fn record_adoption(
     expected: Option<(&str, &str)>,
     requests: Vec<(String, Option<String>)>,
     message: &str,
+    native_hint: Option<bool>,
 ) -> RecordOutcome {
     let _lock = match Lock::acquire(git) {
         Ok(lock) => lock,
@@ -1455,6 +1620,23 @@ fn record_adoption(
         Ok(entries) => entries,
         Err(error) => return not_recorded(error.to_string(), true),
     };
+    // A staged or conflicted entry is never part of an adoption. Refuse it by name before any
+    // planning, rather than letting it fall through as an "outside the saved file(s)" list.
+    if let Some(entry) = blocking.iter().find(|entry| {
+        entry
+            .code
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| !matches!(byte, b' ' | b'?'))
+    }) {
+        return not_recorded(
+            format!(
+                "the index already contains a change to `{}` (`{}`); commit, unstage or recover it, then retry",
+                entry.path, entry.code
+            ),
+            false,
+        );
+    }
     let selected: std::collections::BTreeSet<&str> =
         requests.iter().map(|(path, _)| path.as_str()).collect();
     // A save records one observed save, so any other change is refused: the save job must not
@@ -1510,12 +1692,14 @@ fn record_adoption(
             Err(ActionError::UnsafeFile(message)) => return not_recorded(message, false),
             Err(error) => return not_recorded(error.to_string(), true),
         };
-        // A new untracked file is recordable only when it is a native design: an arbitrary
-        // untracked JSON note or credential must not be adoptable. `record_current` never
-        // accepts untracked paths at all; this is the saved-file route.
-        if old.is_none() && !native_new_design(&path, &bytes) {
+        // A saved design must be the product's native format. `snapshot_saved` already parsed a
+        // JSON design once and carried the answer; `record_current` passes no hint and is
+        // checked here (cheaply for a container extension). An arbitrary untracked JSON note or
+        // credential is never adoptable.
+        let native = native_hint.unwrap_or_else(|| native_design_file(&path, &bytes, old.is_some()));
+        if !native {
             return not_recorded(
-                format!("`{path}` is a new file that is not an IntCAD design"),
+                format!("`{path}` is not a native IntCAD design"),
                 false,
             );
         }
@@ -1691,7 +1875,12 @@ fn record_adoption(
             // A stat-dirty path can stage to the baseline tree. Restore the index entry so the
             // checkout remains clean, then retire the journal.
             if let Err(error) = restore_adoption_index(git, &plans) {
-                return not_recorded(error.to_string(), true);
+                return not_recorded(
+                    format!(
+                        "the index could not be restored after a no-change adoption ({error}); run recovery before recording again"
+                    ),
+                    false,
+                );
             }
             if let Err(error) = remove_adoption_journal(&journal_path) {
                 return not_recorded(
@@ -1723,12 +1912,28 @@ fn record_adoption(
             // Only roll the index back when the ref update definitely did not happen. A read
             // failure after a successful update is not proof: keep the index and the journal so
             // `recover` can identify the landed commit and clean up without a second commit.
-            if !published && restore_adoption_index(git, &plans).is_ok() {
-                let _ = remove_adoption_journal(&journal_path);
+            if !published {
+                if let Err(restore) = restore_adoption_index(git, &plans) {
+                    return not_recorded(
+                        format!(
+                            "recording failed ({error}) and the index could not be restored ({restore}); run recovery before recording again"
+                        ),
+                        false,
+                    );
+                }
+                if let Err(remove) = remove_adoption_journal(&journal_path) {
+                    return not_recorded(
+                        format!(
+                            "recording failed ({error}), the index was restored, but its journal at `{}` could not be removed ({remove}); run recovery before recording again",
+                            journal_path.display()
+                        ),
+                        false,
+                    );
+                }
             }
             // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
             // would just hit the unfinished-action refusal.
-            not_recorded(error.to_string(), !published)
+            not_recorded(error.to_string(), false)
         }
     }
 }
@@ -2042,9 +2247,10 @@ fn recover_adoption(
     }
 
     // The journal's "saved" blob is the only durable reference to bytes an external writer may
-    // already have replaced. Compare the actual work-tree bytes: when they match neither the
-    // saved blob nor the baseline, preserve the saved blob (and the journal) for a person and
-    // report Manual. Never silently retire a journal that is the sole copy of a saved version.
+    // already have replaced. `SavedNotRecorded` is safe only when the work-tree file still holds
+    // exactly B: then Record now can adopt it. If the file is missing, reverted to the baseline,
+    // replaced by C, or is not a regular file, preserve B's bytes (and the journal) for a person
+    // and report Manual. Never silently retire a journal that is the sole copy of a saved version.
     let mut ambiguous = false;
     for entry in &journal.paths {
         let Some(object) = entry.object.as_deref() else {
@@ -2062,26 +2268,8 @@ fn recover_adoption(
             )));
         }
         match read_recovery_file(git, &entry.path) {
-            Ok(Some(bytes)) => {
-                let matches_saved = sha256(&bytes) == entry.new_sha256;
-                let matches_base = match &entry.old_object {
-                    Some(base_object) => git.object_bytes(base_object)?.as_deref() == Some(bytes.as_slice()),
-                    None => false,
-                };
-                if !matches_saved && !matches_base {
-                    ambiguous = true;
-                    break;
-                }
-            }
-            Ok(None) => {
-                // The work tree matches an absent baseline for a new file; otherwise the saved
-                // file disappeared and only the journal holds it.
-                if entry.old_object.is_some() {
-                    ambiguous = true;
-                    break;
-                }
-            }
-            Err(_) => {
+            Ok(Some(bytes)) if sha256(&bytes) == entry.new_sha256 => {}
+            Ok(Some(_)) | Ok(None) | Err(_) => {
                 ambiguous = true;
                 break;
             }
@@ -2162,7 +2350,7 @@ fn archive_adoption_journal(
     journal: &Journal,
     journal_path: &Path,
 ) -> Result<PathBuf, ActionError> {
-    let directory = git.private(&format!("recovery/{}", journal.action))?;
+    let directory = adoption_archive_root(git, &journal.action)?;
     // The journal may be the only reference to the saved bytes; copy them out of the object
     // database before the journal is retired so `recover` never discards a saved version.
     for entry in &journal.paths {
@@ -2184,11 +2372,11 @@ fn archive_adoption_journal(
                 entry.path
             )));
         }
-        write_synced(&directory.join("saved").join(&entry.path), &bytes)?;
+        write_archive_file(git, &directory, &format!("saved/{}", entry.path), &bytes)?;
     }
-    let manifest = directory.join("action.json");
-    write_json(&manifest, journal)?;
-    sync_archive_parents(&manifest, git.git_dir())?;
+    let manifest = serde_json::to_vec_pretty(journal)
+        .map_err(|error| ActionError::Io(error.to_string()))?;
+    write_archive_file(git, &directory, "action.json", &manifest)?;
     std::fs::remove_file(journal_path).map_err(|error| {
         ActionError::Io(format!(
             "could not archive the adoption journal `{}`: {error}",
@@ -2474,6 +2662,141 @@ fn archive_action(
     Ok(())
 }
 
+/// Create the adoption archive directory one component at a time, refusing a symlink anywhere
+/// in the private path. `git.private` uses `create_dir_all`, which follows a pre-created link.
+fn adoption_archive_root(git: &Git, action: &str) -> Result<PathBuf, ActionError> {
+    safe_path(action)?;
+    let mut directory = git.git_dir().to_path_buf();
+    for component in ["intcad-work-items", "recovery", action] {
+        directory.push(component);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(ActionError::Verification(format!(
+                    "the recovery archive path `{}` is a symlink; refusing to write through it",
+                    directory.display()
+                )));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(ActionError::Verification(format!(
+                    "the recovery archive path `{}` is not a directory",
+                    directory.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&directory).map_err(|error| {
+                    ActionError::Io(format!(
+                        "could not create the recovery archive `{}`: {error}",
+                        directory.display()
+                    ))
+                })?;
+                sync_archive_parents(&directory, git.git_dir())?;
+            }
+            Err(error) => {
+                return Err(ActionError::Io(format!(
+                    "could not inspect the recovery archive `{}`: {error}",
+                    directory.display()
+                )));
+            }
+        }
+    }
+    Ok(directory)
+}
+
+/// Write one file below an archive root without following links and without overwriting.
+/// Every intermediate component is checked with `symlink_metadata`; the final file is opened
+/// with `create_new` and, on Unix, `O_NOFOLLOW`. Nested directories are fsynced as they are made.
+fn write_archive_file(
+    git: &Git,
+    root: &Path,
+    relative: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, ActionError> {
+    safe_path(relative)?;
+    let mut directory = root.to_path_buf();
+    let components: Vec<&str> = relative.split('/').collect();
+    for (index, component) in components.iter().enumerate() {
+        let path = directory.join(component);
+        if index + 1 == components.len() {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(ActionError::Verification(format!(
+                        "the recovery archive file `{}` is a symlink; refusing to write through it",
+                        path.display()
+                    )));
+                }
+                Ok(_) => {
+                    return Err(ActionError::Verification(format!(
+                        "the recovery archive file `{}` already exists; it is never overwritten",
+                        path.display()
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ActionError::Io(format!(
+                        "could not inspect the recovery archive file `{}`: {error}",
+                        path.display()
+                    )));
+                }
+            }
+            write_new_synced(&path, bytes)?;
+            sync_archive_parents(&path, git.git_dir())?;
+            return Ok(path);
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(ActionError::Verification(format!(
+                    "the recovery archive path `{}` is a symlink; refusing to write through it",
+                    path.display()
+                )));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(ActionError::Verification(format!(
+                    "the recovery archive path `{}` is not a directory",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&path).map_err(|error| {
+                    ActionError::Io(format!(
+                        "could not create the recovery archive `{}`: {error}",
+                        path.display()
+                    ))
+                })?;
+                sync_archive_parents(&path, git.git_dir())?;
+            }
+            Err(error) => {
+                return Err(ActionError::Io(format!(
+                    "could not inspect the recovery archive `{}`: {error}",
+                    path.display()
+                )));
+            }
+        }
+        directory = path;
+    }
+    Err(ActionError::Io("the recovery archive path is empty".into()))
+}
+
+fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = options.open(path).map_err(|error| {
+        ActionError::Io(format!("could not create `{}`: {error}", path.display()))
+    })?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            ActionError::Io(format!("could not flush `{}`: {error}", path.display()))
+        })?;
+    Ok(())
+}
+
 fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
     #[cfg(unix)]
     for directory in _path.ancestors().skip(1) {
@@ -2596,6 +2919,15 @@ mod tests {
     /// Make the next adoption journal removal fail, to prove the caller hears about it.
     pub(super) fn fail_journal_removal() -> bool {
         std::env::var_os("INTCAD_TEST_FAIL_JOURNAL_REMOVE").is_some()
+    }
+
+    /// Replace a just-checked regular file with a FIFO, to exercise the open-after-check race.
+    pub(super) fn swap_to_fifo(path: &Path) {
+        if std::env::var_os("INTCAD_TEST_SWAP_FIFO").is_none() {
+            return;
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::process::Command::new("mkfifo").arg(path).status();
     }
 
     /// Install a `post-index-change` hook after the hook gate ran: the index writes themselves
@@ -3875,9 +4207,10 @@ mod tests {
 
         assert_eq!(
             unrecorded_changes(&git),
-            vec!["Box.sc".to_string(), "tracked.json".to_string()]
+            vec!["Box.sc".to_string()],
+            "only a native design extension is offered; a tracked JSON file is not"
         );
-        for path in ["notes.json", "credentials.json", "Staged.sc", ".intcad/cache/data.json"] {
+        for path in ["notes.json", "credentials.json", "tracked.json", "Staged.sc", ".intcad/cache/data.json"] {
             let outcome = record_current(&git, &[path.to_string()]);
             let RecordOutcome::NotRecorded { retryable, .. } = &outcome else { panic!("{path}: {outcome:?}") };
             assert!(!retryable, "{path}: {outcome:?}");
@@ -3887,10 +4220,9 @@ mod tests {
         let notes_blob = git.hash_blob(b"{\"note\":\"local only\"}\n").unwrap();
         assert_eq!(git.object_kind(&notes_blob).unwrap(), None, "an untracked note's bytes are never hashed into the object database");
 
-        let outcome = record_current(&git, &["Box.sc".to_string(), "tracked.json".to_string()]);
+        let outcome = record_current(&git, &["Box.sc".to_string()]);
         let RecordOutcome::Recorded { commit, .. } = &outcome else { panic!("{outcome:?}") };
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"box edited\n");
-        assert_eq!(git.blob(commit, "tracked.json").unwrap().unwrap(), b"{\"version\":2}\n");
         assert!(unrecorded_changes(&git).is_empty());
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -3949,6 +4281,7 @@ mod tests {
             blob: target_blob.clone(),
             base_commit: git.resolve("HEAD").unwrap(),
             branch_ref: "refs/heads/main".into(),
+            native_design: true,
         };
         let outcome = record_saved(&git, &forged, "Save secrets");
         assert!(matches!(outcome, RecordOutcome::NotRecorded { .. }), "{outcome:?}");
@@ -3975,6 +4308,7 @@ mod tests {
             blob: git.hash_blob(b"never read").unwrap(),
             base_commit: git.resolve("HEAD").unwrap(),
             branch_ref: "refs/heads/main".into(),
+            native_design: true,
         };
         let root_in_thread = root.clone();
         let (send, receive) = std::sync::mpsc::channel();
@@ -4052,6 +4386,44 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_refuses_a_tracked_json_that_is_not_a_native_design() {
+        let (parent, root, _) = scratch_project("tracked-json-not-design");
+        let git = Git::open(&root).unwrap();
+        let path = root.join("credentials.json");
+        std::fs::write(&path, br#"{"token":"not a design"}"#).unwrap();
+        git.text(&["add", "--", "credentials.json"]).unwrap();
+        git.text(&["commit", "-qm", "credentials"]).unwrap();
+        std::fs::write(&path, br#"{"token":"rotated"}"#).unwrap();
+        assert!(snapshot_saved(&path).unwrap().is_none(), "a tracked arbitrary JSON is not a design");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn safe_path_refuses_platform_prefixes_control_and_git_components() {
+        for path in [
+            "",
+            "/absolute",
+            "C:/x",
+            "C:x",
+            "\\\\server\\share",
+            "a\\b",
+            "a//b",
+            "a/../b",
+            "a/./b",
+            "a/.git/b",
+            "a/.GIT/b",
+            ".git",
+            "a/",
+            "a/\u{1}b",
+        ] {
+            assert!(safe_path(path).is_err(), "{path:?} must be refused");
+        }
+        for path in ["Box.sc", "designs/Part 1.sc", ".intcad/project.toml", "a/..b/c"] {
+            assert!(safe_path(path).is_ok(), "{path:?} must be accepted");
+        }
+    }
+
+    #[test]
     fn record_saved_rechecks_that_the_path_is_a_design_file() {
         let (parent, root, _) = scratch_project("adopt-not-design");
         let git = Git::open(&root).unwrap();
@@ -4062,6 +4434,7 @@ mod tests {
             blob: git.hash_blob(b"schema_version = 1\nid = \"x\"\nname = \"edited\"\n").unwrap(),
             base_commit: git.resolve("HEAD").unwrap(),
             branch_ref: "refs/heads/main".into(),
+            native_design: true,
         };
         let outcome = record_saved(&git, &snapshot, "Save project file");
         let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
@@ -4071,24 +4444,31 @@ mod tests {
     }
 
     #[test]
-    fn index_path_spelling_normalization_is_unique_and_case_insensitive() {
+    fn index_path_spelling_normalization_only_folds_when_ignorecase_is_true() {
+        // A case-sensitive repository keeps the selected spelling: these are different files.
         assert_eq!(
-            unique_index_spelling("box.sc", ["Box.sc", "Frame.sc"].into_iter()),
+            unique_index_spelling("box.sc", ["Box.sc", "Frame.sc"].into_iter(), false),
+            None
+        );
+        assert_eq!(
+            unique_index_spelling("Box.sc", ["Box.sc", "Frame.sc"].into_iter(), false),
+            Some("Box.sc".to_string()),
+            "an exact match always wins"
+        );
+        // A case-insensitive repository (Windows) maps a unique folded spelling back to the index.
+        assert_eq!(
+            unique_index_spelling("box.sc", ["Box.sc", "Frame.sc"].into_iter(), true),
             Some("Box.sc".to_string())
         );
         assert_eq!(
-            unique_index_spelling("Box.sc", ["Box.sc", "Frame.sc"].into_iter()),
-            Some("Box.sc".to_string())
-        );
-        assert_eq!(
-            unique_index_spelling("BOX.SC", ["Box.sc", "box.sc"].into_iter()),
+            unique_index_spelling("BOX.SC", ["Box.sc", "box.sc"].into_iter(), true),
             None,
             "two spellings are ambiguous"
         );
-        assert_eq!(unique_index_spelling("notes.json", ["Box.sc"].into_iter()), None);
+        assert_eq!(unique_index_spelling("notes.json", ["Box.sc"].into_iter(), true), None);
         // Documented shape for a real Windows run; no Windows host is available here.
         assert_eq!(
-            unique_index_spelling("BOX.SC", std::iter::once("Box.sc")),
+            unique_index_spelling("BOX.SC", std::iter::once("Box.sc"), true),
             Some("Box.sc".to_string())
         );
     }
@@ -4294,5 +4674,263 @@ mod tests {
         assert_eq!(git.parents(commit).unwrap(), [base]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"late hook save\n");
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// Write an unfinished adoption journal and return its path.
+    fn write_adoption_fixture(
+        git: &Git, action: &str, path: &str, saved: &[u8],
+    ) -> PathBuf {
+        let base = git.resolve("HEAD").unwrap();
+        let old = git.tree_entry(&base, path).unwrap();
+        let object = git.write_blob(saved).unwrap();
+        let journal = Journal {
+            kind: JournalKind::Adoption,
+            action: action.into(),
+            branch: "main".into(),
+            base,
+            commit: None,
+            tree: None,
+            paths: vec![JournalPath {
+                path: path.into(),
+                new_sha256: sha256(saved),
+                old_sha256: None,
+                old_exists: old.is_some(),
+                old_symlink: false,
+                new_symlink: false,
+                object: Some(object),
+                old_object: old.as_ref().map(|(_, object)| object.clone()),
+                old_mode: old.as_ref().map(|(mode, _)| mode.clone()),
+            }],
+            import_refs: None,
+            started_unix_nanos: 0,
+        };
+        let journal_path = git.private("journal").unwrap().join(format!("{action}.json"));
+        write_json(&journal_path, &journal).unwrap();
+        journal_path
+    }
+
+    fn crashed_adoption(git: &Git, root: &Path, design: &Path, stop: &str) -> (PathBuf, Journal) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_interrupt_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", design)
+            .env("INTCAD_TEST_ACTION_STOP", stop)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        only_adoption_journal(git)
+    }
+
+    #[test]
+    fn recovery_preserves_saved_bytes_when_the_worktree_was_reverted_to_the_baseline() {
+        let (parent, root, design) = scratch_project("recover-reverted");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
+        std::fs::write(&design, b"saved B before the crash\n").unwrap();
+        let (_journal_path, journal) = crashed_adoption(&git, &root, &design, "adoption-journal");
+        assert_eq!(journal.commit, None);
+        git.text(&["checkout", "--", "Box.sc"]).unwrap();
+        assert_eq!(std::fs::read(&design).unwrap(), baseline);
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action, directory }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(std::fs::read(directory.join("saved/Box.sc")).unwrap(), b"saved B before the crash\n");
+        assert!(directory.join("action.json").is_file());
+        assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
+        assert_eq!(std::fs::read(&design).unwrap(), baseline);
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn recovery_preserves_a_new_design_whose_worktree_copy_was_removed() {
+        let (parent, root, existing) = scratch_project("recover-absent-new");
+        let git = Git::open(&root).unwrap();
+        let container = std::fs::read(&existing).unwrap();
+        let design = root.join("New.sc");
+        std::fs::write(&design, &container).unwrap();
+        let (_journal_path, journal) = crashed_adoption(&git, &root, &design, "adoption-journal");
+        assert_eq!(journal.commit, None);
+        std::fs::remove_file(&design).unwrap();
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { action, directory }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(std::fs::read(directory.join("saved/New.sc")).unwrap(), container);
+        assert!(directory.join("action.json").is_file());
+        assert!(!git.private("journal").unwrap().join(format!("{action}.json")).exists());
+        assert!(!design.exists());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn recovery_keeps_saved_not_recorded_only_when_the_worktree_still_has_the_saved_bytes() {
+        let (parent, root, design) = scratch_project("recover-equals-saved");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved B stays here\n").unwrap();
+        crashed_adoption(&git, &root, &design, "adoption-journal");
+
+        let outcomes = recover(&git).unwrap();
+        assert!(matches!(outcomes.as_slice(), [Recovery::SavedNotRecorded { .. }]), "{outcomes:?}");
+        assert!(!git.private_path("recovery").exists() || std::fs::read_dir(git.private("recovery").unwrap()).unwrap().next().is_none(),
+            "no archive is made when the worktree holds B");
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved B stays here\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn recovery_refuses_a_crafted_windows_or_parent_path_and_keeps_the_journal() {
+        for path in ["C:/x", "C:x", "..\\x"] {
+            let (parent, root, _) = scratch_project("recover-crafted");
+            let git = Git::open(&root).unwrap();
+            let journal_path = write_adoption_fixture(&git, "crafted-path", path, b"not writable outside\n");
+            let error = recover(&git).unwrap_err();
+            assert!(journal_path.exists(), "{path}: the journal is kept after a refusal");
+            assert!(!root.join("C:").exists());
+            assert!(!root.join("C.x").exists());
+            assert!(error.to_string().contains("safe") || error.to_string().contains("path"), "{path}: {error}");
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_refuses_a_symlink_inside_the_archive_directory() {
+        let (parent, root, design) = scratch_project("recover-archive-symlink");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved B\n").unwrap();
+        let (_journal_path, journal) = crashed_adoption(&git, &root, &design, "adoption-journal");
+        std::fs::write(&design, b"external C\n").unwrap();
+        let action = journal.action.clone();
+        let recovery = git.private("recovery").unwrap().join(&action);
+        let outside = parent.join("outside");
+        std::fs::create_dir_all(&recovery).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, recovery.join("saved")).unwrap();
+
+        let error = recover(&git).unwrap_err();
+        assert!(error.to_string().contains("symlink") || error.to_string().contains("archive"), "{error}");
+        assert!(git.private("journal").unwrap().join(format!("{action}.json")).exists());
+        assert!(!outside.join("Box.sc").exists(), "nothing is written through the symlink");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn case_different_save_is_a_new_design_when_core_ignorecase_is_false() {
+        let (parent, root, design) = scratch_project("case-exact");
+        let git = Git::open(&root).unwrap();
+        let ignore = git.output(&["config", "--get", "--bool", "core.ignorecase"]).unwrap();
+        assert!(!ignore.status.success() || String::from_utf8_lossy(&ignore.stdout).trim() == "false",
+            "this test runs on a case-sensitive repository");
+        let base = git.resolve("HEAD").unwrap();
+        let baseline = git.blob(&base, "Box.sc").unwrap().unwrap();
+        let container = std::fs::read(&design).unwrap();
+        let lower = root.join("box.sc");
+        std::fs::write(&lower, &container).unwrap();
+
+        let snapshot = snapshot_saved(&lower).unwrap().expect("the lower-case design is a save");
+        assert_eq!(snapshot.path, "box.sc", "case is not folded on a case-sensitive repository");
+        let outcome = record_saved(&git, &snapshot, "Add box.sc");
+        let RecordOutcome::Recorded { commit, .. } = &outcome else { panic!("{outcome:?}") };
+        assert_eq!(git.blob(commit, "box.sc").unwrap().unwrap(), container);
+        assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), baseline, "the tracked design is untouched");
+        assert_eq!(git.text(&["diff-tree", "-r", "--name-only", &base, commit]).unwrap(), "box.sc");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_refuses_a_pre_staged_unrelated_index_entry_early() {
+        let (parent, root, design) = scratch_project("pre-staged");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"saved design\n").unwrap();
+        std::fs::write(root.join("prepared.txt"), b"prepared\n").unwrap();
+        git.text(&["add", "--", "prepared.txt"]).unwrap();
+        let staged_tree = git.text(&["write-tree"]).unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+
+        let outcome = record_saved(&git, &snapshot, "Save");
+        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        assert!(!retryable);
+        assert!(reason.contains("prepared.txt") && reason.to_lowercase().contains("index"), "{reason}");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), staged_tree, "the pre-staged entry is untouched");
+        assert_eq!(std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(), 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn record_current_reports_an_unfinished_action_before_path_checks() {
+        let (parent, root, design) = scratch_project("record-current-gate");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved\n").unwrap();
+        crashed_adoption(&git, &root, &design, "adoption-journal");
+        let outcome = record_current(&git, &["Box.sc".to_string()]);
+        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        assert!(!retryable);
+        assert!(reason.to_lowercase().contains("recover"), "{reason}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn snapshot_refuses_a_design_over_the_configured_size_limit_without_reading_it() {
+        let (parent, root, _) = scratch_project("oversize");
+        let limit = solidcraft_io::limits::Kind::Design.limit();
+        let path = root.join("Huge.sc");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(limit.saturating_add(1)).unwrap();
+        drop(file);
+        assert!(snapshot_saved(&path).unwrap().is_none());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adoption_refuses_a_regular_file_swapped_to_a_fifo_without_blocking() {
+        let (parent, root, design) = scratch_project("adopt-fifo-swap");
+        std::fs::write(&design, b"saved before the swap\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let outcome_path = parent.join("swap-outcome.json");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_fifo_swap_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+            .env("INTCAD_TEST_ADOPTION_SNAPSHOT", serde_json::to_string(&snapshot).unwrap())
+            .env("INTCAD_TEST_SWAP_FIFO", "1")
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the swapped FIFO blocked the record path");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "notRecorded", "{value}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by adoption_refuses_a_regular_file_swapped_to_a_fifo_without_blocking"]
+    fn adoption_fifo_swap_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+        let outcome_path = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_OUTCOME").unwrap());
+        let snapshot: SavedSnapshot = serde_json::from_str(
+            &std::env::var("INTCAD_TEST_ADOPTION_SNAPSHOT").unwrap(),
+        ).unwrap();
+        let git = Git::open(&root).unwrap();
+        let outcome = record_saved(&git, &snapshot, "Save swapped");
+        std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
     }
 }
