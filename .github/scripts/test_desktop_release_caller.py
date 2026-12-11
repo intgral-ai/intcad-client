@@ -208,6 +208,14 @@ def build_contexts(*, release, result="success", approved="true", run_id=RUN_ID,
     return {"admit": admitted, "release_admission": gate}
 
 
+def step_if(job, name):
+    block = job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+    return re.search(r"^        if: (.+)$", block, flags=re.M).group(1)
+
+
+PRIVATE = SimpleNamespace(repository=SimpleNamespace(visibility="private"))
+
+
 class ProtectedReleaseCallerTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(CALLER)
@@ -410,6 +418,70 @@ class ProtectedBuildGateTests(unittest.TestCase):
                         f"run: python3 -B control/.github/scripts/desktop_build_cache.py {op} --platform {platform}\n",
                         job)
                     self.assertNotIn("python -B", job)
+
+    def test_direct_dispatch_restores_read_only(self):
+        direct = github_context(workflow_ref=BUILD_REF, event=PRIVATE)
+        for builder, (suffix, switch) in LANES.items():
+            flag = {"INTCAD_DESKTOP_CACHE_" + switch: "true"}
+            restore, save = "cache_restore_" + suffix, "cache_save_" + suffix
+            gate = gate_value(self.jobs, restore)
+            self.assertIn("!cancelled()", gate)
+            self.assertNotIn("always()", gate)
+            self.assertTrue(evaluate(gate, direct, build_contexts(release=False), variables=flag))
+            facts = {builder: SimpleNamespace(result="success", outputs=SimpleNamespace(cache_handoff="42")),
+                     restore: SimpleNamespace(result="success", outputs=SimpleNamespace(available="true"))}
+            self.assertFalse(evaluate(gate_value(self.jobs, save), direct, facts, variables=flag))
+
+    def test_direct_dispatch_restore_fails_closed(self):
+        # Each case must deny: (github overrides, facts mutation, variables, cancelled)
+        # - admit result "failure"; admit source_commit ""
+        # - release_admission result "success" and "failure" (not skipped)
+        # - event_name "push"; workflow_ref ".../other.yml@refs/heads/main"
+        # - ref "refs/heads/dev"; ref_protected False; actor_id "99"; run_attempt "2"
+        # - repository "fork/intcad-client"; repository_id "42"
+        # - visibility "public"; switch "" and "false"; cancelled=True
+        direct = github_context(workflow_ref=BUILD_REF, event=PRIVATE)
+        skipped = build_contexts(release=False)
+        failed_admit = {"admit": SimpleNamespace(
+            result="failure", outputs=SimpleNamespace(source_commit=SOURCE))}
+        empty_source = {"admit": SimpleNamespace(
+            result="success", outputs=SimpleNamespace(source_commit=""))}
+        for suffix, switch in LANES.values():
+            flag = "INTCAD_DESKTOP_CACHE_" + switch
+            gate = gate_value(self.jobs, "cache_restore_" + suffix)
+            cases = {
+                "failed admit": (direct, skipped | failed_admit, {}, False),
+                "empty source commit": (direct, skipped | empty_source, {}, False),
+                "successful admission": (direct, build_contexts(release=True), {}, False),
+                "failed admission": (direct, build_contexts(release=True, result="failure"), {}, False),
+                "push event": (direct | {"event_name": "push"}, skipped, {}, False),
+                "other workflow ref": (direct | {
+                    "workflow_ref": f"{REPOSITORY}/.github/workflows/other.yml@refs/heads/main"}, skipped, {}, False),
+                "unprotected dev ref": (direct | {"ref": "refs/heads/dev"}, skipped, {}, False),
+                "unprotected main": (direct | {"ref_protected": False}, skipped, {}, False),
+                "other actor": (direct | {"actor_id": "99"}, skipped, {}, False),
+                "second attempt": (direct | {"run_attempt": "2"}, skipped, {}, False),
+                "fork repository": (direct | {"repository": "fork/intcad-client"}, skipped, {}, False),
+                "other repository id": (direct | {"repository_id": "42"}, skipped, {}, False),
+                "public repository": (direct | {"event": SimpleNamespace(
+                    repository=SimpleNamespace(visibility="public"))}, skipped, {}, False),
+                "switch unset": (direct, skipped, {flag: ""}, False),
+                "switch false": (direct, skipped, {flag: "false"}, False),
+                "cancelled": (direct, skipped, {}, True),
+            }
+            for name, (context, facts, variables, cancelled) in cases.items():
+                with self.subTest(lane=suffix, case=name):
+                    self.assertFalse(evaluate(gate, context, facts,
+                                              cancelled=cancelled,
+                                              variables={flag: "true"} | variables))
+
+    def test_direct_dispatch_never_packages_a_snapshot(self):
+        for builder in BUILDERS:
+            with self.subTest(builder=builder):
+                condition = step_if(self.jobs[builder], "Package the local sccache snapshot")
+                self.assertTrue(
+                    condition.startswith(f"github.workflow_ref == '{CALLER_REF}' && "), condition)
+                self.assertIn("steps.build.outcome == 'success'", condition)
 
     def test_only_verified_handoffs_reach_helpers(self):
         for builder, (suffix, switch) in LANES.items():
