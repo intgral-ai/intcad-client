@@ -60,6 +60,20 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsGoalReading", "ui.work_items_goal_reading"),
     ("workItemsChangeReading", "ui.work_items_change_reading"),
     ("workItemsResultReading", "ui.work_items_result_reading"),
+    // The desktop actions (#101): the saved-changes banner and lock recovery, the copy region,
+    // the contribution and requirement forms, and the project setup action. Each is defined in
+    // one of this branch's pending overlays, so the page reads it through the same lookup.
+    ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+    ("workItemsRecordNow", "ui.work_items_record_now"),
+    ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+    ("workItemsLockRecover", "ui.work_items_lock_recover"),
+    ("workItemsCopyRegion", "ui.work_items_copy_region"),
+    ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+    ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
+    ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+    ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
+    ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+    ("workItemsSetupAction", "ui.work_items_setup_action"),
 ];
 
 #[test]

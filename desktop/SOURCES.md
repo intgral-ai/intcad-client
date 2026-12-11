@@ -99,21 +99,37 @@ overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
 catalogs, written the same way from the UI and page source, and not yet reviewed by
 native speakers.
 
-The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
-surfaces request an id that one of those six merged catalogs does not define,
-or when a translation drops a value its English text or a page fills in.
+## Project panel messages (#123)
+
+The Files panel and file tree, the DFM review, the New Project dialog, project
+settings, the surface dialogs, update verification and a few preferences request 160
+`ui.files_*`, `ui.dfm_*`, `new_project.*`, `project_settings.*`, `ui.fair_*`,
+`ui.match_*`, `update.verification_*`, `prefs.*` and `cmd.project.*` ids that no
+restored catalog defined. They are defined by the Client-authored pending overlay
+`assets/locales/pending/issue123-panels.json` (SHA-256
+`9708a847be837532dd49f1e81babcaa1928443e6dec71a9aaa0bafd4f9d4db06`) in the same six
+catalogs, written the same way and not yet reviewed by native speakers.
+
+The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when any of
+the surfaces above (the account UI, the right rail, the Tickets view, the Assistant
+and the project panels) requests an id that one of those six merged catalogs does
+not define, or when a translation drops a value its English text or a page fills in.
 
 ## Work Items messages (#101)
 
 The Work Items view requests `ui.work_items_*` ids that no restored catalog
 defines; the held overlays listed in `LOCALE-ATTRIBUTION.md` stay held. They are
 defined by the Client-authored pending overlays
-`assets/locales/pending/work-items-{definition,goal,history,read-only,shell,snapshot}.json`
+`assets/locales/pending/work-items-{contribution,copy,definition,goal,history,preferences,project,read-only,record,requirement,shell,snapshot}.json`
 in `en` and `zh`, written with an AI coding agent from the page and host source
 and not yet reviewed by native speakers. Other locales fall back to English.
-The `locale_ids.rs` guard covers `account.*`, `rail.*`, `ui.tickets_*` and the
-Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
-`ai.prefs.*`, so it does not require `ui.work_items_*` in the complete catalogs;
+The `prefs.part_tickets.*` labels live in `work-items-preferences.json`; the New
+Project dialog's own `new_project.*` ids come from `issue123-panels.json`, and the
+baseline step that follows it uses the `ui.work_items_baseline_*` ids in
+`work-items-project.json`. The `locale_ids.rs` guard covers `account.*`, `rail.*`,
+`ui.tickets_*`, the Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`,
+`ui.next_step_*` and `ai.prefs.*`, and #143's project-panel families, so it does
+not require `ui.work_items_*` or `prefs.part_tickets.*` in the complete catalogs;
 the Work Items page still reads them through the reading-order lookup with the
 English fallback.
 

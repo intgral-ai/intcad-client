@@ -92,7 +92,10 @@ the same catalogs. Both were written for #115 from the UI source, without the
 held files. The Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`,
 `ui.next_step_*` and `ai.prefs.*` ids that no catalog defined are defined by the
 Client-authored overlay `assets/locales/pending/issue123-assistant.json`, written
-the same way for #123. See SOURCES.md.
+the same way for #123. The ids of the Files panel and file tree, the DFM review,
+the New Project dialog, project settings, the surface dialogs, update verification
+and a few preferences are defined by `assets/locales/pending/issue123-panels.json`,
+written the same way. See SOURCES.md.
 
 The Work Items view's `ui.work_items_*` ids are defined by the Client-authored
 overlays `assets/locales/pending/work-items-*.json` in `en` and `zh`; the other
