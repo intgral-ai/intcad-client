@@ -544,6 +544,10 @@ impl Comparison {
         self.published || self.delivery.is_some()
     }
 
+    pub(super) fn target_ref(&self) -> &str {
+        &self.target_ref
+    }
+
     /// Files a delivery installed in this window's checkout, for the session reload.
     pub(super) fn delivered_paths(&self) -> Option<&[String]> {
         self.delivery.as_ref().filter(|delivery| delivery.checked_out).map(|delivery| delivery.paths.as_slice())

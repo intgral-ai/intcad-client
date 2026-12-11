@@ -816,32 +816,31 @@ fn publish_with_ack(
     // checkout was already refused by `write_admission`. Other Git clients do not honor the
     // Work Items lock, so confirmation requires exclusive repository editing access.
     let checked_out = action::current_ref(&read, &request.target);
-    let paths = if checked_out {
-        action::checkout_write_set(&read, &request.tip, &commit).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let ack = if checked_out {
-        receive(action::publish_target(git, update.clone(), &[]).map_err(|error| {
-            let error = match error {
-                action::ActionError::Git(error) => error,
-                other => GitError::Repository(other.to_string()),
-            };
-            if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
-                DefinitionRefError::PossiblyCommitted(error)
-            } else {
-                DefinitionRefError::BeforeCommit(error)
+    let (ack, paths) = if checked_out {
+        match action::publish_target_outcome(git, update.clone(), &[]) {
+            Ok(publication) => (receive(Ok(())), publication.paths),
+            Err(error) => {
+                let error = match error {
+                    action::ActionError::Git(error) => error,
+                    other => GitError::Repository(other.to_string()),
+                };
+                let error = if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                    DefinitionRefError::PossiblyCommitted(error)
+                } else {
+                    DefinitionRefError::BeforeCommit(error)
+                };
+                (receive(Err(error)), Vec::new())
             }
-        }))
+        }
     } else {
-        receive(
+        (receive(
             read.publish_definition_ref_bounded(&update, &view.checkout_tip, until, || {
                 if !unchanged(&read, view)? {
                     return Err(invalid("the target or checkout changed during publication"));
                 }
                 write_admission(&read, &request.target, until)
             }),
-        )
+        ), Vec::new())
     };
     let target = update.name;
     Ok(match ack {

@@ -247,6 +247,21 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
     Ok(())
 }
 
+/// `candidate` relative to `root`, using the same plain and case-insensitive Windows rule as the
+/// other Work Items path comparisons. `None` when it is not below the root.
+pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
+    let candidate = plain_path(candidate).ok()?;
+    let root = plain_path(root).ok()?;
+    #[cfg(windows)]
+    {
+        windows_relative_text(&candidate.to_string_lossy(), &root.to_string_lossy()).map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.strip_prefix(&root).ok().map(Path::to_path_buf)
+    }
+}
+
 /// A path below `root` with `/` between names, compared with the Windows case-insensitive rule.
 /// `None` when the candidate is not below the root. Pure, so the Windows rule is testable on
 /// every platform.

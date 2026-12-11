@@ -1381,6 +1381,15 @@ impl Panel {
         }
     }
 
+    /// The comparison's target ref when this window's project checkout has it checked out.
+    pub fn comparison_target_checked_out(&self, context: &str, comparison: &str) -> Option<String> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        let comparison = view.comparison.as_ref().filter(|view| view.id == comparison)?;
+        let store = self.store.as_ref()?;
+        crate::work_items::action::current_ref(store.git(), comparison.target_ref())
+            .then(|| comparison.target_ref().to_string())
+    }
+
     /// Files a completed delivery installed in this window's checked-out target, if any.
     pub fn delivered_paths_in_window(&self, context: &str, comparison: &str) -> Option<Vec<String>> {
         let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
@@ -2024,10 +2033,11 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
             view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
         }
         view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
+        let checked_out = store.git().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
         view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
             .filter(|(reference, _)| is_panel_destination(reference))
             .map(|(reference, tip)| DeliveryTarget {
-                open: crate::work_items::action::current_ref(store.git(), &reference),
+                open: checked_out.as_deref() == Some(reference.as_str()),
                 reference,
                 tip,
             }).collect();

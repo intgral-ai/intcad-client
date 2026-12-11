@@ -257,15 +257,13 @@ fn deliver_with_review(
             confirm.candidate
         )));
     }
-    let checked_out = current_ref(&git, &target_ref);
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
     #[cfg(test)]
     super::action::tests::interrupt_at("delivery-commit");
-    let paths = super::action::checkout_write_set(&git, &target_tip, &commit)?;
-    // `publish_target` installs a checked-out target through the publication journal and
-    // synchronizes its index and files; an unchecked target is one expected-old ref update
-    // transaction with the source and candidate checks.
-    publish_target(
+    // The publication outcome is sampled under the writer lock: a checked-out target is
+    // installed through the journal and reports its actual write set; an unchecked target is
+    // one expected-old ref update transaction with the source and candidate checks.
+    let publication = super::action::publish_target_outcome(
         &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, &frozen.source),
@@ -277,8 +275,8 @@ fn deliver_with_review(
         tree,
         receipt: path,
         candidate: confirm.candidate.clone(),
-        checked_out,
-        paths,
+        checked_out: publication.checked_out,
+        paths: publication.paths,
     })
 }
 
@@ -332,6 +330,7 @@ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenR
         || review.target_ref != target_ref || review.target != confirm.target
         || review.source != confirm.source
         || review.source_ref == target_ref || review.tree != confirm.candidate
+        || review.parents.first() != Some(&confirm.target)
         || git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
         || git.commit_tree(&review.commit)? != review.tree
         || git.parents(&review.commit)? != review.parents
@@ -979,14 +978,19 @@ mod delivery_tests {
 
     #[test]
     fn delivery_recovery_at_each_checked_out_publication_step() {
-        for stop in ["delivery-commit", "publication-journal", "publication-checkout", "publication-ref", "publication-retire"] {
+        for (stop, guard_failed) in [
+            ("delivery-commit", false), ("publication-journal", false),
+            ("publication-checkout", false), ("publication-checkout-guard", true),
+            ("publication-ref", false), ("publication-retire", false),
+        ] {
             let (root, git, confirm, parent) = fixture();
             let base = git.resolve("refs/heads/main").unwrap();
             let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
+            let checkpoint = stop.strip_suffix("-guard").unwrap_or(stop);
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "work_items::deliver::delivery_tests::checked_out_delivery_crash_child"])
                 .env("INTCAD_TEST_ACTION_ROOT", &root)
-                .env("INTCAD_TEST_ACTION_STOP", stop)
+                .env("INTCAD_TEST_ACTION_STOP", checkpoint)
                 .env("INTCAD_TEST_DELIVERY_ITEM", &confirm.item)
                 .env("INTCAD_TEST_DELIVERY_SOURCE", &confirm.source)
                 .env("INTCAD_TEST_DELIVERY_TARGET_REF", &confirm.target_ref)
@@ -995,6 +999,11 @@ mod delivery_tests {
                 .env("INTCAD_TEST_DELIVERY_REVIEW", &confirm.review)
                 .status().unwrap();
             assert_eq!(status.code(), Some(77), "{stop}");
+            if guard_failed {
+                // Move the source after the journal was written; finishing would publish a
+                // candidate whose source guard no longer holds, so recovery must restore.
+                git.text(&["update-ref", &WorkItems::task_ref_for(&confirm.item), &base]).unwrap();
+            }
             let consistent = |git: &Git| git.status().unwrap().iter()
                 .all(|entry| entry.code.as_bytes().get(1) == Some(&b' '));
             assert!(consistent(&git), "{stop}: index and work tree must agree");
@@ -1011,9 +1020,14 @@ mod delivery_tests {
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-checkout" => {
-                    assert!(matches!(outcomes.as_slice(), [Recovery::Manual { .. }]), "{stop}: {outcomes:?}");
-                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{stop}: {outcomes:?}");
+                    assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                }
+                "publication-checkout-guard" => {
+                    assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{stop}: {outcomes:?}");
+                    assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+                    assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), created_design(&root));
                 }
                 "publication-ref" | "publication-retire" => {
                     assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{stop}: {outcomes:?}");
