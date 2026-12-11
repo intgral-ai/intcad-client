@@ -60,6 +60,16 @@ impl fmt::Display for DeliveryError {
 
 impl std::error::Error for DeliveryError {}
 
+impl DeliveryError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
 impl From<GitError> for DeliveryError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
@@ -74,6 +84,7 @@ impl From<ActionError> for DeliveryError {
     fn from(error: ActionError) -> Self {
         match error {
             ActionError::Git(error) => Self::Git(error),
+            ActionError::Identity(message) => Self::Git(GitError::Identity(message)),
             ActionError::Lock(error) => Self::Lock(error),
             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
             other => Self::Io(other.to_string()),
@@ -155,7 +166,7 @@ fn deliver_with_review(
             unsafe_configuration.join("; ")
         )));
     }
-    git.identity()?;
+    git.require_identity()?;
     let target_ref = full_ref(&git, &confirm.target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
     ensure_target_checkout(&git, &target_ref)?;
@@ -682,7 +693,7 @@ pub fn revert(
             unsafe_configuration.join("; ")
         )));
     }
-    git.identity()?;
+    git.require_identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_target_checkout(&git, &target_ref)?;
@@ -760,7 +771,7 @@ pub fn restore(
 ) -> Result<super::action::ActionResult, DeliveryError> {
     let git = Git::open(root)?;
     let _lock = Lock::acquire(&git)?;
-    git.identity()?;
+    git.require_identity()?;
     let target_ref = full_ref(&git, target_ref)?
         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
     ensure_target_checkout(&git, &target_ref)?;

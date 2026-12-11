@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::project::tickets::{Host, MAX_COMMENT};
 
-use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
+use super::{Discovery, Event, IntegrationError, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
 use super::contribution::{
     self, ContributionError, ContributionPlan, ContributionPlanJob, ContributionPlanRequest,
     ContributionStartJob, ContributionStartRequest, ContributionStarted,
@@ -40,6 +40,31 @@ pub use super::panel_history_snapshot::{
     DeliverySnapshotView,
 };
 
+/// A comparison, publication or delivery refusal with its typed identity flag.
+#[derive(Clone, Debug)]
+pub struct ComparisonFailure {
+    pub error: String,
+    pub identity: bool,
+}
+
+impl ComparisonFailure {
+    pub fn message(error: impl Into<String>) -> Self {
+        Self { error: error.into(), identity: false }
+    }
+
+    fn from_string(error: String) -> Self {
+        Self { error, identity: false }
+    }
+
+    pub fn from_integration(error: IntegrationError) -> Self {
+        Self { identity: error.is_identity(), error: error.to_string() }
+    }
+
+    pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
+        Self { identity: error.is_identity(), error: error.to_string() }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -56,6 +81,8 @@ pub struct Snapshot {
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
+    /// Typed companion of `comparison_error`; true only for Git's missing identity refusal.
+    comparison_identity: bool,
     history: Option<HistoryView>,
     /// The copy this window has open, independent of the selected Work Item.
     checkout: Option<Checkout>,
@@ -242,7 +269,11 @@ enum CommentResult {
     Recorded { commit: String, needs_recovery: bool },
     Uncertain { error: String, #[serde(skip)] publication: CommentPublication },
     Stale,
-    Refused { error: String },
+    Refused {
+        error: String,
+        /// Set only for Git's missing-author-identity refusal; the page offers the one form.
+        identity: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -340,14 +371,14 @@ pub(crate) struct StartedContribution {
 pub enum ContributionPlanOutcome {
     Ready(ContributionPlan),
     Stale,
-    Refused(String),
+    Refused { error: String, identity: bool },
 }
 
 #[derive(Debug)]
 pub enum ContributionStartOutcome {
     Started { request: String, started: ContributionStarted },
     Stale,
-    Refused(String),
+    Refused { error: String, identity: bool },
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
@@ -912,7 +943,10 @@ impl Panel {
         match completion.result {
             Ok(plan) => ContributionPlanOutcome::Ready(plan),
             Err(ContributionError::Stale(_)) => ContributionPlanOutcome::Stale,
-            Err(error) => ContributionPlanOutcome::Refused(error.to_string()),
+            Err(error) => ContributionPlanOutcome::Refused {
+                identity: error.is_identity(),
+                error: error.to_string(),
+            },
         }
     }
 
@@ -984,7 +1018,10 @@ impl Panel {
                 ContributionStartOutcome::Started { request: request.request.clone(), started }
             }
             Err(ContributionError::Stale(_)) => ContributionStartOutcome::Stale,
-            Err(error) => ContributionStartOutcome::Refused(error.to_string()),
+            Err(error) => ContributionStartOutcome::Refused {
+                identity: error.is_identity(),
+                error: error.to_string(),
+            },
         }
     }
 
@@ -1184,6 +1221,7 @@ impl Panel {
         let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
         let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
         view.comparison_error = None;
+        view.comparison_identity = false;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1209,6 +1247,7 @@ impl Panel {
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
             .map_err(|error| error.to_string())?;
         view.comparison_error = None;
+        view.comparison_identity = false;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1222,23 +1261,39 @@ impl Panel {
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        let actor = comparison_account(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.prepare(&root, actor).map_err(|error| error.to_string())
+        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error)
+    }
+
+    /// The typed form the native page uses: a missing identity is marked, never parsed from text.
+    pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
+        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .prepare(&root, actor).map_err(ComparisonFailure::from_integration)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
-        let actor = comparison_account(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.confirm_delivery(&root, target_tip, tree, actor)
+        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error)
+    }
+
+    pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
+        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .confirm_delivery(&root, target_tip, tree, actor)
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.publish(&root, shown_commit).map_err(|error| error.to_string())
+        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error)
+    }
+
+    pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
+        comparison_authorized(host).map_err(ComparisonFailure::message)?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .publish(&root, shown_commit).map_err(ComparisonFailure::from_integration)
     }
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
@@ -1270,6 +1325,19 @@ impl Panel {
     pub fn comparison_error(&mut self, context: &str, error: Option<String>) {
         if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
             view.comparison_error = error;
+            view.comparison_identity = false;
+        }
+    }
+
+    /// Store a typed comparison refusal; the page reads the identity flag, never the message.
+    pub fn comparison_refused(&mut self, context: &str, failure: Option<ComparisonFailure>) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
+            let (error, identity) = match failure {
+                Some(failure) => (Some(failure.error), failure.identity),
+                None => (None, false),
+            };
+            view.comparison_error = error;
+            view.comparison_identity = identity;
         }
     }
 
@@ -1327,7 +1395,7 @@ impl Panel {
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
                         (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
-                            .unwrap_or_else(|error| DefinitionResult::refused(error.to_string())),
+                            .unwrap_or_else(|error| DefinitionResult::refused_error(&error)),
                         (Some(_), Some(_)) => DefinitionResult::Stale,
                         _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
                     };
@@ -1370,7 +1438,7 @@ impl Panel {
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => RequirementResult::refused("close the open comparison before recording a requirement"),
                         (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, actor, &draft)
-                            .unwrap_or_else(|error| RequirementResult::refused(error.to_string())),
+                            .unwrap_or_else(|error| RequirementResult::refused_error(&error)),
                         (Some(_), Some(_)) => RequirementResult::Stale,
                         _ => RequirementResult::refused("choose a writable local goal in this checkout"),
                     };
@@ -1403,7 +1471,7 @@ impl Panel {
             }
             return;
         }
-        let refuse = |error: &str| CommentResult::Refused { error: error.into() };
+        let refuse = |error: &str| CommentResult::Refused { error: error.into(), identity: false };
         let result = if let Some(pending) = self.uncertain_items.get(id) {
             pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
@@ -1540,6 +1608,7 @@ impl Panel {
                     BranchEvidence::Recorded => Some(CommentResult::Recorded { commit: publication.update.new.clone(), needs_recovery: true }),
                     BranchEvidence::Absent { .. } => Some(CommentResult::Refused {
                         error: "the comment was not found on the local branch; submit the retained draft if you still want to record it".into(),
+                        identity: false,
                     }),
                     BranchEvidence::Unknown => None,
                 };
@@ -1594,7 +1663,7 @@ impl Panel {
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
-            comparison: None, comparison_error: None,
+            comparison: None, comparison_error: None, comparison_identity: false,
             history: None, checkout: checkout(root, &[]),
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
@@ -1701,6 +1770,7 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
         }
         let _lock = Lock::acquire(git)?;
         action::require_no_unfinished_action(git)?;
+        git.require_identity()?;
         if git.ref_target(reference)?.as_deref() != Some(seen) {
             return Ok(CommentResult::Stale);
         }
@@ -1730,7 +1800,7 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             {
                 CommentResult::Stale
             } else {
-                CommentResult::Refused { error: error.to_string() }
+                CommentResult::Refused { error: error.to_string(), identity: error.is_identity() }
             }
         }
     }
@@ -1749,7 +1819,7 @@ fn finish_comment_publication(
         return match publication.evidence(git) {
             BranchEvidence::Recorded => CommentResult::Recorded { commit, needs_recovery: true },
             BranchEvidence::Absent { changed: true } => CommentResult::Stale,
-            BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error },
+            BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error, identity: false },
             BranchEvidence::Unknown => CommentResult::Uncertain { error: original_error, publication },
         };
     }
@@ -1817,6 +1887,22 @@ mod tests {
     }
 
     #[test]
+    fn identity_refusals_stay_typed_through_the_project_wrappers() {
+        let identity = || GitError::Identity("configure user.name and user.email".into());
+        assert!(identity().is_identity());
+        assert!(crate::work_items::ActionError::Git(identity()).is_identity());
+        assert!(crate::work_items::WorkItemsError::Action(
+            crate::work_items::ActionError::Git(identity())).is_identity());
+        assert!(crate::work_items::store::StoreError::Action(
+            crate::work_items::ActionError::Git(identity())).is_identity());
+        assert!(IntegrationError::Git(identity()).is_identity());
+        assert!(crate::work_items::contribution::ContributionError::Git(identity()).is_identity());
+        assert!(crate::work_items::deliver::DeliveryError::Git(identity()).is_identity());
+        assert!(ComparisonFailure::from_integration(IntegrationError::Git(identity())).identity);
+        assert!(!ComparisonFailure::from_integration(IntegrationError::Invalid("not identity".into())).identity);
+    }
+
+    #[test]
     fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
         let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
         let detail = Detail {
@@ -1858,7 +1944,7 @@ mod tests {
         let snapshot = Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None, checkout: None,
+            comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -1927,7 +2013,7 @@ mod tests {
             DeliveryChangeOutcome::Stale,
             DeliveryChangeOutcome::Limited,
             DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
-            DeliveryChangeOutcome::Refused { error: "no".into() },
+            DeliveryChangeOutcome::Refused { error: "no".into(), identity: false },
             DeliveryChangeOutcome::Uncertain {
                 target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
             },
@@ -1962,7 +2048,7 @@ mod tests {
         panel.snapshot = Some(Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None, checkout: None,
+            comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
         });
         assert!(panel.close("1"));
         assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
@@ -2040,6 +2126,11 @@ mod tests {
         moved.target.tip = "f".repeat(40);
         panel.submit_requirement(&host, &context, "moved", moved);
         assert_eq!(receipt(&panel)["status"], "stale");
+        git.text(&["config", "--unset", "user.name"]).unwrap();
+        git.text(&["config", "--unset", "user.email"]).unwrap();
+        panel.submit_requirement(&host, &context, "no-identity", draft);
+        assert_eq!(receipt(&panel)["status"], "refused", "{}", receipt(&panel));
+        assert_eq!(receipt(&panel)["identity"], true, "the page gets a typed identity refusal: {}", receipt(&panel));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2379,6 +2470,36 @@ mod tests {
                 .unwrap_or_else(|| panic!("no contribution row for {uuid}"));
             assert_eq!(row["label"].as_str(), expected, "{uuid}");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn identity_refusals_are_typed_on_definition_and_comment_receipts() {
+        let (root, git, task) = work_items_repo();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let base = git.resolve("HEAD").unwrap();
+        git.text(&["config", "--unset", "user.name"]).unwrap();
+        git.text(&["config", "--unset", "user.email"]).unwrap();
+
+        let draft = CreateDefinition {
+            base: DefinitionPin { reference: "refs/heads/main".into(), tip: base },
+            kind: DefinitionKind::Ticket, title: "Typed identity".into(), description: String::new(),
+        };
+        panel.submit_create(&host, &context, "identity-create", draft);
+        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["definitionReceipt"].clone();
+        assert_eq!(receipt(&panel)["status"], "refused", "{}", receipt(&panel));
+        assert_eq!(receipt(&panel)["identity"], true, "the page gets a typed identity refusal: {}", receipt(&panel));
+
+        assert!(panel.open(&context, "t01"));
+        panel.submit_comment(&host, &context, "t01", &task, "identity-comment", "a comment");
+        let comment = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
+        assert_eq!(comment["status"], "refused", "{comment}");
+        assert_eq!(comment["identity"], true, "the page gets a typed identity refusal: {comment}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

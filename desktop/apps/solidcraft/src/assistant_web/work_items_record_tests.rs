@@ -243,7 +243,10 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
     assert!(reason.contains("notes.txt"), "{reason}");
     assert_eq!(state["workItemsRecord"]["retryable"], true);
-    assert!(ui::tickets::work_items_unrecorded(&host.app).contains(&"notes.txt".to_string()));
+    // Only tracked regular native designs are proposed for adoption; the unrelated notes file
+    // blocks the record by name but is never listed as adoptable.
+    assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]), "{state}");
+    assert!(!ui::tickets::work_items_unrecorded(&host.app).contains(&"notes.txt".to_string()));
 
     std::fs::write(&notes, baseline_notes).unwrap();
     ui::save_job::retry_record(&mut host.app).unwrap();
@@ -299,12 +302,14 @@ fn record_missing_identity_child() {
 
     ui::new_project_baseline::open_identity(&mut host.app, &host.root);
     let mut baseline = host.app.new_project_baseline.take().expect("the identity form is open");
-    assert!(baseline.identity_only && baseline.needs_identity);
+    assert!(baseline.identity_only() && baseline.needs_identity);
     assert!(!baseline.ready(), "the form waits for both fields");
     baseline.name = "Local Person".into();
     baseline.email = "local@example.invalid".into();
     assert!(baseline.ready());
-    baseline.confirm().unwrap();
+    let applied = baseline.confirm().unwrap();
+    assert!(applied.identity_saved, "the identity-only form reports no branch or commit");
+    assert!(applied.branch.is_empty() && applied.commit.is_empty());
     ui::save_job::after_identity(&mut host.app);
     host.wait_record();
 
@@ -371,7 +376,7 @@ fn record_interrupted_adoption_journal_is_recovered_without_a_second_commit() {
         "tree": null,
         "paths": [{
             "path": host.relative(),
-            "new_sha256": "0".repeat(64),
+            "new_sha256": sha256_hex(&bytes),
             "old_exists": true,
             "object": object,
             "old_object": old_object,
@@ -446,8 +451,9 @@ fn record_manual_recovery_shows_its_directory_without_record_now() {
     let mut changed = host.app.session.scratch();
     changed.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
     std::fs::write(&host.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+    let bytes = std::fs::read(&host.design).unwrap();
     let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
-    let object = git.write_blob(&std::fs::read(&host.design).unwrap()).unwrap();
+    let object = git.write_blob(&bytes).unwrap();
     let journal = json!({
         "kind": "adoption",
         "action": "manualtest",
@@ -457,7 +463,7 @@ fn record_manual_recovery_shows_its_directory_without_record_now() {
         "tree": null,
         "paths": [{
             "path": host.relative(),
-            "new_sha256": "0".repeat(64),
+            "new_sha256": sha256_hex(&bytes),
             "old_exists": true,
             "object": object,
             "old_object": old_object,
@@ -478,9 +484,9 @@ fn record_manual_recovery_shows_its_directory_without_record_now() {
     assert!(!journal_dir.join("manualtest.json").exists(), "the journal was archived");
 }
 
-/// Contract update: `unrecorded_changes` will list only tracked modifications. T2's current
-/// worktree still lists untracked `.json` files, so this test stays RED until the T2 fix is
-/// cherry-picked; it is not weakened.
+/// T2's narrowed `unrecorded_changes` lists only tracked regular native container designs, so
+/// an untracked JSON note is neither a saved design nor adoptable. This test was RED before the
+/// T2 fix and now pins the stricter behavior; it is not weakened.
 #[test]
 fn record_untracked_notes_json_is_never_listed_or_recorded() {
     let mut host = Host::new("untracked");
@@ -494,4 +500,171 @@ fn record_untracked_notes_json_is_never_listed_or_recorded() {
     host.wait_record();
     assert_eq!(host.count(), base, "Record now cannot commit an untracked JSON file");
     assert!(!host.git_text(&["ls-tree", "-r", "--name-only", "HEAD"]).lines().any(|path| path == "notes.json"));
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    // The journal's digest rule, written out here so this test needs no extra dependency.
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut data = bytes.to_vec();
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in data.chunks(64) {
+        let mut w = [0u32; 64];
+        for (at, word) in chunk.chunks(4).enumerate() {
+            w[at] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for at in 16..64 {
+            let s0 = w[at - 15].rotate_right(7) ^ w[at - 15].rotate_right(18) ^ (w[at - 15] >> 3);
+            let s1 = w[at - 2].rotate_right(17) ^ w[at - 2].rotate_right(19) ^ (w[at - 2] >> 10);
+            w[at] = w[at - 16].wrapping_add(s0).wrapping_add(w[at - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for at in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[at]).wrapping_add(w[at]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    h.iter().map(|value| format!("{value:08x}")).collect()
+}
+
+#[test]
+fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
+    let mut host = Host::new("recovery-inspect");
+    let base = host.count();
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    // The first scan is clean; a valid unfinished adoption journal appears afterwards, as a
+    // crashed record would leave it.
+    host.state();
+    let context = host.context();
+    host.change_design();
+    let mut changed = host.app.session.scratch();
+    changed.execute("solid.sphere", &json!({"diameter": 9})).unwrap();
+    let bytes = solidcraft_engine::io::write_design(&changed.doc);
+    std::fs::write(&host.design, &bytes).unwrap();
+    let head = host.head();
+    let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
+    let object = git.write_blob(&bytes).unwrap();
+    let journal = json!({
+        "kind": "adoption", "action": "recoverytest", "branch": "main", "base": head,
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": host.relative(), "new_sha256": sha256_hex(&bytes), "old_exists": true,
+            "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    let journal_dir = git.private("journal").unwrap();
+    std::fs::write(journal_dir.join("recoverytest.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    host.wait_record();
+    let status = ui::save_job::record_status(&host.app).expect("a record attempt ran");
+    match &status.view {
+        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity } => {
+            assert!(!retryable, "a fresh retry cannot succeed: {reason}");
+            assert!(!identity, "{reason}");
+            assert!(reason.contains("recover"), "the refusal names recovery: {reason}");
+        }
+        other => panic!("expected a refused record, got {other:?}"),
+    }
+    assert_eq!(host.count(), base, "nothing is committed by the refused record");
+
+    // Inspect is the page's recovery action for this state: it resolves the journal and rereads
+    // the banner instead of failing because the banner list is empty.
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(!journal_dir.join("recoverytest.json").exists(), "Inspect resolved the unfinished journal");
+    assert_eq!(host.count(), base, "recovery never makes a second commit");
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]), "the saved bytes are offered now: {state}");
+    assert_eq!(host.git_text(&["status", "--porcelain", "--untracked-files=no"]), "M Box.sc",
+        "the saved bytes stay in the work tree");
+}
+
+#[test]
+fn tickets_ipc_has_one_identity_action_and_it_needs_no_sign_in() {
+    let global = std::env::temp_dir().join(format!("intcad-record-identity-ipc-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    let global = global.join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::work_items_record_tests::tickets_identity_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_RECORD_IDENTITY_IPC_CHILD", "1")
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the isolated identity IPC test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn tickets_identity_child() {
+    if std::env::var_os("INTCAD_RECORD_IDENTITY_IPC_CHILD").is_none() {
+        return;
+    }
+    let mut host = Host::with_identity("identity-action", false, false);
+    let context = host.context();
+    // It only writes the repository's local Git configuration, so the signed-out page may ask.
+    host.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+    let baseline = host.app.new_project_baseline.as_ref().expect("the identity form is open");
+    let available = intcad_project::work_items::WorkItems::identity_available(&host.root);
+    assert!(baseline.identity_mode, "the identity-only form opened (available={available:?}, plan={}, error={:?})",
+        baseline.plan.is_some(), baseline.error);
+    assert!(baseline.needs_identity, "Git has no identity here (available={available:?}, plan={}, error={:?})",
+        baseline.plan.is_some(), baseline.error);
+
+    // The old T3 name is gone: one identity IPC, not two.
+    let error = host.send(json!({"type":"ticket_work_items_record_identity","context":context})).unwrap_err();
+    assert!(error.contains("unknown") || error.contains("read-only"), "the old record route is gone: {error}");
+
+    // The Assistant's own web actions and the control channel never reach the native form.
+    let error = ui::agent_chat::web::act(&mut host.app, &host.ctx,
+        r#"{"type":"ticket_work_items_identity","context":"1"}"#).unwrap_err();
+    assert!(error.contains("unknown") || error.contains("not"), "{error}");
+    assert!(host.app.new_project_baseline.is_some(), "the refused assistant action did not open the form");
+    assert!(intcad_project::command::find("work_item.identity").is_none());
+    assert!(intcad_project::command::find("project.identity").is_none());
+    assert!(intcad_project::command::find("ticket_work_items_identity").is_none());
+    assert!(intcad_project::command::find("ticket_work_items_record_identity").is_none());
 }

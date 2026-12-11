@@ -72,6 +72,17 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// Whether the refusal comes from Git having no author identity.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
 impl From<GitError> for StoreError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
@@ -372,6 +383,11 @@ impl WorkItems {
     /// Whether Git can name an author and committer for this project now, from its repository,
     /// user or system configuration. An unborn repository has no local configuration to read yet.
     pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+        // Inside a repository, ask the same command path every writer uses: the answer must not
+        // differ from what `Git::require_identity` will decide when the person confirms.
+        if let Ok(git) = Git::open(root) {
+            return Ok(git.require_identity().is_ok());
+        }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = std::process::Command::new("git")
                 .current_dir(root)

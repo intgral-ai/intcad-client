@@ -25,6 +25,8 @@ pub enum GitError {
         status: Option<i32>,
         stderr: String,
     },
+    /// Git has no author or committer identity to create a commit.
+    Identity(String),
     /// The repository does not have the shape Work Items requires.
     Repository(String),
     /// The requested path is not inside this repository.
@@ -53,6 +55,7 @@ impl fmt::Display for GitError {
                     write!(f, "`git {command}` failed ({code}): {}", stderr.trim())
                 }
             }
+            Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
             Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
         }
@@ -60,6 +63,14 @@ impl fmt::Display for GitError {
 }
 
 impl std::error::Error for GitError {}
+
+impl GitError {
+    /// Whether Git refused only because the repository has no author identity. This is the one
+    /// classifier the host uses; the message is never inspected.
+    pub fn is_identity(&self) -> bool {
+        matches!(self, Self::Identity(_))
+    }
+}
 
 /// A version triple from `git version`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -513,11 +524,29 @@ impl Git {
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = self.output(&["var", name])?;
             if !output.status.success() {
-                return Err(git_failed(format!("var {name}"), &output));
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr.trim();
+                return Err(GitError::Identity(if detail.is_empty() {
+                    "configure user.name and user.email in this repository".into()
+                } else {
+                    format!("configure user.name and user.email in this repository ({detail})")
+                }));
             }
             identities.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
         Ok(identities)
+    }
+
+    /// Refuse a write before preparing a commit when Git has no complete author identity.
+    /// Every Work Items write path calls this so a refusal is typed at its origin.
+    pub fn require_identity(&self) -> Result<(), GitError> {
+        let identities = self.identity()?;
+        if identities.iter().any(|identity| identity.trim().is_empty()) {
+            return Err(GitError::Identity(
+                "configure user.name and user.email in this repository".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// All refs under the given patterns, as `(ref name, object id)`.

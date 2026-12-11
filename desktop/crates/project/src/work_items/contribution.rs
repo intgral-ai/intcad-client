@@ -45,6 +45,18 @@ impl fmt::Display for ContributionError {
 
 impl std::error::Error for ContributionError {}
 
+impl ContributionError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_identity(),
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            Self::Stale(_) | Self::Refused(_) => false,
+        }
+    }
+}
+
 impl From<StoreError> for ContributionError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
@@ -289,19 +301,7 @@ fn start_contribution_with(
     if !configuration.is_empty() {
         return Err(ContributionError::Action(ActionError::UnsafeConfiguration(configuration)));
     }
-    match git.identity() {
-        Ok(identities) if identities.iter().all(|identity| !identity.trim().is_empty()) => {}
-        Ok(_) => {
-            return Err(refused(
-                "Git has no author identity: configure user.name and user.email",
-            ));
-        }
-        Err(error) => {
-            return Err(refused(format!(
-                "Git has no author identity: configure user.name and user.email ({error})"
-            )));
-        }
-    }
+    git.require_identity()?;
     let current = git.ref_target(&plan.task_ref)?;
     match current {
         Some(tip) if tip == plan.task_tip => {}

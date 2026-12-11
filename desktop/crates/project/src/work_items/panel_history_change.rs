@@ -102,6 +102,8 @@ pub enum DeliveryChangeOutcome {
     Limited,
     Refused {
         error: String,
+        /// Set only for Git's missing-author-identity refusal; the page offers the one form.
+        identity: bool,
     },
     /// Never retry this automatically: only the caller can inspect the live ref.
     Uncertain {
@@ -114,6 +116,7 @@ pub enum DeliveryChangeOutcome {
 pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
     DeliveryChangeOutcome::Refused {
         error: error.into(),
+        identity: false,
     }
 }
 
@@ -125,6 +128,7 @@ impl From<GitError> for DeliveryChangeOutcome {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::Limited,
+            GitError::Identity(message) => Self::Refused { error: format!("Git has no author identity: {message}"), identity: true },
             _ => refused(error.to_string()),
         }
     }
@@ -560,6 +564,7 @@ fn prepare(
     }
     // No ref is written by commit-tree. Disable configured signing programs.
     // Publication is a different owner-only phase.
+    read.require_identity().map_err(DeliveryChangeOutcome::from)?;
     let commit = read.text(&[
         "commit-tree",
         &tree,

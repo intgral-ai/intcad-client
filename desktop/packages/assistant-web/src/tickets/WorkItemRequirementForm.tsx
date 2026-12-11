@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { post } from '../host';
+import { GitIdentity } from './GitIdentity';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsSnapshot } from '../host';
 
 /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
@@ -43,7 +44,6 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
       draft: { item: view.detail.id, target: pin, title: title.trim(), path, max_mm3: max },
     });
   };
-  const identity = reply?.status === 'refused' && /identity|user\.name|user\.email/i.test(reply.error);
   return (
     <form aria-label={words.workItemsRequirementHeading} data-work-items-requirement-form
       className="space-y-2 rounded-lg border border-border bg-card p-3"
@@ -80,10 +80,8 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
       {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementUncertain} {reply.error}</Notice.Message></Notice>}
       {missingReceipt && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementUncertain}</Notice.Message></Notice>}
       {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementRefused} {reply.error}</Notice.Message></Notice>}
-      {identity && canWrite && (
-        <Button size="sm" onClick={() => post({ type: 'ticket_work_items_record_identity', context })}>
-          {words.workItemsRecordIdentity}
-        </Button>
+      {reply?.status === 'refused' && reply.identity && (
+        <GitIdentity context={context} words={words} />
       )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" variant="primary" disabled={!ready}>{words.workItemsRequirementCreate}</Button>

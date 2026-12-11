@@ -921,7 +921,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": "close the open comparison before submitting a comment"}));
+        "error": "close the open comparison before submitting a comment", "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
@@ -2941,7 +2941,7 @@ fn panel_delivery_change_refuses_a_target_owned_by_a_detached_rebase() {
     std::fs::create_dir(&rebase).unwrap();
     std::fs::write(rebase.join("head-name"), format!("{CHANGE_TARGET}\n")).unwrap();
     let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
-    assert!(matches!(&outcome, Outcome::Refused { error } if error.contains("in-progress rebase")), "{outcome:?}");
+    assert!(matches!(&outcome, Outcome::Refused { error, .. } if error.contains("in-progress rebase")), "{outcome:?}");
     assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
 }
 

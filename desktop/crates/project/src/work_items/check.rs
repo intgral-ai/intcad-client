@@ -116,6 +116,17 @@ impl fmt::Display for CheckError {
 
 impl std::error::Error for CheckError {}
 
+impl CheckError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            Self::Format(_) | Self::Missing(_) => false,
+        }
+    }
+}
+
 impl From<GitError> for CheckError {
     fn from(error: GitError) -> Self {
         Self::Git(error)

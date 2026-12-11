@@ -23,7 +23,7 @@ pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot,
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordStateView {
     Recording,
-    Recorded { commit: String },
+    Recorded { commit: String, warning: Option<String> },
     NoChange,
     Superseded,
     NotRecorded { reason: String, retryable: bool, identity: bool },
@@ -332,7 +332,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_record_task(task: RecordTask) -> RecordReply {
-    use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unrecorded_changes};
+    use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
     let root = task.root();
     let path = task.path();
     let outcome = match task.clone() {
@@ -342,10 +342,12 @@ fn run_record_task(task: RecordTask) -> RecordReply {
             Ok(None) => RecordOutcome::NotRecorded {
                 reason: "the saved design is not in a usable Work Items repository".into(),
                 retryable: false,
+                identity: false,
             },
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
                 retryable: true,
+                identity: false,
             },
         },
         RecordTask::Current(root) => match Git::open(&root) {
@@ -353,23 +355,27 @@ fn run_record_task(task: RecordTask) -> RecordReply {
                 // Read the banner's list again right before recording: only tracked modifications
                 // returned here may ever be passed to `record_current`.
                 let paths = unrecorded_changes(&git);
-                if paths.is_empty() {
+                if paths.is_empty() && !unfinished_action(&git) {
                     RecordOutcome::NoChange
                 } else {
+                    // An unfinished journal hides the path list; `record_current` reports the
+                    // recovery refusal instead of pretending there was nothing to record.
                     record_current(&git, &paths)
                 }
             }
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
                 retryable: true,
+                identity: false,
             },
         },
     };
     RecordReply { task, root, path, outcome }
 }
 
-/// Record one saved snapshot; if another save advanced the branch first, take a fresh snapshot
-/// and record only when it still holds the same bytes.
+/// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
+/// same branch is still checked out; the fresh snapshot must hold the same bytes, or the newer
+/// save records itself (`Superseded`). A changed checkout is never adopted on another branch.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_project::work_items::RecordOutcome {
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
@@ -377,26 +383,27 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
         return RecordOutcome::NotRecorded {
             reason: "the saved design belongs to a checkout that is no longer readable".into(),
             retryable: false,
+            identity: false,
         };
     };
     let message = format!("Save {}", snapshot.path);
     let outcome = record_saved(&git, snapshot, &message);
-    match outcome {
-        RecordOutcome::NotRecorded { ref reason, retryable: true }
-            if reason.contains("branch moved since the save") =>
-        {
-            let path = snapshot.root.join(&snapshot.path);
-            match snapshot_saved(&path) {
-                Ok(Some(fresh)) if fresh.blob == snapshot.blob => record_saved(&git, &fresh, &message),
-                Ok(Some(_)) => RecordOutcome::Superseded,
-                Ok(None) => outcome,
-                Err(error) => RecordOutcome::NotRecorded {
-                    reason: error.to_string(),
-                    retryable: true,
-                },
-            }
-        }
-        outcome => outcome,
+    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return outcome };
+    let same_branch = git.branch().ok()
+        .is_some_and(|branch| format!("refs/heads/{branch}") == snapshot.branch_ref);
+    if !same_branch {
+        return outcome;
+    }
+    let path = snapshot.root.join(&snapshot.path);
+    match snapshot_saved(&path) {
+        Ok(Some(fresh)) if fresh.blob == snapshot.blob => record_saved(&git, &fresh, &message),
+        Ok(Some(_)) => RecordOutcome::Superseded,
+        Ok(None) => outcome,
+        Err(error) => RecordOutcome::NotRecorded {
+            reason: error.to_string(),
+            retryable: true,
+            identity: false,
+        },
     }
 }
 
@@ -404,23 +411,22 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
 fn complete_record(app: &mut SolveApp, reply: RecordReply) {
     let identity = matches!(
         &reply.outcome,
-        intcad_project::work_items::RecordOutcome::NotRecorded { reason, .. }
-            if identity_missing(reason)
+        intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
     );
     if identity {
         app.save_record.identity_retry = Some(reply.task.clone());
     }
     let view = match &reply.outcome {
-        intcad_project::work_items::RecordOutcome::Recorded { commit, .. } => {
-            RecordStateView::Recorded { commit: commit.clone() }
+        intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
+            RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
         }
         intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
         intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
-        intcad_project::work_items::RecordOutcome::NotRecorded { reason, retryable } => {
+        intcad_project::work_items::RecordOutcome::NotRecorded { reason, retryable, identity } => {
             RecordStateView::NotRecorded {
                 reason: reason.clone(),
                 retryable: *retryable,
-                identity,
+                identity: *identity,
             }
         }
     };
@@ -432,20 +438,22 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
     }
 }
 
-fn identity_missing(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    lower.contains("identity") || lower.contains("user.name") || lower.contains("user.email")
-}
-
 /// Show the last outcome beside the save's own status, and in the Work Items page.
 fn report(app: &mut SolveApp, status: RecordStatus) {
     let view = status.view.clone();
     app.save_record.last = Some(status);
     match view {
         RecordStateView::Recording => {}
-        RecordStateView::Recorded { commit } => {
+        RecordStateView::Recorded { commit, warning } => {
             let short = commit.chars().take(7).collect::<String>();
-            app.set_status(crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)]), false);
+            if let Some(warning) = warning {
+                app.set_status(format!(
+                    "{}; {warning}",
+                    crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)])
+                ), true);
+            } else {
+                app.set_status(crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)]), false);
+            }
         }
         RecordStateView::NoChange => {
             app.set_status(crate::i18n::tr("ui.work_items_record_no_change").to_string(), false);
@@ -518,8 +526,9 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     let short = |commit: &str| commit.chars().take(7).collect::<String>();
     Some(match &status.view {
         RecordStateView::Recording => serde_json::json!({ "status": "recording", "path": status.path }),
-        RecordStateView::Recorded { commit } => serde_json::json!({
+        RecordStateView::Recorded { commit, warning } => serde_json::json!({
             "status": "recorded", "path": status.path, "commit": commit, "shortCommit": short(commit),
+            "warning": warning,
         }),
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
@@ -659,5 +668,50 @@ mod tests {
         super::start(&mut h.app, "file.save_as", json!({"path": bad.to_string_lossy()}));
         super::tick(&mut h.app, true);
         assert!(h.app.session.is_dirty() && h.app.status.as_ref().is_some_and(|(_, _, error)| *error));
+    }
+
+    fn reply(outcome: intcad_project::work_items::RecordOutcome) -> super::RecordReply {
+        let root = std::env::temp_dir();
+        super::RecordReply {
+            task: super::RecordTask::Current(root.clone()), root,
+            path: Some("Box.sc".into()), outcome,
+        }
+    }
+
+    #[test]
+    fn a_recorded_warning_is_kept_on_the_page_and_in_the_status() {
+        let mut h = crate::scenario::Harness::new();
+        super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::Recorded {
+            commit: "abcdef1234567".into(), tree: "tree".into(), paths: vec!["Box.sc".into()],
+            warning: Some("the commit landed but its journal could not be removed; run recover before recording again".into()),
+        }));
+        match &h.app.save_record.last.as_ref().expect("the last outcome").view {
+            super::RecordStateView::Recorded { commit, warning } => {
+                assert_eq!(commit, "abcdef1234567");
+                assert!(warning.as_deref().is_some_and(|warning| warning.contains("recover")), "{warning:?}");
+            }
+            other => panic!("expected a recorded warning, got {other:?}"),
+        }
+        let (text, _, error) = h.app.status.as_ref().expect("a status line");
+        assert!(text.contains("Recorded locally") && text.contains("journal"), "{text}");
+        assert!(*error, "a blocked record is not a quiet success");
+    }
+
+    #[test]
+    fn a_not_recorded_identity_flag_comes_from_the_outcome_and_arms_the_retry() {
+        let mut h = crate::scenario::Harness::new();
+        super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::NotRecorded {
+            reason: "Git has no author identity: configure user.name and user.email".into(),
+            retryable: false,
+            identity: true,
+        }));
+        match &h.app.save_record.last.as_ref().expect("the last outcome").view {
+            super::RecordStateView::NotRecorded { retryable, identity, .. } => {
+                assert!(!retryable);
+                assert!(*identity, "the typed outcome flag, not the message, marks identity");
+            }
+            other => panic!("expected a refused record, got {other:?}"),
+        }
+        assert!(h.app.save_record.identity_retry.is_some(), "the identity form retries this task");
     }
 }

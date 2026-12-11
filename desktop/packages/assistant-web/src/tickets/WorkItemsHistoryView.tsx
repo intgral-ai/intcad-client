@@ -184,7 +184,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
           {pickerMessage && <p>{pickerMessage}</p>}
           {historyMessage && <p>{historyMessage}</p>}
           {pinExpired && !historyMessage && <p>{words.workItemsHistoryStale}</p>}
-          {hold && <DeliveryResult words={words} result={{ ...hold, status: 'uncertain' }} />}
+          {hold && <DeliveryResult words={words} context={context} result={{ ...hold, status: 'uncertain' }} />}
         </div>
         {history?.status === 'receipts' && <ul className="space-y-2">
           {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>

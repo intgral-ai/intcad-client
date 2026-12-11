@@ -74,7 +74,7 @@ pub(super) enum PlanReply {
     Pending { request: String, item: String },
     Ready { request: String, item: String, plan: ContributionPlan },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String },
+    Refused { request: String, item: String, error: String, identity: bool },
 }
 
 /// The start result the page may show. Only a Started receipt can be opened.
@@ -89,7 +89,7 @@ pub(super) enum StartReply {
         started: ContributionStarted,
     },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String },
+    Refused { request: String, item: String, error: String, identity: bool },
 }
 
 impl State {
@@ -238,12 +238,12 @@ fn complete(state: &mut super::State, worker: Worker) {
             Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(),
+                error: "the contribution worker stopped".into(), identity: false,
             }),
             Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(),
+                error: "the contribution worker stopped".into(), identity: false,
             }),
         }
         return;
@@ -255,7 +255,7 @@ fn complete(state: &mut super::State, worker: Worker) {
             let plan = match state.work_items.complete_contribution_plan(completion) {
                 ContributionPlanOutcome::Ready(plan) => PlanReply::Ready { request, item, plan },
                 ContributionPlanOutcome::Stale => PlanReply::Stale { request, item },
-                ContributionPlanOutcome::Refused(error) => PlanReply::Refused { request, item, error },
+                ContributionPlanOutcome::Refused { error, identity } => PlanReply::Refused { request, item, error, identity },
             };
             state.work_items_contribution.plan = Some(plan);
         }
@@ -264,7 +264,9 @@ fn complete(state: &mut super::State, worker: Worker) {
             let started = match state.work_items.complete_contribution_start(completion) {
                 ContributionStartOutcome::Started { request, started } => StartReply::Started { request, item, started },
                 ContributionStartOutcome::Stale => StartReply::Stale { request: worker.request.request, item },
-                ContributionStartOutcome::Refused(error) => StartReply::Refused { request: worker.request.request, item, error },
+                ContributionStartOutcome::Refused { error, identity } => StartReply::Refused {
+                    request: worker.request.request, item, error, identity,
+                },
             };
             state.work_items_contribution.started = Some(started);
         }
@@ -291,11 +293,11 @@ fn spawn(
             match request.kind {
                 Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(),
+                    error: "the contribution worker could not start".into(), identity: false,
                 }),
                 Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(),
+                    error: "the contribution worker could not start".into(), identity: false,
                 }),
             }
         }
@@ -366,7 +368,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(),
+                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
                     });
                     return Err(error);
                 }
@@ -389,7 +391,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.started = Some(StartReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(),
+                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
                     });
                     return Err(error);
                 }

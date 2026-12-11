@@ -9,7 +9,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{Git, WorkItems, unrecorded_changes};
+use intcad_project::work_items::{Git, Recovery, WorkItems, unrecorded_changes};
 
 use crate::SolveApp;
 
@@ -68,12 +68,27 @@ pub fn tick(app: &mut SolveApp) {
     // Resolve an interrupted adoption before listing: a journal from a crash between save and
     // record must not hide the saved bytes, and a journal that already committed must not leave
     // a second record for the person to make. With no journal this only reads a directory.
-    if journal_exists(git) {
-        if let Err(error) = store.recover() {
-            state.error = Some(error.to_string());
+    let recovered = if journal_exists(git) {
+        match store.recover() {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                state.error = Some(error.to_string());
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    // `Manual` is a typed recovery outcome, never a directory name or message test. Directories
+    // preserved by an earlier run stay listed read-only as well.
+    for outcome in recovered {
+        if let Recovery::Manual { directory, .. } = outcome {
+            state.manual.push(directory.display().to_string());
         }
     }
-    state.manual = recovery_directories(git);
+    state.manual.extend(recovery_directories(git));
+    state.manual.sort();
+    state.manual.dedup();
     state.paths = unrecorded_changes(git);
 }
 
@@ -139,25 +154,28 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
-        "ticket_work_items_record_identity" => {
-            let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-            crate::new_project_baseline::open_identity(app, &root);
-            Ok(())
-        }
         _ => Err(format!("unknown Work Items record action {kind}")),
     }
 }
 
-/// Show each banner path's committed and current blob, read-only. No object is written: the
+/// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
+/// reread the banner, then show each path's committed and current blob. No object is written: the
 /// current bytes are hashed without `-w`.
 fn inspect(app: &mut SolveApp) -> Result<(), String> {
-    let paths = app.tickets.work_items_record.paths.clone();
-    if paths.is_empty() {
-        return Err("there are no saved changes to inspect".into());
-    }
     let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
     let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
     let git = store.git();
+    // Recovery may turn an unfinished journal into "saved changes not recorded"; the rescan must
+    // happen before the path list is read, or Inspect would act on a stale, empty banner.
+    if journal_exists(git) {
+        store.recover().map_err(|error| error.to_string())?;
+        changed(app);
+        tick(app);
+    }
+    let paths = app.tickets.work_items_record.paths.clone();
+    if paths.is_empty() {
+        return Ok(());
+    }
     let branch = git.branch().map_err(|error| error.to_string())?;
     let base = git
         .resolve(&format!("refs/heads/{branch}"))

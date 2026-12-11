@@ -58,6 +58,8 @@ pub enum GoalPublication {
     Stale,
     Refused {
         error: String,
+        /// Set only for Git's missing-author-identity refusal; the page offers the one form.
+        identity: bool,
     },
     /// Do not retry this confirmation. Inspect the exact proposed commit in local history.
     Uncertain {
@@ -621,12 +623,16 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
 }
 
 pub(super) fn refused(error: impl Into<String>) -> GoalPublication {
-    GoalPublication::Refused { error: error.into() }
+    GoalPublication::Refused { error: error.into(), identity: false }
+}
+
+fn refused_error(error: &impl ToString, identity: bool) -> GoalPublication {
+    GoalPublication::Refused { error: error.to_string(), identity }
 }
 
 fn prepare(git: &Git, review: Review) -> Result<PreparedClosure, GoalPublication> {
     prepare_inner(git, review)
-        .map_err(|error| refused(error.to_string()))?
+        .map_err(|error| refused_error(&error, error.is_identity()))?
         .ok_or(GoalPublication::Stale)
 }
 
@@ -665,7 +671,7 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     if !unchanged(&read, &review.checkout, reference, tip)? || task_refs(&read)? != refs {
         return Ok(None);
     }
-    git.identity()?;
+    git.require_identity()?;
     let check_id = format::new_id();
     let check_path = Item::event_path(&view.item, &check_id);
     let closure_path = Item::event_path(&view.item, &format::new_id());
@@ -726,7 +732,7 @@ pub(super) fn publish_with_ack(
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
 ) -> GoalPublication {
-    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused(error.to_string()))
+    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused_error(&error, error.is_identity()))
 }
 
 fn publish_inner(
@@ -777,6 +783,7 @@ fn publish_inner(
         Err(DefinitionRefError::BeforeCommit(_)) if stale().unwrap_or(false) => GoalPublication::Stale,
         Err(DefinitionRefError::BeforeCommit(error)) => GoalPublication::Refused {
             error: error.to_string(),
+            identity: error.is_identity(),
         },
         Err(DefinitionRefError::PossiblyCommitted(error)) => GoalPublication::Uncertain {
             receipt,

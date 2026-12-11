@@ -36,7 +36,7 @@ pub(crate) mod test_support;
 /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
 pub use action::{
     ActionError, ActionResult, RecordOutcome, Recovery, SavedSnapshot, Writer, record_current,
-    record_saved, recover, snapshot_saved, unrecorded_changes,
+    record_saved, recover, snapshot_saved, unfinished_action, unrecorded_changes,
 };
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
 pub use contribution::{
@@ -83,6 +83,18 @@ impl std::fmt::Display for WorkItemsError {
 }
 
 impl std::error::Error for WorkItemsError {}
+
+impl WorkItemsError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_identity(),
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            Self::Lock(_) | Self::Format(_) | Self::Integration(_) => false,
+        }
+    }
+}
 
 impl From<StoreError> for WorkItemsError {
     fn from(error: StoreError) -> Self {

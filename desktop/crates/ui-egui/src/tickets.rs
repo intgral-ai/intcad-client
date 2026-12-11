@@ -1744,6 +1744,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
+            let mut failure = None;
             let result = if app.account.is_installed() {
                 pass_host(app);
                 let host = &app.tickets.host;
@@ -1751,13 +1752,23 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if opening {
                     panel.start_delivery(host, context, field("target"), field("targetTip"))
                 } else {
-                    panel.confirm_delivery(host, context, id, field("targetTip"), field("tree"))
+                    match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => {
+                            failure = Some(refused.clone());
+                            Err(refused.error)
+                        }
+                    }
                 }
             } else {
                 Err("sign in to review a formal delivery".into())
             };
             if response_current {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                }
             }
             result
         }
@@ -1798,6 +1809,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let id = field("comparison");
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
+            let mut failure = None;
             let result = if kind == "ticket_work_items_compare_cancel" {
                 app.tickets.work_items.cancel_comparison(context, id)
             } else if app.account.is_installed() {
@@ -1807,19 +1819,29 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 match kind {
                     "ticket_work_items_compare" => panel.start_comparison(host, context, field("source"), field("tip")),
                     "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice")),
-                    "ticket_work_items_compare_publish" => panel.publish_comparison(host, context, id, field("candidate")),
-                    _ => panel.prepare_comparison(host, context, id),
+                    "ticket_work_items_compare_publish" => match panel.publish_comparison_failure(host, context, id, field("candidate")) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                    },
+                    _ => match panel.prepare_comparison_failure(host, context, id) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                    },
                 }
             } else {
                 Err("sign in to prepare a local comparison".into())
             };
             if response_current {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                }
             }
             result
         }
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
-        | "ticket_work_items_record_inspect" | "ticket_work_items_record_identity" => {
+        | "ticket_work_items_record_inspect" => {
             work_items_record::receive(app, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {

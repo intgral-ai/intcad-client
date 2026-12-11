@@ -13,6 +13,7 @@ import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
+import { GitIdentity } from './GitIdentity';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
 /** The Work Items surface with no project, or with nothing readable as Work Items. */
@@ -185,8 +186,6 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   const plan = contributionPlanRequest && contributionPlan?.request === contributionPlanRequest ? contributionPlan : null;
   const started = contributionStartRequest && contribution?.request === contributionStartRequest ? contribution : null;
   const contributionBusy = plan?.status === 'pending' || started?.status === 'pending';
-  const contributionNeedsIdentity = started?.status === 'refused'
-    && /identity|user\.name|user\.email/i.test(started.error);
   useEffect(() => {
     if (!plan || plan.status !== 'ready') return;
     if (!contributionLabelEdited) setContributionLabel(plan.plan.label);
@@ -336,13 +335,17 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         {recordText && (
           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
             <p className="min-w-0 flex-1 break-words">{recordText}</p>
-            {record?.status === 'notRecorded' && canComment && record.retryable && (
+            {record?.status === 'recorded' && record.warning && (
+              <p role="alert" className="w-full break-words text-xs">{record.warning}</p>
+            )}
+            {record?.status === 'notRecorded' && record.retryable && (
               <Button size="sm" onClick={retry}>{words.workItemsRecordRetry}</Button>
             )}
-            {record?.status === 'notRecorded' && canComment && record.identity && (
-              <Button size="sm" onClick={() => post({ type: 'ticket_work_items_record_identity', context })}>
-                {words.workItemsRecordIdentity}
-              </Button>
+            {record?.status === 'notRecorded' && !record.retryable && (
+              <Button size="sm" onClick={inspect}>{words.workItemsRecordInspect}</Button>
+            )}
+            {record?.status === 'notRecorded' && record.identity && (
+              <GitIdentity context={context} words={words} />
             )}
           </div>
         )}
@@ -383,7 +386,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
           <p className="break-all font-mono text-xs">{recorded.commit}</p>
         </div>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
-        {view.comparisonError && <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>}
+        {view.comparisonError && <div className="space-y-2">
+          <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>
+          {view.comparisonIdentity && <GitIdentity context={context} words={words} />}
+        </div>}
         {reply?.status === 'recorded' && (
           <div role="status" className="mb-3 text-sm">
             <p>{words.workItemsCommentRecorded}</p>
@@ -509,10 +515,8 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
               </div>
             )}
             {started?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{fill(words.workItemsContributionRefused, { reason: started.error })}</Notice.Message></Notice>}
-            {contributionNeedsIdentity && canComment && (
-              <Button size="sm" onClick={() => post({ type: 'ticket_work_items_record_identity', context })}>
-                {words.workItemsRecordIdentity}
-              </Button>
+            {started?.status === 'refused' && started.identity && (
+              <GitIdentity context={context} words={words} />
             )}
             {started?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
             {canComment && !!detail.deliveryTargets?.length && (
@@ -599,7 +603,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                 onChange={event => updateDraft(detail.id, event.target.value)} />
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
-              {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
+              {reply?.status === 'refused' && <div className="space-y-2">
+                <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>
+                {reply.identity && <GitIdentity context={context} words={words} />}
+              </div>}
                 <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
                 {words.workItemsSubmitComment}
               </Button>

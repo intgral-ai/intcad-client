@@ -110,6 +110,8 @@ pub enum RequirementResult {
     Stale,
     Refused {
         error: String,
+        /// The typed identity refusal flag the page reads; never present on other refusals.
+        identity: bool,
     },
     Uncertain {
         #[serde(flatten)]
@@ -120,7 +122,11 @@ pub enum RequirementResult {
 
 impl RequirementResult {
     pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into() }
+        Self::Refused { error: error.into(), identity: false }
+    }
+
+    pub(super) fn refused_error(error: &WorkItemsError) -> Self {
+        Self::Refused { error: error.to_string(), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -189,7 +195,11 @@ pub enum DefinitionOperation {
 pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
     Stale,
-    Refused { error: String },
+    Refused {
+        error: String,
+        /// The typed identity refusal flag the page reads; never present on other refusals.
+        identity: bool,
+    },
     Uncertain {
         #[serde(flatten)]
         publication: PublicationEvidence,
@@ -199,7 +209,11 @@ pub enum DefinitionResult {
 
 impl DefinitionResult {
     pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into() }
+        Self::Refused { error: error.into(), identity: false }
+    }
+
+    pub(super) fn refused_error(error: &WorkItemsError) -> Self {
+        Self::Refused { error: error.to_string(), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -612,15 +626,7 @@ pub(super) fn record_requirement(
         None => return Err(refused("the local task branch does not exist")),
     }
     let parent = draft.target.tip.as_str();
-    match git.identity() {
-        Ok(identities) if identities.iter().all(|identity| !identity.trim().is_empty()) => {}
-        Ok(_) => return Err(refused("Git has no author identity: configure user.name and user.email")),
-        Err(error) => {
-            return Err(refused(format!(
-                "Git has no author identity: configure user.name and user.email ({error})"
-            )));
-        }
-    }
+    git.require_identity()?;
     let goal_path = Item::path(&draft.item);
     let goal_original = git.blob(parent, &goal_path)?
         .ok_or_else(|| refused("no goal definition at the pinned revision"))?;
@@ -671,6 +677,7 @@ pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Resul
     let _lock = Lock::acquire(git)?;
     available(git)?;
     action::require_no_unfinished_action(git)?;
+    git.require_identity()?;
     let head = git.resolve("HEAD")?;
     let pin = request.pin();
     let parent = pin.tip.as_str();

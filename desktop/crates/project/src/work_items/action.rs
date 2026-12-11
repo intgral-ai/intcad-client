@@ -77,6 +77,17 @@ impl fmt::Display for ActionError {
 
 impl std::error::Error for ActionError {}
 
+impl ActionError {
+    /// Whether the refusal comes from Git having no author identity, through either origin.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Identity(_) => true,
+            Self::Git(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
 impl From<GitError> for ActionError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
@@ -159,6 +170,10 @@ pub enum RecordOutcome {
         reason: String,
         /// Whether taking a fresh snapshot and retrying can succeed.
         retryable: bool,
+        /// Git refused only because the repository has no author identity. A typed flag, never
+        /// a message test: the page offers the one identity form for exactly this refusal.
+        #[serde(default)]
+        identity: bool,
     },
 }
 
@@ -242,12 +257,7 @@ impl<'a> Writer<'a> {
             return Err(ActionError::Dirty(dirty));
         }
         let (branch, base) = git.branch_tip()?;
-        let identities = git.identity()?;
-        if identities.iter().any(|identity| identity.trim().is_empty()) {
-            return Err(ActionError::Identity(
-                "configure user.name and user.email".into(),
-            ));
-        }
+        git.require_identity()?;
         Ok(Self {
             git,
             lock,
@@ -949,7 +959,7 @@ pub fn commit_on_ref(
     if !unsafe_configuration.is_empty() {
         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
     }
-    git.identity()?;
+    git.require_identity()?;
     let base = git.ref_target(ref_name)?;
     if expect_absent && let Some(base) = &base {
         return Err(ActionError::Verification(format!(
@@ -1466,10 +1476,19 @@ pub fn record_current(git: &Git, paths: &[String]) -> RecordOutcome {
 }
 
 fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
+    not_recorded_flag(reason, retryable, false)
+}
+
+fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: reason.into(),
         retryable,
+        identity,
     }
+}
+
+fn not_recorded_error(error: &ActionError, retryable: bool) -> RecordOutcome {
+    not_recorded_flag(error.to_string(), retryable, error.is_identity())
 }
 
 fn is_object_id(value: &str) -> bool {
@@ -1589,20 +1608,8 @@ fn record_adoption(
             );
         }
     }
-    match git.identity() {
-        Ok(identities) if identities.iter().all(|identity| !identity.trim().is_empty()) => {}
-        Ok(_) => {
-            return not_recorded(
-                "Git has no author identity: configure user.name and user.email",
-                false,
-            );
-        }
-        Err(error) => {
-            return not_recorded(
-                format!("Git has no author identity: configure user.name and user.email ({error})"),
-                false,
-            );
-        }
+    if let Err(error) = git.require_identity() {
+        return not_recorded_flag(error.to_string(), false, error.is_identity());
     }
 
     // Normalize selected spellings to the index/HEAD spelling before comparing with status and
@@ -1933,7 +1940,7 @@ fn record_adoption(
             }
             // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
             // would just hit the unfinished-action refusal.
-            not_recorded(error.to_string(), false)
+            not_recorded_error(&error, false)
         }
     }
 }
@@ -2123,6 +2130,12 @@ fn adoption_commit_matches(
         }
     }
     Ok(true)
+}
+
+/// Whether an unfinished action journal waits for `recover`. A caller that would otherwise say
+/// "nothing to record" uses this to report the recovery refusal instead.
+pub fn unfinished_action(git: &Git) -> bool {
+    active_journal_exists(git)
 }
 
 fn active_journal_exists(git: &Git) -> bool {
@@ -3064,7 +3077,7 @@ mod tests {
         std::fs::write(root.join("Untracked.txt"), b"new\n").unwrap();
 
         let outcome = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(*retryable);
         assert!(reason.contains("Tracked.txt"), "{reason}");
         assert!(reason.contains("Untracked.txt"), "{reason}");
@@ -3085,7 +3098,7 @@ mod tests {
         let moved = commit_project_file(&git, &root, "Other.txt", b"elsewhere\n", "move the branch");
 
         let outcome = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(*retryable);
         assert!(reason.contains("branch moved"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), moved);
@@ -3447,7 +3460,7 @@ mod tests {
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
         let lock = Lock::acquire(&git).unwrap();
         let held = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable } = &held else { panic!("{held:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &held else { panic!("{held:?}") };
         assert!(*retryable);
         assert!(reason.contains("lock"), "{reason}");
         drop(lock);
@@ -3486,7 +3499,7 @@ mod tests {
         assert!(Writer::begin(&git).is_err(), "an adoption journal blocks ordinary writers");
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
         let blocked = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable } = &blocked else { panic!("{blocked:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &blocked else { panic!("{blocked:?}") };
         assert!(reason.contains("unfinished action"), "{reason}");
         assert!(!retryable, "the caller must run recover; a fresh retry cannot succeed");
         std::fs::remove_file(git.private("journal").unwrap().join(format!("{action}.json"))).unwrap();
@@ -4437,7 +4450,7 @@ mod tests {
             native_design: true,
         };
         let outcome = record_saved(&git, &snapshot, "Save project file");
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.contains("design"), "{reason}");
         std::fs::remove_dir_all(parent).unwrap();
@@ -4486,7 +4499,7 @@ mod tests {
         std::fs::write(&design, b"hooked save\n").unwrap();
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
         let outcome = record_saved(&git, &snapshot, "Save hooked");
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.contains("hook"), "{reason}");
         assert!(!root.join("ran-post-index-change").exists(), "a configured hook ran");
@@ -4854,7 +4867,7 @@ mod tests {
         let snapshot = snapshot_saved(&design).unwrap().unwrap();
 
         let outcome = record_saved(&git, &snapshot, "Save");
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.contains("prepared.txt") && reason.to_lowercase().contains("index"), "{reason}");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
@@ -4870,7 +4883,7 @@ mod tests {
         std::fs::write(&design, b"saved\n").unwrap();
         crashed_adoption(&git, &root, &design, "adoption-journal");
         let outcome = record_current(&git, &["Box.sc".to_string()]);
-        let RecordOutcome::NotRecorded { reason, retryable } = &outcome else { panic!("{outcome:?}") };
+        let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
         assert!(!retryable);
         assert!(reason.to_lowercase().contains("recover"), "{reason}");
         std::fs::remove_dir_all(parent).unwrap();

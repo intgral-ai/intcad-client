@@ -265,6 +265,25 @@ fn contribution_start_is_stale_when_the_task_moved_since_the_plan() {
 }
 
 #[test]
+fn contribution_identity_refusal_is_structured() {
+    let mut host = Contribution::new(true);
+    host.git.text(&["config", "--unset", "user.name"]).unwrap();
+    host.git.text(&["config", "--unset", "user.email"]).unwrap();
+    let (context, page, tip) = host.plan("Alice", "plan-identity");
+    let plan = host.state()["workItemsContributionPlan"]["plan"].clone();
+    let directory = plan["directory"].as_str().unwrap().to_string();
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-identity",
+    }));
+    host.settle();
+    let started = host.state()["workItemsContribution"].clone();
+    assert_eq!(started["status"], "refused", "{started}");
+    assert_eq!(started["identity"], true, "the page gets a typed identity refusal: {started}");
+    assert!(host.git.refs(&["refs/heads/work"]).unwrap().is_empty(), "a refused start writes no branch");
+}
+
+#[test]
 fn contribution_start_has_no_assistant_or_control_route() {
     let mut host = Contribution::new(true);
     let message = json!({

@@ -570,7 +570,7 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
 export type WorkItemsRecord =
   | { status: 'recording'; path?: string | null }
-  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string }
+  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: string | null }
   | { status: 'noChange' | 'superseded'; path?: string | null }
   | { status: 'notRecorded'; path?: string | null; reason: string; retryable: boolean; identity: boolean };
 
@@ -610,7 +610,7 @@ export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
-      | { status: 'refused'; error: string } | { status: 'stale' } }
+      | { status: 'refused'; error: string; identity: boolean } | { status: 'stale' } }
 );
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
@@ -632,7 +632,7 @@ export type WorkItemsDeliveryResult =
   | { status: 'recorded'; target: string; commit: string }
   | { status: 'no_change' | 'stale' | 'limited' }
   | { status: 'conflict'; paths: string[] }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
   | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
 export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
   | { status: 'pending' }
@@ -747,7 +747,7 @@ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' |
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: string } & WorkItemPublication)
   | { status: 'stale' }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
 );
 
 /** One goal's typed volume requirement write: the same receipt protocol as a definition. */
@@ -755,7 +755,7 @@ export type WorkItemRequirementReceipt = { request: string } & (
   | { status: 'recorded'; item: string; requirement: string; reference: string; commit: string }
   | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: string }
   | { status: 'stale' }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
 );
 
 /** A contribution row: the person label and latest author travel with the branch. */
@@ -793,7 +793,7 @@ export type WorkItemsContributionPlanReply = { request: string; item: string } &
   | { status: 'pending' }
   | { status: 'ready'; plan: WorkItemsContributionPlan }
   | { status: 'stale' }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
 );
 
 /** The branch, start commit and normal project checkout a start created. */
@@ -808,7 +808,7 @@ export type WorkItemsContributionReply = { request: string; item: string } & (
   | { status: 'pending' }
   | { status: 'started' } & WorkItemsContributionStarted
   | { status: 'stale' }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
 );
 
 export interface WorkItemsSnapshot {
@@ -836,12 +836,14 @@ export interface WorkItemsSnapshot {
   requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
+  /** The same refusal is a missing Git author identity; the page offers the one identity form. */
+  comparisonIdentity?: boolean;
   history?: WorkItemsHistory | null;
   checkout?: WorkItemsCheckout | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
-    | { status: 'refused'; error: string }
+    | { status: 'refused'; error: string; identity: boolean }
     | { status: 'uncertain'; error: string }
   )) | null;
 }
@@ -898,7 +900,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request: string; page: string }
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
-      | 'ticket_work_items_record_identity'; context: string }
+      | 'ticket_work_items_identity'; context: string }
 ) & { ask?: number };
 
 export interface TicketsState {

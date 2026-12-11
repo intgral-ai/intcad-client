@@ -54,6 +54,16 @@ impl fmt::Display for IntegrationError {
 
 impl std::error::Error for IntegrationError {}
 
+impl IntegrationError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
 impl From<GitError> for IntegrationError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
@@ -666,6 +676,7 @@ impl Integration {
         if self.base != self.source_tip {
             parents.push(self.source_tip.clone());
         }
+        self.git.require_identity()?;
         let commit = self.git.commit_object(&tree, &parents, message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");

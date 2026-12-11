@@ -254,6 +254,7 @@
     "src/host.ts",
     "src/main.tsx",
     "src/tickets/Board.tsx",
+    "src/tickets/GitIdentity.tsx",
     "src/tickets/GoalView.tsx",
     "src/tickets/TicketView.tsx",
     "src/tickets/View.tsx",
@@ -1541,8 +1542,8 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 1952600,
-      "sha256": "b23477f119e1c01dbb3b6a2b41a76660d4d1af3e7e99bcc15f5cd3a423107486"
+      "bytes": 1953166,
+      "sha256": "76cb284c9efd661d30b4e0d78b693a04e4377df7530965ec59f3ef0cd0d0e83f"
     },
     "index.html": {
       "bytes": 822,
