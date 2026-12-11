@@ -5,10 +5,32 @@
 //! decides when a fetch may start. Every schedule method takes the caller's clock; this module
 //! reads no clock, starts no thread and performs no I/O.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use intcad_entitlement::{Availability, RefusalCode};
 use solidcraft_ui_egui::account::{AccountView, Timestamp};
+
+/// Counts Server settlement answers (`finalize` receipts) so a credit fetch can wait for them.
+///
+/// Clones share one counter. [`Self::bump`] runs on whichever thread received the answer (the
+/// commit gate, the bridge worker, or the startup recovery worker); [`Self::get`] is read by the
+/// fetch schedule. Both are plain atomics: no lock is held across network work.
+#[derive(Clone, Default)]
+pub(crate) struct SettlementCounter(Arc<AtomicU64>);
+
+impl SettlementCounter {
+    /// One `Ok` finalize answer arrived from the Server.
+    pub(crate) fn bump(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The number of Server settlement answers seen so far.
+    pub(crate) fn get(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// The panel opens a fetch when the last snapshot is older than this.
 pub(crate) const PANEL_STALE_AFTER: Duration = Duration::from_secs(60);

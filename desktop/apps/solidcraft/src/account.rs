@@ -35,6 +35,8 @@ use solidcraft_ui_egui::account::{
     AccountPort, AccountView, CommitAuthority, DeleteAccountGuide, DeviceCode, LifecycleEvent, OwnModelView, SignInState, State, Timestamp,
 };
 
+use crate::account_credits::SettlementCounter;
+
 #[derive(Clone, Default)]
 struct RestartCancellation(Arc<AtomicBool>);
 impl RestartCancellation {
@@ -899,6 +901,9 @@ pub struct AccountRuntime {
     budget: BudgetTable,
     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
     service: Option<Box<dyn AccountService + Send + Sync>>,
+    /// Counts Server settlement answers for every service this runtime builds and for startup
+    /// recovery. Task 7 reads it to schedule a credit fetch.
+    settled: SettlementCounter,
     /// UI-only signal from the current service's existing requests; the panel does not query HTTP.
     service_version_unsupported: Option<Arc<AtomicBool>>,
     /// The scope checked against the live credentials and its revocation generation.
@@ -1022,6 +1027,7 @@ impl AccountRuntime {
             budget: desktop_budget(),
             clock: Some(Arc::new(SystemMonotonicClock::new())),
             service: None,
+            settled: SettlementCounter::default(),
             service_version_unsupported: None,
             service_proof: None,
             control_renewal: None,
@@ -1123,6 +1129,7 @@ impl AccountRuntime {
             credentials: self.credentials.clone(),
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
+            settled: self.settled.clone(),
         })
     }
 
@@ -1171,6 +1178,7 @@ impl AccountRuntime {
             identity_ready: Arc::clone(&self.identity_ready),
             ledger_root: self.ledger_root.clone(),
             version_unsupported: Arc::clone(&version_unsupported),
+            settled: self.settled.clone(),
         }));
         self.service_version_unsupported = Some(version_unsupported);
         self.service_proof = Some((scope.clone(), generation));
@@ -1240,6 +1248,7 @@ struct HttpSessionAccountService {
     identity_ready: Arc<AtomicBool>,
     ledger_root: Option<std::path::PathBuf>,
     version_unsupported: Arc<AtomicBool>,
+    settled: SettlementCounter,
 }
 
 impl HttpSessionAccountService {
@@ -1347,7 +1356,11 @@ impl AccountService for HttpSessionAccountService {
     }
 
     fn finalize(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
-        self.service().finalize(scope, operation, result)
+        let receipt = self.service().finalize(scope, operation, result);
+        if receipt.is_ok() {
+            self.settled.bump();
+        }
+        receipt
     }
 
     fn operation(&self, scope: &AuthenticatedHostScope, operation: &OperationId) -> Result<OperationStatus, Refusal> {
@@ -1376,6 +1389,7 @@ struct RestartVerifier {
     credentials: CredentialSession,
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
+    settled: SettlementCounter,
 }
 
 impl RestartVerifier {
@@ -1484,6 +1498,9 @@ impl RestartVerifier {
             }
             attempts += 1;
             let receipt = service.finalize(&binding.scope, operation, result);
+            if receipt.is_ok() {
+                self.settled.bump();
+            }
             if cancel.is_cancelled() || restart_binding_unchanged(&self.credentials, binding).is_none() {
                 break;
             }
@@ -4051,6 +4068,87 @@ mod tests {
             assert!(opener.urls().is_empty());
             app.account.shutdown();
         }
+    }
+
+    /// One `FinalizeReceipt` accepted by the HTTP adapter: a charged terminal settlement.
+    fn finalize_receipt_body(operation: &OperationId) -> Vec<u8> {
+        json!({
+            "operation_id": operation.as_str(), "state":"CHARGED", "result":"SUCCEEDED", "terminal":true,
+            "finalized_at":"2026-01-01T00:00:30Z", "settlement_deadline":"2026-01-01T00:11:00Z"
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn finalize_answer_bumps_the_counter() {
+        let operation = OperationId::parse("op_credit_counter_0001").unwrap();
+        let mut session = active_session();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new("fixture_settlement")).unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&operation)))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(session, product, &opener);
+        let scope = runtime.authenticated_scope().unwrap();
+        assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
+        assert_eq!(runtime.settled.get(), 0, "nothing has settled before the first answer");
+        let status = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap();
+        assert_eq!(status, OperationStatus::Charged);
+        assert_eq!(runtime.settled.get(), 1, "one Server finalize answer is counted");
+    }
+
+    #[test]
+    fn refused_finalize_does_not_bump() {
+        let operation = OperationId::parse("op_credit_counter_0002").unwrap();
+        let mut session = active_session();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new("fixture_settlement")).unwrap();
+        // The Server contract's frozen ErrorResponse body on a non-2xx finalize.
+        let body = br#"{"error":{"code":"OPERATION_FINALIZED","message":"the operation already has a different terminal result","retryable":false,"request_id":"req_example_0002"}}"#;
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(409, body.to_vec()))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(session, product, &opener);
+        let scope = runtime.authenticated_scope().unwrap();
+        assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
+        assert_eq!(runtime.settled.get(), 0);
+        let refusal = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap_err();
+        assert_eq!(refusal.code, RefusalCode::OperationFinalized);
+        assert_eq!(runtime.settled.get(), 0, "a refused finalize is not a settlement answer");
+    }
+
+    #[test]
+    fn startup_recovery_bumps_after_a_receipt() {
+        use intcad_entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("intcad-recovery-counter-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&path).unwrap();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(path);
+
+        let store = TestStore::default();
+        let mut session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let mut ledger = FileOperationStore::open(&scratch.0).unwrap();
+        let row = ledger
+            .persist_intent(&scope, &TransportCorrelation::new("settlement_counter"), Capability::Review, EntryCategory::ReviewPanel)
+            .unwrap();
+        ledger.record_settlement_intent(&row.operation, SettlementIntent::Commit(BillingResult::Succeeded)).unwrap();
+        CredentialHandoff::settlement_credential(&mut session, &row.operation, Secret::new("fixture_settlement")).unwrap();
+        drop(ledger);
+        drop(session);
+
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&row.operation)))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(CredentialSession::new(Box::new(store)), product, &opener);
+        runtime.ledger = Some(FileOperationStore::open(&scratch.0).unwrap());
+        let binding = runtime.startup().restart.expect("the persisted pair is a restart candidate");
+        let verifier = runtime.restart_verifier().expect("the configured runtime supplies a verifier");
+        verifier.recover_settlement(&binding, &RestartCancellation::default());
+        assert_eq!(runtime.settled.get(), 1, "one recovered settlement receipt schedules a fetch");
     }
 
     #[test]
