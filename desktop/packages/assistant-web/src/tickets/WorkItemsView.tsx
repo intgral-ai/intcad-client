@@ -116,8 +116,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
   const restoreArchive = (action: string) => post({ type: 'ticket_work_items_recovery_restore', context, action });
   const keepArchive = (action: string) => post({ type: 'ticket_work_items_recovery_keep', context, action });
-  const replaceArchive = (action: string, currentSha256: string | null) =>
-    post({ type: 'ticket_work_items_recovery_restore', context, action, confirm: true, currentSha256 });
+  const replaceArchive = (action: string, pins: Record<string, string | null>) =>
+    post({ type: 'ticket_work_items_recovery_restore', context, action, confirm: true, currentSha256: pins });
   const inspect = () => {
     if (inspectOpen) setInspectOpen(false);
     else {
@@ -390,7 +390,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 </li>)}
               </ul>
               <Button size="sm" variant="primary" disabled={!canComment}
-                onClick={() => replaceArchive(unrecorded.restoreConfirm![0].action, unrecorded.restoreConfirm![0].currentSha256)}>{words.workItemsRecoveryReplace}</Button>
+                onClick={() => replaceArchive(unrecorded.restoreConfirm![0].action, Object.fromEntries(unrecorded.restoreConfirm!.map(file => [file.path, file.currentSha256])))}>{words.workItemsRecoveryReplace}</Button>
             </div> : null}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}

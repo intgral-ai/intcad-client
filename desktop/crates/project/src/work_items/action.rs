@@ -2932,7 +2932,7 @@ pub fn restore_recovery_archive(
     git: &Git,
     action: &str,
     confirm: bool,
-    expected_current: Option<&str>,
+    expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
     guard: impl FnOnce() -> Result<(), String>,
 ) -> Result<RestoreOutcome, ActionError> {
     format::safe_id(action)?;
@@ -2986,7 +2986,11 @@ pub fn restore_recovery_archive(
         if !confirm {
             return Ok(RestoreOutcome::ConfirmationRequired { files: conflicts });
         }
-        if conflicts.iter().any(|file| file.current_sha256.as_deref() != expected_current) {
+        let pins_match = expected_current.is_some_and(|pins| {
+            pins.len() == conflicts.len()
+                && conflicts.iter().all(|file| pins.get(&file.path) == Some(&file.current_sha256))
+        });
+        if !pins_match {
             return Err(ActionError::Refused("the file changed since you looked; review it again".into()));
         }
     }

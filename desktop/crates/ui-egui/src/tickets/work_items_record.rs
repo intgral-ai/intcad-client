@@ -346,8 +346,12 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     let git = Git::open(&root).map_err(|error| error.to_string())?;
     if kind == "ticket_work_items_recovery_restore" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
-        let expected = action.get("currentSha256").and_then(Value::as_str);
-        let outcome = restore_recovery_archive(&git, id, confirm, expected, || {
+        let expected = action.get("currentSha256").and_then(Value::as_object).map(|pins| {
+            pins.iter().filter_map(|(path, value)| {
+                Some((path.clone(), value.as_str().map(str::to_string)))
+            }).collect::<std::collections::BTreeMap<_, _>>()
+        });
+        let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || {
             if crate::save_job::save_in_progress_within(app, &root)
                 || app.save_record.busy()
                 || app.file_load.busy_paths().any(|path| {

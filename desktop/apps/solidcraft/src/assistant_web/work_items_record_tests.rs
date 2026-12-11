@@ -981,14 +981,24 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), worktree, "nothing written before confirmation");
     let files = state["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap();
     assert!(!files.is_empty(), "{state}");
-    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":"0".repeat(64)})).unwrap_err();
+    let pins: serde_json::Map<String, serde_json::Value> = files.iter()
+        .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
+    let mut stale = pins.clone();
+    stale.insert("Box.sc".into(), json!("0".repeat(64)));
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":stale})).unwrap_err();
+    assert!(error.contains("the file changed since you looked; review it again"), "{error}");
+    let mut missing = pins.clone();
+    missing.remove("Box.sc");
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
     // A rescan drops the stale confirmation; ask again and pin the digest it shows now.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null(), "a rescan clears the pinned confirmation");
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
-    let current = host.state()["workItemsUnrecorded"]["restoreConfirm"][0]["currentSha256"].as_str().unwrap().to_string();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":current})).unwrap();
+    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
+    let pins: serde_json::Map<String, serde_json::Value> = files.iter()
+        .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved);
 }
 
@@ -1006,8 +1016,10 @@ fn recovery_archive_restores_saved_bytes_and_records_them() {
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest"})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), worktree, "nothing written before confirmation");
-    let current = host.state()["workItemsUnrecorded"]["restoreConfirm"][0]["currentSha256"].as_str().unwrap().to_string();
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":current})).unwrap();
+    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
+    let pins: serde_json::Map<String, serde_json::Value> = files.iter()
+        .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"restoretest","confirm":true,"currentSha256":pins})).unwrap();
     assert_eq!(std::fs::read(&host.design).unwrap(), saved, "the saved version is back");
     host.wait_record();
     let committed = host.git_text(&["show", &format!("HEAD:{}", host.relative())]);
