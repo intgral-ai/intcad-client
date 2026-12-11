@@ -238,7 +238,12 @@ pub(super) fn observe(app: &mut SolveApp) {
             invalidate(&mut app.tickets);
         }
         app.tickets.work_items_goal.live = Some(live);
-        app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
+        app.tickets.work_items_goal.checkout = checkout.map(|path| {
+            path.canonicalize()
+                .ok()
+                .and_then(|real| intcad_project::path::plain_path(&real).ok())
+                .unwrap_or(path)
+        });
     }
 }
 

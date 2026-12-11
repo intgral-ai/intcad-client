@@ -44,7 +44,11 @@ impl ProjectTarget {
         let project = Project::of(path).ok()??;
         let root = project.root();
         let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
-        Some(Self { design: path.canonicalize().ok()?, root: root.canonicalize().ok()?, id: project.manifest().id.clone() })
+        Some(Self {
+            design: crate::path::plain_path(&path.canonicalize().ok()?).ok()?,
+            root: crate::path::plain_path(&root.canonicalize().ok()?).ok()?,
+            id: project.manifest().id.clone(),
+        })
     }
 }
 

@@ -278,6 +278,8 @@ impl WorkItems {
         let project = crate::project::Project::open(root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
+        let root = crate::path::plain_path(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let output = std::process::Command::new("git")
             .current_dir(&root)
             .args(["rev-parse", "--show-toplevel"])
@@ -294,7 +296,10 @@ impl WorkItems {
             })?;
         let create_repository = if output.status.success() {
             let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-            let toplevel = std::fs::canonicalize(&toplevel).unwrap_or(toplevel);
+            let toplevel = std::fs::canonicalize(&toplevel)
+                .ok()
+                .and_then(|path| crate::path::plain_path(&path).ok())
+                .unwrap_or(toplevel);
             if toplevel != root {
                 return Err(StoreError::NotAProject(format!(
                     "the project is inside another Git repository rooted at `{}`",
@@ -383,14 +388,16 @@ impl WorkItems {
     /// Whether Git can name an author and committer for this project now, from its repository,
     /// user or system configuration. An unborn repository has no local configuration to read yet.
     pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+        let root = crate::path::plain_path(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         // Inside a repository, ask the same command path every writer uses: the answer must not
         // differ from what `Git::require_identity` will decide when the person confirms.
-        if let Ok(git) = Git::open(root) {
+        if let Ok(git) = Git::open(&root) {
             return Ok(git.require_identity().is_ok());
         }
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = std::process::Command::new("git")
-                .current_dir(root)
+                .current_dir(&root)
                 .args(["var", name])
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")

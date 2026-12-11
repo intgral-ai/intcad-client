@@ -98,6 +98,15 @@ impl ProjectError {
     }
 }
 
+/// The ordinary spelling of a project folder. On Windows a verbatim path is reduced to the form
+/// Git and the page can use; a folder that only the verbatim API can name is refused.
+fn plain_project_path(path: &Path) -> Result<PathBuf, ProjectError> {
+    crate::path::plain_path(path).map_err(|error| ProjectError::Invalid {
+        file: "project".into(),
+        message: error.to_string(),
+    })
+}
+
 /// `project.toml`: the project's identity and its defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -354,7 +363,9 @@ impl Project {
         let mut at = if start.is_dir() { start.to_path_buf() } else { start.parent()?.to_path_buf() };
         loop {
             if at.join(FOLDER).join(MANIFEST).is_file() {
-                return Some(at);
+                // Git and the page take the ordinary spelling; a form only the verbatim API can
+                // name stays as it is here so `open` refuses it with a clear reason.
+                return Some(crate::path::plain_path(&at).unwrap_or(at));
             }
             if !at.pop() {
                 return None;
@@ -364,6 +375,7 @@ impl Project {
 
     /// Read and validate the project at `root`. Nothing is written.
     pub fn open(root: &Path) -> Result<Self, ProjectError> {
+        let root = plain_project_path(root)?;
         let folder = root.join(FOLDER);
         let manifest_path = folder.join(MANIFEST);
         let ci_path = folder.join(CI);
@@ -373,10 +385,10 @@ impl Project {
         let manifest: ProjectManifest = read_toml(&manifest_path)?;
         let ci: CiConfig = read_toml(&ci_path)?;
         let critical = read_critical(&folder.join(CRITICAL))?;
-        let tickets = ticket_settings(root)?;
+        let tickets = ticket_settings(&root)?;
         validate_manifest(&manifest, &manifest_path)?;
         validate_ci(&ci, &ci_path)?;
-        Ok(Self { root: root.to_path_buf(), manifest, ci, critical, tickets })
+        Ok(Self { root, manifest, ci, critical, tickets })
     }
 
     /// Read the project that holds `design_or_folder`, if there is one.
@@ -477,6 +489,7 @@ pub struct CreatedProject {
 /// design. The folder must not exist. On any failure nothing is left behind, so a retry starts
 /// from the same state and never looks like a project.
 pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedProject, ProjectError> {
+    let parent = plain_project_path(parent)?;
     let name = name.trim();
     if name.is_empty() {
         return Err(ProjectError::Invalid { file: "project".into(), message: "the project name is empty".into() });
@@ -499,7 +512,7 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     }
     // Refuse before the folder exists: a project nested inside another IntCAD project or Git
     // repository would make Work Items ambiguous, and a refusal here leaves nothing on disk.
-    if let Some(project) = Project::locate(parent) {
+    if let Some(project) = Project::locate(&parent) {
         return Err(ProjectError::Invalid {
             file: "project".into(),
             message: format!(
@@ -616,9 +629,15 @@ fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectEr
         });
     }
     let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    let toplevel = fs::canonicalize(&toplevel).unwrap_or(toplevel);
+    let toplevel = fs::canonicalize(&toplevel)
+        .ok()
+        .and_then(|path| crate::path::plain_path(&path).ok())
+        .unwrap_or(toplevel);
     if existing {
-        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let root = fs::canonicalize(root)
+            .ok()
+            .and_then(|path| crate::path::plain_path(&path).ok())
+            .unwrap_or_else(|| root.to_path_buf());
         if toplevel == root {
             return Ok(());
         }
@@ -636,6 +655,7 @@ fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectEr
 /// rewritten; only `.intcad/` and the Spec files whose names are free are made. Refused when a
 /// project already covers the design, so opening an old design never changes it by itself.
 pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
+    let design = plain_project_path(design)?;
     if !design.is_file() {
         return Err(ProjectError::Io { path: design.display().to_string(), message: "the design file does not exist; save it first".into() });
     }
@@ -655,7 +675,7 @@ pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
     // refused before `.intcad/` or any Spec file is written.
     refuse_nested_repository(root, true)?;
     let name = design.file_stem().and_then(|stem| stem.to_str()).map(str::trim).filter(|stem| !stem.is_empty()).unwrap_or("design").to_string();
-    let specs = match build_project(root, &building, &name, design) {
+    let specs = match build_project(root, &building, &name, &design) {
         Ok(specs) => specs,
         Err(error) => {
             let _ = fs::remove_dir_all(&building);

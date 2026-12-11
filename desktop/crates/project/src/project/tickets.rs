@@ -866,10 +866,12 @@ pub fn load_goal(root: &Path, id: &str) -> Result<Goal, TicketError> {
 /// The design file at `path`, relative to the project folder `root` with `/` between names, when
 /// it is a file inside that folder.
 pub fn relative_design(root: &Path, path: &Path) -> Option<String> {
+    let root = crate::path::plain_path(root).ok()?;
+    let path = crate::path::plain_path(path).ok()?;
     if !path.is_file() {
         return None;
     }
-    let inside = path.strip_prefix(root).ok()?;
+    let inside = path.strip_prefix(&root).ok()?;
     Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
@@ -890,6 +892,7 @@ pub fn count_own(account: &str, roots: &[PathBuf]) -> usize {
     let mut count = 0;
     for root in roots {
         let real = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let real = crate::path::plain_path_or_self(&real);
         if seen.contains(&real) {
             continue;
         }
@@ -1195,6 +1198,12 @@ fn project_rule(root: &Path, path: &str, allow_apps: bool) -> Result<PathBuf, Ru
     let (Ok(real), Ok(base)) = (fs::canonicalize(&full), fs::canonicalize(root)) else {
         return Err(Rule::Unreadable);
     };
+    let (Ok(real), Ok(base)) = (
+        crate::path::plain_path(&real).map_err(|_| Rule::Unreadable),
+        crate::path::plain_path(&base).map_err(|_| Rule::Unreadable),
+    ) else {
+        return Err(Rule::Unreadable);
+    };
     if !real.starts_with(&base) || (!allow_apps && real.starts_with(base.join(super::FOLDER))) {
         return Err(Rule::Outside);
     }
@@ -1232,6 +1241,8 @@ fn file_name(name: &str) -> String {
 fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
     let name = file_name(name);
     let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     let mut dir = base.clone();
     // Check each parent before creating the next directory. A symlink or junction
     // may resolve outside the project even when the final file does not exist yet.
@@ -1246,6 +1257,8 @@ fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Resul
             Err(error) => return Err(io(&child, &error)),
         }
         dir = fs::canonicalize(&child).map_err(|error| io(&child, &error))?;
+        dir = crate::path::plain_path(&dir)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
         if !dir.starts_with(&base) || (folder == ATTACHMENTS && dir.starts_with(base.join(super::FOLDER))) {
             return Err(TicketError::Refused(format!("{folder}/ resolves outside the project's allowed attachment folders")));
         }
@@ -1300,7 +1313,11 @@ fn take_in_with(
         return Err(TicketError::Invalid(format!("{}: only a file can be attached", source.display())));
     }
     let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     let real = fs::canonicalize(source).map_err(|error| io(source, &error))?;
+    let real = crate::path::plain_path(&real)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     if let Ok(inside) = real.strip_prefix(&base) {
         let names: Vec<String> = inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect();
         if !names.first().is_some_and(|name| apps_folder(name)) {
@@ -1436,6 +1453,8 @@ fn count_for_scoped_quota(account: &str, roots: &[PathBuf]) -> Result<usize, Tic
     for root in roots {
         let base = if root.as_os_str().is_empty() { Path::new(".") } else { root };
         let base = base.canonicalize().map_err(|error| io(base, &error))?;
+        let base = crate::path::plain_path(&base)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
         if seen.contains(&base) {
             continue;
         }

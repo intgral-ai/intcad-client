@@ -1182,6 +1182,8 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
             design_path.display()
         ))
     })?;
+    let canonical = crate::path::plain_path(&canonical)
+        .map_err(|error| ActionError::Path(error.to_string()))?;
     if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Ok(None);
     }
@@ -1461,6 +1463,8 @@ pub(super) fn read_contained_worktree_file(
     };
     let canonical = std::fs::canonicalize(path)
         .map_err(|error| ActionError::Io(format!("could not resolve `{name}`: {error}")))?;
+    let canonical = crate::path::plain_path(&canonical)
+        .map_err(|error| ActionError::Path(error.to_string()))?;
     if !canonical.starts_with(root) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Err(ActionError::UnsafeFile(format!(
             "`{name}` resolves outside the project or changed while it was opened; it is never read"
@@ -1497,6 +1501,8 @@ fn read_recovery_file(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionEr
     };
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|error| ActionError::Io(format!("could not resolve `{path}`: {error}")))?;
+    let canonical = crate::path::plain_path(&canonical)
+        .map_err(|error| ActionError::Path(error.to_string()))?;
     if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
         return Err(ActionError::UnsafeFile(format!(
             "`{path}` resolves outside the project or changed while it was opened"
@@ -1596,6 +1602,7 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
             continue;
         }
         let Ok(canonical) = std::fs::canonicalize(&candidate) else { continue };
+        let Ok(canonical) = crate::path::plain_path(&canonical) else { continue };
         if canonical.starts_with(git.root()) {
             paths.insert(entry.path);
         }
@@ -3100,6 +3107,8 @@ fn read_private_regular(git: &Git, path: &Path, max: Option<u64>) -> Result<Vec<
     let canonical = std::fs::canonicalize(path).map_err(|error| {
         ActionError::Io(format!("could not resolve `{}`: {error}", path.display()))
     })?;
+    let canonical = crate::path::plain_path(&canonical)
+        .map_err(|error| ActionError::Path(error.to_string()))?;
     if !canonical.starts_with(&private) {
         return Err(ActionError::UnsafeFile(format!(
             "`{}` is outside the Work Items private directory",

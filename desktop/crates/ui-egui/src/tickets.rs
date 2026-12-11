@@ -101,20 +101,11 @@ impl ContributionLaunch {
     }
 }
 
-/// The Windows canonical path without its `\\?\` (or `\\?\UNC\`) prefix; unchanged elsewhere.
+/// The Windows canonical path without its verbatim prefix, in the one spelling Git and the page
+/// share; unchanged elsewhere. A form that only the verbatim API can name stays as it is here.
 #[cfg(not(target_arch = "wasm32"))]
 fn native_display_path(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
+    intcad_project::path::plain_path_or_self(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

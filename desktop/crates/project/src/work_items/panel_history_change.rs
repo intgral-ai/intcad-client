@@ -609,17 +609,22 @@ struct PrivateGit {
 
 impl PrivateGit {
     fn create(git: &Git, until: Instant) -> Result<Self, GitError> {
-        let temp = std::env::temp_dir().canonicalize().map_err(scratch_io)?;
-        let common = git
-            .root()
-            .join(git.text(&["rev-parse", "--git-common-dir"])?)
-            .canonicalize()
-            .map_err(scratch_io)?;
-        let objects = git
-            .root()
-            .join(git.text(&["rev-parse", "--git-path", "objects"])?)
-            .canonicalize()
-            .map_err(scratch_io)?;
+        let plain = |path: std::path::PathBuf| {
+            crate::path::plain_path(&path).map_err(|error| scratch_io(std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())))
+        };
+        let temp = plain(std::env::temp_dir().canonicalize().map_err(scratch_io)?)?;
+        let common = plain(
+            git.root()
+                .join(git.text(&["rev-parse", "--git-common-dir"])?)
+                .canonicalize()
+                .map_err(scratch_io)?,
+        )?;
+        let objects = plain(
+            git.root()
+                .join(git.text(&["rev-parse", "--git-path", "objects"])?)
+                .canonicalize()
+                .map_err(scratch_io)?,
+        )?;
         if temp.starts_with(git.root())
             || temp.starts_with(git.git_dir())
             || temp.starts_with(&common)

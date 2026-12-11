@@ -825,8 +825,12 @@ pub(super) fn write_owned_file(
         git.root().join(git.text(&["rev-parse", "--git-common-dir"])?),
     )
     .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    let common = crate::path::plain_path(&common)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     let directory_real = std::fs::canonicalize(directory)
         .map_err(|error| IntegrationError::Io(format!("could not resolve `{}`: {error}", directory.display())))?;
+    let directory_real = crate::path::plain_path(&directory_real)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     if !directory_real.starts_with(common.join("worktrees"))
         && !directory_real.starts_with(common.join("intcad-work-items"))
     {
@@ -949,7 +953,11 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
 
 pub(super) fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
     let invalid = || IntegrationError::Invalid("the pending worktree is missing or is not owned by this project".into());
-    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|_| invalid());
+    let canonical = |p: &Path| {
+        std::fs::canonicalize(p)
+            .map_err(|_| invalid())
+            .and_then(|real| crate::path::plain_path(&real).map_err(|_| invalid()))
+    };
     let expected_parent = canonical(git.git_dir())?.join("intcad-work-items/worktrees");
     let expected = expected_parent.join(path.file_name().ok_or_else(invalid)?);
     if canonical(path)? != expected || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {

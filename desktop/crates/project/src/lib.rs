@@ -6,6 +6,7 @@
 
 pub mod command;
 pub mod factory_data;
+pub mod path;
 pub mod project;
 pub mod work_items;
 

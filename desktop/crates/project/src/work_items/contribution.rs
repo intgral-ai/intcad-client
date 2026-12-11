@@ -536,6 +536,7 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
             parent.display()
         ))
     })?;
+    let parent = crate::path::plain_path(&parent).map_err(|error| refused(error.to_string()))?;
     let metadata = std::fs::metadata(&parent)
         .map_err(|error| refused(format!("could not inspect `{}`: {error}", parent.display())))?;
     if !metadata.is_dir() {
@@ -590,7 +591,7 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
             )));
         }
     }
-    Ok((without_verbatim(candidate), existed))
+    Ok((candidate, existed))
 }
 
 /// Whether two paths name the same folder, resolving what exists and normalizing the Windows
@@ -610,31 +611,6 @@ pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     {
         left == right
     }
-}
-
-/// Windows canonical paths carry a `\\?\` prefix; the page and Git's command line take the
-/// ordinary path, so strip it only after containment checks used the canonical form.
-fn without_verbatim(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        PathBuf::from(without_verbatim_text(&path.to_string_lossy()))
-    }
-    #[cfg(not(windows))]
-    {
-        path
-    }
-}
-
-/// The Windows path text without its `\\?\` (or `\\?\UNC\`) prefix; unchanged elsewhere.
-#[cfg(any(windows, test))]
-fn without_verbatim_text(text: &str) -> String {
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return rest.to_string();
-    }
-    text.to_string()
 }
 
 /// Whether `candidate` is `root` or below it. Windows paths are case-insensitive, so a
@@ -659,7 +635,10 @@ fn windows_path_within(candidate: &str, root: &str) -> bool {
     // makes the prefix test work there too (`C:\` -> `c:`, and `c:\repo` then has the separator
     // the test needs). A bare separator is kept so it still means the current drive's root.
     let normalize = |text: &str| {
-        let text = without_verbatim_text(text).replace('/', "\\").to_lowercase();
+        let text = crate::path::plain_path_text(text)
+            .unwrap_or_else(|_| text.to_string())
+            .replace('/', "\\")
+            .to_lowercase();
         match text.trim_end_matches('\\') {
             "" => text,
             trimmed => trimmed.to_string(),
@@ -687,10 +666,10 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
     for line in git.text(&["worktree", "list", "--porcelain"])?.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
             let path = PathBuf::from(path);
-            roots.push(without_verbatim(std::fs::canonicalize(&path).unwrap_or(path)));
+            roots.push(crate::path::plain_path_or_self(&std::fs::canonicalize(&path).unwrap_or(path)));
         }
     }
-    roots.push(without_verbatim(git.root().to_path_buf()));
+    roots.push(git.root().to_path_buf());
     roots.sort();
     roots.dedup();
     Ok(roots)
@@ -752,7 +731,7 @@ pub(super) fn registered_copy(
     if !metadata.is_file() || metadata.file_type().is_symlink() || super::git::metadata_is_reparse(&metadata) {
         return None;
     }
-    Some(ContributionCopy { directory: without_verbatim(entry.path), design: design_path })
+    Some(ContributionCopy { directory: entry.path, design: design_path })
 }
 
 #[cfg(test)]

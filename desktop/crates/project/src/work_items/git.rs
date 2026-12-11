@@ -790,9 +790,7 @@ impl Git {
     }
 
     fn with_temporary_index<T>(&self, use_index: impl FnOnce(&Self) -> Result<T, GitError>) -> Result<T, GitError> {
-        let index = self
-            .private("tmp")?
-            .join(format!("{}.index", crate::work_items::format::new_id()));
+        let index = temporary_index_file(&self.private("tmp")?)?;
         let scoped = self.with_index(&index);
         let result = use_index(&scoped);
         let _ = std::fs::remove_file(&index);
@@ -1041,6 +1039,7 @@ impl Git {
     /// run inside the window's Git. Clean/smudge filters are deliberately kept, so a Git LFS
     /// project's design files are checked out as the project expects.
     pub(super) fn worktree_add_branch(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
         let args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
             "-c".into(), "core.fsmonitor=false".into(),
@@ -1072,6 +1071,7 @@ impl Git {
     }
 
     fn worktree_add_with_checkout(&self, path: &Path, revision: &str, checkout: bool) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
         let mut args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
             "-c".into(), "core.fsmonitor=false".into(),
@@ -1094,6 +1094,7 @@ impl Git {
 
     /// Remove a worktree this module added.
     pub fn worktree_remove(&self, path: &Path) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
         let args: Vec<OsString> = vec![
             "worktree".into(),
             "remove".into(),
@@ -1121,7 +1122,11 @@ impl Git {
                 if let Some(entry) = current.take() {
                     entries.push(entry);
                 }
-                current = Some(WorktreeEntry { path: PathBuf::from(path), branch: None });
+                let path = PathBuf::from(path);
+                // A registered checkout is shown and removed through Git; keep the ordinary
+                // spelling rather than the `\\?\` form a person's shell does not show.
+                let path = crate::path::plain_path(&path).unwrap_or(path);
+                current = Some(WorktreeEntry { path, branch: None });
             } else if let Some(branch) = line.strip_prefix("branch ") {
                 if let Some(entry) = current.as_mut() {
                     entry.branch = Some(branch.to_string());
@@ -1200,13 +1205,23 @@ pub fn version() -> Result<Version, GitError> {
     Ok(Version(major, minor, patch))
 }
 
+/// A path that becomes a Git argument, in the ordinary spelling. It need not exist yet (a new
+/// worktree's folder), so it is not canonicalized.
+fn plain_argument_path(path: &Path) -> Result<PathBuf, GitError> {
+    crate::path::plain_path(path).map_err(|error| GitError::Repository(error.to_string()))
+}
+
+/// A resolved directory in the ordinary spelling: Git for Windows refuses an index lock below a
+/// verbatim path, so no path that later becomes a command argument or environment value keeps
+/// the prefix.
 fn canonical(path: &Path) -> Result<PathBuf, GitError> {
-    std::fs::canonicalize(path).map_err(|error| {
+    let real = std::fs::canonicalize(path).map_err(|error| {
         GitError::Repository(format!(
             "`{}` is not a readable directory: {error}",
             path.display()
         ))
-    })
+    })?;
+    crate::path::plain_path(&real).map_err(|error| GitError::Repository(error.to_string()))
 }
 
 fn run_checked<S: AsRef<OsStr>>(
@@ -1274,6 +1289,15 @@ fn bounded_history_output<S: AsRef<OsStr>>(
         _ => { command.args(args); }
     }
     capture_history_output(&mut command, cap, until)
+}
+
+/// A private temporary index path in the ordinary spelling. `GIT_INDEX_FILE` with a `\\?\`
+/// prefix makes Git for Windows fail to create the index lock, so the path is made plain here as
+/// the last step before it becomes an environment value.
+fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
+    let directory = crate::path::plain_path(directory)
+        .map_err(|error| GitError::Repository(error.to_string()))?;
+    Ok(directory.join(format!("{}.index", crate::work_items::format::new_id())))
 }
 
 fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
@@ -1406,6 +1430,21 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_temporary_index_built_from_a_verbatim_path_is_plain() {
+        let path = temporary_index_file(Path::new(
+            r"\\?\C:\Users\intcad\wi99\Bracket\.git\intcad-work-items\tmp",
+        ))
+        .unwrap();
+        let text = path.to_string_lossy();
+        assert!(!text.starts_with(r"\\?\"), "GIT_INDEX_FILE must not keep the verbatim prefix: {text}");
+        assert!(
+            text.starts_with(r"C:\Users\intcad\wi99\Bracket\.git\intcad-work-items\tmp"),
+            "{text}"
+        );
+        assert!(text.ends_with(".index"), "{text}");
+    }
 
     #[cfg(windows)]
     #[test]

@@ -599,7 +599,11 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
     let temp = if git.has_history_budget() {
         // Text replay needs scratch files, but never inside the user's project,
         // its Git metadata, or a linked worktree's common Git directory.
-        let canonical = |path: &Path| std::fs::canonicalize(path).map_err(|error| DeliveryError::Io(error.to_string()));
+        let canonical = |path: &Path| {
+            std::fs::canonicalize(path)
+                .map_err(|error| DeliveryError::Io(error.to_string()))
+                .and_then(|real| crate::path::plain_path(&real).map_err(|error| DeliveryError::Io(error.to_string())))
+        };
         let scratch = canonical(&std::env::temp_dir())?;
         let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
         if scratch.starts_with(git.root()) || scratch.starts_with(git.git_dir()) || scratch.starts_with(common) {
