@@ -255,3 +255,112 @@ fn unknown_credits_are_not_an_error() {
     assert!(painted(&h, "…"), "an unknown balance reads as an ellipsis, never as zero");
     assert!(h.widget("Account: name@example.com, 0 credits available").is_none());
 }
+
+/// Click the control published at `handle`, as a person would.
+fn click(h: &mut Harness, handle: &str) {
+    let at = scenario::handle_at(handle).unwrap_or_else(|| panic!("`{handle}` is not on screen"));
+    h.call("ui.move", json!({"x": at.x, "y": at.y}));
+    h.call("ui.click", json!({"x": at.x, "y": at.y}));
+}
+
+/// Open the account panel from the title-bar button and settle the new surface.
+fn open_panel(h: &mut Harness) {
+    click(h, "titlebar:account");
+    tick(h, 3);
+}
+
+#[test]
+fn panel_opening_is_reported_once() {
+    let (mut h, _view, calls) = harness(AccountView::signed_out(), 800.0);
+    click(&mut h, "titlebar:account");
+    tick(&mut h, 3);
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+        recorded.iter().filter(|call| **call == "panel_opened").count(),
+        1,
+        "opening the panel once reports it once, not on every frame: {recorded:?}"
+    );
+    tick(&mut h, 2);
+    assert_eq!(
+        calls.lock().unwrap().iter().filter(|call| **call == "panel_opened").count(),
+        1,
+        "the open panel does not keep reporting itself: {:?}",
+        calls.lock().unwrap()
+    );
+}
+
+#[test]
+fn signed_out_panel_has_one_primary_action() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the signed-out panel offers sign-in");
+    assert!(h.widget("Sign in with browser").is_some(), "the panel names the browser action");
+    assert!(scenario::handle_at("account:sign_out").is_none(), "the signed-out panel offers no sign-out");
+    assert!(scenario::handle_at("account:switch_account").is_none(), "the signed-out panel offers no account switch");
+}
+
+#[test]
+fn the_panel_stays_open_when_the_window_loses_focus() {
+    let (mut h, _view, _calls) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the panel is open before the browser takes focus");
+    h.frame_with(vec![egui::Event::WindowFocused(false)]);
+    h.frames(2);
+    assert!(scenario::handle_at("account:sign_in").is_some(), "the panel remains while another window has focus");
+}
+
+#[test]
+fn signed_in_panel_shows_email_and_credits() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("name@example.com").is_some(), "the panel names the signed-in account");
+    assert!(h.widget("128 available").is_some(), "the panel states the available credits");
+    assert!(scenario::handle_at("account:sign_out").is_some(), "the signed-in panel offers sign-out");
+    assert!(scenario::handle_at("account:switch_account").is_some(), "the signed-in panel offers an account switch");
+    assert!(scenario::handle_at("account:refresh_credits").is_none(), "fresh credits offer no refresh");
+}
+
+#[test]
+fn stale_credits_offer_refresh() {
+    let (mut h, view, calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.credits_stale = true;
+        view.credits_at = Some(Timestamp(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+        ));
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("128 available").is_some(), "a stale snapshot keeps its last known value");
+    assert!(painted(&h, "Not updated · Last checked just now"), "a stale snapshot says when it was last checked");
+    click(&mut h, "account:refresh_credits");
+    tick(&mut h, 1);
+    assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "refresh_credits"], "Refresh asks the host for fresh credits");
+}
+
+#[test]
+fn no_own_model_row() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 1600.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.own_model_label = Some("Own model: local".into());
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    assert!(h.widget("Your own model").is_none(), "the panel has no own-model section");
+    assert!(h.widget("Own model: local").is_none(), "the panel does not show the own-model label");
+}

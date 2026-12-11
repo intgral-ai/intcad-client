@@ -1,5 +1,5 @@
-//! The home-page account summary, the permanent application-bar account button and the shared
-//! account menu.
+//! The home-page account summary, the permanent application-bar account button and the account
+//! panel.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -322,13 +322,24 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     crate::scenario::publish_handle("titlebar:account", slot.center());
     crate::scenario::publish_rect("titlebar:account", slot);
     let response = response.backing_on_hover_text(&label);
-    // The menu hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
+    // The panel hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
-    Container::new(ui.ctx(), Surface::Popup)
+    let panel = Container::new(ui.ctx(), Surface::Popup)
         .menu(&response)
-        .frame(Menu::frame())
+        .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
         .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK)
-        .show(|ui| show_menu(app, ui));
+        .show(|ui| super::account_panel(app, ui));
+    // Report a closed → open transition once, not once per painted frame. The next opening after
+    // a close reports again; staying open never repeats it.
+    let reported = Id::new("account_panel_opened");
+    if panel.is_some() {
+        if !ui.ctx().data(|data| data.get_temp::<bool>(reported).unwrap_or(false)) {
+            ui.ctx().data_mut(|data| data.insert_temp(reported, true));
+            app.account.request(Action::PanelOpened);
+        }
+    } else {
+        ui.ctx().data_mut(|data| data.remove_temp::<bool>(reported));
+    }
 }
 
 /// Whether this build offers the permanent account entry at all: an installed port and either a
@@ -345,83 +356,252 @@ pub(crate) fn menu_available(app: &SolveApp) -> bool {
         || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
 }
 
-/// The permanent account menu: who is signed in, the one shared device challenge, and the
-/// explicit sign-in, browser and sign-out actions. Returns whether an action was taken.
-pub(crate) fn show_menu(app: &mut SolveApp, ui: &mut Ui) -> bool {
+/// The account panel's fixed width, borders and inner padding included.
+const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
+
+/// The permanent account panel: who is signed in, the available credits, and the one primary
+/// action for the current state. Returns whether an explicit action was taken.
+///
+/// The panel shows one state at a time: signed out, starting, waiting, expired or failed, saved
+/// sign-in recovery, signed in, sign-out pending/recovery/failed, and upgrade. Waiting keeps the
+/// existing code and browser controls until the sign-in-step redesign (#140); every other state
+/// follows the approved account-entry design.
+pub(crate) fn account_panel(app: &mut SolveApp, ui: &mut Ui) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
     let notice = app.account.notice().map(|refusal| refusal.code);
     let upgrade_required = upgrade_required(&view, notice);
     let pending = app.account.pending_action();
-    ui.set_min_width(t.space_24 * 8.0);
-    let title = app.tr("account.title").to_string();
-    crate::ui_kit::text(ui, &title, Text::Heading("account_menu_title"));
-    ui.add_space(t.space_6);
-    let mut sign_in_action = false;
-    let mut sign_out_clicked = false;
-    let mut switch_clicked = false;
-    if view.sign_in_state.recovering() {
+    // Opening the panel and a credit refresh have their own quiet pending states; the generic
+    // "waiting for the action" line is for sign-in, sign-out and account switching only.
+    let busy = pending.filter(|action| !matches!(action, Action::PanelOpened | Action::RefreshCredits));
+    ui.set_width((ACCOUNT_PANEL_WIDTH - t.space_16 * 2.0).max(t.space_24 * 4.0));
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let mut action = false;
+    let title = app.tr("account.panel_title").to_string();
+    text(ui, &title, Text::Heading("account_panel_title"));
+    if upgrade_required {
+        ui.add_space(t.space_16);
+        show_upgrade_prompt(app, ui, "account_panel_upgrade", "account:upgrade");
+    } else if view.sign_in_state.recovering() {
+        ui.add_space(t.space_16);
         let (retry, sign_out) = identity_recovery_controls(app, ui, &view);
         if retry {
             app.account.request(Action::RefreshStatus);
         }
-        sign_out_clicked = sign_out;
-    } else if view.signed_in {
-        match view.account_label.as_deref() {
-            Some(label) => {
-                crate::ui_kit::text(ui, &crate::i18n::format("account.signed_in_as", &[("account", label)]), Text::Note("account_menu_signed_in"));
-            }
-            None => {
-                let signed_in = app.tr("account.signed_in").to_string();
-                crate::ui_kit::text(ui, &signed_in, Text::Note("account_menu_signed_in"));
-            }
+        if sign_out {
+            app.account.request(Action::SignOut);
+            action = true;
         }
-        if let Some(credits) = view.available {
-            crate::ui_kit::text(
-                ui,
-                &crate::i18n::format("account.available", &[("credits", &credits.to_string())]),
-                Text::Note("account_menu_credits"),
-            );
-        }
-        let enabled = pending.is_none();
-        let options = if enabled { Button::Small } else { crate::ui_kit::Button::Enabled(false) };
-        ui.horizontal(|ui| {
-            let sign_out_label = app.tr("account.sign_out");
-            let sign_out = button(ui, sign_out_label, options);
-            publish("account:sign_out", &sign_out);
-            sign_out_clicked = sign_out.clicked();
-            ui.add_space(t.space_8);
-            let switch_label = app.tr("account.switch_account");
-            let switch = button(ui, switch_label, options);
-            publish("account:switch_account", &switch);
-            switch_clicked = switch.clicked();
-        });
     } else if needs_sign_out_attention(&view) {
-        sign_out_clicked = sign_out_controls(app, ui, &view);
-    } else if view.sign_in_visible && !upgrade_required {
-        sign_in_action = sign_in_controls(app, ui, &view, "account:menu", "account:sign_in", "account:sign_in_browser", "account:sign_in_cancel");
-    } else if !upgrade_required {
+        ui.add_space(t.space_16);
+        if sign_out_controls(app, ui, &view) {
+            app.account.request(Action::SignOut);
+            action = true;
+        }
+    } else if view.signed_in {
+        action |= signed_in_panel(app, ui, &view, busy);
+    } else if view.sign_in_visible {
+        action |= signed_out_panel(app, ui, &view, busy);
+    } else {
+        ui.add_space(t.space_16);
         let unavailable = app.tr("account.unavailable").to_string();
-        crate::ui_kit::text(ui, &unavailable, Text::Note("account_menu_unavailable"));
-    }
-    if upgrade_required {
-        show_upgrade_prompt(app, ui, "account_menu_upgrade", "account:menu_upgrade");
+        text(ui, &unavailable, Text::Hint("account_panel_unavailable"));
     }
     if let Some(code) = notice.filter(|code| *code != RefusalCode::VersionUnsupported) {
-        let message = refusal_text(app, code);
-        text(ui, &message, Text::Error("account_menu_notice"));
+        ui.add_space(t.space_16);
+        text(ui, &refusal_text(app, code), Text::Error("account_panel_notice"));
     }
-    if pending.is_some() {
+    if busy.is_some() {
+        ui.add_space(t.space_8);
         let waiting = app.tr("account.action_pending").to_string();
-        crate::ui_kit::text(ui, &waiting, Text::Note("account_menu_pending"));
+        text(ui, &waiting, Text::Note("account_panel_pending"));
     }
-    if sign_out_clicked {
-        app.account.request(Action::SignOut);
+    action
+}
+
+/// Signed out: why an account matters and the one primary browser sign-in action. While an
+/// attempt is starting, waiting, expired or failed, the existing shared sign-in controls keep it
+/// moving; `#140` replaces them with the step indicator, countdown and fallback disclosure.
+fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>) -> bool {
+    let t = Tokens::get();
+    ui.add_space(t.space_16);
+    if view.sign_in_state == SignInState::Idle && pending != Some(Action::SignIn) {
+        let why = app.tr("account.panel_signed_out").to_string();
+        text(ui, &why, Text::Hint("account_panel_signed_out"));
+        ui.add_space(t.space_16);
+        let label = app.tr("account.sign_in_with_browser").to_string();
+        let response = button(ui, label, Button::Primary);
+        publish("account:sign_in", &response);
+        if response.clicked() {
+            app.account.request(Action::SignIn);
+            return true;
+        }
+        return false;
     }
-    if switch_clicked {
-        app.account.request(Action::SwitchAccount);
+    sign_in_controls(app, ui, view, "account:panel", "account:sign_in", "account:sign_in_browser", "account:sign_in_cancel")
+}
+
+/// Signed in: the account mark and email, the available credits with held and freshness lines,
+/// the two secondary actions, and the deletion guide behind its disclosure.
+fn signed_in_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>) -> bool {
+    let t = Tokens::get();
+    let mut action = false;
+    ui.add_space(t.space_8);
+    account_row(app, ui, view);
+    ui.add_space(t.space_16);
+    let heading = app.tr("account.credits").to_string();
+    text(ui, &heading, Text::Heading("account_panel_credits"));
+    ui.add_space(t.space_4);
+    balance_row(app, ui, view);
+    if view.held > 0 {
+        let held = crate::i18n::format("account.panel_held", &[("held", &view.held.to_string())]);
+        text(ui, &held, Text::Note("account_panel_held"));
+    } else if view.available == Some(0) && !view.credits_stale {
+        let zero = app.tr("account.zero_credits_chat").to_string();
+        text(ui, &zero, Text::Error("account_panel_zero"));
     }
-    sign_in_action || sign_out_clicked || switch_clicked
+    let unknown = view.available.is_none();
+    if view.credits_stale || view.credits_refreshing || unknown {
+        ui.add_space(t.space_8);
+        if view.credits_stale || unknown {
+            let status = credits_status(app, view);
+            text(ui, &status, Text::Note("account_panel_status"));
+            ui.add_space(t.space_8);
+        }
+        let label = if view.credits_refreshing {
+            app.tr("account.refreshing_credits").to_string()
+        } else {
+            app.tr("account.refresh_credits").to_string()
+        };
+        let enabled = pending.is_none() && !view.credits_refreshing;
+        let response = ui.add_enabled_ui(enabled, |ui| button(ui, label, Button::Small)).inner;
+        publish("account:refresh_credits", &response);
+        if response.clicked() {
+            app.account.request(Action::RefreshCredits);
+            action = true;
+        }
+    }
+    ui.add_space(t.space_24);
+    let enabled = pending.is_none();
+    let options = if enabled { Button::Small } else { Button::Enabled(false) };
+    ui.horizontal(|ui| {
+        let switch = button(ui, app.tr("account.switch_account"), options);
+        publish("account:switch_account", &switch);
+        if switch.clicked() {
+            app.account.request(Action::SwitchAccount);
+            action = true;
+        }
+        ui.add_space(t.space_8);
+        let sign_out = button(ui, app.tr("account.sign_out"), options);
+        publish("account:sign_out", &sign_out);
+        if sign_out.clicked() {
+            app.account.request(Action::SignOut);
+            action = true;
+        }
+    });
+    ui.add_space(t.space_16);
+    delete_account_disclosure(app, ui);
+    action
+}
+
+/// The account mark, email and product name. With no known email, the product name stands in and
+/// the Server account ID (when known) explains which account it is.
+fn account_row(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
+    let t = Tokens::get();
+    let mark = t.space_24;
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(mark, mark), Sense::hover());
+        ui.painter().circle_filled(rect.center(), mark / 2.0, t.accent_soft);
+        if let Some(email) = &view.account_email {
+            let initial = email.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, crate::fonts::semibold(t.font_label), t.text);
+        } else {
+            crate::icons::paint_ink(ui.painter(), rect.shrink(t.space_4), "account", t.text);
+        }
+        ui.add_space(t.space_8);
+        ui.vertical(|ui| {
+            let name = view.account_email.clone().unwrap_or_else(|| app.tr("account.panel_title").to_string());
+            let response = ui.add(egui::Label::new(egui::RichText::new(name).font(FontId::proportional(t.font_body)).color(t.text)));
+            if let Some(account) = &view.account_label {
+                response.backing_on_hover_text(account);
+            }
+            if view.account_email.is_some() {
+                let product = app.tr("account.panel_title").to_string();
+                text(ui, &product, Text::Note("account_panel_product"));
+            }
+        });
+    });
+}
+
+/// The available balance: monospace digits so a refreshed number does not move the label beside
+/// it. A fresh zero uses the semantic error ink with its word in the zero message below; an
+/// unknown or stale balance stays neutral.
+fn balance_row(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
+    let t = Tokens::get();
+    let height = t.font_title + t.space_8;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let value = view.available.map(|credits| credits.to_string()).unwrap_or_else(|| "…".to_string());
+    let zero = view.available == Some(0) && !view.credits_stale;
+    let ink = if zero { t.form_error } else { t.text };
+    let number = ui.painter().layout_no_wrap(value.clone(), FontId::monospace(t.font_title), ink);
+    let word = ui.painter().layout_no_wrap(app.tr("account.available_word").to_string(), FontId::proportional(t.font_body), t.text_dim);
+    let number_at = pos2(rect.left(), rect.center().y - number.size().y / 2.0);
+    ui.painter().galley(number_at, number.clone(), ink);
+    let word_at = pos2(number_at.x + number.size().x + t.space_8, rect.center().y - word.size().y / 2.0);
+    ui.painter().galley(word_at, word, t.text_dim);
+    let label = crate::i18n::format("account.panel_balance", &[("credits", &value)]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
+}
+
+/// "Not updated · …" with the snapshot's age, or that there is no snapshot yet.
+fn credits_status(app: &SolveApp, view: &AccountView) -> String {
+    let Some(at) = view.credits_at else {
+        return app.tr("account.credits_not_updated").to_string();
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let age = now.saturating_sub(at.0);
+    let when = if age < 60 {
+        app.tr("account.checked_just_now").to_string()
+    } else if age < 3_600 {
+        crate::i18n::format("home.opened_minutes_ago", &[("count", &(age / 60).to_string())])
+    } else if age < 86_400 {
+        crate::i18n::format("home.opened_hours_ago", &[("count", &(age / 3_600).to_string())])
+    } else {
+        crate::i18n::format("home.opened_days_ago", &[("count", &(age / 86_400).to_string())])
+    };
+    crate::i18n::format("account.credits_checked", &[("when", &when)])
+}
+
+/// The account deletion guide, behind the panel's last quiet disclosure.
+fn delete_account_disclosure(app: &SolveApp, ui: &mut Ui) {
+    let t = Tokens::get();
+    let state = ui.make_persistent_id("account_panel_delete");
+    let mut expanded = ui.data(|data| data.get_temp::<bool>(state).unwrap_or(false));
+    let label = app.tr("account.delete_account").to_string();
+    let response = crate::ui_kit::disclosure_label_button(ui, &label, expanded);
+    publish("account:delete_account", &response);
+    if response.clicked() {
+        expanded = !expanded;
+    }
+    ui.data_mut(|data| data.insert_temp(state, expanded));
+    if !expanded {
+        return;
+    }
+    ui.add_space(t.space_8);
+    if let Some(guide) = app.account.delete_account_guide() {
+        if !guide.help_url.is_empty() {
+            let help = crate::i18n::format("account.delete_guide_help", &[("url", guide.help_url)]);
+            text(ui, &help, Text::Note("account_panel_delete_help"));
+        }
+        for step in guide.steps {
+            // The host may pass a catalog id (localized here) or host-authored text.
+            let step = app.tr(step).to_string();
+            text(ui, &step, Text::Note("account_panel_delete_step"));
+        }
+    }
+    let safety = app.tr("account.delete_request_safety").to_string();
+    text(ui, &safety, Text::Note("account_panel_delete_safety"));
 }
 
 fn needs_sign_out_attention(view: &AccountView) -> bool {

@@ -14,7 +14,7 @@ pub(crate) mod tests;
 use intcad_entitlement::{AccountService, AuthenticatedHostScope, MonotonicClock, Refusal, RefusalCode};
 
 pub use panel::{PromptContext, show_inline_sign_in, show_product_prompt, show_summary};
-pub(crate) use panel::{account_button, account_button_width, account_label};
+pub(crate) use panel::{account_button, account_button_width, account_label, account_panel};
 // The Assistant page, on desktop only, says a refusal when it shows it (#122).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::refusal_id;
