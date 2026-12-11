@@ -1496,6 +1496,33 @@ fn tickets_removed_dirty_design_prompts_as_removed() {
 }
 
 #[test]
+fn tickets_recovery_waits_for_a_save_in_this_checkout() {
+    let mut goal = Goal::with_branches(&[]);
+    let _ = goal.state();
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    let uid = goal.app.session.uid;
+    ui::tickets::test_pending_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "waiting".into(), paths: vec![path] },
+    ]);
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_recovery_pending(&goal.app), "recovery waits for the save");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], serde_json::Value::Null);
+    ui::save_job::end_test_save(&mut goal.app);
+    ui::tickets::tick(&mut goal.app);
+    assert!(!ui::tickets::test_recovery_pending(&goal.app), "recovery runs once the save is done");
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["completed"], true);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the recovered design did not reload");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, uid, "the open design reloaded");
+}
+
+#[test]
 fn tickets_recovery_notice_and_reload_follow_the_publication() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();

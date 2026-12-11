@@ -1462,6 +1462,17 @@ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
 }
 
 #[cfg(feature = "test-support")]
+pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    app.tickets.work_items_record.test_recovery = Some(outcomes);
+    work_items_record::changed(app);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.test_recovery.is_some()
+}
+
+#[cfg(feature = "test-support")]
 pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
     app.file_tree.set_root(root);
 }

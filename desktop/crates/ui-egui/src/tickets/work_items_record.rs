@@ -50,6 +50,9 @@ pub struct State {
     pub lock: Option<LockNotice>,
     /// A checked-out publication this scan finished or restored.
     pub recovered: Option<RecoveryNotice>,
+    /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
+    #[cfg(feature = "test-support")]
+    pub test_recovery: Option<Vec<Recovery>>,
 }
 
 /// Read the banner again after a save recorded, a recovery ran, or the project changed.
@@ -115,10 +118,17 @@ pub fn tick(app: &mut SolveApp) {
             Some(LockNotice { pid: None, error: Some(error.to_string()) })
         }
     };
+    #[cfg(feature = "test-support")]
+    let injected = state.test_recovery.take();
+    #[cfg(not(feature = "test-support"))]
+    let injected: Option<Vec<Recovery>> = None;
+    let journals = journals || injected.is_some();
     // Resolve an interrupted adoption before listing: a journal from a crash between save and
     // record must not hide the saved bytes, and a journal that already committed must not leave
     // a second record for the person to make. With no journal this only reads a directory.
-    let recovered = if journals {
+    let recovered = if let Some(outcomes) = injected {
+        outcomes
+    } else if journals {
         match store.recover() {
             Ok(outcomes) => {
                 lock = None;
