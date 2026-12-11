@@ -19,6 +19,15 @@ pub(super) struct Branch {
     pub(super) tip: String,
 }
 
+/// A local delivery destination. `open` means this window's project checkout has it checked
+/// out, so confirming will install the delivered files there and reload the session.
+#[derive(Serialize)]
+pub(super) struct DeliveryTarget {
+    pub(super) reference: String,
+    pub(super) tip: String,
+    pub(super) open: bool,
+}
+
 /// A contribution branch with the person it is named for and the latest author.
 #[derive(Serialize)]
 pub(super) struct Contribution {
@@ -533,6 +542,15 @@ impl Comparison {
 
     pub(super) fn was_published(&self) -> bool {
         self.published || self.delivery.is_some()
+    }
+
+    pub(super) fn target_ref(&self) -> &str {
+        &self.target_ref
+    }
+
+    /// Files a delivery installed in this window's checkout, for the session reload.
+    pub(super) fn delivered_paths(&self) -> Option<&[String]> {
+        self.delivery.as_ref().filter(|delivery| delivery.checked_out).map(|delivery| delivery.paths.as_slice())
     }
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {

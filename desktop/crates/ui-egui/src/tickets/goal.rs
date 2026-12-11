@@ -356,6 +356,11 @@ fn complete(state: &mut super::State, worker: Worker) {
         },
         Completion::DeliveryConfirm(completion) => {
             let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
+            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                && !paths.is_empty()
+            {
+                state.reload_paths = Some(paths.clone());
+            }
             if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
                 && let Some(root) = &state.work_items_goal.checkout
             {
@@ -416,6 +421,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     let page = app.tickets.work_items_goal.page();
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
+    }
+    if matches!(operation, DeliveryPreview | DeliveryConfirm)
+        && let Some(root) = super::root(app)
+        && let Some(blocker) = super::session_update_blocker(app, &root, field("target"))
+    {
+        return Err(blocker);
     }
     let state = &mut app.tickets;
     let request = Request {

@@ -77,8 +77,9 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
 }
 
 /// A `git` command whose working directory is the ordinary spelling. Every production Git spawn
-/// that needs a working directory starts here; path arguments are reduced with [`plain_path`]
-/// where they are built. The version probe has no working directory and starts Git directly.
+/// that needs a working directory starts here. This helper reduces only `directory`; each
+/// argument that is itself a path is reduced by the caller where it is built. The version probe
+/// has no working directory and starts Git directly.
 pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
     let mut command = git_program();
     command.current_dir(plain_path(directory)?);
@@ -265,6 +266,21 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
         return Err(UnsupportedFolderPath::new(original, problem.reason()));
     }
     Ok(())
+}
+
+/// `candidate` relative to `root`, using the same plain and case-insensitive Windows rule as the
+/// other Work Items path comparisons. `None` when it is not below the root.
+pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
+    let candidate = plain_path(candidate).ok()?;
+    let root = plain_path(root).ok()?;
+    #[cfg(windows)]
+    {
+        windows_relative_text(&candidate.to_string_lossy(), &root.to_string_lossy()).map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.strip_prefix(&root).ok().map(Path::to_path_buf)
+    }
 }
 
 /// A path below `root` with `/` between names, compared with the Windows case-insensitive rule.

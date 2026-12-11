@@ -11,7 +11,7 @@ use super::contribution::{
     self, ContributionCopy, ContributionError, ContributionPlan, ContributionPlanJob,
     ContributionPlanRequest, ContributionStartJob, ContributionStartRequest, ContributionStarted,
 };
-use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, cached_contribution, contribution_uuid, contributions};
+use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, DeliveryTarget, cached_contribution, contribution_uuid, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
@@ -324,7 +324,7 @@ struct Detail {
     locations: Vec<Location>,
     contributions: Vec<Contribution>,
     #[serde(rename = "deliveryTargets")]
-    delivery_targets: Vec<Branch>,
+    delivery_targets: Vec<DeliveryTarget>,
     #[serde(rename = "historyTargets")]
     history_targets: HistoryTargets,
     error: Option<String>,
@@ -706,7 +706,7 @@ impl Panel {
     fn record_delivery_outcome(
         &mut self, request: &delivery_change::Request, outcome: &DeliveryChangeOutcome,
     ) {
-        if let DeliveryChangeOutcome::Recorded { target, commit } = outcome {
+        if let DeliveryChangeOutcome::Recorded { target, commit, .. } = outcome {
             self.retain_delivery_result(request, target, commit);
         }
     }
@@ -1381,10 +1381,34 @@ impl Panel {
         }
     }
 
+    /// The comparison's target ref when this window's project checkout has it checked out.
+    pub fn comparison_target_checked_out(&self, context: &str, comparison: &str) -> Option<String> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        let comparison = view.comparison.as_ref().filter(|view| view.id == comparison)?;
+        let store = self.store.as_ref()?;
+        crate::work_items::action::current_ref(store.git(), comparison.target_ref())
+            .then(|| comparison.target_ref().to_string())
+    }
+
+    /// Files a completed delivery installed in this window's checked-out target, if any.
+    pub fn delivered_paths_in_window(&self, context: &str, comparison: &str) -> Option<Vec<String>> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        view.comparison.as_ref().filter(|view| view.id == comparison)?
+            .delivered_paths().map(|paths| paths.to_vec())
+    }
+
     /// The repository identity was just saved, so a comparison refusal that asked for it no
-    /// longer needs the identity action. The comparison itself stays open.
-    pub fn clear_comparison_identity(&mut self) {
-        if let Some(view) = self.snapshot.as_mut().filter(|view| view.comparison_identity) {
+    /// longer needs the identity action. Clear it only for the panel's own project and, when
+    /// given, the context whose review is current: the baseline form is not modal and its
+    /// stored root may no longer be the project the panel observes.
+    pub fn clear_comparison_identity(&mut self, root: &Path, context: &str) {
+        let Some(current_root) = self.root.as_deref() else { return };
+        if !super::contribution::same_path(current_root, root) {
+            return;
+        }
+        if let Some(view) = self.snapshot.as_mut().filter(|view| {
+            view.comparison_identity && view.context == context
+        }) {
             view.comparison_identity = false;
             view.comparison_error = None;
         }
@@ -2009,9 +2033,14 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
             view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
         }
         view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
+        let checked_out = store.git().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
         view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
             .filter(|(reference, _)| is_panel_destination(reference))
-            .map(|(reference, tip)| Branch { reference, tip }).collect();
+            .map(|(reference, tip)| DeliveryTarget {
+                open: checked_out.as_deref() == Some(reference.as_str()),
+                reference,
+                tip,
+            }).collect();
         match store.events_at(&discovery.id, &found.tip) {
             Ok(mut events) => {
                 for event in &mut events {
@@ -2075,6 +2104,33 @@ mod tests {
     }
 
     #[test]
+    fn identity_refusal_clears_only_for_the_same_root_and_context() {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-panel-identity-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        panel.snapshot = Some(Snapshot {
+            context: "current".into(), items: Vec::new(), detail: None, error: None,
+            baseline_missing: false, create_base: None, definition_admission_error: None,
+            definition_receipt: None, requirement_receipt: None, comment: None,
+            comparison: None, comparison_error: Some("identity".into()), comparison_identity: true,
+            history: None, checkout: None,
+        });
+        panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another root must not clear");
+        panel.clear_comparison_identity(&root, "other-context");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another context must not clear");
+        panel.clear_comparison_identity(&root, "current");
+        assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
+        assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn identity_refusals_stay_typed_through_the_project_wrappers() {
         let identity = || GitError::Identity("configure user.name and user.email".into());
         assert!(identity().is_identity());
@@ -2095,6 +2151,7 @@ mod tests {
     #[test]
     fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
         let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
+        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false };
         let detail = Detail {
             id: "t01".into(),
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
@@ -2110,7 +2167,7 @@ mod tests {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
                 label: Some("Alice".into()), author: Some("Alice Chen".into()), open: false,
             }],
-            delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
+            delivery_targets: vec![target("refs/heads/release", &"b".repeat(40))],
             history_targets: HistoryTargets::Ready {
                 branches: vec![branch("refs/heads/release", &"b".repeat(40))],
             },
@@ -2120,7 +2177,7 @@ mod tests {
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
         assert_eq!(value["deliveryTargets"], serde_json::json!([
-            {"reference": "refs/heads/release", "tip": "b".repeat(40)},
+            {"reference": "refs/heads/release", "tip": "b".repeat(40), "open": false},
         ]));
         let row_keys: Vec<_> = value["contributions"][0].as_object().unwrap().keys().cloned().collect();
         assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
@@ -2182,7 +2239,7 @@ mod tests {
             actor: "actor".into(), operation: DeliveryChange::Undo,
         };
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         });
         assert_eq!(panel.delivery_results.len(), 1);
         assert!(panel.open(&context, "t01"));
@@ -2213,7 +2270,7 @@ mod tests {
             assert!(panel.delivery_results.is_empty(), "{outcome:?} offered an inspection");
         }
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         });
         assert_eq!(panel.delivery_results.len(), 1);
         assert_eq!(panel.delivery_results[0].commit, "c");
@@ -2229,7 +2286,7 @@ mod tests {
             actor: "actor".into(), operation: DeliveryChange::Undo,
         };
         let recorded = DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         };
         panel.record_delivery_outcome(&request, &recorded);
         assert_eq!(panel.delivery_results.len(), 1);

@@ -1527,6 +1527,144 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(restored["undone"], true);
 }
 
+fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
+    use intcad_project::work_items::{Git, deliver::Confirm, integrate};
+    let (root, mut session) = project();
+    let git = Git::open(&root).unwrap();
+    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
+        "work_item.create", &json!({"kind":"ticket","title":"Checked-out delivery"}))
+        .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
+    let task_ref = format!("refs/heads/task/{item}");
+    let task_tip = git.resolve(&task_ref).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let bytes = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = git.tree_from(Some(&task_tip), &[("Bracket.sc".into(), Some(bytes.clone()))]).unwrap();
+    let source = git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    git.text(&["update-ref", &task_ref, &source]).unwrap();
+    let main = git.resolve("refs/heads/main").unwrap();
+    let candidate = integrate::Integration::start(&root, &task_ref, "main").unwrap()
+        .finish_review(Some(&item), "review\n").unwrap();
+    let confirm = Confirm {
+        item: item.clone(), source, target_ref: "refs/heads/main".into(), target: main,
+        candidate: candidate.tree, review: candidate.review,
+    };
+    (root, git, item, confirm)
+}
+
+#[test]
+fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head() {
+    use intcad_project::work_items::deliver;
+    let (root, git, _item, confirm) = checked_out_delivery();
+    let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
+    let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+    assert!(delivery.checked_out);
+    assert!(delivery.paths.iter().any(|path| path == "Bracket.sc"), "{:?}", delivery.paths);
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), delivery.commit, "the target moves exactly once");
+    assert_eq!(git.text(&["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
+    assert_eq!(git.resolve("HEAD").unwrap(), delivery.commit);
+    assert_eq!(git.text(&["write-tree"]).unwrap(), delivery.tree, "the index is the delivery tree");
+    assert!(git.status().unwrap().is_empty());
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), delivered_bytes);
+    assert!(git.blob(&delivery.commit, &delivery.receipt).unwrap().is_some(), "the receipt is present");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
+    use intcad_project::work_items::deliver;
+    let (root, git, _item, confirm) = checked_out_delivery();
+    let main = git.resolve("refs/heads/main").unwrap();
+    std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
+    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
+    assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
+    use intcad_project::work_items::{Git, deliver};
+    let (root, git, _item, mut confirm) = checked_out_delivery();
+    let other = root.parent().unwrap().join(format!("checked-out-other-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let main = git.resolve("refs/heads/main").unwrap();
+    git.text(&["update-ref", "refs/heads/release", &main]).unwrap();
+    git.text(&["worktree", "add", "--quiet", other.to_str().unwrap(), "release"]).unwrap();
+    confirm.target_ref = "refs/heads/release".into();
+    confirm.target = main.clone();
+    let candidate = intcad_project::work_items::integrate::Integration::start(&root, &format!("refs/heads/task/{}", confirm.item), "release").unwrap()
+        .finish_review(Some(&confirm.item), "review\n").unwrap();
+    confirm.candidate = candidate.tree;
+    confirm.review = candidate.review;
+    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
+    assert!(error.contains(&format!("`release` is open in {}", other.display())), "{error}");
+    assert_eq!(git.resolve("refs/heads/release").unwrap(), main);
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"");
+    let _ = Git::open(&root).unwrap().text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&other);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_stale_delivery_target_is_refused_before_any_install() {
+    use intcad_project::work_items::deliver;
+    let (root, git, _item, mut confirm) = checked_out_delivery();
+    let main = git.resolve("refs/heads/main").unwrap();
+    confirm.target = "0".repeat(40);
+    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
+    assert!(matches!(error, deliver::DeliveryError::Stale { .. }), "{error:?}");
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
+    assert!(git.status().unwrap().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn undo_and_one_path_restore_install_on_the_checked_out_main() {
+    use intcad_project::work_items::deliver;
+    let (root, git, _item, confirm) = checked_out_delivery();
+    let old_bytes = std::fs::read(root.join("Bracket.sc")).unwrap();
+    let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
+    let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+    let undo = deliver::revert(&root, "main", &delivery.commit, Some(1)).unwrap();
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), undo);
+    assert_eq!(git.parents(&undo).unwrap(), [delivery.commit.clone()]);
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), old_bytes);
+    assert_eq!(git.text(&["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
+    assert!(git.status().unwrap().is_empty());
+
+    let restore = deliver::restore(&root, "main", &delivery.commit, &["Bracket.sc".into()], "restore one path\n").unwrap();
+    assert!(restore.recorded);
+    assert_eq!(git.resolve("refs/heads/main").unwrap(), restore.commit);
+    assert_eq!(git.parents(&restore.commit).unwrap(), [undo.clone()]);
+    assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), delivered_bytes);
+    assert_ne!(std::fs::read(root.join("Bracket.sc")).unwrap(), old_bytes);
+    let changed = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &undo, &restore.commit]).unwrap();
+    assert_eq!(changed, "Bracket.sc");
+    assert!(git.status().unwrap().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn panel_delivery_change_publishes_on_the_checked_out_main() {
+    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome};
+    let mut f = DeliveryChangeFixture::new(&[]);
+    f.git.text(&["checkout", "-q", "main"]).unwrap();
+    assert!(f.git.status().unwrap().is_empty(), "fixture starts on a clean main");
+    let preview = f.preview(DeliveryChange::Undo).unwrap();
+    let mainline = (preview.parents.len() == 2).then_some(1);
+    let job = f.confirm(&preview.id, mainline, true).unwrap();
+    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, job.run());
+    assert!(matches!(&outcome, DeliveryChangeOutcome::Recorded { paths, .. } if !paths.is_empty()), "{outcome:?}");
+    assert_eq!(f.git.text(&["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
+    assert!(f.git.status().unwrap().is_empty(), "the undo synchronized index and files");
+    assert_eq!(
+        f.git.text(&["write-tree"]).unwrap(),
+        f.git.commit_tree(&f.git.resolve("HEAD").unwrap()).unwrap(),
+    );
+}
+
 fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();

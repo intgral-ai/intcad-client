@@ -1084,6 +1084,10 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn create_accepts_a_folder_name_that_is_only_a_windows_problem() {
+        // The New Project dialog sends one name for both the folder and the design, so this
+        // Linux-only folder case needs a separate design name to be observable. With the
+        // dialog's single name, `trailing.` and `CON` are still refused by the committed
+        // design-file rule: repository file names must be portable.
         let parent = name_test_parent("folder");
         let created = create(&parent, "trailing.", "Box").unwrap();
         assert_eq!(created.project.root(), parent.join("trailing."));

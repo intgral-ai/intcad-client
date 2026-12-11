@@ -150,6 +150,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
           setSnapshot(null);
         }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+        openInWindow={view.checkout?.branch === pin.reference}
         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired}
         snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals}
         snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy} onClose={() => {

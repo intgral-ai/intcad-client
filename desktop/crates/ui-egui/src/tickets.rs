@@ -182,6 +182,9 @@ pub struct State {
     pub error: Option<String>,
     /// Why the last version-history setup attempt failed, kept beside the setup banner.
     work_items_setup_error: Option<String>,
+    /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    reload_paths: Option<Vec<String>>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -345,10 +348,12 @@ pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
     app.tickets.work_items_setup_error = error;
 }
 
-/// The repository identity was saved: clear a comparison's identity refusal without closing it.
+/// The repository identity was saved: clear a comparison's identity refusal without closing it,
+/// but only in the project whose identity was saved.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_identity_saved(app: &mut SolveApp) {
-    app.tickets.work_items.clear_comparison_identity();
+pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.clear_comparison_identity(root, &context);
 }
 
 /// Read the saved-changes banner again after a record, recovery or refresh.
@@ -1385,8 +1390,66 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
 
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
+/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
+/// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    let git = intcad_project::work_items::Git::open(root).ok()?;
+    let current = git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    if current != target {
+        return None;
+    }
+    if crate::save_job::save_in_progress(app) || app.file_load.busy() {
+        return Some("Wait for the current save or file load to finish; this operation updates this window's files".into());
+    }
+    for session in crate::documents::open_sessions(app) {
+        let Some(path) = session.path.as_deref() else { continue };
+        let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
+        if session.is_dirty() {
+            return Some(format!(
+                "Save or discard your changes to {} first; this operation updates this window's files",
+                relative.display()
+            ));
+        }
+    }
+    None
+}
+
+/// Reload open designs whose files a checked-out delivery installed. A design that the
+/// delivery removed is closed; a renamed design keeps its new file for the Files panel.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(root) = root(app) else { return };
+    let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
+        .into_iter()
+        .filter_map(|session| session.path.clone().map(|path| (path, session.is_dirty())))
+        .collect();
+    for (path, dirty) in open {
+        if intcad_project::path::relative_within(std::path::Path::new(&path), &root).is_none() {
+            continue;
+        }
+        // A checked-out publication can change a design another tab references, not only the
+        // design whose own path is in `paths`; reload every open design in that checkout.
+        if std::path::Path::new(&path).is_file() {
+            crate::file_tree::reload(app, &path, dirty);
+        } else if dirty {
+            crate::file_tree::reload(app, &path, true);
+        } else {
+            crate::documents::close_paths(app, std::slice::from_ref(&path));
+        }
+    }
+}
+
+/// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
+/// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    if let Some(paths) = app.tickets.reload_paths.take() {
+        reload_after_delivery(app, &paths);
+    }
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
         return; // Do not run legacy automation for the read-only Work Items view.
@@ -1405,6 +1468,16 @@ pub fn tick(app: &mut SolveApp) {
 
 #[cfg(target_arch = "wasm32")]
 pub fn tick(_app: &mut SolveApp) {}
+
+/// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<String>) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_record_changed(_app: &mut SolveApp) {}
 
 /// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
@@ -1812,6 +1885,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
+            let target = if opening {
+                field("target").to_string()
+            } else {
+                app.tickets.work_items.comparison_target_checked_out(context, id).unwrap_or_default()
+            };
+            if !target.is_empty()
+                && let Some(root) = root(app)
+                && let Some(blocker) = session_update_blocker(app, &root, &target)
+            {
+                return Err(blocker);
+            }
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
             let result = if app.account.is_installed() {
@@ -1838,6 +1922,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 } else {
                     app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
                 }
+            }
+            if result.is_ok() && !opening
+                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+            {
+                app.tickets.reload_paths = Some(paths);
             }
             result
         }
@@ -1876,6 +1965,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
+            if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish")
+                && let Some(target) = app.tickets.work_items.comparison_target_checked_out(context, id)
+                && let Some(root) = root(app)
+                && let Some(blocker) = session_update_blocker(app, &root, &target)
+            {
+                return Err(blocker);
+            }
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
             let mut failure = None;
@@ -2557,6 +2653,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsPublishScope", "ui.work_items_publish_scope"),
         ("workItemsCloseComparison", "ui.work_items_close_comparison"),
         ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+        ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
         ("workItemsDeliverySource", "ui.work_items_delivery_source"),
         ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
         ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
@@ -2677,6 +2775,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
         ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
         ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
+        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
         ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
         ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
         ("workItemsChangeVersion", "ui.work_items_change_version"),

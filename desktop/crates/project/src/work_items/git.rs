@@ -1126,11 +1126,19 @@ impl Git {
     /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
     /// keeps the raw path; callers compare it with their own path.
     pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
-        let text = self.text(&["worktree", "list", "--porcelain"])?;
+        // NUL records keep C-quoted paths literal: a folder name with a quote or backslash is
+        // never misread as another worktree.
+        let text = self.text(&["worktree", "list", "--porcelain", "-z"])?;
         let mut entries = Vec::new();
         let mut current: Option<WorktreeEntry> = None;
-        for line in text.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
+        for field in text.split('\0') {
+            if field.is_empty() {
+                if let Some(entry) = current.take() {
+                    entries.push(entry);
+                }
+                continue;
+            }
+            if let Some(path) = field.strip_prefix("worktree ") {
                 if let Some(entry) = current.take() {
                     entries.push(entry);
                 }
@@ -1139,14 +1147,10 @@ impl Git {
                 // spelling rather than the `\\?\` form a person's shell does not show.
                 let path = crate::path::plain_path(&path).unwrap_or(path);
                 current = Some(WorktreeEntry { path, branch: None });
-            } else if let Some(branch) = line.strip_prefix("branch ") {
-                if let Some(entry) = current.as_mut() {
-                    entry.branch = Some(branch.to_string());
-                }
-            } else if line.is_empty()
-                && let Some(entry) = current.take()
+            } else if let Some(branch) = field.strip_prefix("branch ")
+                && let Some(entry) = current.as_mut()
             {
-                entries.push(entry);
+                entry.branch = Some(branch.to_string());
             }
         }
         if let Some(entry) = current.take() {
@@ -1529,6 +1533,23 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_paths_with_newlines_are_read_literally() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let other = root.parent().unwrap().join(format!(
+            "line\nbreak-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        git.text(&["worktree", "add", "--quiet", "--detach", other.to_str().unwrap(), "HEAD"]).unwrap();
+        let entries = git.worktrees().unwrap();
+        assert!(entries.iter().any(|entry| entry.path == other), "{entries:?}");
+        let _ = git.text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
+        let _ = std::fs::remove_dir_all(&other);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn a_temporary_index_built_from_a_verbatim_path_is_plain() {
