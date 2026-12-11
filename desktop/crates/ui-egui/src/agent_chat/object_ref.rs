@@ -57,18 +57,18 @@ pub fn collect(session: &mut Session) -> Vec<ObjectRef> {
 
 /// Resolve a reference against the live session. The document id and revision must still be the
 /// ones the answer was made from, and the body or feature must still exist.
-pub fn resolve(session: &mut Session, reference: &ObjectRef) -> Result<Sel, String> {
+pub fn resolve(session: &mut Session, reference: &ObjectRef) -> Result<Sel, crate::i18n::Phrase> {
     let stamp: DocumentStamp = session.document_stamp();
     if reference.document_id != stamp.document_id {
-        return Err(crate::i18n::tr("ui.agent_chat_object_other_document").to_string());
+        return Err(crate::i18n::Phrase::id("ui.agent_chat_object_other_document"));
     }
     if reference.revision != stamp.revision {
-        return Err(crate::i18n::tr("ui.agent_chat_object_stale").to_string());
+        return Err(crate::i18n::Phrase::id("ui.agent_chat_object_stale"));
     }
     match &reference.sel {
         Sel::Body { name } if session.model.state().body(name).is_some() => Ok(reference.sel.clone()),
         Sel::Feature { id } if session.doc.features.iter().any(|feature| feature.id == *id && !feature.suppressed) => Ok(reference.sel.clone()),
-        _ => Err(crate::i18n::tr("ui.agent_chat_object_unavailable").to_string()),
+        _ => Err(crate::i18n::Phrase::id("ui.agent_chat_object_unavailable")),
     }
 }
 
