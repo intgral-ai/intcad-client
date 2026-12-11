@@ -324,21 +324,39 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     let response = response.backing_on_hover_text(&label);
     // The panel hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
+    let reported = Id::new("account_panel_opened");
+    let restore_focus = Id::new("account_panel_restore_focus");
+    let was_open = ui.ctx().data(|data| data.get_temp::<bool>(reported).unwrap_or(false));
     let panel = Container::new(ui.ctx(), Surface::Popup)
         .menu(&response)
         .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
         .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK)
         .show(|ui| super::account_panel(app, ui));
-    // Report a closed → open transition once, not once per painted frame. The next opening after
-    // a close reports again; staying open never repeats it.
-    let reported = Id::new("account_panel_opened");
+    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    // A click on the open button toggles the popup closed; an outside click is left to the control
+    // the person clicked. Escape and the toggle return focus to the account button, so a keyboard
+    // user does not lose their place when the panel's focused control disappears.
+    let closed_by_button = response.clicked() && was_open;
     if panel.is_some() {
-        if !ui.ctx().data(|data| data.get_temp::<bool>(reported).unwrap_or(false)) {
+        if !was_open {
             ui.ctx().data_mut(|data| data.insert_temp(reported, true));
             app.account.request(Action::PanelOpened);
         }
-    } else {
-        ui.ctx().data_mut(|data| data.remove_temp::<bool>(reported));
+        if escape || closed_by_button {
+            ui.ctx().data_mut(|data| data.insert_temp(restore_focus, true));
+        }
+    }
+    if panel.is_none() || closed_by_button {
+        let restore = closed_by_button
+            || (escape && was_open)
+            || ui.ctx().data(|data| data.get_temp::<bool>(restore_focus).unwrap_or(false));
+        if restore {
+            response.request_focus();
+        }
+        ui.ctx().data_mut(|data| {
+            data.remove_temp::<bool>(reported);
+            data.remove_temp::<bool>(restore_focus);
+        });
     }
 }
 
@@ -564,11 +582,11 @@ fn credits_status(app: &SolveApp, view: &AccountView) -> String {
     let when = if age < 60 {
         app.tr("account.checked_just_now").to_string()
     } else if age < 3_600 {
-        crate::i18n::format("home.opened_minutes_ago", &[("count", &(age / 60).to_string())])
+        crate::i18n::format("account.checked_minutes_ago", &[("count", &(age / 60).to_string())])
     } else if age < 86_400 {
-        crate::i18n::format("home.opened_hours_ago", &[("count", &(age / 3_600).to_string())])
+        crate::i18n::format("account.checked_hours_ago", &[("count", &(age / 3_600).to_string())])
     } else {
-        crate::i18n::format("home.opened_days_ago", &[("count", &(age / 86_400).to_string())])
+        crate::i18n::format("account.checked_days_ago", &[("count", &(age / 86_400).to_string())])
     };
     crate::i18n::format("account.credits_checked", &[("when", &when)])
 }
@@ -609,14 +627,17 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
 }
 
 fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView) -> (bool, bool) {
+    let t = Tokens::get();
     let message = if view.sign_in_state == SignInState::PendingVerification { "account.identity_pending" } else { "account.identity_recovering" };
     FileView::detail(ui, app.tr(message));
     if let Some(label) = &view.account_label {
         FileView::detail(ui, label);
     }
+    ui.add_space(t.space_8);
     ui.add_enabled_ui(app.account.pending_action().is_none(), |ui| {
         let retry = button(ui, app.tr("account.identity_retry"), Button::Small);
         publish("account:identity_retry", &retry);
+        ui.add_space(t.space_8);
         let sign_out = button(ui, app.tr("account.sign_out"), Button::Small);
         publish("account:sign_out", &sign_out);
         (retry.clicked(), sign_out.clicked())
@@ -629,7 +650,9 @@ fn upgrade_required(view: &AccountView, notice: Option<RefusalCode>) -> bool {
 }
 
 fn show_upgrade_prompt(app: &SolveApp, ui: &mut Ui, text_id: &str, handle: &str) {
+    let t = Tokens::get();
     text(ui, &refusal_text(app, RefusalCode::VersionUnsupported), Text::Error(text_id));
+    ui.add_space(t.space_8);
     let response = button(ui, app.tr("account.upgrade"), Button::Small);
     publish(handle, &response);
     if app.trusted_click(&response) {
@@ -638,6 +661,7 @@ fn show_upgrade_prompt(app: &SolveApp, ui: &mut Ui, text_id: &str, handle: &str)
 }
 
 fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView) -> bool {
+    let t = Tokens::get();
     if view.sign_out_pending {
         FileView::detail(ui, app.tr("account.signing_out"));
         return false;
@@ -651,6 +675,7 @@ fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView) -> bool {
     } else {
         return false;
     };
+    ui.add_space(t.space_8);
     let response = ui.add_enabled_ui(app.account.pending_action().is_none(), |ui| button(ui, app.tr(label), Button::Primary)).inner;
     publish(handle, &response);
     response.clicked()
@@ -681,6 +706,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
     if let Some(code) = prompt {
         FileView::detail(ui, &crate::i18n::format("account.sign_in_code", &[("code", &code.user_code)]));
     }
+    ui.add_space(t.space_8);
     let action = ui
         .add_enabled_ui(app.account.pending_action().is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -699,6 +725,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                         ui.ctx().copy_text(code.user_code.clone());
                         copied = true;
                     }
+                    ui.add_space(t.space_8);
                 }
                 let response = button(ui, app.tr("account.sign_in_cancel"), Button::Normal);
                 publish(cancel_handle, &response);
@@ -708,12 +735,14 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
         })
         .inner;
     if let Some(address) = prompt.and_then(|code| manual_address(&code.verification_uri)) {
+        ui.add_space(t.space_8);
         let response = crate::ui_kit::disclosure_label_button(ui, app.tr("account.sign_in_manually"), manual);
         publish(&format!("{browser_handle}:manual"), &response);
         if response.clicked() {
             manual = !manual;
         }
         if manual {
+            ui.add_space(t.space_8);
             FileView::detail(ui, &crate::i18n::format("account.sign_in_address", &[("url", address)]));
         }
     }
@@ -779,10 +808,12 @@ fn sign_in_controls(
     cancel_handle: &str,
 ) -> bool {
     let pending = app.account.pending_action();
+    let mut described = false;
     let label = match view.sign_in_state {
         SignInState::Recovering | SignInState::PendingVerification => return false,
         SignInState::IdentityExpired => {
             FileView::detail(ui, app.tr("account.identity_expired"));
+            described = true;
             "account.sign_in"
         }
         SignInState::Starting => {
@@ -800,11 +831,15 @@ fn sign_in_controls(
                 view.sign_in_error.map(|code| refusal_text(app, code)).unwrap_or_else(|| app.tr("account.sign_in_failed").to_string())
             };
             FileView::detail(ui, &text);
+            described = true;
             "account.sign_in_retry"
         }
         SignInState::Idle if pending == Some(Action::SignIn) => "account.signing_in",
         SignInState::Idle => "account.sign_in",
     };
+    if described {
+        ui.add_space(Tokens::get().space_8);
+    }
     let response = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr(label), Button::Primary)).inner;
     publish(handle, &response);
     if response.clicked() {

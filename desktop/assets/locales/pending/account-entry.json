@@ -21,7 +21,10 @@
     "account.a11y_credits_unknown": "Account: {email}, credits unknown",
     "account.a11y_credits_unknown_no_email": "Account: credits unknown",
     "account.a11y_attention": "Account: Needs attention",
-    "account.checked_just_now": "just now"
+    "account.checked_just_now": "just now",
+    "account.checked_minutes_ago": "{count} min ago",
+    "account.checked_hours_ago": "{count} h ago",
+    "account.checked_days_ago": "{count} days ago"
   },
   "ar": {
     "account.checking": "جارٍ التحقق…",
@@ -45,7 +48,10 @@
     "account.a11y_credits_unknown": "الحساب: {email}، الرصيد غير معروف",
     "account.a11y_credits_unknown_no_email": "الحساب: الرصيد غير معروف",
     "account.a11y_attention": "الحساب: يحتاج إلى انتباه",
-    "account.checked_just_now": "الآن"
+    "account.checked_just_now": "الآن",
+    "account.checked_minutes_ago": "قبل {count} دقيقة",
+    "account.checked_hours_ago": "قبل {count} ساعة",
+    "account.checked_days_ago": "قبل {count} يوم"
   },
   "he": {
     "account.checking": "בודק…",
@@ -69,7 +75,10 @@
     "account.a11y_credits_unknown": "חשבון: {email}, מספר הקרדיטים אינו ידוע",
     "account.a11y_credits_unknown_no_email": "חשבון: מספר הקרדיטים אינו ידוע",
     "account.a11y_attention": "חשבון: דורש תשומת לב",
-    "account.checked_just_now": "ממש עכשיו"
+    "account.checked_just_now": "ממש עכשיו",
+    "account.checked_minutes_ago": "לפני {count} דקות",
+    "account.checked_hours_ago": "לפני {count} שעות",
+    "account.checked_days_ago": "לפני {count} ימים"
   },
   "ja": {
     "account.checking": "確認中…",
@@ -93,7 +102,10 @@
     "account.a11y_credits_unknown": "アカウント: {email}、クレジット不明",
     "account.a11y_credits_unknown_no_email": "アカウント: クレジット不明",
     "account.a11y_attention": "アカウント: 確認が必要です",
-    "account.checked_just_now": "たった今"
+    "account.checked_just_now": "たった今",
+    "account.checked_minutes_ago": "{count} 分前",
+    "account.checked_hours_ago": "{count} 時間前",
+    "account.checked_days_ago": "{count} 日前"
   },
   "vi": {
     "account.checking": "Đang kiểm tra…",
@@ -117,7 +129,10 @@
     "account.a11y_credits_unknown": "Tài khoản: {email}, chưa rõ tín dụng",
     "account.a11y_credits_unknown_no_email": "Tài khoản: chưa rõ tín dụng",
     "account.a11y_attention": "Tài khoản: Cần chú ý",
-    "account.checked_just_now": "vừa xong"
+    "account.checked_just_now": "vừa xong",
+    "account.checked_minutes_ago": "{count} phút trước",
+    "account.checked_hours_ago": "{count} giờ trước",
+    "account.checked_days_ago": "{count} ngày trước"
   },
   "zh": {
     "account.checking": "正在检查…",
@@ -141,6 +156,9 @@
     "account.a11y_credits_unknown": "账号：{email}，点数未知",
     "account.a11y_credits_unknown_no_email": "账号：点数未知",
     "account.a11y_attention": "账号：需要注意",
-    "account.checked_just_now": "刚刚"
+    "account.checked_just_now": "刚刚",
+    "account.checked_minutes_ago": "{count} 分钟前",
+    "account.checked_hours_ago": "{count} 小时前",
+    "account.checked_days_ago": "{count} 天前"
   }
 }

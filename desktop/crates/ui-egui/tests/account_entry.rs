@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use intcad_entitlement::Refusal;
 use serde_json::json;
-use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView, State, Timestamp};
+use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView, SignInState, State, Timestamp};
 use solidcraft_ui_egui::scenario::{self, Harness};
 use solidcraft_ui_egui::theme::Tokens;
 use solidcraft_ui_egui::titlebar;
@@ -363,4 +363,69 @@ fn no_own_model_row() {
     open_panel(&mut h);
     assert!(h.widget("Your own model").is_none(), "the panel has no own-model section");
     assert!(h.widget("Own model: local").is_none(), "the panel does not show the own-model label");
+}
+
+#[test]
+fn waiting_controls_keep_a_group_gap() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_state = SignInState::Waiting;
+    view.sign_in_prompt = Some(DeviceCode {
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://intcad.example/device".into(),
+        expires_at: Timestamp(u64::MAX),
+    });
+    let (mut h, _view, _calls) = harness(view, 800.0);
+    open_panel(&mut h);
+    let space = Tokens::get().space_8;
+    let browser = scenario::rect_of("account:sign_in_browser").expect("the waiting panel offers Open sign-in page");
+    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the waiting panel offers Copy code");
+    let cancel = scenario::rect_of("account:sign_in_cancel").expect("the waiting panel offers Cancel");
+    assert!(
+        copy.left() - browser.right() >= space - 1.0,
+        "Open sign-in page and Copy code are {space_8} px apart: {browser:?} {copy:?}",
+        space_8 = space
+    );
+    assert!(
+        cancel.left() - copy.right() >= space - 1.0,
+        "Copy code and Cancel are {space_8} px apart: {copy:?} {cancel:?}",
+        space_8 = space
+    );
+}
+
+#[test]
+fn recovering_controls_keep_a_group_gap() {
+    let mut view = AccountView::signed_out();
+    view.sign_in_visible = false;
+    view.sign_in_state = SignInState::Recovering;
+    let (mut h, _view, _calls) = harness(view, 800.0);
+    open_panel(&mut h);
+    let retry = scenario::rect_of("account:identity_retry").expect("the recovery panel offers Try again");
+    let sign_out = scenario::rect_of("account:sign_out").expect("the recovery panel offers Sign out");
+    let gap = sign_out.top() - retry.bottom();
+    assert!(
+        gap >= Tokens::get().space_8 - 1.0,
+        "Try again and Sign out are {gap} px apart, less than the panel's 8 px group gap: {retry:?} {sign_out:?}"
+    );
+}
+
+#[test]
+fn escape_returns_focus_to_the_account_button() {
+    let (mut h, view, _calls) = harness(AccountView::signed_out(), 800.0);
+    set_view(&mut h, &view, |view| {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    });
+    open_panel(&mut h);
+    click(&mut h, "account:delete_account");
+    tick(&mut h, 1);
+    let account = egui::Id::new("titlebar:account");
+    let focused = h.ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some() && focused != Some(account), "focus moved into the panel: {focused:?}");
+    h.call("ui.key", json!({"key": "Escape"}));
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("account:delete_account").is_none(), "Escape closes the panel");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(account), "Escape returns focus to the account button");
 }
