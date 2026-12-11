@@ -3213,20 +3213,26 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
     let mut file = options.open(path).map_err(|error| {
         ActionError::Io(format!("could not create `{}`: {error}", path.display()))
     })?;
-    if metadata_is_reparse(&file.metadata().map_err(|error| {
-        ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))
-    })?) {
-        return Err(ActionError::Verification(format!(
-            "`{}` is a reparse point; refusing to write through it",
-            path.display()
-        )));
+    let result = (|| -> Result<(), ActionError> {
+        if metadata_is_reparse(&file.metadata().map_err(|error| {
+            ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))
+        })?) {
+            return Err(ActionError::Verification(format!(
+                "`{}` is a reparse point; refusing to write through it",
+                path.display()
+            )));
+        }
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| {
+                ActionError::Io(format!("could not flush `{}`: {error}", path.display()))
+            })?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
     }
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| {
-            ActionError::Io(format!("could not flush `{}`: {error}", path.display()))
-        })?;
-    Ok(())
+    result
 }
 
 fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
@@ -3244,12 +3250,20 @@ fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
 
 /// Write one selected work-tree file through the contained path/write checks. Used by the
 /// integration's third-result choice; the caller has already resolved the path from a conflict.
-pub(super) fn write_worktree_file(root: &Path, path: &str, bytes: &[u8]) -> Result<(), ActionError> {
+pub(super) fn write_worktree_file(
+    root: &Path, path: &str, bytes: &[u8], mode: Option<&str>,
+) -> Result<(), ActionError> {
     safe_path(path)?;
-    write_synced(&root.join(path), bytes)
+    write_synced_mode(&root.join(path), bytes, mode)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+    write_synced_mode(path, bytes, None)
+}
+
+fn write_synced_mode(
+    path: &Path, bytes: &[u8], new_mode: Option<&str>,
+) -> Result<(), ActionError> {
     // Every parent component is created or verified without following a link/reparse point.
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -3287,7 +3301,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
     // Refuse a destination that is not a regular file before creating anything. A hard-linked
     // regular file is allowed: the temp+rename below replaces its directory entry without
     // touching the other inode.
-    match std::fs::symlink_metadata(path) {
+    let existing = match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
             return Err(ActionError::UnsafeFile(format!(
                 "`{}` is a symlink or reparse point; refusing to replace it",
@@ -3300,28 +3314,31 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
                 path.display()
             )));
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             return Err(ActionError::Io(format!(
                 "could not inspect `{}`: {error}",
                 path.display()
             )));
         }
-    }
+    };
     let name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("write"));
     let mut temporary_name = std::ffi::OsString::from(".");
     temporary_name.push(name);
     temporary_name.push(format!(".tmp-{}", format::new_id()));
     let temporary = path.with_file_name(temporary_name);
     write_new_synced(&temporary, bytes)?;
-    #[cfg(windows)]
-    if path.exists() {
-        // std::fs::rename does not replace an existing file on Windows.
-        if let Err(error) = std::fs::remove_file(path) {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(ActionError::Io(format!("could not replace `{}`: {error}", path.display())));
-        }
+    let mode_result = match &existing {
+        Some(metadata) => apply_existing_permissions(&temporary, metadata),
+        None => match new_mode {
+            Some(mode) => apply_git_mode(&temporary, mode),
+            None => Ok(()),
+        },
+    };
+    if let Err(error) = mode_result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
     }
     if let Err(error) = std::fs::rename(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
@@ -3331,6 +3348,45 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
         )));
     }
     sync_archive_parents(path, path.parent().unwrap_or(path))?;
+    Ok(())
+}
+
+fn apply_existing_permissions(path: &Path, metadata: &std::fs::Metadata) -> Result<(), ActionError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(metadata.permissions().mode()))
+            .map_err(|error| ActionError::Io(format!("could not preserve the mode of `{}`: {error}", path.display())))?;
+    }
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(path)
+            .map_err(|error| ActionError::Io(error.to_string()))?
+            .permissions();
+        permissions.set_readonly(metadata.permissions().readonly());
+        std::fs::set_permissions(path, permissions)
+            .map_err(|error| ActionError::Io(format!("could not preserve the mode of `{}`: {error}", path.display())))?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (path, metadata);
+    Ok(())
+}
+
+fn apply_git_mode(path: &Path, mode: &str) -> Result<(), ActionError> {
+    if mode != "100755" {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| ActionError::Io(error.to_string()))?;
+        let mode = metadata.permissions().mode() | 0o111;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| ActionError::Io(format!("could not make `{}` executable: {error}", path.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -5558,9 +5614,37 @@ mod tests {
         let destination = root.join("replaced.txt");
         std::fs::hard_link(&outside, &destination).unwrap();
 
-        write_worktree_file(&root, "replaced.txt", b"new worktree bytes\n").unwrap();
+        write_worktree_file(&root, "replaced.txt", b"new worktree bytes\n", None).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"outside bytes\n", "the other hard link keeps its inode/content");
         assert_eq!(std::fs::read(&destination).unwrap(), b"new worktree bytes\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replace_keeps_the_existing_mode_and_sets_a_new_git_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (parent, root, _) = scratch_project("write-mode");
+        let script = root.join("script.sh");
+        std::fs::write(&script, b"#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "--", "script.sh"]).unwrap();
+        git.text(&["commit", "-qm", "executable"]).unwrap();
+        write_worktree_file(&root, "script.sh", b"#!/bin/sh\necho new\n", None).unwrap();
+        assert_eq!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(git.text(&["diff", "--summary"]).unwrap(), "", "Git sees no mode change");
+        assert_eq!(git.text(&["ls-files", "--stage", "--", "script.sh"]).unwrap().split_whitespace().next(), Some("100755"));
+
+        let private = git.private("journal").unwrap().join("mode.json");
+        write_synced(&private, b"one").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_synced(&private, b"two").unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let new_script = root.join("new.sh");
+        write_worktree_file(&root, "new.sh", b"#!/bin/sh\n", Some("100755")).unwrap();
+        assert_ne!(std::fs::metadata(&new_script).unwrap().permissions().mode() & 0o111, 0);
         std::fs::remove_dir_all(parent).unwrap();
     }
 
@@ -5576,12 +5660,18 @@ mod tests {
         let root_in_thread = root.clone();
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(write_worktree_file(&root_in_thread, "pipe.txt", b"never"));
+            let _ = send.send(write_worktree_file(&root_in_thread, "pipe.txt", b"never", None));
         });
         let outcome = receive
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("a FIFO destination must be refused without blocking");
         assert!(outcome.is_err(), "{outcome:?}");
+        assert!(
+            std::fs::read_dir(&root).unwrap().all(|entry| {
+                entry.is_ok_and(|entry| !entry.file_name().to_string_lossy().contains(".tmp-"))
+            }),
+            "a refused destination leaves no temp file"
+        );
         std::fs::remove_dir_all(parent).unwrap();
     }
 

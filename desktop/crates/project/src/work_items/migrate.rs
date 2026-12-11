@@ -188,6 +188,9 @@ fn apply(root: &Path, confirmation: Option<&str>) -> Result<ImportReport, Import
 
 fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let git = Git::open(root)?.exact_local_objects();
+    // Compare work-tree reads with the canonical repository root; a project opened through a
+    // symlinked path must not look like an escape.
+    let root = git.root().to_path_buf();
     let _lock = if matches!(mode, Mode::Apply(_)) {
         let lock = Lock::acquire(&git)?;
         super::action::require_no_unfinished_action(&git)?;
@@ -219,7 +222,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let (branch, base) = git.branch_tip()?;
     let target_ref = format!("refs/heads/{branch}");
 
-    let files = read_legacy(root, &legacy)?;
+    let files = read_legacy(&root, &legacy)?;
     let mut source_files = Vec::new();
     let mut input_hashes = String::new();
     let mut estimated_bytes = 0;
@@ -237,8 +240,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let events_file = legacy.join(LEGACY_EVENTS);
     let mut legacy_events = Vec::new();
     if events_file.is_file() {
-        let bytes = read_contained_worktree_file(root, &events_file, None)
-            .map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_legacy_bytes(&root, &events_file, MAX_LEGACY_BYTES)?;
         estimated_bytes += bytes.len() as u64;
         source_files.push(SourceFile {
             path: format!("{LEGACY_DIR}/{LEGACY_EVENTS}"),
@@ -320,7 +322,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     }
     let mut missing_attachments = Vec::new();
     for path in evidence_paths {
-        let Some((file, size)) = read_baseline_evidence(&git, root, &base, &path)? else {
+        let Some((file, size)) = read_baseline_evidence(&git, &root, &base, &path)? else {
             missing_attachments.push(path);
             continue;
         };
@@ -701,8 +703,12 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
         return Ok(None);
     }
     let saved = git.blob(base, path)?.ok_or_else(not_saved)?;
-    let current = read_contained_worktree_file(root, &file, None)
-        .map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
+    let cap = if solidcraft_io::is_design_path(path) {
+        solidcraft_io::limits::Kind::Design.limit()
+    } else {
+        MAX_LEGACY_BYTES
+    };
+    let current = read_legacy_bytes(root, &file, cap)?;
     if saved != current {
         if current.windows(2).any(|pair| pair == b"\r\n")
             && current.iter().enumerate()
@@ -741,6 +747,23 @@ impl LegacyRecord {
     }
 }
 
+const MAX_LEGACY_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_legacy_bytes(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, ImportError> {
+    read_contained_worktree_file(root, path, Some(cap)).map_err(|error| {
+        let text = error.to_string();
+        if text.contains("larger than") {
+            ImportError::Io(format!(
+                "`{}` is larger than the {} MiB legacy Work Items limit",
+                path.display(),
+                cap / (1024 * 1024)
+            ))
+        } else {
+            ImportError::Io(text)
+        }
+    })
+}
+
 fn read_legacy(root: &Path, folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(folder).map_err(|error| ImportError::Io(error.to_string()))?;
@@ -757,8 +780,7 @@ fn read_legacy(root: &Path, folder: &Path) -> Result<Vec<(String, Vec<u8>)>, Imp
         if stem.is_empty() || stem == "index" {
             continue;
         }
-        let bytes = read_contained_worktree_file(root, &path, None)
-            .map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_legacy_bytes(root, &path, MAX_LEGACY_BYTES)?;
         let relative = format!("{LEGACY_DIR}/{name}");
         safe_path(&relative)?;
         files.push((relative, bytes));

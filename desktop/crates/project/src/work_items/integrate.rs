@@ -576,7 +576,7 @@ impl Integration {
                 return self.conflicts();
             }
             Choice::Third(bytes) => {
-                write_worktree_file(&self.worktree, path, bytes)?;
+                write_worktree_file(&self.worktree, path, bytes, None)?; // third-choice mode is not carried here; the existing file mode is preserved
             }
         }
         let add = run_in(&self.worktree, &["add", "--", &format!(":(literal){path}")])?;
@@ -746,6 +746,23 @@ fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
+fn apply_mode(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(metadata.permissions().mode()))?;
+    }
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(path)?.permissions();
+        permissions.set_readonly(metadata.permissions().readonly());
+        std::fs::set_permissions(path, permissions)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (path, metadata);
+    Ok(())
+}
+
 /// Write one file in a Git admin directory owned by this app, or in private Work Items state.
 ///
 /// The caller has already proved the directory belongs to an app-owned worktree (`owned_worktree`)
@@ -786,7 +803,7 @@ pub(super) fn write_owned_file(
         )));
     }
     let target = directory.join(name);
-    match std::fs::symlink_metadata(&target) {
+    let existing = match std::fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
             return Err(IntegrationError::Invalid(format!(
                 "the state file `{}` is a symlink or reparse point",
@@ -805,10 +822,10 @@ pub(super) fn write_owned_file(
                 target.display()
             )));
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(IntegrationError::Io(error.to_string())),
-    }
+    };
     let temporary = directory.join(format!(".{name}.tmp-{}", format::new_id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -842,21 +859,27 @@ pub(super) fn write_owned_file(
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        if let Some(metadata) = &existing {
+            apply_mode(&temporary, metadata)?;
+        }
         if !replace {
             // Create-only publish: a target that appears after the precheck makes `hard_link`
             // fail with AlreadyExists instead of being overwritten.
-            std::fs::hard_link(&temporary, &target)?;
+            std::fs::hard_link(&temporary, &target).map_err(|error| {
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "this folder's filesystem does not support hard links, which Work Items needs to create `{}` safely: {error}",
+                            target.display()
+                        ),
+                    )
+                } else {
+                    error
+                }
+            })?;
             std::fs::remove_file(&temporary)?;
             return Ok(());
-        }
-        #[cfg(windows)]
-        {
-            // std::fs::rename does not replace an existing file on Windows.
-            match std::fs::remove_file(&target) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
         }
         std::fs::rename(&temporary, &target)
     })();
@@ -1131,6 +1154,21 @@ mod tests {
             std::fs::remove_file(&target).unwrap();
         }
         std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn admin_replace_keeps_the_existing_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let admin = git.private("worktrees/admin-mode").unwrap();
+        write_owned_file(&git, &admin, "state", b"one", false).unwrap();
+        let path = admin.join("state");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_owned_file(&git, &admin, "state", b"two", true).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(root).unwrap();
     }
 
