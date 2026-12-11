@@ -456,6 +456,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         }
         return Ok(());
     }
+    if let Some(blocker) = blocked {
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
+        return Err(blocker);
+    }
     let accepted = &mut state.work_items_goal.accepted;
     if accepted.contains(&request.request) {
         return Ok(());
@@ -478,10 +482,6 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             } });
         }
         return Ok(());
-    }
-    if let Some(blocker) = blocked {
-        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
-        return Err(blocker);
     }
     let host = live_host(state);
     let held = state.work_items_goal.hold(&request.item).is_some();

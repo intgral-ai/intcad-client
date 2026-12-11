@@ -29,6 +29,14 @@ pub struct LockNotice {
     pub error: Option<String>,
 }
 
+/// What an interrupted checked-out publication left for the person to see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryNotice {
+    Completed,
+    Undone,
+}
+
 /// The saved changes banner, read once per project open or panel refresh.
 #[derive(Default)]
 pub struct State {
@@ -40,6 +48,8 @@ pub struct State {
     pub error: Option<String>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
     pub lock: Option<LockNotice>,
+    /// A checked-out publication this scan finished or restored.
+    pub recovered: Option<RecoveryNotice>,
 }
 
 /// Read the banner again after a save recorded, a recovery ran, or the project changed.
@@ -126,17 +136,15 @@ pub fn tick(app: &mut SolveApp) {
         Vec::new()
     };
     state.lock = lock;
-    // `Manual` is a typed recovery outcome, never a directory name or message test. Directories
-    // preserved by an earlier run stay listed read-only as well.
-    for outcome in recovered {
-        if let Recovery::Manual { directory, .. } = outcome {
-            state.manual.push(directory.display().to_string());
-        }
-    }
+    let (notice, reload_paths) = apply_recovery(state, recovered);
+    state.recovered = notice;
     state.manual.extend(recovery_directories(git));
     state.manual.sort();
     state.manual.dedup();
     state.paths = unrecorded_changes(git);
+    if !reload_paths.is_empty() {
+        app.tickets.reload_paths = Some(reload_paths);
+    }
 }
 
 /// Whether an unfinished action journal waits for recovery. Reading it must not create the
@@ -152,8 +160,32 @@ fn journal_exists(git: &Git) -> bool {
     }
 }
 
+/// Take up the typed recovery outcomes: list preserved directories, name a finished or restored
+/// checked-out publication, and return the files its owner must reload.
+pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Option<RecoveryNotice>, Vec<String>) {
+    let mut notice = None;
+    let mut reload_paths = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            // `Manual` is a typed outcome, never a directory name or message test.
+            Recovery::Manual { directory, .. } => state.manual.push(directory.display().to_string()),
+            Recovery::PublicationCompleted { paths, .. } => {
+                notice = Some(RecoveryNotice::Completed);
+                reload_paths.extend(paths);
+            }
+            Recovery::PublicationRestored { paths, .. } => {
+                notice = Some(RecoveryNotice::Undone);
+                reload_paths.extend(paths);
+            }
+            _ => {}
+        }
+    }
+    (notice, reload_paths)
+}
+
 fn clear(state: &mut State) {
     state.scanned = None;
+    state.recovered = None;
     state.paths.clear();
     state.manual.clear();
     state.inspect = None;
@@ -184,6 +216,7 @@ pub fn page(app: &SolveApp) -> Value {
         "inspect": state.inspect,
         "error": state.error,
         "lock": state.lock,
+        "recovered": state.recovered,
     })
 }
 

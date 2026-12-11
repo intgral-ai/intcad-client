@@ -956,6 +956,9 @@ fn footer_rows(app: &mut SolveApp, ui: &mut egui::Ui) {
 
 /// The questions a file operation asks.
 fn modals(app: &mut SolveApp, ctx: &egui::Context) {
+    if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
+        app.file_tree.modal = Some(Modal::DiscardReload);
+    }
     let Some(modal) = app.file_tree.modal.take() else { return };
     if !crate::issue_report::cad_input_blocked() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         // The question owns this answer, including egui's layout replay.
@@ -970,7 +973,7 @@ fn modals(app: &mut SolveApp, ctx: &egui::Context) {
         Modal::Conflict { sources, destination, cut, names, files_only, replaceable } => {
             conflict_modal(app, ctx, sources, destination, cut, names, files_only, replaceable)
         }
-        Modal::DiscardReload { path } => discard_reload_modal(app, ctx, path),
+        Modal::DiscardReload => discard_reload_modal(app, ctx),
         Modal::ReplaceOpen { sources, destination, cut, dirty, replaceable } => {
             replace_open_modal(app, ctx, sources, destination, cut, dirty, replaceable)
         }
@@ -1141,9 +1144,15 @@ fn replace_open_modal(
     }
 }
 
-fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context, path: String) {
+fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(request) = app.file_tree.reloads.front() else { return };
+    let path = request.path.clone();
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-    let message = trf("ui.files_reload_dirty", &[("name", &name)]);
+    let message = if request.missing {
+        format!("{} {}", trf("ui.files_reload_dirty", &[("name", &name)]), trf("ui.files_missing_on_disk", &[("name", &name)]))
+    } else {
+        trf("ui.files_reload_dirty", &[("name", &name)])
+    };
     let (closed, action) = ui_kit::Confirm::new(egui::Id::new("sc_files_reload"), "revert", tr("ui.files_reload"))
         .tone(ui_kit::Tone::Warning)
         .actions(tr("ui.files_discard_and_reload"), tr("ui.files_cancel"), None)
@@ -1151,9 +1160,9 @@ fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context, path: String) {
             ui_kit::text(ui, &message, ui_kit::Text::Note(&message));
         });
     match action {
-        ui_kit::Action::Ok => crate::file_tree::reload_now(app, &path),
-        ui_kit::Action::Cancel => {}
-        _ if !closed => app.file_tree.modal = Some(Modal::DiscardReload { path }),
+        ui_kit::Action::Ok => crate::file_tree::answer_reload(app, true),
+        ui_kit::Action::Cancel => crate::file_tree::answer_reload(app, false),
+        _ if !closed => {}
         _ => {}
     }
 }

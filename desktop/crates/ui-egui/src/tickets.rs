@@ -1388,8 +1388,6 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
     }
 }
 
-/// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
-/// the agent asked for taken.
 /// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
 /// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1404,15 +1402,15 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
             intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
         })
     {
-        return Some("Wait for the current save or file load to finish; this operation updates this window's files".into());
+        return Some(crate::i18n::format("ui.work_items_session_busy", &[]));
     }
     for session in crate::documents::open_sessions(app) {
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            return Some(format!(
-                "Save or discard your changes to {} first; this operation updates this window's files",
-                relative.display()
+            return Some(crate::i18n::format(
+                "ui.work_items_session_dirty",
+                &[("path", &relative.display().to_string())],
             ));
         }
     }
@@ -1440,10 +1438,45 @@ fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
         if std::path::Path::new(&path).is_file() {
             crate::file_tree::reload(app, &path, dirty);
         } else if dirty {
-            crate::file_tree::reload(app, &path, true);
+            crate::file_tree::reload_removed(app, &path, true);
         } else {
             crate::documents::close_paths(app, std::slice::from_ref(&path));
         }
+    }
+}
+
+/// Queue the same guarded reload for the host tests.
+#[cfg(feature = "test-support")]
+pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    reload_after_delivery(app, paths);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_reload_queue(app: &SolveApp) -> Vec<(String, bool)> {
+    crate::file_tree::reload_queue(app).into_iter().map(|request| (request.path, request.missing)).collect()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
+    crate::file_tree::answer_reload(app, discard);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
+    app.file_load.test_busy_path = path.map(str::to_string);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
+    work_items_record::page(app)
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    if !paths.is_empty() {
+        app.tickets.reload_paths = Some(paths);
     }
 }
 
@@ -2598,6 +2631,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordCurrent", "ui.work_items_record_current"),
         ("workItemsRecordManual", "ui.work_items_record_manual"),
         ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
+        ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
+        ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),

@@ -108,7 +108,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   })();
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
-  const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error || !!unrecorded.lock);
+  const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
+    || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
@@ -358,6 +359,9 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
           <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
             className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
             {(unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error) && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
+            {unrecorded.recovered && <p role="status" data-work-items-recovery>
+              {unrecorded.recovered === 'completed' ? words.workItemsRecoveryCompleted : words.workItemsRecoveryUndone}
+            </p>}
             {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
               {canComment && <Button size="sm" onClick={recoverLock}>{words.workItemsLockRecover}</Button>}

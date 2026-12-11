@@ -497,6 +497,7 @@ export type TicketStringKey =
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
+  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
   | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
@@ -585,6 +586,8 @@ export interface WorkItemsUnrecorded {
   error?: string | null;
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
   lock?: { pid: number | null; error: string | null } | null;
+  /** A checked-out publication an interrupted recovery finished or restored. */
+  recovered?: 'completed' | 'undone' | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
