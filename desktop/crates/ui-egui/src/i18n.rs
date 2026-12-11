@@ -225,6 +225,18 @@ impl Locale {
         self.0.shown().get(id).or_else(|| ENGLISH.messages().get(id)).map_or(id, String::as_str)
     }
 
+    /// [`Self::text`] in reading order, as the catalogs are written: for text that something
+    /// other than egui lays out, which orders right-to-left text itself — a web view, or what the
+    /// app says to the Assistant. Display-order text there shows its words reversed (#122).
+    pub fn reading(self, id: &str) -> &str {
+        self.0.messages().get(id).or_else(|| ENGLISH.messages().get(id)).map_or(id, String::as_str)
+    }
+
+    /// [`Self::format`] in reading order (see [`Self::reading`]).
+    pub fn format_reading(self, id: &str, args: &[(&str, &str)]) -> String {
+        interpolate(self.reading(id), args)
+    }
+
     /// Translate source labels from engine/UI tables, preserving unknown labels.
     /// Also accepts stable IDs while table helpers migrate away from source text.
     pub fn label(self, label: &str) -> &str {
@@ -416,6 +428,14 @@ pub(crate) fn each_english_message(mut f: impl FnMut(&str, &str)) {
 }
 pub fn format(id: &str, args: &[(&str, &str)]) -> String {
     CURRENT.with(|current| current.get().format(id, args))
+}
+/// [`tr`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
+pub fn tr_reading(id: &str) -> &str {
+    CURRENT.with(|current| current.get().reading(id))
+}
+/// [`format`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
+pub fn format_reading(id: &str, args: &[(&str, &str)]) -> String {
+    CURRENT.with(|current| current.get().format_reading(id, args))
 }
 pub fn tr_dyn(text: &str) -> String {
     CURRENT.with(|current| current.get().dynamic(text))

@@ -188,6 +188,8 @@ fn clipped(text: &str) -> String {
 /// chip for each of its first items (each with its place among all the items), and what was
 /// left out, in words.
 fn context_json(context: &Context) -> Value {
+    // The page is a web view that orders right-to-left text itself: reading order (#122).
+    use crate::i18n::{format_reading as trf, tr_reading as tr};
     let more = |n: usize| trf("ui.agent_chat_ctx_more", &[("n", &n.to_string())]);
     let groups: Vec<Value> = context::Kind::ALL
         .into_iter()
@@ -253,6 +255,8 @@ fn mode(app: &SolveApp) -> agents::Mode {
 /// What the page shows, as JSON: the transcript, the composer's state, and the words in the
 /// app's language for the parts of the page that are ours.
 pub fn state(app: &mut SolveApp) -> String {
+    // The page is a web view that orders right-to-left text itself: reading order (#122).
+    use crate::i18n::{format_reading as trf, tr_reading as tr};
     // The host calls outside the app's own passes: the page's words are in the app's language.
     let _language = crate::i18n::scope(&app.preferences.language);
     let selected = selected_count(app);

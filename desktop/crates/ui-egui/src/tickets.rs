@@ -23,7 +23,9 @@ use intcad_project::project::tickets::{self, Actor, Event, Goal, GoalState, Stat
 
 use crate::SolveApp;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-use crate::i18n::{format as trf, tr};
+// Everything this host words goes to the Tickets page (a web view) or to the Assistant, both of
+// which order right-to-left text themselves: reading order, never egui's display order (#122).
+use crate::i18n::{format_reading as trf, tr_reading as tr};
 
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
