@@ -470,15 +470,29 @@ impl From<Refusal> for LoginStartError {
 struct LoginStatus {
     attempt: u64,
     phase: LoginPhase,
-    prompt: Option<DeviceCode>,
-    challenge_received_at: Option<Instant>,
+    challenge: Option<LoginChallenge>,
     account: Option<String>,
     binding: Option<RestartBinding>,
 }
 
+struct LoginChallenge {
+    prompt: DeviceCode,
+    received_at: Instant,
+    deadline: Instant,
+}
+
 impl Default for LoginStatus {
     fn default() -> Self {
-        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, challenge_received_at: None, account: None, binding: None }
+        Self { attempt: 0, phase: LoginPhase::Idle, challenge: None, account: None, binding: None }
+    }
+}
+
+impl LoginStatus {
+    fn waiting_challenge(&self, attempt: u64) -> Result<&LoginChallenge, Refusal> {
+        self.challenge
+            .as_ref()
+            .filter(|_| self.attempt == attempt && self.phase == LoginPhase::Waiting)
+            .ok_or_else(|| Refusal::new(RefusalCode::AuthRequired, "no current sign-in verification address"))
     }
 }
 
@@ -552,6 +566,10 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         finish(&status, attempt, LoginPhase::Failed(RefusalCode::AuthUnavailable), None);
         return;
     }
+    let Some(deadline) = received_at.checked_add(prompt.expires_in()) else {
+        finish(&status, attempt, LoginPhase::Expired, None);
+        return;
+    };
     let expires_at = Timestamp(unix_seconds().saturating_add(prompt.expires_in().as_secs()));
     let code = DeviceCode {
         user_code: prompt.user_code().to_owned(),
@@ -559,23 +577,22 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         code_in_page: prompt.verification_uri_complete().is_some(),
         expires_at,
     };
-    if !publish_challenge(&status, attempt, code, received_at) {
+    if !publish_challenge(&status, attempt, LoginChallenge { prompt: code, received_at, deadline }) {
         return;
     }
 
-    let deadline = received_at.checked_add(prompt.expires_in());
     let mut interval = prompt.interval();
     loop {
         if !current(&status, attempt) {
             return;
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if Instant::now() >= deadline {
             finish(&status, attempt, LoginPhase::Expired, None);
             return;
         }
         let now = Instant::now();
         let interval_end = now.checked_add(interval).unwrap_or(now);
-        let wait_until = deadline.map_or(interval_end, |expires| expires.min(interval_end));
+        let wait_until = deadline.min(interval_end);
         let duration = wait_until.saturating_duration_since(now);
         let canceled = || !current(&status, attempt);
         if !wait(duration, wait_until, &canceled) {
@@ -584,7 +601,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         if !current(&status, attempt) {
             return;
         }
-        if deadline.is_some_and(|expires| Instant::now() >= expires) {
+        if Instant::now() >= deadline {
             finish(&status, attempt, LoginPhase::Expired, None);
             return;
         }
@@ -702,7 +719,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
                     && status.attempt == attempt
                 {
                     status.phase = LoginPhase::Done;
-                    status.prompt = None;
+                    status.challenge = None;
                     status.account = Some(login.account_id);
                     status.binding = binding;
                 }
@@ -726,14 +743,13 @@ fn current(status: &Arc<Mutex<LoginStatus>>, attempt: u64) -> bool {
     status.lock().map(|status| status.attempt == attempt).unwrap_or(false)
 }
 
-fn publish_challenge(status: &Arc<Mutex<LoginStatus>>, attempt: u64, prompt: DeviceCode, received_at: Instant) -> bool {
+fn publish_challenge(status: &Arc<Mutex<LoginStatus>>, attempt: u64, challenge: LoginChallenge) -> bool {
     let Ok(mut status) = status.lock() else { return false };
     if status.attempt != attempt {
         return false;
     }
     status.phase = LoginPhase::Waiting;
-    status.prompt = Some(prompt);
-    status.challenge_received_at = Some(received_at);
+    status.challenge = Some(challenge);
     true
 }
 
@@ -743,7 +759,7 @@ fn finish(status: &Arc<Mutex<LoginStatus>>, attempt: u64, phase: LoginPhase, acc
         return;
     }
     status.phase = phase;
-    status.prompt = None;
+    status.challenge = None;
     status.account = account;
 }
 
@@ -2088,7 +2104,7 @@ impl DesktopAccountPort {
             }
             LoginPhase::Waiting => {
                 self.view.sign_in_state = SignInState::Waiting;
-                self.view.sign_in_prompt = status.prompt.clone();
+                self.view.sign_in_prompt = status.challenge.as_ref().map(|challenge| challenge.prompt.clone());
                 self.view.sign_in_error = None;
                 self.view.switch_account_pending = self.switch_from.as_ref().is_some_and(|(attempt, _)| *attempt == status.attempt);
                 None
@@ -2131,7 +2147,7 @@ impl DesktopAccountPort {
             // A terminal snapshot is adopted once. A later sign-out must not be resurrected by a
             // stale worker result.
             status.phase = LoginPhase::Idle;
-            status.prompt = None;
+            status.challenge = None;
             status.account = None;
         }
         // Service installation uses the binding captured by the sign-in worker.
@@ -2667,8 +2683,8 @@ impl AccountPort for DesktopAccountPort {
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
         // Any manual launch attempt spends the attempt's one-time intent, even if it then fails.
         self.open_when_ready = None;
-        let prompt = self.begin_device_code()?;
-        self.launch_sign_in_page(&prompt)?;
+        let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        self.launch_sign_in_page(status.waiting_challenge(self.login_attempt)?)?;
         self.view.sign_in_browser_opened = true;
         Ok(())
     }
@@ -2738,11 +2754,7 @@ impl AccountPort for DesktopAccountPort {
 
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
         let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
-        status
-            .prompt
-            .clone()
-            .filter(|_| status.attempt == self.login_attempt && status.phase == LoginPhase::Waiting)
-            .ok_or_else(|| Refusal::new(RefusalCode::AuthRequired, "no current sign-in verification address"))
+        Ok(status.waiting_challenge(self.login_attempt)?.prompt.clone())
     }
 
     fn own_model_view(&self) -> Option<OwnModelView> {
@@ -2777,12 +2789,12 @@ impl AccountPort for DesktopAccountPort {
 impl DesktopAccountPort {
     /// Launch the current provider-issued page through the same origin and expiry checks whether
     /// a trusted press asked for it or the one-time intent opens it.
-    fn launch_sign_in_page(&self, prompt: &DeviceCode) -> Result<(), Refusal> {
+    fn launch_sign_in_page(&self, challenge: &LoginChallenge) -> Result<(), Refusal> {
         let config = self.runtime.config.as_ref().ok_or_else(|| account_unavailable("no configured sign-in verification origin"))?;
-        if prompt.expires_at.0 <= unix_seconds() {
+        if Instant::now() >= challenge.deadline || challenge.prompt.expires_at.0 <= unix_seconds() {
             return Err(Refusal::new(RefusalCode::AuthRequired, "the sign-in code expired"));
         }
-        let url = prompt.verification_uri.as_str();
+        let url = challenge.prompt.verification_uri.as_str();
         // Re-check the exact configured origin at the launch boundary, not only when the prompt
         // was published.
         if !trusted_browser_url(url, &config.verification_origin) {
@@ -2799,17 +2811,17 @@ impl DesktopAccountPort {
             return false;
         }
         let Ok(status) = self.login_status.try_lock() else { return false };
-        let Some(prompt) = status.prompt.as_ref() else { return false };
-        if status.attempt != attempt || status.phase != LoginPhase::Waiting || self.view.sign_in_prompt.as_ref() != Some(prompt) {
+        let Ok(challenge) = status.waiting_challenge(attempt) else { return false };
+        if self.view.sign_in_prompt.as_ref() != Some(&challenge.prompt) {
             return false;
         }
         // Hold the attempt fence across the launch so a terminal worker result cannot replace
         // this challenge between the last check and the browser call.
         self.open_when_ready = None;
-        if !status.challenge_received_at.is_some_and(|received_at| auto_open_due(pressed_at, received_at)) {
+        if !auto_open_due(pressed_at, challenge.received_at) {
             return false;
         }
-        if self.launch_sign_in_page(prompt).is_ok() {
+        if self.launch_sign_in_page(challenge).is_ok() {
             self.view.sign_in_browser_opened = true;
             return true;
         }
@@ -7582,7 +7594,7 @@ mod tests {
         let pressed_at = Instant::now() - Duration::from_millis(15_400);
         port.sign_in_with_browser(pressed_at).unwrap();
         wait_until("worker published the challenge", || port.login_status.lock().unwrap().phase == LoginPhase::Waiting);
-        port.login_status.lock().unwrap().challenge_received_at = Some(pressed_at + Duration::from_millis(14_500));
+        port.login_status.lock().unwrap().challenge.as_mut().unwrap().received_at = pressed_at + Duration::from_millis(14_500);
         port.poll();
         port.finish_actions();
         port.finish_actions();
@@ -7590,6 +7602,37 @@ mod tests {
         drop(release);
         port.shutdown();
         assert_eq!(opened, 1, "a challenge received within the press window can open after the observation deadline");
+    }
+
+    #[test]
+    fn account_browser_rejects_a_waiting_challenge_past_the_worker_deadline() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body_until(2)), (200, token_body())]);
+        let (release, gate) = channel();
+        device.hold_token_success(gate);
+        let runtime = harness_runtime(installed_session(), device.clone(), ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &opener);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_for_counter(&device.authorized_waiting, 1);
+        // Model a wall clock that still reports the challenge as valid while the worker is
+        // blocked in a provider poll. Wait past the lifetime without retiring the challenge.
+        let deadline = {
+            let mut status = port.login_status.lock().unwrap();
+            let challenge = status.challenge.as_mut().unwrap();
+            challenge.prompt.expires_at = Timestamp(unix_seconds() + 300);
+            challenge.deadline
+        };
+        wait_until("the worker deadline elapsed", || Instant::now() >= deadline);
+        port.poll();
+        assert_eq!(port.view().sign_in_state, SignInState::Waiting);
+        port.finish_actions();
+        assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired);
+        let opened = opener.urls().len();
+        port.cancel_sign_in().unwrap();
+        drop(release);
+        port.shutdown();
+        assert_eq!(opened, 0, "the monotonic expiry wins even when the wall-clock timestamp is still in the future");
     }
 
     #[test]

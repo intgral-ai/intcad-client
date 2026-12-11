@@ -1044,6 +1044,27 @@ fn a_completion_with_the_panel_closed_confirms_in_status_without_the_email() {
 }
 
 #[test]
+fn a_panel_opened_on_the_completion_frame_shows_done_after_sizing() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    tick(&mut h, 3);
+    let pos = scenario::handle_at("titlebar:account").unwrap();
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame_with(vec![egui::Event::PointerMoved(pos), pointer(true)]);
+    signed_in(&mut view.lock().unwrap());
+    h.app.account.process_actions();
+    h.frame_with(vec![pointer(false)]);
+    h.frames(2);
+    assert!(h.widget("Sign-in steps: step 3 of 3, Done").is_some(), "the first usable panel shows Done");
+    assert!(h.widget("Signed in as name@example.com").is_some());
+    assert!(h.app.status.is_none(), "the panel confirms the sign-in without a status message");
+}
+
+#[test]
 fn issue_report_capture_closes_the_account_panel() {
     let (mut h, _, _) = harness(waiting_view(true), 800.0);
     open_panel(&mut h);
@@ -1122,7 +1143,7 @@ fn contextual_keyboard_open_transfers_and_restores_focus() {
     for (context, open) in [("agent_chat", open_chat as fn(&mut Harness)), ("review", open_review)] {
         for pending in [false, true] {
             let view = if pending { waiting_view(true) } else { AccountView::signed_out() };
-            let (mut h, _, _) = harness(view, 1400.0);
+            let (mut h, view, _) = harness(view, 1400.0);
             open(&mut h);
             let action = if pending { "show_sign_in" } else { "sign_in" };
             let origin = scenario::rect_of(&format!("{context}:{action}")).expect("the contextual button is shown");
@@ -1135,6 +1156,17 @@ fn contextual_keyboard_open_transfers_and_restores_focus() {
             let control = if pending { "account:sign_in_browser" } else { "account:sign_in_cancel" };
             let rect = scenario::rect_of(control).unwrap_or_else(|| panic!("{context}:{action} opens the panel with {control}"));
             assert!(focused(&h).is_some_and(|response| response.rect == rect), "{context}:{action} transfers focus to {control}");
+            if !pending {
+                let starting_cancel = focused(&h).unwrap().id;
+                assert_eq!(h.app.account.view().sign_in_state, SignInState::Starting);
+                set_view(&mut h, &view, |view| *view = waiting_view(true));
+                assert!(scenario::handle_at("account:sign_in_browser").is_some(), "the challenge's browser action appeared");
+                assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(starting_cancel), "{context} keeps focus as the challenge arrives");
+                h.frame(); // egui reads interaction rectangles from the previous pass.
+                let cancel = scenario::rect_of(control).expect("Cancel remains available while waiting");
+                let response = focused(&h).map(|response| (response.id, response.rect));
+                assert_eq!(response, Some((starting_cancel, cancel)), "{context} keeps focus on Cancel after the challenge arrives");
+            }
             h.call("ui.key", json!({"key": "Escape"}));
             tick(&mut h, 2);
             assert!(scenario::handle_at(control).is_none());

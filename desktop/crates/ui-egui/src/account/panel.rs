@@ -11,7 +11,7 @@ use crate::theme::Tokens;
 use crate::ui_kit::{BackingTooltipExt as _, Button, Container, FileView, Menu, Surface, Text, button, text};
 use web_time::Instant;
 
-use super::{AccountView, Action, SignInState, countdown};
+use super::{AccountView, Action, ConfirmationFrame, SignInState, countdown};
 
 const ACCOUNT_BUTTON: &str = "titlebar:account";
 const PANEL_REQUEST: &str = "account_panel_requested";
@@ -279,7 +279,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         }
         return;
     }
-    app.account.confirmation_drawn = false;
+    app.account.confirmation_frame = ConfirmationFrame::NotShown;
     let origin = ui.data_mut(|data| {
         data.remove_temp::<bool>(reported);
         data.remove_temp::<bool>(enter_focus);
@@ -410,9 +410,7 @@ fn signed_in_panel(
         sign_in_steps(app, ui, 2);
         ui.add_space(t.space_8);
         sign_in_confirmation(app, ui, view);
-        if !ui.is_sizing_pass() {
-            app.account.confirmation_drawn();
-        }
+        app.account.confirmation_frame = if ui.is_sizing_pass() { ConfirmationFrame::Sizing } else { ConfirmationFrame::Drawn };
         ui.add_space(t.space_16);
     }
     account_row(app, ui, view);
@@ -849,7 +847,13 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                     }
                     ui.add_space(t.space_8);
                 }
-                let response = button(ui, app.tr("account.sign_in_cancel"), Button::Normal);
+                // The challenge inserts other widgets ahead of Cancel. Keep its focus across
+                // that layout change by giving its scope an ID independent of widget order.
+                let response = ui
+                    .scope_builder(egui::UiBuilder::new().id(Id::new("account:sign_in_cancel")), |ui| {
+                        button(ui, app.tr("account.sign_in_cancel"), Button::Normal)
+                    })
+                    .inner;
                 publish("account:sign_in_cancel", &response);
                 focus_on_entry(&response, focus_on_open && (prompt.is_none() || expired));
                 if response.clicked() { Some(Action::CancelSignIn) } else { action }

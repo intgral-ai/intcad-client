@@ -465,8 +465,7 @@ pub struct State {
     /// The panel's **Signed in as …** confirmation; it lasts until the panel closes or a new
     /// attempt starts.
     confirmation: Confirmation,
-    /// The confirmation was drawn on this pass, outside popup sizing.
-    confirmation_drawn: bool,
+    confirmation_frame: ConfirmationFrame,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -475,6 +474,14 @@ enum Confirmation {
     None,
     Pending,
     Presented,
+}
+
+#[derive(Default)]
+enum ConfirmationFrame {
+    #[default]
+    NotShown,
+    Sizing,
+    Drawn,
 }
 
 impl Default for AccountView {
@@ -541,7 +548,7 @@ impl State {
             startup_waiting,
             signed_in_event: false,
             confirmation: Confirmation::None,
-            confirmation_drawn: false,
+            confirmation_frame: ConfirmationFrame::NotShown,
         }
     }
 
@@ -564,7 +571,7 @@ impl State {
         self.notice = None;
         self.signed_in_event = false;
         self.confirmation = Confirmation::None;
-        self.confirmation_drawn = false;
+        self.confirmation_frame = ConfirmationFrame::NotShown;
     }
 
     /// No web build may install an account port, even through a shared host entry point.
@@ -723,17 +730,16 @@ impl State {
         self.confirmation != Confirmation::None
     }
 
-    fn confirmation_drawn(&mut self) {
-        self.confirmation_drawn = true;
-    }
-
     /// Resolve the status fallback after the current UI pass knows what it presented.
     pub(crate) fn finish_confirmation_frame(&mut self) -> bool {
-        if std::mem::take(&mut self.confirmation_drawn) && self.signed_in_confirmation() {
-            self.confirmation = Confirmation::Presented;
-            return false;
+        match std::mem::take(&mut self.confirmation_frame) {
+            ConfirmationFrame::Sizing => false,
+            ConfirmationFrame::Drawn if self.signed_in_confirmation() => {
+                self.confirmation = Confirmation::Presented;
+                false
+            }
+            _ => std::mem::take(&mut self.confirmation) == Confirmation::Pending,
         }
-        std::mem::take(&mut self.confirmation) == Confirmation::Pending
     }
 
     /// Drain the host's end-of-session event after [`State::process_actions`], never from a
