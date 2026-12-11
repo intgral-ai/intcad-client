@@ -305,6 +305,7 @@ pub struct ProviderSession {
     account_id: String,
     access_token: Secret,
     refresh: Option<ProviderRefresh>,
+    email: Option<String>,
 }
 
 impl ProviderSession {
@@ -313,13 +314,19 @@ impl ProviderSession {
     /// It carries no product authority and must be verified by a trusted exchange before
     /// anything is persisted.
     pub(crate) fn from_authorized(account_id: String, access_token: Secret) -> Self {
-        Self { account_id, access_token, refresh: None }
+        Self { account_id, access_token, refresh: None, email: None }
     }
 
     /// The refreshable handoff from a device login that issued a refresh token and an access
     /// token expiry. Like [`Self::from_authorized`] it carries no product authority.
     pub(crate) fn from_authorized_refreshable(account_id: String, access_token: Secret, refresh_token: Secret, expires_at_unix_seconds: u64) -> Self {
-        Self { account_id, access_token, refresh: Some(ProviderRefresh { refresh_token, expires_at_unix_seconds }) }
+        Self { account_id, access_token, refresh: Some(ProviderRefresh { refresh_token, expires_at_unix_seconds }), email: None }
+    }
+
+    /// Attach the provider's display email, when the sign-in response carried one.
+    pub(crate) fn with_email(mut self, email: Option<String>) -> Self {
+        self.email = email;
+        self
     }
 
     pub fn account_id(&self) -> &str {
@@ -334,6 +341,11 @@ impl ProviderSession {
     pub fn refresh(&self) -> Option<&ProviderRefresh> {
         self.refresh.as_ref()
     }
+
+    /// The provider email to display for the signed-in account, when the sign-in carried one.
+    pub fn email(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
 }
 
 impl fmt::Debug for ProviderSession {
@@ -343,6 +355,7 @@ impl fmt::Debug for ProviderSession {
             .field("account_id", &self.account_id)
             .field("access_token", &"<redacted>")
             .field("refresh", &self.refresh.is_some())
+            .field("email", &self.email.is_some())
             .finish()
     }
 }
@@ -642,7 +655,9 @@ impl CredentialSession {
         Ok(())
     }
 
-    pub(crate) fn bound_product_session(&self, scope: &AuthenticatedHostScope, generation: u64) -> Option<Secret> {
+    /// Read the bearer only while the original scope and authority generation are still current.
+    /// This may read the secure store and belongs on a worker.
+    pub fn bound_product_session(&self, scope: &AuthenticatedHostScope, generation: u64) -> Option<Secret> {
         let (mut state, epoch) = self.lock_if_authorized()?;
         if epoch != generation || current_scope(&mut state).as_ref() != Some(scope) {
             return None;

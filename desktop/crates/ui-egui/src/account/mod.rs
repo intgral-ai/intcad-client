@@ -36,6 +36,10 @@ pub enum Action {
     CancelSignIn,
     SignOut,
     SwitchAccount,
+    /// The account panel became visible; the host may refresh a stale credit snapshot.
+    PanelOpened,
+    /// The person explicitly asked for fresh credits.
+    RefreshCredits,
 }
 
 /// Where an explicit desktop sign-in stands. The host fills this from its own worker; rendering
@@ -102,7 +106,7 @@ pub struct OwnModelView {
 }
 
 /// What the account UI shows. Only a host-composed [`AccountPort`] makes these values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountView {
     pub signed_in: bool,
     /// Show the explicit sign-in action; false without account support or during unconfirmed cleanup.
@@ -121,18 +125,56 @@ pub struct AccountView {
     /// The latest sign-out cleanup failed. The process stays fail-closed until a retry confirms it.
     pub sign_out_error: Option<RefusalCode>,
     pub account_label: Option<String>,
+    /// The provider display email from the identity record; `None` when unknown. It is display
+    /// data only: never log it, and [`AccountView`]'s `Debug` prints only whether one is known.
+    pub account_email: Option<String>,
     /// Credits a new billed operation may use; `None` when not known.
     pub available: Option<u64>,
     /// Credits held for operations still settling.
     pub held: u64,
     /// Held credits are still settling; say so beside the available amount.
     pub settling: bool,
+    /// When the last credit snapshot was taken, in seconds since the Unix epoch; `None` before
+    /// the first snapshot.
+    pub credits_at: Option<Timestamp>,
+    /// The last credit snapshot could not be refreshed; show it as not updated.
+    pub credits_stale: bool,
+    /// A credit refresh is due or running, so a bounded repaint is scheduled.
+    pub credits_refreshing: bool,
     /// Plain chat may run (an online, authorized session and an available model).
     pub chat_available: bool,
     /// Why billed tools are refused now, if they are.
     pub tool_blocked: Option<RefusalCode>,
     /// The own-model label, displayed separately from the product account.
     pub own_model_label: Option<String>,
+}
+
+impl std::fmt::Debug for AccountView {
+    /// The display email is person data: print only whether one is known, never its value.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccountView")
+            .field("signed_in", &self.signed_in)
+            .field("sign_in_visible", &self.sign_in_visible)
+            .field("sign_in_state", &self.sign_in_state)
+            .field("sign_in_prompt", &self.sign_in_prompt)
+            .field("sign_in_error", &self.sign_in_error)
+            .field("sign_out_pending", &self.sign_out_pending)
+            .field("sign_out_recovery", &self.sign_out_recovery)
+            .field("sign_out_error", &self.sign_out_error)
+            .field("account_label", &self.account_label)
+            .field("account_email", &self.account_email.as_ref().map(|_| "<redacted>"))
+            .field("available", &self.available)
+            .field("held", &self.held)
+            .field("settling", &self.settling)
+            .field("credits_at", &self.credits_at)
+            .field("credits_stale", &self.credits_stale)
+            .field("credits_refreshing", &self.credits_refreshing)
+            .field("chat_available", &self.chat_available)
+            .field("tool_blocked", &self.tool_blocked)
+            .field("own_model_label", &self.own_model_label)
+            .finish()
+    }
 }
 
 impl AccountView {
@@ -148,9 +190,13 @@ impl AccountView {
             sign_out_recovery: false,
             sign_out_error: None,
             account_label: None,
+            account_email: None,
             available: None,
             held: 0,
             settling: false,
+            credits_at: None,
+            credits_stale: false,
+            credits_refreshing: false,
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthRequired),
             own_model_label: None,
@@ -169,9 +215,13 @@ impl AccountView {
             sign_out_recovery: false,
             sign_out_error: None,
             account_label: None,
+            account_email: None,
             available: None,
             held: 0,
             settling: false,
+            credits_at: None,
+            credits_stale: false,
+            credits_refreshing: false,
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthUnavailable),
             own_model_label: None,
@@ -245,6 +295,12 @@ pub trait AccountPort: Send + Sync {
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal>;
     fn own_model_view(&self) -> Option<OwnModelView>;
 
+    /// The account panel became visible. The default has no credit surface.
+    fn panel_opened(&mut self) {}
+
+    /// The person explicitly asked for fresh credits. The default has no credit surface.
+    fn refresh_credits(&mut self) {}
+
     /// Take the host event that ends the old session's authority, if one occurred.
     ///
     /// The default is no event, so a port that never signs out needs no extra method. The desktop
@@ -260,9 +316,8 @@ pub trait AccountPort: Send + Sync {
         None
     }
 
-    /// A bounded startup check (such as restart verification) is still running, so the host
-    /// should wake the window within a bounded interval and read the cached view again. The
-    /// default has no startup work.
+    /// A bounded startup check is running or has a result awaiting adoption. The host should
+    /// wake the window within a bounded interval and read again. The default has no startup work.
     fn startup_waiting(&self) -> bool {
         false
     }
@@ -428,10 +483,8 @@ impl State {
     pub fn process_actions(&mut self) {
         let actions = std::mem::take(&mut self.pending);
         let Some(port) = self.port.as_mut() else { return };
-        // Sample before reading a snapshot. Completion between the two calls still gets a final
-        // wake, even if the snapshot has not caught up. Poll before actions so an already-finished
-        // login cannot be opened or canceled from the previous frame's prompt.
-        self.startup_waiting = port.startup_waiting();
+        // Poll before actions so an already-finished login cannot be opened or canceled from
+        // the previous frame's prompt.
         self.view = port.poll().unwrap_or_else(|| port.view());
         self.guide = Some(port.delete_account_guide());
         for action in actions {
@@ -464,8 +517,19 @@ impl State {
                     let result = port.switch_account();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
+                Action::PanelOpened => {
+                    port.panel_opened();
+                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    self.guide = Some(port.delete_account_guide());
+                }
+                Action::RefreshCredits => {
+                    port.refresh_credits();
+                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    self.guide = Some(port.delete_account_guide());
+                }
             }
         }
+        self.startup_waiting = port.startup_waiting();
     }
 
     /// A worker is still running, so the host should wake the window within a bounded interval
@@ -474,9 +538,8 @@ impl State {
         self.view.sign_in_state.pending()
     }
 
-    /// A bounded startup check (restart verification) was still running when the cached view was
-    /// sampled, so the host should wake the window once more and read again. No paint pass or
-    /// wake starts the check.
+    /// A bounded startup check (restart verification) needs another logic tick, so the host
+    /// should wake the window and read again.
     pub fn startup_waiting(&self) -> bool {
         self.startup_waiting
     }

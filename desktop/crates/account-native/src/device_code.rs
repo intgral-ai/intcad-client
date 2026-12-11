@@ -20,6 +20,7 @@ use intcad_entitlement::{CredentialError, CredentialErrorCode, Refusal, RefusalC
 use crate::credentials::{
     CredentialSession, MAX_ACCOUNT_BYTES, ProviderLogin, ProviderSession, auth_unavailable, has_control, safe_token, unavailable,
 };
+use crate::display_email::display_email;
 use crate::form::form_encode;
 use crate::http::Secret;
 use crate::token_expiry::access_token_expiry_unix;
@@ -205,6 +206,7 @@ struct DeviceCodeAuthorization {
     access_token: Secret,
     refresh_token: Secret,
     expires_at_unix_seconds: u64,
+    email: Option<String>,
 }
 
 /// Explicit device-code lifecycle over one shared credential session.
@@ -295,8 +297,9 @@ impl<T: DeviceCodeTransport> DeviceCodeFlow<T> {
                 .ok_or_else(|| auth_unavailable("the sign-in service returned an invalid account"))?
                 .to_owned();
             let expires_at_unix_seconds = token_expiry_seconds(&value, access_token.expose_secret())?;
+            let email = display_email(&value);
             self.pending = None;
-            self.authorized = Some(DeviceCodeAuthorization { account_id, access_token, refresh_token, expires_at_unix_seconds });
+            self.authorized = Some(DeviceCodeAuthorization { account_id, access_token, refresh_token, expires_at_unix_seconds, email });
             return Ok(DeviceCodePoll::Authorized);
         }
         if status != 400 {
@@ -352,7 +355,8 @@ impl<T: DeviceCodeTransport> DeviceCodeFlow<T> {
             authorization.access_token.clone(),
             authorization.refresh_token.clone(),
             authorization.expires_at_unix_seconds,
-        ))
+        )
+        .with_email(authorization.email.clone()))
     }
 
     /// Persist the authorized provider login into the shared credential store. This does not
