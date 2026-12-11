@@ -192,7 +192,11 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
 
 /// Keep the save snapshot for one background record job. A job already running keeps only the
 /// latest snapshot; an older queued one is superseded by design.
-fn after_save(app: &mut SolveApp, capture: SavedCapture) {
+///
+/// A capture error — including `snapshot_saved` refusing bytes that grew past the design limit
+/// after the save itself succeeded — is reported as "not recorded"; the save is never failed.
+/// Public so the desktop host test can drive exactly that branch.
+pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
     match capture {
         None => {}
         Some(Ok(snapshot)) => {

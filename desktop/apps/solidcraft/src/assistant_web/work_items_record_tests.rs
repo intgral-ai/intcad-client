@@ -256,6 +256,35 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
 }
 
 #[test]
+fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
+    let mut host = Host::new("snapshot-limit");
+    let head = host.head();
+    // The save worker takes the snapshot before reporting the save. If the bytes grow past the
+    // design limit in between, `snapshot_saved` refuses them with `Err(UnsafeFile)`; the window
+    // must show the save as made and the record as refused, never the save as failed.
+    let reason = format!("`{}` is larger than the configured design limit", host.relative());
+    ui::save_job::after_save(&mut host.app, Some(Err(reason.clone())));
+
+    let status = ui::save_job::record_status(&host.app).expect("a record attempt was reported");
+    assert_eq!(status.path.as_deref(), host.design.to_str());
+    match &status.view {
+        ui::save_job::RecordStateView::NotRecorded { reason: got, retryable, identity } => {
+            assert_eq!(got, &reason);
+            assert!(retryable, "a later save may be recorded after the design shrinks");
+            assert!(!identity);
+        }
+        other => panic!("{other:?}"),
+    }
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["reason"], reason, "{state}");
+    assert!(!host.app.session.is_dirty(), "the save itself stays made");
+    assert!(host.app.status.as_ref().is_some_and(|(_, _, error)| !*error),
+        "not a failed save: {:?}", host.app.status);
+    assert_eq!(host.head(), head, "no commit was attempted");
+}
+
+#[test]
 fn record_missing_identity_offers_the_identity_form_and_records_after_it() {
     let global = std::env::temp_dir().join(format!("intcad-record-identity-{}", std::process::id()));
     std::fs::create_dir_all(&global).unwrap();
