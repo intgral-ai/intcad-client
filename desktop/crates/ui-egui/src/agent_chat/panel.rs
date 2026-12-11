@@ -952,18 +952,11 @@ fn unavailable(app: &mut SolveApp, ui: &mut egui::Ui) {
     });
 }
 
-/// Whether the production native shell shows its own product-account prompt above the web view.
-/// It reads the cached account snapshot only; no port call happens on a paint pass.
-#[cfg(not(target_arch = "wasm32"))]
-fn web_sign_in_needed(app: &SolveApp) -> bool {
-    app.account.is_installed() && app.account.view().product_sign_in_required()
-}
-
 /// Reserve a visible strip above the native web view for the local sign-in prompt. The web view
 /// is placed below this strip, so the prompt cannot be hidden underneath it.
 #[cfg(not(target_arch = "wasm32"))]
 fn web_sign_in_strip(app: &mut SolveApp, ui: &mut egui::Ui, rect: &mut Rect) {
-    if !web_sign_in_needed(app) || rect.height() <= 0.0 {
+    if rect.height() <= 0.0 {
         return;
     }
     let t = Tokens::get();
@@ -2985,13 +2978,13 @@ mod tests {
     #[test]
     fn production_web_shell_reserves_a_visible_sign_in_prompt_for_a_signed_out_desktop() {
         let mut app = crate::test_support::sample_app();
-        assert!(!web_sign_in_needed(&app), "no installed port needs no prompt");
-        app.account = crate::account::State::with_port(Box::new(crate::account::tests::FakeAccountPort::signed_out(Default::default())));
-        assert!(web_sign_in_needed(&app));
         let ctx = crate::fonts::test_context();
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
         crate::scenario::clear_handles();
         let mut rect = egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(580.0, 380.0));
+        crate::test_support::frame(&ctx, input.clone(), |ui| web_sign_in_strip(&mut app, ui, &mut rect));
+        assert_eq!(rect.top(), 20.0, "no installed port needs no prompt");
+        app.account = crate::account::State::with_port(Box::new(crate::account::tests::FakeAccountPort::signed_out(Default::default())));
         let mut output = crate::test_support::frame(&ctx, input, |ui| {
             web_sign_in_strip(&mut app, ui, &mut rect);
         });
