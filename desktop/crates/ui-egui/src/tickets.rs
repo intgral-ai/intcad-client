@@ -180,6 +180,8 @@ pub struct State {
     events: Vec<Event>,
     /// Why the tickets could not be read or a button's step was refused.
     pub error: Option<String>,
+    /// Why the last version-history setup attempt failed, kept beside the setup banner.
+    work_items_setup_error: Option<String>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -327,10 +329,20 @@ pub fn project_changed(app: &mut SolveApp) {
     app.tickets.seen = None;
     app.tickets.last_states = None;
     app.tickets.started_bodies.clear();
+    app.tickets.work_items_setup_error = None;
     #[cfg(not(target_arch = "wasm32"))]
     app.tickets.work_items.observe(None);
     #[cfg(not(target_arch = "wasm32"))]
     work_items_record::changed(app);
+}
+
+/// A version-history setup attempt finished: keep `error` beside the setup banner and re-read the
+/// repository, so the page shows the state the attempt left (a repository made but no baseline)
+/// instead of the state before it started. `None` is a success.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
+    project_changed(app);
+    app.tickets.work_items_setup_error = error;
 }
 
 /// Read the saved-changes banner again after a record, recovery or refresh.
@@ -1434,6 +1446,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
+            "workItemsSetupError": app.tickets.work_items_setup_error,
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
             "workItemsRecord": crate::save_job::record_page(app),
             "workItemsUnrecorded": work_items_record::page(app),
@@ -1495,6 +1508,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "workItemsContext": tickets.work_items.context(),
         "workItemsThirdRetained": tickets.third_retained,
         "workItemsSetup": work_items_setup,
+        "workItemsSetupError": tickets.work_items_setup_error,
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),

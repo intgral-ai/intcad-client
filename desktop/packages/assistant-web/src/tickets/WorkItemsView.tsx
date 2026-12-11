@@ -31,11 +31,12 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
-        <Button size="sm" icon={<Plus />} disabled>{words.workItemsNew}</Button>
+        <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
+          {state.workItemsSetupError && <p role="alert" className="w-full break-words text-xs text-destructive-foreground">{state.workItemsSetupError}</p>}
           <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
             {words.workItemsSetupAction}
           </Button>
@@ -51,10 +52,10 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
   );
 }
 
-export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded }: {
-  view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+  view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: string | null;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -322,6 +323,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
+            {setupError && <p role="alert" className="w-full break-words text-xs text-destructive-foreground">{setupError}</p>}
             <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
               {words.workItemsSetupAction}
             </Button>
@@ -420,9 +422,11 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         ))}
         {!detail ? (
           <>
-          {canWrite && view.createBase && (
-            <Button ref={newDefinition} className="mb-3" size="sm" variant="primary" icon={<Plus />}
-              disabled={commentBlocksDefinition} onClick={() => {
+          {canWrite && (
+            <Button ref={newDefinition} className="mb-3" size="sm" variant={view.createBase ? 'primary' : 'default'} icon={<Plus />}
+              disabled={!view.createBase || commentBlocksDefinition}
+              title={view.createBase ? undefined : words.workItemsSetupHint}
+              onClick={() => {
                 if (!view.createBase) return;
                 openDefinition({ operation: 'create', pin: view.createBase });
               }}>{words.workItemsNew}</Button>

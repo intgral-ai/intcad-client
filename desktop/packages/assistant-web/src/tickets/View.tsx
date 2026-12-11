@@ -114,6 +114,7 @@ export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+    setupError={state.workItemsSetupError}
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}

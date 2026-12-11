@@ -920,6 +920,7 @@ export interface TicketsState {
   project: boolean;
   /** The project is known but has no repository at its root yet. */
   workItemsSetup?: boolean;
+  workItemsSetupError?: string | null;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;

@@ -392,6 +392,54 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
 }
 
 #[test]
+fn a_failed_baseline_keeps_the_setup_banner_and_disables_new_work_item() {
+    let mut host = Host::new();
+    let root = host.project("FailedSetup");
+    let before = host.state();
+    assert_eq!(before["workItemsSetup"], Value::Bool(true), "setup starts from a project with no repository");
+    assert!(before["workItems"].is_null(), "there is no Work Items view before a repository exists");
+
+    // Leave the repository the failed attempt leaves: `git init` succeeded, HEAD is unborn, and
+    // the private state path cannot be made (the failure the page must recover from).
+    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
+    enter_identity(host.app.new_project_baseline.as_mut().expect("the setup step opens"));
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.frame_at(screen.size(), Vec::new());
+    host.frame_at(screen.size(), Vec::new());
+    let at = ui::scenario::handle_at("dialog:ok").expect("the dialog's OK is visible");
+    host.frame_at(screen.size(), vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        host.frame_at(screen.size(), vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+
+    host.frame_at(screen.size(), Vec::new());
+    host.frame_at(screen.size(), Vec::new());
+    let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
+    let error = failed.confirm_error.clone().expect("a failed confirm shows its error text");
+    assert!(error.contains("intcad-work-items") || error.contains("lock") || error.contains("directory"), "{error}");
+    let rect = ui::scenario::rect_of("dialog:report:baseline_confirm_error").expect("the error text is laid out");
+    assert!(screen.contains_rect(rect), "the failed confirm's error must be visible at 1024x720: {rect:?}");
+    host.app.new_project_baseline = None;
+
+    let state = host.state();
+    assert_eq!(state["workItemsSetupError"], Value::String(error), "the page keeps the failure reason");
+    assert_eq!(state["workItems"]["baselineMissing"], Value::Bool(true), "the banner returns from the repository state");
+    assert!(state["workItems"]["createBase"].is_null(), "no creation pin exists without a baseline");
+    assert!(state["workItemsSetup"].is_null(), "the setup entry lives in the Work Items view now");
+
+    // The banner and a visibly disabled New Work Item are what the page renders for this state;
+    // the browser fixture checks the same state next to this test's JSON.
+}
+
+#[test]
 fn new_project_set_identity_action_opens_the_same_form() {
     let mut host = Host::new();
     let root = host.project("SetIdentity");
