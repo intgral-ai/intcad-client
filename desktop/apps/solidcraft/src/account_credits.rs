@@ -167,6 +167,18 @@ impl CreditSchedule {
     pub(crate) fn reset(&mut self) {
         *self = Self::new();
     }
+
+    /// A settlement deadline or a running fetch will update the view within a bounded time.
+    pub(crate) fn pending(&self) -> bool {
+        self.running || self.settle_at.is_some()
+    }
+
+    /// Test-only: move the last successful fetch into the past so a host test can observe the
+    /// panel staleness boundary without waiting [`PANEL_STALE_AFTER`] of wall time.
+    #[cfg(test)]
+    pub(crate) fn age_last_success(&mut self, by: Duration) {
+        self.last_success = self.last_success.and_then(|at| at.checked_sub(by));
+    }
 }
 
 #[cfg(test)]
@@ -361,5 +373,18 @@ mod tests {
         assert!(schedule.on_activation(t));
         assert!(schedule.on_panel_open(t));
         assert!(schedule.on_refresh(t));
+    }
+
+    #[test]
+    fn pending_tracks_a_running_fetch_or_settlement_deadline() {
+        let mut schedule = CreditSchedule::new();
+        let t = Instant::now();
+        assert!(!schedule.pending(), "an idle schedule needs no bounded repaint");
+        schedule.on_settlement(1, t);
+        assert!(schedule.pending(), "the settlement debounce is pending");
+        schedule.started(t);
+        assert!(schedule.pending(), "the running fetch is pending");
+        schedule.finished(true, t);
+        assert!(!schedule.pending(), "an idle schedule after a finished fetch is quiet");
     }
 }

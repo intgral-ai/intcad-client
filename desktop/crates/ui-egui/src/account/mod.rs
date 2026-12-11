@@ -33,6 +33,10 @@ pub enum Action {
     CancelSignIn,
     SignOut,
     SwitchAccount,
+    /// The account panel became visible; the host may refresh a stale credit snapshot.
+    PanelOpened,
+    /// The person explicitly asked for fresh credits.
+    RefreshCredits,
 }
 
 /// Where an explicit desktop sign-in stands. The host fills this from its own worker; rendering
@@ -288,6 +292,12 @@ pub trait AccountPort: Send + Sync {
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal>;
     fn own_model_view(&self) -> Option<OwnModelView>;
 
+    /// The account panel became visible. The default has no credit surface.
+    fn panel_opened(&mut self) {}
+
+    /// The person explicitly asked for fresh credits. The default has no credit surface.
+    fn refresh_credits(&mut self) {}
+
     /// Take the host event that ends the old session's authority, if one occurred.
     ///
     /// The default is no event, so a port that never signs out needs no extra method. The desktop
@@ -506,6 +516,16 @@ impl State {
                 Action::SwitchAccount => {
                     let result = port.switch_account();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
+                }
+                Action::PanelOpened => {
+                    port.panel_opened();
+                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    self.guide = Some(port.delete_account_guide());
+                }
+                Action::RefreshCredits => {
+                    port.refresh_credits();
+                    self.view = port.poll().unwrap_or_else(|| port.view());
+                    self.guide = Some(port.delete_account_guide());
                 }
             }
         }
