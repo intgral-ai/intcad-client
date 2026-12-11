@@ -21,7 +21,7 @@ use windows_sys::Win32::{
             SetInformationJobObject, TerminateJobObject,
         },
         Pipes::PeekNamedPipe,
-        Threading::{CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME},
+        Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME},
     },
 };
 
@@ -51,8 +51,11 @@ impl Job {
 
     /// The caller retains the process handle even when subsequent setup fails,
     /// so it can terminate and reap the still-suspended child.
+    /// `creation_flags` replaces earlier flags, so this sets `CREATE_NO_WINDOW` again: Git's
+    /// `cmd\git.exe` launcher must get a hidden console, or it can be killed with
+    /// `0xC000013A` while its own console closes after the real Git has exited (#99).
     pub fn spawn_suspended(&self, command: &mut Command) -> io::Result<Child> {
-        command.creation_flags(CREATE_SUSPENDED).spawn()
+        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).spawn()
     }
 
     pub fn start(&self, child: &Child, until: Instant) -> io::Result<()> {

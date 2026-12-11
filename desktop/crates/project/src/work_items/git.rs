@@ -1182,7 +1182,7 @@ fn run_definition_protocol(
 
 /// The installed Git version.
 pub fn version() -> Result<Version, GitError> {
-    let output = Command::new("git")
+    let output = crate::path::git_program()
         .arg("version")
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")

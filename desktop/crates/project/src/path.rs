@@ -80,9 +80,30 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
 /// that needs a working directory starts here; path arguments are reduced with [`plain_path`]
 /// where they are built. The version probe has no working directory and starts Git directly.
 pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
-    let mut command = std::process::Command::new("git");
+    let mut command = git_program();
     command.current_dir(plain_path(directory)?);
     Ok(command)
+}
+
+/// `CREATE_NO_WINDOW`: a console child of the GUI app gets a hidden console instead of a new one.
+#[cfg(any(windows, test))]
+pub(crate) const GIT_CREATION_FLAGS: u32 = 0x0800_0000;
+
+/// Every Git process the app starts. On Windows `git` resolves to Git for Windows' `cmd\git.exe`
+/// launcher. Started from the GUI app without `CREATE_NO_WINDOW`, the launcher gets a console of its
+/// own and is killed with `0xC000013A` (STATUS_CONTROL_C_EXIT) while that console closes, after the
+/// real Git has already exited 0; the app then saw a failure (#99, Windows 11, Git 2.56.1).
+/// A hidden console has no window to close. Children that set their own flags (the bounded history
+/// process) must include `GIT_CREATION_FLAGS`, because `creation_flags` replaces earlier flags.
+pub(crate) fn git_program() -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(GIT_CREATION_FLAGS);
+    }
+    command
 }
 
 /// The Windows rule over text, so it is testable on every platform.
@@ -377,5 +398,15 @@ mod tests {
         assert_eq!(windows_relative_text(r"C:\Repository\A.sc", r"C:\Repo"), None);
         assert_eq!(windows_relative_text(r"D:\Repo\A.sc", r"C:\Repo"), None);
         assert_eq!(windows_relative_text(r"C:\Repo", r"C:\Repo"), None);
+    }
+
+    #[test]
+    fn git_starts_with_a_hidden_console_on_windows() {
+        // windows-sys `CREATE_NO_WINDOW`; the history crate passes the same flag with CREATE_SUSPENDED.
+        assert_eq!(GIT_CREATION_FLAGS, 0x0800_0000);
+        // Every Git command still starts plain `git` in the plain working directory.
+        let command = git_command_in(Path::new("/tmp")).unwrap();
+        assert_eq!(command.get_program(), "git");
+        assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
     }
 }
