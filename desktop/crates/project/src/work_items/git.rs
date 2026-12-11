@@ -618,8 +618,8 @@ impl Git {
         Ok(path)
     }
 
-    /// Locate a private path without creating it.
-    pub(crate) fn private_path(&self, name: &str) -> PathBuf {
+    /// Locate a private path without creating it. Read-only: never write through this path.
+    pub(crate) fn private_read_path(&self, name: &str) -> PathBuf {
         self.git_dir.join("intcad-work-items").join(name)
     }
 
@@ -1207,12 +1207,32 @@ fn test_global_config() -> Option<&'static Path> {
         .as_deref()
 }
 
+/// Whether Windows metadata describes a reparse point (junction or other link). Kept as a pure
+/// attribute predicate so the Windows rule is unit-testable without creating a junction.
+#[cfg(windows)]
+fn is_reparse_attributes(attributes: u32) -> bool {
+    attributes & 0x0000_0400 != 0
+}
+
+#[cfg(windows)]
+fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    is_reparse_attributes(metadata.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn ensure_private_directory(path: &Path) -> Result<(), GitError> {
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(GitError::Repository(format!(
-            "the Work Items state path `{}` is a symlink; refusing to write through it",
-            path.display()
-        ))),
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+            Err(GitError::Repository(format!(
+                "the Work Items state path `{}` is a symlink or reparse point; refusing to write through it",
+                path.display()
+            )))
+        }
         Ok(metadata) if !metadata.is_dir() => Err(GitError::Repository(format!(
             "the Work Items state path `{}` is not a directory",
             path.display()
@@ -1272,6 +1292,14 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_attribute_predicate_matches_the_file_attribute_flag() {
+        assert!(is_reparse_attributes(0x0000_0400));
+        assert!(!is_reparse_attributes(0));
+        assert!(is_reparse_attributes(0x0000_0400 | 0x10));
+    }
 
     #[test]
     #[cfg(any(unix, windows))]

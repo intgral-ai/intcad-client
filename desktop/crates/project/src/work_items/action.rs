@@ -4,11 +4,17 @@
 //! exactly one ordinary commit if the tree changed. A failure keeps the pending bytes and the old
 //! bytes outside tracked paths so a person can inspect and retry the same action.
 //!
-//! Threat model: a project's `.git` may come from someone else. Nothing in `.git` may make the
-//! app write outside `.git/intcad-work-items/` or the selected work-tree files, follow a symlink
-//! while writing, or read outside the repository. Archive files are digest-named, directories
-//! are checked component by component, and symlinks are refused. Paths outside this model
-//! (for example a malicious `.git` that itself is a mount point) are out of scope.
+//! Threat model (narrowed):
+//! 1. Writes are contained: nothing Work Items creates or writes under `.git` (including Git's
+//!    worktree admin directories) or in the worktree follows a symlink, junction or other
+//!    reparse point, and nothing is written outside `.git/intcad-work-items/`, the Git admin
+//!    directory of a worktree this app created, or the selected worktree files.
+//! 2. Worktree file contents that can enter a commit are read only through the contained
+//!    no-follow reader.
+//! 3. Private state (journals, receipts, reviews, checkpoints) is trusted only as hints: a
+//!    crafted record cannot cause a write outside (1). Reads of private state may follow Git's
+//!    own layout like Git itself does (alternates, gitdir files); that is out of scope.
+//! 4. Concurrent external Git commands during cleanup are out of scope.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -389,7 +395,7 @@ impl<'a> Writer<'a> {
             }
             #[cfg(test)]
             tests::interrupt_at("before-install");
-            install(&staged)?;
+            install(self.git.root(), &staged)?;
             let mut add_args: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
             for (path, _) in changes {
                 add_args.push(format!(":(literal){path}"));
@@ -884,15 +890,54 @@ struct Staged {
     destination: PathBuf,
 }
 
-fn install(staged: &[Staged]) -> Result<(), ActionError> {
+fn install(root: &Path, staged: &[Staged]) -> Result<(), ActionError> {
     for entry in staged {
         if let Some(parent) = entry.destination.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                ActionError::Io(format!("could not make `{}`: {error}", parent.display()))
+            // Create/verify every parent under the worktree root; never follow a link/reparse.
+            let relative = parent.strip_prefix(root).map_err(|_| {
+                ActionError::UnsafeFile(format!("`{}` is outside the work tree", parent.display()))
             })?;
+            let mut current = root.to_path_buf();
+            for component in relative.components() {
+                let std::path::Component::Normal(name) = component else {
+                    return Err(ActionError::Path(entry.path.clone()));
+                };
+                current.push(name);
+                match std::fs::symlink_metadata(&current) {
+                    Ok(metadata)
+                        if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) =>
+                    {
+                        return Err(ActionError::UnsafeFile(format!(
+                            "`{}` is a symlink or reparse point; refusing to install through it",
+                            current.display()
+                        )));
+                    }
+                    Ok(metadata) if metadata.is_dir() => {}
+                    Ok(_) => {
+                        return Err(ActionError::Io(format!(
+                            "`{}` is not a directory",
+                            current.display()
+                        )));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&current).map_err(|error| {
+                            ActionError::Io(format!("could not make `{}`: {error}", current.display()))
+                        })?;
+                    }
+                    Err(error) => return Err(ActionError::Io(error.to_string())),
+                }
+            }
         }
         match &entry.stage {
             Some(stage) => {
+                if std::fs::symlink_metadata(&entry.destination)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink() || metadata_is_reparse(&metadata))
+                {
+                    return Err(ActionError::UnsafeFile(format!(
+                        "`{}` is a symlink or reparse point; refusing to overwrite it",
+                        entry.destination.display()
+                    )));
+                }
                 std::fs::rename(stage, &entry.destination).map_err(|error| {
                     ActionError::Io(format!(
                         "could not install `{}` atomically: {error}",
@@ -1520,15 +1565,25 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
 /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
 /// never read here: what Record now offers is what the committed project declared.
 fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
-    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+    // Check the object size before loading it. The manifest only decides which tracked JSON
+    // designs Record now may list; an oversized one lists nothing.
+    let spec = format!("{head}:.intcad/project.toml");
+    let size = git.output(&["cat-file", "-s", &spec]).ok().filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok());
+    let Some(size) = size else {
+        return std::collections::BTreeSet::new();
+    };
+    if size > MAX_MANIFEST_BYTES {
+        eprintln!(
+            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {size} bytes is over the 1 MiB manifest limit"
+        );
+        return std::collections::BTreeSet::new();
+    }
     let Ok(Some(bytes)) = git.blob(head, ".intcad/project.toml") else {
         return std::collections::BTreeSet::new();
     };
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        eprintln!(
-            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {} bytes is over the 1 MiB manifest limit",
-            bytes.len()
-        );
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return std::collections::BTreeSet::new();
     }
     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -1924,6 +1979,10 @@ fn record_adoption(
     if let Err(error) = tests::move_branch_after_journal(git) {
         return not_recorded(error.to_string(), true);
     }
+    #[cfg(test)]
+    if let Err(error) = tests::stage_unrelated_after_journal(git) {
+        return not_recorded(error.to_string(), true);
+    }
 
     // Set only after `update_ref` returned success. No later read may turn a published commit
     // into an index rollback: the branch already holds the bytes, and `recover` must decide.
@@ -2067,9 +2126,36 @@ fn record_adoption(
                         false,
                     );
                 }
-                // The journal is gone and the index is back at the baseline: nothing needs
-                // recovery. A fresh snapshot (for example after an expected-old ref race) can
-                // retry immediately.
+                // The journal is gone and the selected entries are back at HEAD. An unrelated
+                // staged entry (the same thing the pre-staged gate names) still makes a retry
+                // dishonest until the person resolves it.
+                let staged = match git.blocking_status() {
+                    Ok(entries) => entries
+                        .into_iter()
+                        .filter(|entry| {
+                            entry.code.as_bytes().first().is_some_and(|byte| !matches!(byte, b' ' | b'?'))
+                        })
+                        .map(|entry| format!("{} {}", entry.code, entry.path))
+                        .collect::<Vec<_>>(),
+                    Err(inspect) => {
+                        return not_recorded(
+                            format!(
+                                "recording failed ({error}); the index could not be inspected after restoring ({inspect}); run recovery before recording again"
+                            ),
+                            false,
+                        );
+                    }
+                };
+                if !staged.is_empty() {
+                    return not_recorded(
+                        format!(
+                            "recording failed ({error}); the index also has staged entries ({}); commit or unstage them, then retry",
+                            staged.join(", ")
+                        ),
+                        false,
+                    );
+                }
+                // A fresh snapshot (for example after an expected-old ref race) can retry.
                 return not_recorded(error.to_string(), true);
             }
             // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
@@ -2143,6 +2229,11 @@ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, 
 /// that (a) every selected index entry is still either the journal base or the staged saved blob
 /// (never a concurrent user change), and (b) HEAD holds either the base or the saved blob at that
 /// path. Otherwise leave the index untouched and report a state that needs explicit recovery.
+///
+/// A person staging exactly the saved blob at the selected path is indistinguishable from this
+/// app's own staging; that entry is restored to HEAD, while the work-tree bytes remain saved.
+/// These checks are not atomic against a concurrent external Git command; such interleavings are
+/// outside the threat model.
 fn restore_adoption_index_to_head(git: &Git, plans: &[AdoptionPlan]) -> Result<(), ActionError> {
     let head = git.resolve("HEAD")?;
     let head_tree = git.commit_tree(&head)?;
@@ -2319,7 +2410,7 @@ fn adoption_commit_matches(
 }
 
 fn active_journal_exists(git: &Git) -> bool {
-    let directory = git.private_path("journal");
+    let directory = git.private_read_path("journal");
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
@@ -2894,9 +2985,26 @@ fn archive_action(
     Ok(())
 }
 
+#[cfg(windows)]
+fn reparse_attributes(attributes: u32) -> bool {
+    attributes & 0x0000_0400 != 0
+}
+
+#[cfg(windows)]
+fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    reparse_attributes(metadata.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Write one file below an archive root without following links and without overwriting.
-/// Every intermediate component is checked with `symlink_metadata`; the final file is opened
-/// with `create_new` and, on Unix, `O_NOFOLLOW`. Nested directories are fsynced as they are made.
+/// Every intermediate component is checked with `symlink_metadata` (a Windows reparse point is
+/// refused too); the final file is opened with `create_new` and, on Unix, `O_NOFOLLOW`. Nested
+/// directories are fsynced as they are made.
 fn archive_destination(git: &Git, root: &Path, relative: &str) -> Result<PathBuf, ActionError> {
     safe_path(relative)?;
     let components: Vec<&str> = relative.split('/').collect();
@@ -2907,9 +3015,9 @@ fn archive_destination(git: &Git, root: &Path, relative: &str) -> Result<PathBuf
             return Ok(path);
         }
         match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+            Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
                 return Err(ActionError::Verification(format!(
-                    "the recovery archive path `{}` is a symlink; refusing to write through it",
+                    "the recovery archive path `{}` is a symlink or reparse point; refusing to write through it",
                     path.display()
                 )));
             }
@@ -2978,9 +3086,9 @@ fn write_or_verify_archive_file(
 ) -> Result<PathBuf, ActionError> {
     let path = archive_destination(git, root, relative)?;
     match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
             return Err(ActionError::Verification(format!(
-                "the recovery archive file `{}` is a symlink; refusing to write through it",
+                "the recovery archive file `{}` is a symlink or reparse point; refusing to write through it",
                 path.display()
             )));
         }
@@ -3024,9 +3132,9 @@ fn write_or_verify_archive_json(
 ) -> Result<PathBuf, ActionError> {
     let path = archive_destination(git, root, relative)?;
     match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
             return Err(ActionError::Verification(format!(
-                "the recovery archive manifest `{}` is a symlink; refusing to write through it",
+                "the recovery archive manifest `{}` is a symlink or reparse point; refusing to write through it",
                 path.display()
             )));
         }
@@ -3079,9 +3187,22 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
     let mut file = options.open(path).map_err(|error| {
         ActionError::Io(format!("could not create `{}`: {error}", path.display()))
     })?;
+    if metadata_is_reparse(&file.metadata().map_err(|error| {
+        ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))
+    })?) {
+        return Err(ActionError::Verification(format!(
+            "`{}` is a reparse point; refusing to write through it",
+            path.display()
+        )));
+    }
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| {
@@ -3103,13 +3224,71 @@ fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
     Ok(())
 }
 
+/// Write one selected work-tree file through the contained path/write checks. Used by the
+/// integration's third-result choice; the caller has already resolved the path from a conflict.
+pub(super) fn write_worktree_file(root: &Path, path: &str, bytes: &[u8]) -> Result<(), ActionError> {
+    safe_path(path)?;
+    write_synced(&root.join(path), bytes)
+}
+
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| ActionError::Io(error.to_string()))?;
+    // Every parent component is created or verified without following a link/reparse point.
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if current == path {
+            break;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+                return Err(ActionError::UnsafeFile(format!(
+                    "`{}` is a symlink or reparse point; refusing to write through it",
+                    current.display()
+                )));
+            }
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(ActionError::Io(format!(
+                    "`{}` is not a directory",
+                    current.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current).map_err(|error| {
+                    ActionError::Io(format!("could not create `{}`: {error}", current.display()))
+                })?;
+            }
+            Err(error) => {
+                return Err(ActionError::Io(format!(
+                    "could not inspect `{}`: {error}",
+                    current.display()
+                )));
+            }
+        }
     }
-    let mut file = std::fs::File::create(path).map_err(|error| {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    let mut file = options.open(path).map_err(|error| {
         ActionError::Io(format!("could not write `{}`: {error}", path.display()))
     })?;
+    if metadata_is_reparse(&file.metadata().map_err(|error| {
+        ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))
+    })?) {
+        return Err(ActionError::UnsafeFile(format!(
+            "`{}` is a reparse point; refusing to write through it",
+            path.display()
+        )));
+    }
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| {
@@ -3234,6 +3413,18 @@ mod tests {
             .map_err(|error| ActionError::Io(error.to_string()))?;
         std::fs::write(git.root().join(path), b"moved elsewhere\n")
             .map_err(|error| ActionError::Io(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Stage an unrelated file after the journal was written, without moving the branch.
+    pub(super) fn stage_unrelated_after_journal(git: &Git) -> Result<(), ActionError> {
+        if std::env::var_os("INTCAD_TEST_STAGE_UNRELATED").is_none() {
+            return Ok(());
+        }
+        let path = "unrelated-staged.txt";
+        std::fs::write(git.root().join(path), b"staged by the test\n")
+            .map_err(|error| ActionError::Io(error.to_string()))?;
+        git.text_without_hooks(&["add", "--", path])?;
         Ok(())
     }
 
@@ -4771,6 +4962,29 @@ mod tests {
         std::fs::remove_dir_all(parent).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn third_editor_storage_refuses_symlinked_private_directories() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let private = git.git_dir().join("intcad-work-items");
+        let outside = crate::work_items::test_support::Temp::new("editor-state-outside").keep();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &private).unwrap();
+        let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
+        assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        std::fs::remove_file(&private).unwrap();
+
+        std::fs::create_dir(&private).unwrap();
+        std::os::unix::fs::symlink(&outside, private.join("editor-state")).unwrap();
+        let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
+        assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn safe_path_refuses_platform_prefixes_control_and_git_components() {
         for path in [
@@ -5163,7 +5377,7 @@ mod tests {
 
         let outcomes = recover(&git).unwrap();
         assert!(matches!(outcomes.as_slice(), [Recovery::SavedNotRecorded { .. }]), "{outcomes:?}");
-        assert!(!git.private_path("recovery").exists() || std::fs::read_dir(git.private("recovery").unwrap()).unwrap().next().is_none(),
+        assert!(!git.private_read_path("recovery").exists() || std::fs::read_dir(git.private("recovery").unwrap()).unwrap().next().is_none(),
             "no archive is made when the worktree holds B");
         assert_eq!(std::fs::read(&design).unwrap(), b"saved B stays here\n");
         std::fs::remove_dir_all(parent).unwrap();
@@ -5311,6 +5525,26 @@ mod tests {
     }
 
     #[test]
+    fn oversized_head_manifest_lists_no_json_designs() {
+        let (parent, root, _) = scratch_project("oversize-manifest");
+        let git = Git::open(&root).unwrap();
+        let mut manifest = std::fs::read_to_string(root.join(".intcad/project.toml")).unwrap();
+        manifest = manifest.replace("designs = [\"Box.sc\"]", "designs = [\"Box.sc\", \"Design.json\"]");
+        manifest.push_str("\n#");
+        manifest.push_str(&"x".repeat(1024 * 1024 + 1));
+        std::fs::write(root.join(".intcad/project.toml"), manifest).unwrap();
+        std::fs::write(root.join("Design.json"), b"{\"not\":\"loaded\"}\n").unwrap();
+        git.text(&["add", "--all"]).unwrap();
+        git.text(&["commit", "-qm", "oversized manifest"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        assert!(
+            head_manifest_json_designs(&git, &head).is_empty(),
+            "an oversized manifest is refused before its blob is loaded"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn forged_native_design_flag_does_not_bypass_the_record_check() {
         let (parent, root, _) = scratch_project("forged-native-flag");
         let git = Git::open(&root).unwrap();
@@ -5454,6 +5688,48 @@ mod tests {
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved across a branch race\n");
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn clean_pre_ref_failure_with_unrelated_staged_entry_is_not_retryable() {
+        let (parent, root, design) = scratch_project("adopt-staged-other");
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved design\n").unwrap();
+        let outcome_path = parent.join("staged-other-outcome.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_staged_other_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+            .env("INTCAD_TEST_MOVE_BRANCH_AFTER_JOURNAL", "1")
+            .env("INTCAD_TEST_STAGE_UNRELATED", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "notRecorded", "{value}");
+        assert_eq!(value["retryable"], false, "{value}");
+        assert!(value["reason"].as_str().unwrap().contains("unrelated-staged.txt"), "{value}");
+        assert_eq!(
+            std::fs::read_dir(git.private("journal").unwrap()).unwrap().count(),
+            0,
+            "the selected cleanup completed"
+        );
+        let staged = git.text(&["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.contains("unrelated-staged.txt"), "{staged}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by clean_pre_ref_failure_with_unrelated_staged_entry_is_not_retryable"]
+    fn adoption_staged_other_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+        let design = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_DESIGN").unwrap());
+        let outcome_path = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_OUTCOME").unwrap());
+        let git = Git::open(&root).unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
+        let outcome = record_saved(&git, &snapshot, "Save with staged other");
+        std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
     }
 
     #[test]
