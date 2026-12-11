@@ -944,6 +944,32 @@ fn recovery_archive_refuses_an_oversize_current_file() {
 }
 
 #[test]
+fn recovery_archive_multi_file_confirmation_uses_every_digest() {
+    let mut host = Host::new("r7-multi-confirm");
+    let base = design_bytes(9.0);
+    let saved_a = design_bytes(7.0);
+    let saved_b = design_bytes(8.0);
+    let current_a = design_bytes(5.0);
+    let current_b = design_bytes(6.0);
+    adoption_archive(&mut host, "multiconfirm", &[
+        ("A.sc", &saved_a, &current_a, Some(&base)),
+        ("B.sc", &saved_b, &current_b, Some(&base)),
+    ]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm"})).unwrap();
+    let state = host.state();
+    let files = state["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{state}");
+    let mut pins = serde_json::Map::new();
+    for file in files {
+        pins.insert(file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone());
+    }
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"multiconfirm","confirm":true,"currentSha256":pins})).unwrap();
+    assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), saved_a);
+    assert_eq!(std::fs::read(host.root.join("B.sc")).unwrap(), saved_b);
+}
+
+#[test]
 fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     let mut host = Host::new("archive-confirm");
     let saved = b"saved design";
