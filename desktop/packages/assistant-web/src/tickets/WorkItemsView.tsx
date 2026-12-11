@@ -17,6 +17,13 @@ import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
+/** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
+function authorLine(template: string, author: string) {
+  const at = template.indexOf('{author}');
+  if (at < 0) return template;
+  return <>{template.slice(0, at)}<bdi>{author}</bdi>{template.slice(at + '{author}'.length)}</>;
+}
+
 /** The Work Items surface with no project, or with nothing readable as Work Items. */
 export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
   const words = state.strings;
@@ -557,13 +564,22 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                     </p>
                     {branch.author && (
                       <p className="break-words text-xs text-muted-foreground">
-                        <Filled text={words.workItemsContributionBy} values={{ author: branch.author }} />
+                        {authorLine(words.workItemsContributionBy, branch.author)}
                       </p>
                     )}
                     <code className="block break-all font-mono text-xs text-muted-foreground">
                       {branch.reference.replace(/^refs\/heads\//, '')}
                     </code>
                   </div>
+                  {branch.open && (
+                    <button type="button" data-contribution-open={branch.reference}
+                      className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                      disabled={!contributionPage || commentBlocksDefinition}
+                      onClick={() => post({ type: 'ticket_work_items_contribution_open', context, item: detail.id,
+                        reference: branch.reference, page: contributionPage ?? '' })}>
+                      {words.workItemsContributionOpen}
+                    </button>
+                  )}
                   <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                     ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
                     disabled={commentBlocksDefinition}

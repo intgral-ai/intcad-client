@@ -1126,10 +1126,10 @@ impl Git {
                 if let Some(entry) = current.as_mut() {
                     entry.branch = Some(branch.to_string());
                 }
-            } else if line.is_empty() {
-                if let Some(entry) = current.take() {
-                    entries.push(entry);
-                }
+            } else if line.is_empty()
+                && let Some(entry) = current.take()
+            {
+                entries.push(entry);
             }
         }
         if let Some(entry) = current.take() {

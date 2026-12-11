@@ -109,6 +109,13 @@ pub struct ContributionStarted {
     pub design: PathBuf,
 }
 
+/// An existing contribution worktree a row may open, resolved from Git's registration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionCopy {
+    pub directory: PathBuf,
+    pub design: PathBuf,
+}
+
 /// One plan request, correlated by the native page. `directory` is the folder the person edited
 /// (or `None` for the proposed default); the plan validates exactly what they see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -339,6 +346,9 @@ fn start_contribution_with(
         )));
     }
     // Expected-absent: `update-ref` refuses to overwrite any contribution branch.
+    // A crash between this ref and `worktree add` leaves an orphan contribution branch with no
+    // checkout. That is tracked, not auto-repaired: the row is still listed (the label comes from
+    // the start commit) but offers no Open, because no registered worktree exists for it.
     git.update_ref(&RefUpdate {
         name: plan.reference.clone(),
         new: commit.clone(),
@@ -603,6 +613,7 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
 }
 
 /// The Windows path text without its `\\?\` (or `\\?\UNC\`) prefix; unchanged elsewhere.
+#[cfg(any(windows, test))]
 fn without_verbatim_text(text: &str) -> String {
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");
@@ -629,6 +640,7 @@ fn path_within(candidate: &Path, root: &Path) -> bool {
 /// The Windows containment rule over strings, so it is testable on every platform. A Windows
 /// canonical path carries a `\\?\` prefix (or `\\?\UNC\` for a share) that an ordinary spelling
 /// does not; both sides are normalized the same way, and comparison ignores case.
+#[cfg(any(windows, test))]
 fn windows_path_within(candidate: &str, root: &str) -> bool {
     let normalize = |text: &str| without_verbatim_text(text).replace('/', "\\").to_lowercase();
     let candidate = normalize(candidate);
@@ -663,7 +675,7 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
 }
 
 /// The project's primary design at the task tip, repository-relative.
-fn primary_design(git: &Git, tip: &str) -> Result<String, ContributionError> {
+pub(super) fn primary_design(git: &Git, tip: &str) -> Result<String, ContributionError> {
     let bytes = git
         .blob(tip, ".intcad/project.toml")?
         .ok_or_else(|| refused("the task version has no project manifest"))?;
@@ -691,6 +703,32 @@ fn primary_design(git: &Git, tip: &str) -> Result<String, ContributionError> {
             "the project's primary design `{design}` is not in this task version"
         ))),
     }
+}
+
+/// The registered worktree for exactly `reference`, when its folder and the project's primary
+/// design at `task_tip` are both real files. A started copy and a row's Open action share this
+/// resolution; a folder name never comes from the page.
+pub(super) fn registered_copy(
+    git: &Git,
+    reference: &str,
+    task_tip: &str,
+) -> Option<ContributionCopy> {
+    let design = primary_design(git, task_tip).ok()?;
+    let entry = git
+        .worktrees()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.branch.as_deref() == Some(reference))?;
+    let root = std::fs::symlink_metadata(&entry.path).ok()?;
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return None;
+    }
+    let design_path = entry.path.join(&design);
+    let metadata = std::fs::symlink_metadata(&design_path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    Some(ContributionCopy { directory: without_verbatim(entry.path), design: design_path })
 }
 
 #[cfg(test)]

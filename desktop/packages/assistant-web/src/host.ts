@@ -768,6 +768,8 @@ export interface WorkItemsContribution {
   tip: string;
   label: string | null;
   author: string | null;
+  /** Git registers a worktree for this branch whose folder and design exist. */
+  open: boolean;
 }
 
 /** The copy this window has open, independent of the selected Work Item. */
@@ -902,7 +904,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; directory?: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
-  | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request?: string; reference?: string; page: string }
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
       | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }

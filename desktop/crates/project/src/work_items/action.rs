@@ -3162,6 +3162,7 @@ fn write_or_verify_archive_file(
         }
     }
     write_new_synced(&path, bytes)?;
+    restrict_private_permissions(&path)?;
     sync_archive_parents(&path, git.git_dir())?;
     Ok(path)
 }
@@ -3212,8 +3213,12 @@ fn write_or_verify_archive_json(
         .unwrap_or("action.json");
     let temporary = path.with_file_name(format!("{name}.tmp-{}", format::new_id()));
     write_new_synced(&temporary, bytes)?;
+    if let Err(error) = restrict_private_permissions(&temporary) {
+        remove_temporary(&temporary);
+        return Err(error);
+    }
     if let Err(error) = std::fs::rename(&temporary, &path) {
-        let _ = std::fs::remove_file(&temporary);
+        remove_temporary(&temporary);
         return Err(ActionError::Io(format!(
             "could not activate the recovery archive manifest `{}`: {error}",
             path.display()
@@ -3255,10 +3260,25 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
             })?;
         Ok(())
     })();
+    // Windows cannot delete a file that still has an open handle; release it before the cleanup.
+    drop(file);
     if result.is_err() {
-        let _ = std::fs::remove_file(path);
+        remove_temporary(path);
     }
     result
+}
+
+/// Remove a temp file this writer made, even on Windows where a read-only attribute blocks it.
+fn remove_temporary(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.permissions().readonly() {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
@@ -3279,16 +3299,29 @@ fn sync_archive_parents(_path: &Path, _root: &Path) -> Result<(), ActionError> {
 pub(super) fn write_worktree_file(
     root: &Path, path: &str, bytes: &[u8], mode: Option<&str>,
 ) -> Result<(), ActionError> {
+    write_worktree_file_with_limit(root, path, bytes, mode, solidcraft_io::limits::Kind::Design.limit())
+}
+
+/// The same write with an explicit size cap, so the design-limit refusal is testable without a
+/// 256 MiB fixture.
+fn write_worktree_file_with_limit(
+    root: &Path, path: &str, bytes: &[u8], mode: Option<&str>, limit: u64,
+) -> Result<(), ActionError> {
     safe_path(path)?;
-    write_synced_mode(&root.join(path), bytes, mode)
+    if bytes.len() as u64 > limit {
+        return Err(ActionError::Verification(format!(
+            "`{path}` is larger than the configured design limit"
+        )));
+    }
+    write_synced_mode(&root.join(path), bytes, mode, false)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
-    write_synced_mode(path, bytes, None)
+    write_synced_mode(path, bytes, None, true)
 }
 
 fn write_synced_mode(
-    path: &Path, bytes: &[u8], new_mode: Option<&str>,
+    path: &Path, bytes: &[u8], new_mode: Option<&str>, private: bool,
 ) -> Result<(), ActionError> {
     // Every parent component is created or verified without following a link/reparse point.
     let mut current = PathBuf::new();
@@ -3354,20 +3387,32 @@ fn write_synced_mode(
     temporary_name.push(name);
     temporary_name.push(format!(".tmp-{}", format::new_id()));
     let temporary = path.with_file_name(temporary_name);
+    // Windows cannot rename over a read-only destination. Refuse with a clear reason before
+    // writing anything (and before a temp file could become hard to delete).
+    #[cfg(windows)]
+    if existing.as_ref().is_some_and(|metadata| metadata.permissions().readonly()) {
+        return Err(ActionError::Io(format!(
+            "`{}` is read-only; clear the file's read-only attribute before saving",
+            path.display()
+        )));
+    }
     write_new_synced(&temporary, bytes)?;
+    if private {
+        restrict_private_permissions(&temporary)?;
+    }
     let mode_result = match &existing {
-        Some(metadata) => apply_existing_permissions(&temporary, metadata),
+        Some(metadata) => apply_existing_permissions(&temporary, metadata, private),
         None => match new_mode {
             Some(mode) => apply_git_mode(&temporary, mode),
             None => Ok(()),
         },
     };
     if let Err(error) = mode_result {
-        let _ = std::fs::remove_file(&temporary);
+        remove_temporary(&temporary);
         return Err(error);
     }
     if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
+        remove_temporary(&temporary);
         return Err(ActionError::Io(format!(
             "could not replace `{}` atomically: {error}",
             path.display()
@@ -3377,15 +3422,26 @@ fn write_synced_mode(
     Ok(())
 }
 
-fn apply_existing_permissions(path: &Path, metadata: &std::fs::Metadata) -> Result<(), ActionError> {
+/// Carry an existing file's mode onto the replacement. Private Work Items state (under
+/// `.git/intcad-work-items`) never inherits group/world write or setuid/setgid/sticky bits, so a
+/// hostile existing file cannot widen who may edit journals, archives or reviews.
+fn apply_existing_permissions(
+    path: &Path, metadata: &std::fs::Metadata, private: bool,
+) -> Result<(), ActionError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(metadata.permissions().mode()))
+        let mut mode = metadata.permissions().mode();
+        if private {
+            mode = private_mode(mode);
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|error| ActionError::Io(format!("could not preserve the mode of `{}`: {error}", path.display())))?;
     }
     #[cfg(windows)]
     {
+        // Windows has no Unix permission bits; private state is protected by its directory ACL.
+        let _ = private;
         let mut permissions = std::fs::metadata(path)
             .map_err(|error| ActionError::Io(error.to_string()))?
             .permissions();
@@ -3394,8 +3450,41 @@ fn apply_existing_permissions(path: &Path, metadata: &std::fs::Metadata) -> Resu
             .map_err(|error| ActionError::Io(format!("could not preserve the mode of `{}`: {error}", path.display())))?;
     }
     #[cfg(not(any(unix, windows)))]
-    let _ = (path, metadata);
+    let _ = (path, metadata, private);
     Ok(())
+}
+
+/// A private state file's mode: owner read/write, no group/world write, no special bits.
+#[cfg(unix)]
+fn private_mode(mode: u32) -> u32 {
+    (mode & 0o755) | 0o600
+}
+
+fn restrict_private_permissions(path: &Path) -> Result<(), ActionError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| ActionError::Io(error.to_string()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(private_mode(metadata.permissions().mode())))
+            .map_err(|error| ActionError::Io(format!("could not restrict the mode of `{}`: {error}", path.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// The mode a new 100755 worktree file gets from what the umask allowed: owner read+execute
+/// always, and group/other execute only where that class can also read (never execute-only).
+fn executable_mode(mode: u32) -> u32 {
+    let mut mode = (mode & 0o777) | 0o500;
+    if mode & 0o040 != 0 {
+        mode |= 0o010;
+    }
+    if mode & 0o004 != 0 {
+        mode |= 0o001;
+    }
+    mode
 }
 
 fn apply_git_mode(path: &Path, mode: &str) -> Result<(), ActionError> {
@@ -3407,7 +3496,7 @@ fn apply_git_mode(path: &Path, mode: &str) -> Result<(), ActionError> {
         use std::os::unix::fs::PermissionsExt;
         let metadata = std::fs::metadata(path)
             .map_err(|error| ActionError::Io(error.to_string()))?;
-        let mode = metadata.permissions().mode() | 0o111;
+        let mode = executable_mode(metadata.permissions().mode());
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|error| ActionError::Io(format!("could not make `{}` executable: {error}", path.display())))?;
     }
@@ -5669,9 +5758,47 @@ mod tests {
         write_synced(&private, b"two").unwrap();
         assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
 
+        // Private state keeps owner read/write only; group/world write and special bits are
+        // dropped even when an existing file has them.
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o6777)).unwrap();
+        write_synced(&private, b"three").unwrap();
+        let mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "private mode is masked: {mode:o}");
+        assert_eq!(mode & 0o7022, 0, "no group/world write or setuid/setgid/sticky: {mode:o}");
+
         let new_script = root.join("new.sh");
         write_worktree_file(&root, "new.sh", b"#!/bin/sh\n", Some("100755")).unwrap();
         assert_ne!(std::fs::metadata(&new_script).unwrap().permissions().mode() & 0o111, 0);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_executable_always_has_owner_read_and_never_execute_without_read() {
+        assert_eq!(executable_mode(0o000), 0o500);
+        assert_eq!(executable_mode(0o600), 0o700);
+        assert_eq!(executable_mode(0o644), 0o755);
+        assert_eq!(executable_mode(0o666), 0o777);
+        for mode in [0u32, 0o600, 0o640, 0o644, 0o660, 0o666, 0o777] {
+            let mode = executable_mode(mode);
+            assert_eq!(mode & 0o400, 0o400, "owner read");
+            assert_eq!(mode & 0o100, 0o100, "owner execute");
+            for (read, execute) in [(0o040, 0o010), (0o004, 0o001)] {
+                if mode & read == 0 {
+                    assert_eq!(mode & execute, 0, "no execute without read: {mode:o}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn write_worktree_file_refuses_bytes_over_the_design_limit() {
+        let (parent, root, _) = scratch_project("write-limit");
+        let error = write_worktree_file_with_limit(&root, "big.sc", b"12345", None, 4).unwrap_err();
+        assert!(error.to_string().contains("design limit"), "{error}");
+        assert!(!root.join("big.sc").exists(), "a refused write leaves no file");
+        write_worktree_file_with_limit(&root, "big.sc", b"1234", None, 4).unwrap();
+        assert!(root.join("big.sc").is_file(), "the exact limit is accepted");
         std::fs::remove_dir_all(parent).unwrap();
     }
 

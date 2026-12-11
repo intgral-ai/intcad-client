@@ -26,6 +26,8 @@ pub(super) struct Contribution {
     pub(super) tip: String,
     pub(super) label: Option<String>,
     pub(super) author: Option<String>,
+    /// Git registers a worktree for this exact branch and its folder holds the design file.
+    pub(super) open: bool,
 }
 
 /// Labels and authors already read for one `(reference, tip)`, so a snapshot or a refresh does
@@ -51,13 +53,31 @@ pub(super) fn contributions(
     let task = WorkItems::task_ref_for(id);
     let git = store.git();
     let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+    let task_tip = git.ref_target(&task).ok().flatten();
+    let design = task_tip
+        .as_deref()
+        .and_then(|tip| super::contribution::primary_design(git, tip).ok());
+    let worktrees = git.worktrees().unwrap_or_default();
     Ok(git.refs(&[prefix.trim_end_matches('/')])?.into_iter()
         .filter(|(reference, _)| reference.starts_with(&prefix)
             && contribution_uuid(&reference[prefix.len()..]))
         .map(|(reference, tip)| {
             let (label, author) = cached_contribution(&bounded, cache, &reference, &tip, &task);
-            Contribution { reference, tip, label, author }
+            let open = design.as_ref().is_some_and(|design| worktrees.iter().any(|entry| {
+                entry.branch.as_deref() == Some(reference.as_str()) && copy_present(&entry.path, design)
+            }));
+            Contribution { reference, tip, label, author, open }
         }).collect())
+}
+
+/// Whether one registered worktree folder holds the project's primary design as real files.
+fn copy_present(directory: &Path, design: &str) -> bool {
+    let Ok(root) = std::fs::symlink_metadata(directory) else { return false };
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return false;
+    }
+    std::fs::symlink_metadata(directory.join(design))
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
 }
 
 /// The label and author for one contribution row, from `(reference, tip)` when already read.
@@ -195,7 +215,9 @@ pub(super) fn is_bidi_or_format(character: char) -> bool {
 fn latest_author(git: &Git, tip: &str) -> Option<String> {
     let name = git.text(&["show", "-s", "--no-show-signature", "--format=%an", tip]).ok()?;
     let name = name.trim();
-    if name.is_empty() || name.chars().any(char::is_control) {
+    if name.is_empty()
+        || name.chars().any(|character| character.is_control() || is_bidi_or_format(character))
+    {
         return None;
     }
     Some(name.chars().take(MAX_AUTHOR_CHARS).collect())

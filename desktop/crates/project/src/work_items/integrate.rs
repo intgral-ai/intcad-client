@@ -96,6 +96,14 @@ pub enum Choice {
     Third(Vec<u8>),
 }
 
+/// The Git mode a third-choice file gets: the regular-file mode of the highest present stage
+/// (the incoming side when it has one, else the current or base side). An absent destination has
+/// no worktree mode to preserve, so this is what keeps a new executable file executable.
+fn third_choice_mode(conflict: &Conflict) -> Option<&str> {
+    conflict.stages.iter().rev()
+        .find_map(|stage| matches!(stage.mode.as_str(), "100644" | "100755").then_some(stage.mode.as_str()))
+}
+
 /// One side of an unresolved path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stage {
@@ -586,7 +594,9 @@ impl Integration {
                 return self.conflicts();
             }
             Choice::Third(bytes) => {
-                write_worktree_file(&self.worktree, path, bytes, None)?; // third-choice mode is not carried here; the existing file mode is preserved
+                // The destination file may be absent (delete/modify conflicts), so carry the
+                // conflict's Git mode; an existing file keeps its own mode in write_worktree_file.
+                write_worktree_file(&self.worktree, path, bytes, third_choice_mode(conflict))?;
             }
         }
         let add = run_in(&self.worktree, &["add", "--", &format!(":(literal){path}")])?;
@@ -757,20 +767,39 @@ fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-fn apply_mode(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<()> {
+fn apply_mode(path: &Path, metadata: &std::fs::Metadata, private: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(metadata.permissions().mode()))?;
+        let mut mode = metadata.permissions().mode();
+        if private {
+            mode = (mode & 0o755) | 0o600;
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(windows)]
     {
+        // Windows has no Unix permission bits; private state is protected by its directory ACL.
+        let _ = private;
         let mut permissions = std::fs::metadata(path)?.permissions();
         permissions.set_readonly(metadata.permissions().readonly());
         std::fs::set_permissions(path, permissions)?;
     }
     #[cfg(not(any(unix, windows)))]
-    let _ = (path, metadata);
+    let _ = (path, metadata, private);
+    Ok(())
+}
+
+/// The mode a new private state file gets, so the umask can never leave it group/world writable.
+fn restrict_private_mode(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode((metadata.permissions().mode() & 0o755) | 0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -805,6 +834,7 @@ pub(super) fn write_owned_file(
             "the state directory is outside this app's owned worktree administration".into(),
         ));
     }
+    let private = directory_real.starts_with(common.join("intcad-work-items"));
     let metadata = std::fs::symlink_metadata(directory)
         .map_err(|error| IntegrationError::Io(error.to_string()))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
@@ -871,7 +901,9 @@ pub(super) fn write_owned_file(
         file.sync_all()?;
         drop(file);
         if let Some(metadata) = &existing {
-            apply_mode(&temporary, metadata)?;
+            apply_mode(&temporary, metadata, private)?;
+        } else if private {
+            restrict_private_mode(&temporary)?;
         }
         if !replace {
             // Create-only publish: a target that appears after the precheck makes `hard_link`
@@ -1282,10 +1314,21 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn third_choice_mode_follows_the_conflict_stage_for_an_absent_file() {
+        let stage = |stage: u8, mode: &str| Stage {
+            stage, mode: mode.into(), object: "a".repeat(40), bytes: Vec::new(),
+        };
+        let conflict = |stages| Conflict { path: "script.sh".into(), stages };
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "100755"), stage(3, "100755")])), Some("100755"));
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "100644"), stage(2, "100644")])), Some("100644"));
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "120000")])), None, "links carry no regular mode");
+        assert_eq!(third_choice_mode(&conflict(vec![])), None);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn admin_replace_keeps_the_existing_file_mode() {
-        use std::os::unix::fs::PermissionsExt;
+    fn admin_replace_keeps_the_existing_file_mode() {        use std::os::unix::fs::PermissionsExt;
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let admin = git.private("worktrees/admin-mode").unwrap();

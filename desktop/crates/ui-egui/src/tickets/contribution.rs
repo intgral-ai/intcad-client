@@ -358,6 +358,7 @@ pub(super) fn receive(
     let context = field("context");
     let item = field("item");
     let request = field("request");
+    let reference = field("reference");
     let page = app.tickets.work_items_contribution.page();
     if !visible(app) || closing(app, ctx)
         || page.as_deref() != Some(field("page"))
@@ -365,7 +366,18 @@ pub(super) fn receive(
     {
         return Err("the Tickets view is no longer current".into());
     }
-    if request.is_empty() || request.len() > 128 || intcad_project::work_items::format::safe_id(request).is_err() {
+    let request_valid = !request.is_empty() && request.len() <= 128
+        && intcad_project::work_items::format::safe_id(request).is_ok();
+    if operation == Operation::Open {
+        // A started receipt names a request; a listed row names its exact branch. Exactly one,
+        // and the page never names a path.
+        if request.is_empty() == reference.is_empty() {
+            return Err("choose a contribution result or a listed copy to open".into());
+        }
+        if !request.is_empty() && !request_valid {
+            return Err("invalid contribution request ID".into());
+        }
+    } else if !request_valid {
         return Err("invalid contribution request ID".into());
     }
     if operation != Operation::Open {
@@ -439,10 +451,18 @@ pub(super) fn receive(
         }
         Operation::Open => {
             let result = (|| -> Result<(), String> {
-                let started = app.tickets.work_items
-                    .contribution_design(&context, &item, request)
-                    .map_err(|error| error.to_string())?;
-                let launch = super::ContributionLaunch::from_environment(&started.design, &started.directory)?;
+                let (design, directory) = if !request.is_empty() {
+                    let started = app.tickets.work_items
+                        .contribution_design(&context, &item, request)
+                        .map_err(|error| error.to_string())?;
+                    (started.design, started.directory)
+                } else {
+                    let copy = app.tickets.work_items
+                        .contribution_copy(&context, &item, reference)
+                        .map_err(|error| error.to_string())?;
+                    (copy.design, copy.directory)
+                };
+                let launch = super::ContributionLaunch::from_environment(&design, &directory)?;
                 match &app.services.launch_contribution {
                     Some(open) => open(&launch),
                     None => launch.spawn(),

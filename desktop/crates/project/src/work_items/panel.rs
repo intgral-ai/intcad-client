@@ -8,8 +8,8 @@ use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, IntegrationError, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
 use super::contribution::{
-    self, ContributionError, ContributionPlan, ContributionPlanJob, ContributionPlanRequest,
-    ContributionStartJob, ContributionStartRequest, ContributionStarted,
+    self, ContributionCopy, ContributionError, ContributionPlan, ContributionPlanJob,
+    ContributionPlanRequest, ContributionStartJob, ContributionStartRequest, ContributionStarted,
 };
 use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, cached_contribution, contribution_uuid, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
@@ -1051,6 +1051,36 @@ impl Panel {
             .ok_or_else(|| "the contribution result is no longer current; start again".into())
     }
 
+    /// The exact checkout a listed contribution row may open. The page names a branch, never a
+    /// path: the branch must be a current row and Git must register a worktree for it whose
+    /// folder and design are real.
+    pub fn contribution_copy(
+        &self,
+        context: &str,
+        item: &str,
+        reference: &str,
+    ) -> Result<ContributionCopy, String> {
+        let detail = self.contribution_detail(context, item)?;
+        if !detail.contributions.iter().any(|row| row.reference == reference) {
+            return Err("choose a listed contribution to open".into());
+        }
+        let prefix = format!("refs/heads/work/{item}/");
+        let Some(uuid) = reference.strip_prefix(&prefix) else {
+            return Err("the contribution branch is not one Work Item contribution".into());
+        };
+        if !contribution_uuid(uuid) {
+            return Err("the contribution branch is not one Work Item contribution".into());
+        }
+        let task = WorkItems::task_ref_for(item);
+        let tip = detail.locations.iter()
+            .find(|location| location.reference == task && location.error.is_none())
+            .map(|location| location.tip.clone())
+            .ok_or("the Work Item has no readable local task branch")?;
+        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
+        contribution::registered_copy(store.git(), reference, &tip)
+            .ok_or_else(|| "the contribution copy is not available on disk; refresh Tickets".into())
+    }
+
     /// A refresh revokes a pending plan but keeps a started result: its exact branch and design
     /// stay openable until the checkout changes.
     pub fn cancel_contribution_plan(&mut self, context: &str) -> bool {
@@ -2069,7 +2099,7 @@ mod tests {
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
             contributions: vec![Contribution {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
-                label: Some("Alice".into()), author: Some("Alice Chen".into()),
+                label: Some("Alice".into()), author: Some("Alice Chen".into()), open: false,
             }],
             delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
             history_targets: HistoryTargets::Ready {
@@ -2087,7 +2117,7 @@ mod tests {
         assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
         assert_eq!(value["contributions"][0], serde_json::json!({
             "reference": "refs/heads/work/t01/one", "tip": "c".repeat(40),
-            "label": "Alice", "author": "Alice Chen",
+            "label": "Alice", "author": "Alice Chen", "open": false,
         }));
     }
 
@@ -2574,6 +2604,7 @@ mod tests {
         assert_eq!(row["label"], "Alice");
         assert_eq!(row["author"], "Bob");
         assert_eq!(row["tip"], tip);
+        assert_eq!(row["open"], true, "the registered worktree with its design can be opened: {row}");
 
         panel.observe(Some(&task_path));
         let task_view = checkout_of(&panel);
@@ -2632,6 +2663,44 @@ mod tests {
     }
 
     #[test]
+    fn panel_contribution_author_text_rejects_format_characters_and_is_capped() {
+        use super::super::panel_compare::contributions;
+        let (root, git, task) = work_items_repo();
+        let long = "x".repeat(80);
+        let capped = "x".repeat(64);
+        let cases = [
+            ("Alice Chen", Some("Alice Chen")),
+            ("Ali\u{202e}ce", None),
+            ("Ali\u{2066}ce", None),
+            ("Ali\u{2028}ce", None),
+            ("Ali\u{200b}ce", None),
+            ("Ali\u{feff}ce", None),
+            ("Ali\u{7}ce", None),
+            (long.as_str(), Some(capped.as_str())),
+        ];
+        let mut expected = Vec::new();
+        for (name, author) in cases {
+            let uuid = format::new_id();
+            let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+            let tree = git.commit_tree(&task).unwrap();
+            let commit = git.text(&[
+                "-c", &format!("user.name={name}"), "-c", "user.email=hostile@example.invalid",
+                "commit-tree", &tree, "-p", &start, "-m", "contribution work\n",
+            ]).unwrap();
+            git.text(&["update-ref", &reference, &commit, &start]).unwrap();
+            expected.push((reference, author.map(str::to_string)));
+        }
+        let store = WorkItems::open(&root).unwrap();
+        let rows = serde_json::to_value(contributions(&store, "t01", &mut ContributionCache::default()).unwrap()).unwrap();
+        for (reference, author) in expected {
+            let row = rows.as_array().unwrap().iter().find(|row| row["reference"] == reference)
+                .unwrap_or_else(|| panic!("no contribution row for {reference}"));
+            assert_eq!(row["author"].as_str().map(str::to_string), author, "{reference}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_contribution_label_survives_publish_close_and_refresh() {
         let (root, git, task) = work_items_repo();
         let uuid = format::new_id();
@@ -2660,6 +2729,41 @@ mod tests {
             .find(|row| row["reference"] == reference).expect("the published contribution is still listed");
         assert_eq!(row["label"], "Alice", "the label is read from the start commit after publication: {detail}");
         assert_eq!(row["author"], "IntCAD Test");
+        assert_eq!(row["open"], false, "an orphan contribution branch has no Open");
+        assert!(detail["error"].is_null(), "an orphan ref is a normal row, not an error: {detail}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_rows_open_only_a_registered_copy_with_its_design() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the registered copy is listed");
+        assert_eq!(row["open"], true, "{detail}");
+        let copy = panel.contribution_copy(&context, "t01", &reference).unwrap();
+        assert_eq!(std::fs::canonicalize(&copy.directory).unwrap(), std::fs::canonicalize(&path).unwrap());
+        assert_eq!(std::fs::canonicalize(&copy.design).unwrap(), std::fs::canonicalize(path.join("Bracket.sc")).unwrap());
+        assert!(panel.contribution_copy(&context, "t01", "refs/heads/work/t01/not-a-uuid").is_err(),
+            "a reference the page invented is refused");
+
+        std::fs::remove_file(path.join("Bracket.sc")).unwrap();
+        panel.refresh(&context);
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).unwrap();
+        assert_eq!(row["open"], false, "a copy without its design cannot be opened: {detail}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err());
+
+        drop(panel);
+        remove_worktree(&git, &path);
         std::fs::remove_dir_all(root).unwrap();
     }
 

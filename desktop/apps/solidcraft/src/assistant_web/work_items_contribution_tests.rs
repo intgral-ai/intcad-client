@@ -288,6 +288,63 @@ fn contribution_plan_start_open_use_the_exact_page_payloads() {
 }
 
 #[test]
+fn contribution_row_open_launches_the_registered_copy_and_ignores_a_page_path() {
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-row-open");
+    let plan = host.state()["workItemsContributionPlan"]["plan"].clone();
+    let directory = plan["directory"].as_str().unwrap().to_string();
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-row-open",
+    }));
+    host.settle();
+    host.worktrees.push(PathBuf::from(&directory));
+    let started = host.state()["workItemsContribution"].clone();
+    assert_eq!(started["status"], "started", "{started}");
+    let reference = started["reference"].as_str().unwrap().to_string();
+    let design = format!("{}/Box.sc", directory.trim_end_matches('/'));
+
+    // The detail was read before the branch existed; refresh lists the new row.
+    let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
+    host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    let state = host.state();
+    let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
+        .find(|row| row["reference"] == reference).expect("the started copy is a row");
+    assert_eq!(row["open"], true, "{state}");
+    let page = state["workItemsContributionPage"].as_str().unwrap().to_string();
+
+    // A page-supplied path is ignored: only the reference and the registered worktree matter.
+    host.send(json!({
+        "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+        "item": host.item, "reference": reference, "design": "/tmp/invented.sc",
+    })).unwrap();
+    let launch = host.launched.lock().unwrap().take().expect("the row Open captured the launch");
+    assert_eq!(launch.args, vec![design.clone()]);
+    assert_eq!(launch.current_dir, PathBuf::from(&directory));
+    assert_eq!(launch.program, std::env::current_exe().unwrap());
+
+    let invented = format!("refs/heads/work/{}/{}", host.item, format::new_id());
+    let error = host.send(json!({
+        "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+        "item": host.item, "reference": invented,
+    })).unwrap_err();
+    assert!(error.contains("listed contribution"), "an unlisted branch is refused: {error}");
+
+    // Without its design file the copy is still a row, but it offers no Open.
+    std::fs::remove_file(&design).unwrap();
+    host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    let state = host.state();
+    let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
+        .find(|row| row["reference"] == reference).unwrap();
+    assert_eq!(row["open"], false, "{state}");
+    let error = host.send(json!({
+        "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+        "item": host.item, "reference": reference,
+    })).unwrap_err();
+    assert!(error.contains("not available on disk"), "{error}");
+}
+
+#[test]
 fn contribution_is_refused_when_signed_out_or_the_page_is_stale() {
     let mut signed_out = Contribution::new(false);
     let state = signed_out.state();
