@@ -494,3 +494,4 @@ class ReadonlyRehearsalTests(unittest.TestCase):
         self.assertIn("INTCAD_CACHE_REHEARSAL_WORKFLOW", diag)
         self.assertIn("if: ${{ failure() }}", diag)
         self.assertIn("--report \"$RUNNER_TEMP/cache-diag-report.json\"", diag)
+        self.assertIn("    timeout-minutes: 80\n", diag.split("    steps:\n", 1)[0])
