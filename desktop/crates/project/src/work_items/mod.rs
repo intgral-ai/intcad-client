@@ -6,6 +6,7 @@
 //! push is a separate, explicit act.
 
 pub mod action;
+pub mod actor;
 pub mod check;
 pub mod contribution;
 pub mod deliver;
