@@ -15,7 +15,7 @@
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -28,9 +28,51 @@ use crate::i18n::{format as trf, tr};
 #[cfg(not(target_arch = "wasm32"))]
 mod goal;
 #[cfg(not(target_arch = "wasm32"))]
+mod contribution;
+#[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 mod work_items_record;
+
+/// The exact desktop process and arguments that open a started contribution copy. The design path
+/// is the only argument: a normal desktop window, not the restricted third-result editor.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub current_dir: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ContributionLaunch {
+    pub fn from_environment(design: &Path, directory: &Path) -> Result<Self, String> {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("could not find the desktop executable: {error}"))?;
+        let design = design.to_str()
+            .ok_or("the contribution design path is not UTF-8")?
+            .to_string();
+        Ok(Self { program, args: vec![design], current_dir: directory.to_path_buf() })
+    }
+
+    /// Start the copy in its own process group and do not wait for it.
+    pub fn spawn(&self) -> Result<(), String> {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args)
+            .current_dir(&self.current_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        command.spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not open the contribution in a new window: {error}"))
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkItemsPicture {
@@ -73,6 +115,8 @@ pub struct State {
     work_items_history: Option<WorkItemsHistory>,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_goal: goal::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_contribution: contribution::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_snapshot: snapshot::State,
     /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
@@ -302,23 +346,27 @@ fn observe_work_items(app: &mut SolveApp) {
         app.tickets.work_items_picture = None;
     }
     work_items_record::tick(app);
+    contribution::observe(app);
 }
 
 /// The Tickets WebView lifecycle, independently of the Assistant's page.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
     goal::reset(&mut app.tickets, ready);
+    contribution::reset(&mut app.tickets, ready);
 }
 
 /// Explicit account transitions revoke even if the new sign-in has the same label.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
+    contribution::account_changed(&mut app.tickets);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
     goal::visibility(app, visible);
+    contribution::visibility(app, visible);
 }
 
 /// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
@@ -326,6 +374,7 @@ pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
     goal::invalidate(&mut app.tickets);
+    contribution::quit_intent(&mut app.tickets);
 }
 
 /// Whether a detached Tickets review result is ready for the native owner.
@@ -334,17 +383,26 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.completion_ready()
 }
 
+/// Whether a detached contribution plan or start is ready for the native owner.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn contribution_completion_ready(app: &SolveApp) -> bool {
+    app.tickets.work_items_contribution.completion_ready()
+}
+
 /// Poll workers while the app is not painting. Only revoked results can be reaped here.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
     goal::poll(app, ctx, false);
+    contribution::poll(app, ctx, false);
 }
 
 /// Only this post-layout WebView path may finish a live review request.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
     goal::visibility(app, visible);
+    contribution::visibility(app, visible);
     goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
+    contribution::poll(app, ctx, inbox_settled && !ctx.will_discard());
 }
 
 /// Reap Tickets workers and scratch editors even when Tickets is hidden.
@@ -352,10 +410,13 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
-    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none() {
+    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
+        && !app.tickets.work_items_contribution.busy()
+    {
         return;
     }
     observe_work_items(app);
+    contribution::poll_hidden(app);
     if app.tickets.work_items_history.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -1322,6 +1383,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     if let Some(work_items) = app.tickets.work_items.snapshot() {
         let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
         let goal = &app.tickets.work_items_goal;
+        let contribution = &app.tickets.work_items_contribution;
         return serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
@@ -1337,6 +1399,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsGoalBusy": goal.busy(),
             "workItemsGoal": goal.reply(false),
             "workItemsGoalUncertain": goal.uncertain(&work_items),
+            "workItemsContributionPage": contribution.page(),
+            "workItemsContributionPlan": contribution.plan(),
+            "workItemsContribution": contribution.started(),
             "workItemsDeliveryChange": goal.reply(true),
             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
             "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
@@ -1628,6 +1693,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
     }
+    if let Some(operation) = contribution::Operation::from_wire(kind) {
+        let result = contribution::receive(app, ctx, operation, &action);
+        ctx.request_repaint();
+        return result;
+    }
     observe_work_items(app);
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
@@ -1799,6 +1869,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     if accepted {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
+                        contribution::after_refresh(&mut app.tickets);
                         work_items_record::changed(app);
                     }
                     accepted
@@ -2271,6 +2342,20 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCopyDetached", "ui.work_items_copy_detached"),
         ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
         ("workItemsContributionBy", "ui.work_items_contribution_by"),
+        ("workItemsContributionStart", "ui.work_items_contribution_start"),
+        ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
+        ("workItemsContributionLabel", "ui.work_items_contribution_label"),
+        ("workItemsContributionLabelHint", "ui.work_items_contribution_label_hint"),
+        ("workItemsContributionFolder", "ui.work_items_contribution_folder"),
+        ("workItemsContributionFolderHint", "ui.work_items_contribution_folder_hint"),
+        ("workItemsContributionCreate", "ui.work_items_contribution_create"),
+        ("workItemsContributionCancel", "ui.work_items_contribution_cancel"),
+        ("workItemsContributionPlanning", "ui.work_items_contribution_planning"),
+        ("workItemsContributionStarting", "ui.work_items_contribution_starting"),
+        ("workItemsContributionStarted", "ui.work_items_contribution_started"),
+        ("workItemsContributionOpen", "ui.work_items_contribution_open"),
+        ("workItemsContributionStale", "ui.work_items_contribution_stale"),
+        ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
         ("workItemsSetupAction", "ui.work_items_setup_action"),
         ("workItemsSetupHint", "ui.work_items_setup_hint"),
         ("workItemsRecordRecording", "ui.work_items_record_recording"),

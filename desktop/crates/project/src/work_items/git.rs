@@ -943,6 +943,32 @@ impl Git {
         self.worktree_add_with_checkout(path, revision, true)
     }
 
+    /// Add a normal checkout on a local branch, for a person to edit. No `--force`.
+    pub(super) fn worktree_add_branch(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let args: Vec<OsString> = vec![
+            "-c".into(), self.no_hooks_option(),
+            "worktree".into(),
+            "add".into(),
+            "--quiet".into(),
+            path.as_os_str().into(),
+            branch.into(),
+        ];
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("worktree add", &output));
+        }
+        Ok(())
+    }
+
+    /// Delete one ref only if it still points at `old`; used to undo a just-created ref.
+    pub(super) fn delete_ref_expected(&self, name: &str, old: &str) -> Result<(), GitError> {
+        self.text(&[
+            OsStr::new("-c"), self.no_hooks_option().as_os_str(), OsStr::new("update-ref"),
+            OsStr::new("-d"), OsStr::new(name), OsStr::new(old),
+        ])?;
+        Ok(())
+    }
+
     pub(super) fn worktree_add_unpopulated(&self, path: &Path, revision: &str) -> Result<(), GitError> {
         self.worktree_add_with_checkout(path, revision, false)
     }

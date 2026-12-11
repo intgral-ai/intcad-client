@@ -117,6 +117,8 @@ export function Tickets({ state }: { state: TicketsState }) {
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+    contributionPage={state.workItemsContributionPage}
+    contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
     deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
     snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
     snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}

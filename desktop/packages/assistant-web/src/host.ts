@@ -525,7 +525,7 @@ export type TicketStringKey =
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
   | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString
-  | WorkItemsCopyString | WorkItemsContributionString;
+  | WorkItemsCopyString | WorkItemsContributionString | WorkItemsContributionFormString;
 
 type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
   | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
@@ -536,6 +536,9 @@ type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'E
   | 'EditingBranch' | 'Detached'}`;
 
 type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By'}`;
+
+type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
+  | 'Folder' | 'FolderHint' | 'Create' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
 
 type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
@@ -762,6 +765,39 @@ export interface WorkItemsCheckout {
   label: string | null;
 }
 
+/** A validated, read-only contribution proposal. */
+export interface WorkItemsContributionPlan {
+  item: string;
+  key: string | null;
+  taskRef: string;
+  taskTip: string;
+  label: string;
+  directory: string;
+  reference: string;
+}
+
+export type WorkItemsContributionPlanReply = { request: string; item: string } & (
+  | { status: 'pending' }
+  | { status: 'ready'; plan: WorkItemsContributionPlan }
+  | { status: 'stale' }
+  | { status: 'refused'; error: string }
+);
+
+/** The branch, start commit and normal project checkout a start created. */
+export interface WorkItemsContributionStarted {
+  reference: string;
+  startCommit: string;
+  directory: string;
+  design: string;
+}
+
+export type WorkItemsContributionReply = { request: string; item: string } & (
+  | { status: 'pending' }
+  | { status: 'started' } & WorkItemsContributionStarted
+  | { status: 'stale' }
+  | { status: 'refused'; error: string }
+);
+
 export interface WorkItemsSnapshot {
   context: string;
   /** The project is a Git repository without a commit yet: its baseline is missing. */
@@ -841,6 +877,9 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+  | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request: string; page: string }
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
       | 'ticket_work_items_record_identity'; context: string }
@@ -868,6 +907,10 @@ export interface TicketsState {
   workItemsGoalBusy?: boolean;
   workItemsGoal?: WorkItemsGoalReply | null;
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+  /** The page generation for contribution plan/start/open. */
+  workItemsContributionPage?: string | null;
+  workItemsContributionPlan?: WorkItemsContributionPlanReply | null;
+  workItemsContribution?: WorkItemsContributionReply | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsSnapshot?: DeliveredViewReply | null;

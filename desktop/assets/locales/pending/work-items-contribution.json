@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.work_items_contribution_start": "Start a contribution",
+    "ui.work_items_contribution_heading": "Start a contribution",
+    "ui.work_items_contribution_label": "Your name",
+    "ui.work_items_contribution_label_hint": "1–64 characters, no line breaks",
+    "ui.work_items_contribution_folder": "Folder",
+    "ui.work_items_contribution_folder_hint": "A new or empty folder outside the project.",
+    "ui.work_items_contribution_create": "Create",
+    "ui.work_items_contribution_cancel": "Cancel",
+    "ui.work_items_contribution_planning": "Choosing a folder…",
+    "ui.work_items_contribution_starting": "Starting…",
+    "ui.work_items_contribution_started": "Contribution started for {label} · {folder}",
+    "ui.work_items_contribution_open": "Open in a new window",
+    "ui.work_items_contribution_stale": "The Work Item changed. Refresh Tickets and start again.",
+    "ui.work_items_contribution_refused": "The contribution was not started: {reason}"
+  },
+  "zh": {
+    "ui.work_items_contribution_start": "开始贡献",
+    "ui.work_items_contribution_heading": "开始贡献",
+    "ui.work_items_contribution_label": "你的名字",
+    "ui.work_items_contribution_label_hint": "1–64 个字符，不能换行",
+    "ui.work_items_contribution_folder": "文件夹",
+    "ui.work_items_contribution_folder_hint": "项目外的一个新文件夹或空文件夹。",
+    "ui.work_items_contribution_create": "创建",
+    "ui.work_items_contribution_cancel": "取消",
+    "ui.work_items_contribution_planning": "正在选择文件夹…",
+    "ui.work_items_contribution_starting": "正在开始…",
+    "ui.work_items_contribution_started": "已为 {label} 开始贡献 · {folder}",
+    "ui.work_items_contribution_open": "在新窗口打开",
+    "ui.work_items_contribution_stale": "工作项已变化。请刷新 Tickets 后重试。",
+    "ui.work_items_contribution_refused": "贡献未开始：{reason}"
+  }
+}

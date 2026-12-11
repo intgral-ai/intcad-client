@@ -472,6 +472,10 @@ pub struct Services {
     /// Open a document with the program the system has for it (the Assistant's file cards);
     /// `None` when the host cannot.
     pub open_file: Option<Box<dyn Fn(&str)>>,
+    /// Open a started contribution copy in a new desktop window. The launch is the exact process
+    /// and working directory; the host tests replace the spawn to capture it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub launch_contribution: Option<Box<dyn Fn(&crate::tickets::ContributionLaunch) -> Result<(), String>>>,
     /// Where the host reads the anti-aliasing preference at start (a small JSON file).
     pub graphics_path: Option<String>,
     /// Linux: the window system this run uses, `wayland` or `x11` (Preferences shows it, #3083).

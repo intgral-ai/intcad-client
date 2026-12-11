@@ -1,0 +1,286 @@
+//! T5: start a contribution from Tickets without the Git CLI. Real Git and a headless native
+//! owner; the page IPC plan -> start -> open path, its stale and signed-out refusals, and the exact
+//! launch command line are exercised through the same host functions the WebView calls.
+
+use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+
+use intcad_entitlement::Refusal;
+use intcad_project::work_items::{CreateDraft, Git, WorkItems, format};
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
+
+use super::{AssistantWeb, SolveApp};
+
+struct Account {
+    signed_in: bool,
+}
+
+impl AccountPort for Account {
+    fn view(&self) -> AccountView {
+        AccountView {
+            signed_in: self.signed_in,
+            account_label: self.signed_in.then(|| "alice".into()),
+            ..AccountView::signed_out()
+        }
+    }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
+}
+
+struct Contribution {
+    app: SolveApp,
+    web: AssistantWeb,
+    ctx: egui::Context,
+    root: PathBuf,
+    git: Git,
+    item: String,
+    task_tip: String,
+    worktrees: Vec<PathBuf>,
+    launched: Arc<Mutex<Option<ui::tickets::ContributionLaunch>>>,
+}
+
+impl Drop for Contribution {
+    fn drop(&mut self) {
+        for worktree in &self.worktrees {
+            let _ = self.git.text(&["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+            let _ = std::fs::remove_dir_all(worktree);
+        }
+        let _ = self.git.text(&["worktree", "prune"]);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Contribution {
+    fn new(signed_in: bool) -> Self {
+        let root = std::env::temp_dir().join(format!("intcad-contribution-host-{}", format::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "user.name", "Contribution Host Test"]).unwrap();
+        git.text(&["config", "user.email", "contribution-host@example.invalid"]).unwrap();
+        let path = root.join("Box.sc");
+        let mut session = Session::default();
+        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+        intcad_project::project::attach(&path).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "checkout"]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let created = store.create(CreateDraft {
+            kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
+        }).unwrap();
+        let item = created.item.id;
+        let task_tip = created.commit;
+
+        session.path = Some(path.to_string_lossy().into_owned());
+        session.mark_saved();
+        let mut app = SolveApp::new(session, Default::default());
+        app.account = ui::account::State::with_port(Box::new(Account { signed_in }));
+        app.home.open = false;
+        app.preferences.right_rail = true;
+        app.preferences.part_tickets = true;
+        app.preferences.right_rail_open = "tickets".into();
+        ui::tickets::set_host(&mut app, true);
+        let launched = Arc::new(Mutex::new(None));
+        let captured = launched.clone();
+        app.services.launch_contribution = Some(Box::new(move |launch| {
+            *captured.lock().unwrap() = Some(launch.clone());
+            Ok(())
+        }));
+        let mut web = AssistantWeb::tickets();
+        web.shown = true;
+        let ctx = egui::Context::default();
+        ui::fonts::setup_bundled_fonts(&ctx);
+        web.finish_goal_frame(&mut app, &ctx);
+        web.logic(&mut app, &ctx);
+        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
+        let mut fixture = Self {
+            app, web, ctx, root, git, item, task_tip,
+            worktrees: Vec::new(), launched,
+        };
+        let snapshot = fixture.state();
+        let context = snapshot["workItemsContext"].as_str().unwrap().to_string();
+        let item = fixture.item.clone();
+        fixture.post(json!({"type":"ticket_work_items_open", "context":context, "id":item}));
+        fixture
+    }
+
+    fn state(&mut self) -> Value {
+        serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
+    }
+
+    fn post(&mut self, payload: Value) {
+        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+    }
+
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ui::tickets::contribution_completion_ready(&self.app) {
+            assert!(Instant::now() < deadline, "the contribution worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.web.logic(&mut self.app, &self.ctx);
+        self.web.finish_goal_frame(&mut self.app, &self.ctx);
+    }
+
+    fn page(&mut self) -> (String, String, String) {
+        let state = self.state();
+        let view = &state["workItems"];
+        assert!(view["detail"].is_object(), "the Work Item detail is open: {state}");
+        (
+            state["workItemsContext"].as_str().unwrap().to_string(),
+            state["workItemsContributionPage"].as_str().unwrap().to_string(),
+            view["detail"]["locations"].as_array().unwrap().iter()
+                .find(|entry| entry["reference"] == format!("refs/heads/task/{}", self.item))
+                .and_then(|entry| entry["tip"].as_str()).unwrap().to_string(),
+        )
+    }
+
+    fn plan(&mut self, label: &str, request: &str) -> (String, String, String) {
+        let (context, page, tip) = self.page();
+        self.post(json!({
+            "type": "ticket_work_items_contribution_plan", "page": page, "context": context,
+            "item": self.item, "label": label, "request": request,
+        }));
+        self.settle();
+        (context, page, tip)
+    }
+}
+
+#[test]
+fn contribution_plan_start_open_use_the_exact_page_payloads() {
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice Smith", "plan-1");
+    let state = host.state();
+    let plan = state["workItemsContributionPlan"].clone();
+    assert_eq!(plan["status"], "ready", "{state}");
+    assert_eq!(plan["request"], "plan-1");
+    assert_eq!(plan["item"], host.item);
+    assert_eq!(plan["plan"]["item"], host.item);
+    assert_eq!(plan["plan"]["taskRef"], format!("refs/heads/task/{}", host.item));
+    assert_eq!(plan["plan"]["taskTip"], host.task_tip);
+    assert_eq!(plan["plan"]["label"], "Alice Smith");
+    assert!(plan["plan"]["reference"].as_str().unwrap().starts_with(&format!("refs/heads/work/{}/", host.item)));
+    let directory = plan["plan"]["directory"].as_str().unwrap().to_string();
+    assert!(directory.ends_with("-alice-smith"), "{directory}");
+
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice Smith", "directory": directory, "tip": tip, "request": "start-1",
+    }));
+    host.settle();
+    let state = host.state();
+    let started = state["workItemsContribution"].clone();
+    assert_eq!(started["status"], "started", "{state}");
+    assert_eq!(started["request"], "start-1");
+    assert_eq!(started["item"], host.item);
+    assert_eq!(started["directory"], directory);
+    assert_eq!(started["design"], format!("{}/Box.sc", directory.trim_end_matches('/')));
+    let reference = started["reference"].as_str().unwrap().to_string();
+    let commit = started["startCommit"].as_str().unwrap().to_string();
+    host.worktrees.push(PathBuf::from(&directory));
+    assert_eq!(host.git.resolve(&reference).unwrap(), commit);
+    assert_eq!(host.git.parents(&commit).unwrap(), [host.task_tip.as_str()]);
+    assert_eq!(host.git.commit_tree(&commit).unwrap(), host.git.commit_tree(&host.task_tip).unwrap());
+    assert_eq!(
+        host.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &commit]).unwrap(),
+        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith"
+    );
+    let design = format!("{}/Box.sc", directory.trim_end_matches('/'));
+    let branch = host.git.text(&["-C", &directory, "branch", "--show-current"]).unwrap();
+    assert_eq!(branch, reference.strip_prefix("refs/heads/").unwrap());
+    assert_eq!(std::fs::read(&design).unwrap(), std::fs::read(host.root.join("Box.sc")).unwrap());
+
+    let result = host.send(json!({
+        "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+        "item": host.item, "request": "start-1",
+    }));
+    assert!(result.is_ok(), "the open route refused: {result:?}");
+    let launch = host.launched.lock().unwrap().take().expect("the open route captured the launch");
+    assert_eq!(launch.program, std::env::current_exe().unwrap());
+    assert_eq!(launch.args, vec![design]);
+    assert_eq!(launch.current_dir, PathBuf::from(&directory));
+    assert!(!launch.args.iter().any(|arg| arg == "--work-item-editor"), "normal desktop mode only");
+}
+
+#[test]
+fn contribution_is_refused_when_signed_out_or_the_page_is_stale() {
+    let mut signed_out = Contribution::new(false);
+    let state = signed_out.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let page = state["workItemsContributionPage"].as_str().unwrap_or_default().to_string();
+    let error = signed_out.send(json!({
+        "type": "ticket_work_items_contribution_plan", "page": page, "context": context,
+        "item": signed_out.item, "label": "Alice", "request": "plan-out",
+    }));
+    assert!(error.unwrap_err().contains("sign in"), "a signed-out plan is refused");
+    let tip = signed_out.task_tip.clone();
+    let error = signed_out.send(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": signed_out.item, "label": "Alice", "directory": "/tmp/elsewhere", "tip": tip, "request": "start-out",
+    }));
+    assert!(error.unwrap_err().contains("sign in"), "a signed-out start is refused");
+
+    let mut host = Contribution::new(true);
+    let (context, page, _tip) = host.plan("Alice", "plan-stale");
+    let error = host.send(json!({
+        "type": "ticket_work_items_contribution_plan", "page": "999", "context": context,
+        "item": host.item, "label": "Alice", "request": "plan-old-page",
+    }));
+    assert!(error.unwrap_err().contains("no longer current"), "an old page generation is refused");
+    assert_eq!(host.state()["workItemsContributionPlan"]["request"], "plan-stale");
+    let error = host.send(json!({
+        "type": "ticket_work_items_contribution_plan", "page": page, "context": "999",
+        "item": host.item, "label": "Alice", "request": "plan-old-context",
+    }));
+    assert!(error.unwrap_err().contains("no longer current"), "an old checkout is refused");
+}
+
+#[test]
+fn contribution_start_is_stale_when_the_task_moved_since_the_plan() {
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-moved");
+    let plan = host.state()["workItemsContributionPlan"]["plan"].clone();
+    let directory = plan["directory"].as_str().unwrap().to_string();
+    let tree = host.git.commit_tree(&host.task_tip).unwrap();
+    let moved = host.git.commit_object(&tree, std::slice::from_ref(&host.task_tip), "moved task\n").unwrap();
+    host.git.text(&[
+        "update-ref", &format!("refs/heads/task/{}", host.item), &moved, &host.task_tip,
+    ]).unwrap();
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-moved",
+    }));
+    host.settle();
+    assert_eq!(host.state()["workItemsContribution"]["status"], "stale");
+    assert!(host.git.refs(&["refs/heads/work"]).unwrap().is_empty(), "a stale start writes no branch");
+}
+
+#[test]
+fn contribution_start_has_no_assistant_or_control_route() {
+    let mut host = Contribution::new(true);
+    let message = json!({
+        "type": "ticket_work_items_contribution_start", "page": "1", "context": "1",
+        "item": host.item, "label": "Alice", "directory": "/tmp/elsewhere", "tip": host.task_tip, "request": "start-assistant",
+    }).to_string();
+    let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
+    assert!(error.contains("unknown action"), "{error}");
+    assert!(intcad_project::command::find("work_item.start_contribution").is_none());
+    assert!(intcad_project::command::find("work_item.contribution_start").is_none());
+    assert!(intcad_project::command::find("work_item.contribution_plan").is_none());
+    assert!(intcad_project::command::find("work_item.contribution_open").is_none());
+}
+
+impl Contribution {
+    fn send(&mut self, payload: Value) -> Result<(), String> {
+        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
+    }
+}

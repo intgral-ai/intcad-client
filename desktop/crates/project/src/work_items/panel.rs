@@ -7,6 +7,10 @@ use serde::Serialize;
 use crate::project::tickets::{Host, MAX_COMMENT};
 
 use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
+use super::contribution::{
+    self, ContributionError, ContributionPlan, ContributionPlanJob, ContributionPlanRequest,
+    ContributionStartJob, ContributionStartRequest, ContributionStarted,
+};
 use super::panel_compare::{Branch, Comparison, Contribution, contribution_label, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
@@ -307,6 +311,33 @@ pub struct Panel {
     delivery_snapshot: delivery_snapshot::SnapshotState,
     delivery_results: VecDeque<RecordedDeliveryResult>,
     delivery_result: delivery_snapshot::ResultState,
+    pending_contribution_plan: Option<ContributionPlanRequest>,
+    pending_contribution_start: Option<ContributionStartRequest>,
+    started_contribution: Option<StartedContribution>,
+}
+
+/// A started copy this checkout may open in a new window.
+#[derive(Clone)]
+pub(crate) struct StartedContribution {
+    context: String,
+    item: String,
+    request: String,
+    started: ContributionStarted,
+}
+
+/// Why a contribution plan or start was not accepted.
+#[derive(Debug)]
+pub enum ContributionPlanOutcome {
+    Ready(ContributionPlan),
+    Stale,
+    Refused(String),
+}
+
+#[derive(Debug)]
+pub enum ContributionStartOutcome {
+    Started { request: String, started: ContributionStarted },
+    Stale,
+    Refused(String),
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
@@ -821,6 +852,164 @@ impl Panel {
             .ok_or_else(|| "open the local goal in this checkout without a comparison or competing definition".into())
     }
 
+    /// Native signed-in Tickets only. Propose a contribution copy for the selected item. Nothing
+    /// is written; the worker reads Git and the filesystem.
+    pub fn begin_contribution_plan(
+        &mut self,
+        host: &Host,
+        context: &str,
+        item: &str,
+        label: &str,
+        request: &str,
+    ) -> Result<ContributionPlanJob, String> {
+        contribution_actor(host)?;
+        contribution_request_id(request)?;
+        format::safe_id(item).map_err(|error| error.to_string())?;
+        let detail = self.contribution_detail(context, item)?;
+        let reference = WorkItems::task_ref_for(item);
+        if !detail.locations.iter().any(|location| {
+            location.reference == reference && location.error.is_none()
+        }) {
+            return Err("choose an item with a readable local task branch".into());
+        }
+        if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+            return Err("a contribution is already being planned or started".into());
+        }
+        let label = contribution_default_label(host, label)?;
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+        let request = ContributionPlanRequest {
+            request: request.into(),
+            context: context.into(),
+            item: item.into(),
+            label,
+        };
+        self.pending_contribution_plan = Some(request.clone());
+        Ok(ContributionPlanJob::new(git, request))
+    }
+
+    /// Accept a plan only while the same item and checkout are current.
+    pub fn complete_contribution_plan(
+        &mut self,
+        completion: contribution::ContributionPlanCompletion,
+    ) -> ContributionPlanOutcome {
+        if self.pending_contribution_plan.as_ref() != Some(&completion.request) {
+            return ContributionPlanOutcome::Stale;
+        }
+        self.pending_contribution_plan = None;
+        if self.contribution_detail(&completion.request.context, &completion.request.item).is_err() {
+            return ContributionPlanOutcome::Stale;
+        }
+        match completion.result {
+            Ok(plan) => ContributionPlanOutcome::Ready(plan),
+            Err(ContributionError::Stale(_)) => ContributionPlanOutcome::Stale,
+            Err(error) => ContributionPlanOutcome::Refused(error.to_string()),
+        }
+    }
+
+    /// Start a contribution from the copy the person saw. The worker writes the branch and the
+    /// worktree; the native owner accepts the result only while the displayed task tip is current.
+    pub fn begin_contribution_start(
+        &mut self,
+        host: &Host,
+        context: &str,
+        item: &str,
+        label: &str,
+        directory: &str,
+        task_tip: &str,
+        request: &str,
+    ) -> Result<ContributionStartJob, String> {
+        contribution_actor(host)?;
+        contribution_request_id(request)?;
+        format::safe_id(item).map_err(|error| error.to_string())?;
+        let detail = self.contribution_detail(context, item)?;
+        let reference = WorkItems::task_ref_for(item);
+        if !detail.locations.iter().any(|location| {
+            location.reference == reference
+                && location.tip == task_tip
+                && location.error.is_none()
+        }) {
+            return Err("the Work Item task branch changed; refresh Tickets before starting a contribution".into());
+        }
+        if directory.is_empty() {
+            return Err("choose a folder for the contribution".into());
+        }
+        if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+            return Err("a contribution is already being planned or started".into());
+        }
+        let label = contribution_default_label(host, label)?;
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+        let request = ContributionStartRequest {
+            request: request.into(),
+            context: context.into(),
+            item: item.into(),
+            label,
+            directory: directory.into(),
+            task_tip: task_tip.into(),
+        };
+        self.pending_contribution_start = Some(request.clone());
+        Ok(ContributionStartJob::new(git, request))
+    }
+
+    /// Observe the live checkout and account before accepting a start receipt.
+    pub fn complete_contribution_start(
+        &mut self,
+        completion: contribution::ContributionStartCompletion,
+    ) -> ContributionStartOutcome {
+        if self.pending_contribution_start.as_ref() != Some(&completion.request) {
+            return ContributionStartOutcome::Stale;
+        }
+        self.pending_contribution_start = None;
+        let request = &completion.request;
+        if self.contribution_detail(&request.context, &request.item).is_err() {
+            return ContributionStartOutcome::Stale;
+        }
+        match completion.result {
+            Ok(started) => {
+                self.started_contribution = Some(StartedContribution {
+                    context: request.context.clone(),
+                    item: request.item.clone(),
+                    request: request.request.clone(),
+                    started: started.clone(),
+                });
+                ContributionStartOutcome::Started { request: request.request.clone(), started }
+            }
+            Err(ContributionError::Stale(_)) => ContributionStartOutcome::Stale,
+            Err(error) => ContributionStartOutcome::Refused(error.to_string()),
+        }
+    }
+
+    /// The exact design a just-started contribution may open. The page names a request, never a
+    /// path.
+    pub fn contribution_design(
+        &self,
+        context: &str,
+        item: &str,
+        request: &str,
+    ) -> Result<ContributionStarted, String> {
+        self.started_contribution.as_ref().filter(|started| {
+            started.context == context && started.item == item && started.request == request
+        }).map(|started| started.started.clone())
+            .ok_or_else(|| "the contribution result is no longer current; start again".into())
+    }
+
+    /// Drop a pending or displayed contribution result when its checkout or page is revoked.
+    pub fn cancel_contribution(&mut self, context: &str) -> bool {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+            return false;
+        }
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
+        true
+    }
+
+    fn contribution_detail(&self, context: &str, item: &str) -> Result<&Detail, String> {
+        self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())
+            .and_then(|view| view.detail.as_ref())
+            .filter(|detail| detail.id == item && detail.error.is_none() && detail.definition.is_some())
+            .ok_or_else(|| "open a readable local Work Item before starting a contribution".into())
+    }
+
     /// Begin the picker separately so the panel thread does not enumerate refs.
     pub fn begin_history_targets(&mut self, context: &str, item: &str) -> Result<HistoryTargetsJob, String> {
         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
@@ -1208,6 +1397,9 @@ impl Panel {
         self.uncertain_goals.clear();
         self.delivery_results.clear();
         self.delivery_result.clear();
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
@@ -1243,6 +1435,9 @@ impl Panel {
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
             return false;
         };
+        if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
+            self.started_contribution = None;
+        }
         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
         view.history = None;
         self.clear_goal_review();
@@ -1308,6 +1503,9 @@ impl Panel {
         };
         view.detail = None;
         view.history = None;
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1389,6 +1587,33 @@ fn history_receipt<'a>(history: &'a HistoryView, commit: &str, path: &str) -> Op
 
 fn comparison_authorized(host: &Host) -> Result<(), String> {
     comparison_account(host).map(|_| ())
+}
+
+fn contribution_actor(host: &Host) -> Result<&str, String> {
+    host.account.as_ref()
+        .filter(|_| host.enabled)
+        .map(|person| person.account.trim())
+        .filter(|account| !account.is_empty() && account.len() <= 1024 && !account.chars().any(char::is_control))
+        .ok_or_else(|| "sign in to start a contribution".into())
+}
+
+/// The label defaults to the signed-in person's name, but any valid label is theirs to choose.
+fn contribution_default_label(host: &Host, raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if !raw.is_empty() {
+        return Ok(raw.to_string());
+    }
+    let person = host.account.as_ref().filter(|_| host.enabled)
+        .ok_or("sign in to start a contribution")?;
+    let name = person.name.trim();
+    Ok(if name.is_empty() { person.account.trim().to_string() } else { name.to_string() })
+}
+
+fn contribution_request_id(request: &str) -> Result<(), String> {
+    if request.is_empty() || request.len() > 128 || format::safe_id(request).is_err() {
+        return Err("invalid contribution request ID".into());
+    }
+    Ok(())
 }
 
 fn goal_actor(host: &Host) -> Result<&str, String> {

@@ -7,6 +7,7 @@
 
 pub mod action;
 pub mod check;
+pub mod contribution;
 pub mod deliver;
 pub mod format;
 pub mod git;
@@ -38,6 +39,10 @@ pub use action::{
     recover, snapshot_saved, unrecorded_changes,
 };
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
+pub use contribution::{
+    ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+    start_contribution,
+};
 pub use deliver::{Confirm, Delivery, History};
 pub use format::{Event, FormatError, Item, Link};
 pub use git::{Git, GitError};

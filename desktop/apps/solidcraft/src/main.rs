@@ -682,6 +682,7 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
         secrets: Some(std::sync::Arc::new(Keychain)),
         show_in_folder: Some(Box::new(|path| system_open(std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."))))),
         open_file: Some(Box::new(|path| system_open(std::path::Path::new(path)))),
+        launch_contribution: None,
     }
 }
 

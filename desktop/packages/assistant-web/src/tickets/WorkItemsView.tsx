@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ask, post } from '../host';
-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded } from '../host';
+import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsContributionPlanReply, WorkItemsContributionReply, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded } from '../host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
@@ -43,13 +43,16 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 
 export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
-  record, unrecorded }: {
+  contributionPage, contributionPlan, contribution, record, unrecorded }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+  contributionPage?: TicketsState['workItemsContributionPage'];
+  contributionPlan?: WorkItemsContributionPlanReply | null;
+  contribution?: WorkItemsContributionReply | null;
   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
@@ -169,6 +172,61 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
   const goalPin = detail?.definition?.kind === 'goal' && !detail.error && detail.locations.find(location =>
     location.reference === `refs/heads/task/${detail.id}` && !location.error);
+  const [contributionOpen, setContributionOpen] = useState(false);
+  const [contributionLabel, setContributionLabel] = useState('');
+  const [contributionFolder, setContributionFolder] = useState('');
+  const [contributionLabelEdited, setContributionLabelEdited] = useState(false);
+  const [contributionFolderEdited, setContributionFolderEdited] = useState(false);
+  const [contributionPlanRequest, setContributionPlanRequest] = useState<string | null>(null);
+  const [contributionStartRequest, setContributionStartRequest] = useState<string | null>(null);
+  const [contributionStartLabel, setContributionStartLabel] = useState('');
+  const plan = contributionPlanRequest && contributionPlan?.request === contributionPlanRequest ? contributionPlan : null;
+  const started = contributionStartRequest && contribution?.request === contributionStartRequest ? contribution : null;
+  const contributionBusy = plan?.status === 'pending' || started?.status === 'pending';
+  const contributionNeedsIdentity = started?.status === 'refused'
+    && /identity|user\.name|user\.email/i.test(started.error);
+  useEffect(() => {
+    if (!plan || plan.status !== 'ready') return;
+    if (!contributionLabelEdited) setContributionLabel(plan.plan.label);
+    if (!contributionFolderEdited) setContributionFolder(plan.plan.directory);
+  }, [plan, contributionLabelEdited, contributionFolderEdited]);
+  useEffect(() => {
+    if (started?.status === 'started') setContributionOpen(false);
+  }, [started?.status]);
+  useEffect(() => {
+    setContributionOpen(false);
+    setContributionPlanRequest(null);
+    setContributionStartRequest(null);
+    setContributionLabel('');
+    setContributionFolder('');
+    setContributionLabelEdited(false);
+    setContributionFolderEdited(false);
+  }, [detailId]);
+  const openContributionForm = () => {
+    if (!canComment || !detail || !detailId || !tip || !contributionPage || commentBlocksDefinition) return;
+    const request = `contribution-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setContributionOpen(true);
+    setContributionLabel('');
+    setContributionFolder('');
+    setContributionLabelEdited(false);
+    setContributionFolderEdited(false);
+    setContributionStartRequest(null);
+    setContributionPlanRequest(request);
+    post({ type: 'ticket_work_items_contribution_plan', context, item: detailId, label: '', request, page: contributionPage });
+  };
+  const createContribution = () => {
+    if (!canComment || !detailId || !tip || !contributionPage || !plan || plan.status !== 'ready'
+      || !contributionLabel.trim() || !contributionFolder.trim() || started?.status === 'pending') return;
+    const request = `contribution-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setContributionStartLabel(contributionLabel.trim());
+    setContributionStartRequest(request);
+    post({ type: 'ticket_work_items_contribution_start', context, item: detailId, label: contributionLabel,
+      directory: contributionFolder, tip, request, page: contributionPage });
+  };
+  const openContributionWindow = () => {
+    if (!started || started.status !== 'started' || !contributionPage) return;
+    post({ type: 'ticket_work_items_contribution_open', context, item: started.item, request: started.request, page: contributionPage });
+  };
   const draft = detailId ? drafts.get(detailId) ?? '' : '';
   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
   useEffect(() => {
@@ -393,6 +451,57 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                   title: detail.definition.title, description: detail.definition.description ?? '' });
               }}>{words.workItemsEdit}</Button>
             )}
+            {canComment && tip && contributionPage && (
+              <Button size="sm" variant="ghost" data-work-items-contribution-start disabled={commentBlocksDefinition || contributionBusy}
+                onClick={openContributionForm}>{words.workItemsContributionStart}</Button>
+            )}
+            {contributionOpen && (
+              <form aria-label={words.workItemsContributionHeading} data-work-items-contribution-form
+                className="space-y-2 rounded-lg border border-border bg-card p-3"
+                onSubmit={event => { event.preventDefault(); createContribution(); }}>
+                <h2 className="text-sm font-semibold">{words.workItemsContributionHeading}</h2>
+                <label htmlFor="work-item-contribution-label" className="block text-sm font-medium">{words.workItemsContributionLabel}</label>
+                <input id="work-item-contribution-label" value={contributionLabel} maxLength={64} disabled={started?.status === 'pending'}
+                  aria-describedby="work-item-contribution-label-hint"
+                  onChange={event => { setContributionLabelEdited(true); setContributionLabel(event.target.value); }}
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
+                <p id="work-item-contribution-label-hint" className="text-xs text-muted-foreground">{words.workItemsContributionLabelHint}</p>
+                <label htmlFor="work-item-contribution-folder" className="block text-sm font-medium">{words.workItemsContributionFolder}</label>
+                <input id="work-item-contribution-folder" value={contributionFolder} disabled={started?.status === 'pending'}
+                  aria-describedby="work-item-contribution-folder-hint"
+                  onChange={event => { setContributionFolderEdited(true); setContributionFolder(event.target.value); }}
+                  className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-sm" />
+                <p id="work-item-contribution-folder-hint" className="text-xs text-muted-foreground">{words.workItemsContributionFolderHint}</p>
+                {(plan?.status === 'pending' || (contributionPlanRequest && !plan)) && <p role="status" className="text-sm">{words.workItemsContributionPlanning}</p>}
+                {plan?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{fill(words.workItemsContributionRefused, { reason: plan.error })}</Notice.Message></Notice>}
+                {plan?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" size="sm" variant="primary"
+                    disabled={!canComment || !tip || contributionBusy || !plan || plan.status !== 'ready'
+                      || !contributionLabel.trim() || !contributionFolder.trim()}>
+                    {words.workItemsContributionCreate}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" disabled={started?.status === 'pending'}
+                    onClick={() => setContributionOpen(false)}>{words.workItemsContributionCancel}</Button>
+                </div>
+              </form>
+            )}
+            {started?.status === 'pending' && <p role="status" className="text-sm">{words.workItemsContributionStarting}</p>}
+            {started?.status === 'started' && (
+              <div role="status" data-work-items-contribution-result className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2">
+                <p className="min-w-0 flex-1 break-all text-sm">
+                  {fill(words.workItemsContributionStarted, { label: contributionStartLabel || contributionLabel, folder: started.directory })}
+                </p>
+                <Button size="sm" onClick={openContributionWindow}>{words.workItemsContributionOpen}</Button>
+              </div>
+            )}
+            {started?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{fill(words.workItemsContributionRefused, { reason: started.error })}</Notice.Message></Notice>}
+            {contributionNeedsIdentity && canComment && (
+              <Button size="sm" onClick={() => post({ type: 'ticket_work_items_record_identity', context })}>
+                {words.workItemsRecordIdentity}
+              </Button>
+            )}
+            {started?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
             {canComment && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
