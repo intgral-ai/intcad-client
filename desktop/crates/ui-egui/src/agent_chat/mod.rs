@@ -1281,9 +1281,9 @@ impl AgentChat {
                         *status = Some(ToolStatus::Failed);
                     }
                 }
-                let last: Vec<String> = tail.into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-                let detail = if last.is_empty() { String::new() } else { format!("\n{}", last.join("\n")) };
-                self.notice(Phrase::joined([Phrase::id("ui.agent_chat_exited"), Phrase::theirs(detail)]), true);
+                let last: Vec<Phrase> = tail.into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+                let lines = last.into_iter().flat_map(|line| [Phrase::theirs("\n"), line]);
+                self.notice(Phrase::joined(std::iter::once(Phrase::id("ui.agent_chat_exited")).chain(lines)), true);
                 self.stop_backend(false);
                 return Some(Outcome::TurnEnd);
             }
@@ -3467,7 +3467,7 @@ const PROVIDER_NAME_CAP: usize = 128;
 const MODEL_LIST_CAP: usize = 2000;
 /// Longest model id kept from a listing or sent to an agent.
 pub const MODEL_ID_CAP: usize = 256;
-/// Longest note about a listing that failed or a model the agent refused.
+/// Longest words of an agent's kept in the note about a model it refused.
 const MODELS_NOTE_CAP: usize = 1024;
 
 /// Whether a model id can go to an agent: not empty, not too long, no control characters.
@@ -3905,6 +3905,9 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &Value) -> Result<Val
 }
 
 pub fn status(app: &SolveApp) -> Value {
+    // For scripts, not drawn: the catalogs' reading order, as a web view gets it (#122).
+    let _words = crate::i18n::reading_order();
+    let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
     let c = &app.agent_chat;
     let items: Vec<Value> = c
         .items
@@ -3928,7 +3931,7 @@ pub fn status(app: &SolveApp) -> Value {
             Item::Changes { steps, undone, .. } => json!({"changes": steps, "undone": undone}),
             Item::Notice { text, error } => json!({"notice": text.reading(), "error": error}),
             Item::Problem { kind, name, .. } => json!({"notice": kind.words(name), "error": true}),
-            Item::Review(card) => json!({"review": card.id, "steps": card.words, "more": card.more,
+            Item::Review(card) => json!({"review": card.id, "steps": card.steps.iter().map(|step| step.words(units)).collect::<Vec<_>>(), "more": card.more,
                 "made": card.made.iter().map(|b| json!({"name": b.name, "volume": b.after})).collect::<Vec<_>>(),
                 "changed": card.changed.iter().map(|b| json!({"name": b.name, "before": b.before, "after": b.after})).collect::<Vec<_>>(),
                 "removed": card.removed.iter().map(|b| json!({"name": b.name, "volume": b.before})).collect::<Vec<_>>(),

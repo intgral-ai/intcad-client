@@ -291,7 +291,8 @@ pub fn state(app: &mut SolveApp) -> String {
                 "objects": refs.iter().map(|reference| reference.label.as_str()).collect::<Vec<_>>(),
             }),
             Item::Review(card) => json!({
-                "kind": "review", "index": index, "review": card.id, "steps": card.words, "more": card.more,
+                "kind": "review", "index": index, "review": card.id, "more": card.more,
+                "steps": card.steps.iter().map(|step| step.words(units)).collect::<Vec<_>>(),
                 "made": card.made.iter().map(|b| json!({"name": b.name, "volume": b.after})).collect::<Vec<_>>(),
                 "changed": card.changed.iter().map(|b| json!({"name": b.name, "before": b.before, "after": b.after})).collect::<Vec<_>>(),
                 "removed": card.removed.iter().map(|b| json!({"name": b.name, "volume": b.before})).collect::<Vec<_>>(),

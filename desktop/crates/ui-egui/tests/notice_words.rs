@@ -91,6 +91,9 @@ fn their_words_stay_as_they_came() {
 fn no_notice_is_worded_before_it_is_shown() {
     for (name, source) in [
         ("agent_chat/mod.rs", include_str!("../src/agent_chat/mod.rs")),
+        ("agent_chat/acp_client.rs", include_str!("../src/agent_chat/acp_client.rs")),
+        ("agent_chat/api_client.rs", include_str!("../src/agent_chat/api_client.rs")),
+        ("agent_chat/mastra_backend.rs", include_str!("../src/agent_chat/mastra_backend.rs")),
         ("agent_chat/web.rs", include_str!("../src/agent_chat/web.rs")),
         ("agent_chat/review.rs", include_str!("../src/agent_chat/review.rs")),
         ("agent_chat/settings.rs", include_str!("../src/agent_chat/settings.rs")),
@@ -99,7 +102,17 @@ fn no_notice_is_worded_before_it_is_shown() {
         ("tickets.rs", include_str!("../src/tickets.rs")),
     ] {
         for (n, line) in source.lines().enumerate() {
-            let worded = ["notice(tr(", "notice(trf(", "notify(app, tr(", "notify(app, trf(", "Notice { text: tr", "models_note = Some(tr"];
+            let worded = [
+                "notice(tr(",
+                "notice(trf(",
+                "notify(app, tr(",
+                "notify(app, trf(",
+                "Notice { text: tr",
+                "models_note = Some(tr",
+                "finish_exit(vec![crate::i18n::tr(",
+                "Event::Error(crate::i18n::tr(",
+                "Event::Error(crate::i18n::format(",
+            ];
             assert!(!worded.iter().any(|w| line.contains(w)), "{name}:{}: a notice worded before it is shown: {}", n + 1, line.trim());
         }
     }

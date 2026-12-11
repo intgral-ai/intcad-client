@@ -2193,7 +2193,9 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     // The turn's changes so far, while it runs on a copy of the design: the card to come.
     #[cfg(any(not(target_arch = "wasm32"), test))]
-    if let Some((words, computing)) = super::review::progress(&app.agent_chat) {
+    if let Some((steps, computing)) = super::review::progress(&app.agent_chat) {
+        let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
+        let words: Vec<String> = steps.iter().map(|step| step.words(units)).collect();
         running_review_card(ui, &words, computing);
     }
     match review_action {
@@ -2378,8 +2380,8 @@ fn review_card(ui: &mut egui::Ui, card: &super::review::Card, units: summary::Un
     ui_kit::assistant_tool_frame(ui, false, |ui| {
         ui.spacing_mut().item_spacing.y = t.space_2;
         ui.label(RichText::new(tr("ui.agent_chat_review_title")).color(t.text).semibold());
-        for words in &card.words {
-            ui.add(egui::Label::new(RichText::new(format!("• {words}")).color(t.text_dim).size(t.font_small)).wrap());
+        for step in &card.steps {
+            ui.add(egui::Label::new(RichText::new(format!("• {}", step.words(units))).color(t.text_dim).size(t.font_small)).wrap());
         }
         if card.more > 0 {
             ui.label(RichText::new(trf("ui.agent_chat_review_more_steps", &[("n", &card.more.to_string())])).color(t.text_dim).size(t.font_small));

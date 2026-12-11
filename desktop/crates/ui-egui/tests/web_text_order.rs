@@ -159,3 +159,51 @@ fn hebrew_and_arabic_are_written_right_to_left() {
         assert!(!right_to_left(language), "{language}");
     }
 }
+
+/// A command's label (`tr_label`) follows the reading-order scope as `tr` does: the Assistant page
+/// names a tool call's command and a review card's steps with it (#122). Hebrew "Fillet" is two
+/// words, so display order reads differently.
+#[test]
+fn command_labels_follow_the_reading_order_scope() {
+    use solidcraft_ui_egui::i18n::{reading_order, scope, tr_label};
+    let catalog = catalog("he");
+    let id = "ui.fillet";
+    let display = Locale::for_language("he").text(id).to_string();
+    assert_ne!(display, catalog[id], "{id} reads the same in both orders");
+    let _hebrew = scope("he");
+    assert_eq!(tr_label("Fillet"), display, "egui: display order");
+    let _words = reading_order();
+    assert_eq!(tr_label("Fillet"), catalog[id], "a source label in reading order");
+    assert_eq!(tr_label(id), catalog[id], "a label id in reading order");
+}
+
+/// The Assistant page names a tool call's command and a review card's steps in reading order. The
+/// commands chosen have labels of more than one word in that language.
+#[test]
+fn the_assistant_page_names_commands_in_reading_order() {
+    use solidcraft_ui_egui::agent_chat::Item;
+    use solidcraft_ui_egui::agent_chat::review::{Card, Outcome, Step};
+    for (locale, command, id) in [("he", "solid.fillet", "ui.fillet"), ("ar", "solid.press_pull", "cmd.solid_press_pull")] {
+        let catalog = catalog(locale);
+        let label = &catalog[id];
+        assert_ne!(Locale::for_language(locale).text(id), label, "{locale}: {id} reads the same in both orders");
+        let mut app = app(locale);
+        app.agent_chat.items.push(Item::Tool {
+            id: "call-1".into(),
+            title: format!("execute: {command}"),
+            kind: "execute".into(),
+            status: None,
+            input: Some(serde_json::json!({"command": command})),
+            output: None,
+        });
+        let step = Step::new(command, serde_json::json!({}), None);
+        let card = Card { id: 1, steps: vec![step], more: 0, made: Vec::new(), changed: Vec::new(), removed: Vec::new(), outcome: Outcome::Waiting };
+        app.agent_chat.items.push(Item::Review(card));
+        let state: Value = serde_json::from_str(&solidcraft_ui_egui::agent_chat::web::state(&mut app)).unwrap();
+        let items = state["items"].as_array().unwrap();
+        let tool = items.iter().find(|item| item["kind"] == "tool").unwrap();
+        assert_eq!(tool["words"].as_str(), Some(label.as_str()), "{locale}: the tool row");
+        let review = items.iter().find(|item| item["kind"] == "review").unwrap();
+        assert_eq!(review["steps"][0].as_str(), Some(label.as_str()), "{locale}: the review card's step");
+    }
+}

@@ -183,9 +183,9 @@ pub enum Event {
     },
     /// Something failed; the backend is still running unless [`Event::Exited`] follows.
     Error(crate::i18n::Phrase),
-    /// It ended; its last error output.
+    /// It ended; its last error output (its own words), or why the app stopped it.
     Exited {
-        tail: Vec<String>,
+        tail: Vec<crate::i18n::Phrase>,
     },
 }
 

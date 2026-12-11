@@ -895,7 +895,10 @@ impl MastraBackend {
         backend.task_control = task_control;
         backend.host_bridge = host_bridge;
         if let Some(error) = bridge_fallback {
-            backend.events.push_back(Event::Text { thought: true, text: crate::i18n::format("ui.mastra_bridge_fallback", &[("error", &error)]) });
+            // Only the desktop's Assistant page shows Mastra's words: in reading order (#122).
+            backend
+                .events
+                .push_back(Event::Text { thought: true, text: crate::i18n::format_reading("ui.mastra_bridge_fallback", &[("error", &error)]) });
         }
         backend.events.push_back(Event::Documents(false));
         backend.events.push_back(Event::ToolsAvailable(backend.config.bridge.is_some()));
@@ -1257,7 +1260,7 @@ impl MastraBackend {
 
     fn push_validation_card(&mut self, identity: &ValidationIdentity, status: ToolStatus) {
         let state = validation_state_label(&identity.state);
-        let title = crate::i18n::format("ui.mastra_validation_card", &[("state", &state)]);
+        let title = crate::i18n::format_reading("ui.mastra_validation_card", &[("state", &state)]);
         let output = serde_json::to_string(&identity.json()).ok();
         self.push(Event::Tool {
             id: format!("validation:{}", identity.run_id),
@@ -1357,11 +1360,11 @@ impl MastraBackend {
                     let acceptance = match (&self.config.validation, run_id, claimed) {
                         (Some(service), Some(run_id), Some(claimed)) => Some(service.accept(&turn.scope, run_id, claimed, self.document.as_ref())),
                         (None, _, _) => {
-                            self.push(Event::Text { thought: true, text: crate::i18n::tr("ui.mastra_validation_unavailable").to_string() });
+                            self.push(Event::Text { thought: true, text: crate::i18n::tr_reading("ui.mastra_validation_unavailable").to_string() });
                             None
                         }
                         _ => {
-                            self.push(Event::Text { thought: true, text: crate::i18n::tr("ui.mastra_validation_no_report").to_string() });
+                            self.push(Event::Text { thought: true, text: crate::i18n::tr_reading("ui.mastra_validation_no_report").to_string() });
                             None
                         }
                     };
@@ -1373,7 +1376,7 @@ impl MastraBackend {
                         Some(acceptance) => {
                             reason = "error".into();
                             let key = if acceptance.historical { "ui.mastra_validation_historical" } else { "ui.mastra_validation_rejected" };
-                            self.push(Event::Text { thought: true, text: crate::i18n::format(key, &[("reason", &acceptance.reason)]) });
+                            self.push(Event::Text { thought: true, text: crate::i18n::format_reading(key, &[("reason", &acceptance.reason)]) });
                             self.push_validation_identity(&acceptance, ToolStatus::Failed);
                         }
                         None => {
@@ -1434,12 +1437,12 @@ impl MastraBackend {
                         options: vec![
                             super::acp::PermissionOption {
                                 id: "allow".into(),
-                                name: crate::i18n::tr("ui.agent_chat_allow").to_string(),
+                                name: crate::i18n::tr_reading("ui.agent_chat_allow").to_string(),
                                 kind: "allow_once".into(),
                             },
                             super::acp::PermissionOption {
                                 id: "deny".into(),
-                                name: crate::i18n::tr("ui.agent_chat_deny").to_string(),
+                                name: crate::i18n::tr_reading("ui.agent_chat_deny").to_string(),
                                 kind: "reject_once".into(),
                             },
                         ],
@@ -1531,7 +1534,7 @@ impl MastraBackend {
                     let _ = turn;
                     self.push(Event::TurnEnded { reason: "transport_error".into() });
                 }
-                self.push(Event::Exited { tail: stderr_tail });
+                self.push(Event::Exited { tail: stderr_tail.into_iter().map(Phrase::theirs).collect() });
                 if let TransportCause::Error(error) = cause {
                     self.push(Event::Error(protocol_note(error.code)));
                 }

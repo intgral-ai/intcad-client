@@ -240,10 +240,21 @@ impl Locale {
     /// Translate source labels from engine/UI tables, preserving unknown labels.
     /// Also accepts stable IDs while table helpers migrate away from source text.
     pub fn label(self, label: &str) -> &str {
+        self.label_in(label, false)
+    }
+
+    /// [`Self::label`] in reading order (see [`Self::reading`]).
+    pub fn label_reading(self, label: &str) -> &str {
+        self.label_in(label, true)
+    }
+
+    fn label_in(self, label: &str, reading: bool) -> &str {
+        let text = |id| if reading { self.reading(id) } else { self.text(id) };
+        let messages = if reading { self.0.messages() } else { self.0.shown() };
         // Stable IDs are authoritative. An untranslated legacy ID identical to its
         // English caption can still use another translated ID for that source label.
         if ENGLISH.messages().get(label).is_some_and(|text| text != label || self.0.messages().contains_key(label)) {
-            return self.text(label);
+            return text(label);
         }
         static LABEL_IDS: OnceLock<BTreeMap<&'static str, Vec<&'static str>>> = OnceLock::new();
         let ids = LABEL_IDS.get_or_init(|| {
@@ -256,14 +267,14 @@ impl Locale {
         if let Some(candidates) = ids.get(label) {
             // Preserve the old last-ID preference among available translations. A new
             // English-only alias must not hide a translation that already exists here.
-            if let Some(text) = candidates.iter().rev().find_map(|id| self.0.shown().get(*id)) {
+            if let Some(text) = candidates.iter().rev().find_map(|id| messages.get(*id)) {
                 return text;
             }
             if let Some(id) = candidates.last() {
-                return self.text(id);
+                return text(id);
             }
         }
-        self.text(label)
+        text(label)
     }
 
     pub fn format(self, id: &str, args: &[(&str, &str)]) -> String {
@@ -453,8 +464,16 @@ pub fn tr(id: &str) -> &str {
     }
     CURRENT.with(|current| current.get().text(id))
 }
+/// A source label in the interface language: in reading order under a [`reading_order`] scope,
+/// as [`tr`] is.
 pub fn tr_label(label: &str) -> &str {
-    if RESOLVED_LABELS.with(Cell::get) { label } else { CURRENT.with(|current| current.get().label(label)) }
+    if RESOLVED_LABELS.with(Cell::get) {
+        label
+    } else if READING.with(Cell::get) {
+        CURRENT.with(|current| current.get().label_reading(label))
+    } else {
+        CURRENT.with(|current| current.get().label(label))
+    }
 }
 
 /// Every English catalog entry `(id, text)`, for Preferences search to match a translation
@@ -521,7 +540,8 @@ impl Phrase {
         Self::Joined(parts.into_iter().collect())
     }
 
-    /// Says nothing: no words of its own and no message.
+    /// Says nothing: words of its own that are empty. A message always says something, even one
+    /// whose catalogs lack it (its id shows).
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Message(..) => false,

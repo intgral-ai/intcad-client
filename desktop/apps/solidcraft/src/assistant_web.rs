@@ -344,7 +344,7 @@ pub struct AssistantWeb {
     /// The colour last put behind the page, where the view is not seen through.
     backed: Option<egui::Color32>,
     shown: bool,
-    /// The state the page was last told, to tell it only changes.
+    /// What the page was last told (its language, direction and state), to tell it only changes.
     told: String,
     /// The page has the keyboard.
     focused: bool,
@@ -497,7 +497,8 @@ impl AssistantWeb {
             Page::Assistant => web::state(solve),
             Page::Tickets => solidcraft_ui_egui::tickets::page_state(solve),
         };
-        if state != self.told {
+        let script = page_script(&solve.preferences.language, &state);
+        if script != self.told {
             // Before the page hears of a picture, the host can serve it.
             if let Ok(mut held) = self.pictures.lock() {
                 *held = match self.page {
@@ -507,9 +508,9 @@ impl AssistantWeb {
                 .into_iter()
                 .collect();
             }
-            match view.evaluate_script(&page_script(&solve.preferences.language, &state)) {
+            match view.evaluate_script(&script) {
                 Ok(()) => {
-                    self.told = state;
+                    self.told = script;
                     #[cfg(target_os = "linux")]
                     self.at_work.set(true);
                 }
@@ -1242,6 +1243,8 @@ mod tests {
             assert!(script.contains(&format!("document.documentElement.dir={dir:?}")), "{language}: {script}");
             assert!(script.ends_with("window.__assistantHost&&window.__assistantHost.state({})"), "{language}: {script}");
         }
+        // The host tells the page again when the script changes: a language change alone does.
+        assert_ne!(page_script("he", "{}"), page_script("en", "{}"));
     }
 
     #[cfg(target_os = "linux")]

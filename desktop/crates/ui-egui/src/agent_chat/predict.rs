@@ -1492,7 +1492,7 @@ fn poll(app: &mut SolveApp, ctx: &egui::Context, now: f64, key: &Key, selection:
             Event::AuthRequired { .. } => fail(p, now, tr("ui.next_step_sign_in").to_string(), true),
             Event::Exited { tail } => {
                 p.backend = None;
-                fail(p, now, tail.last().cloned().unwrap_or_else(|| "the agent ended".into()), false);
+                fail(p, now, tail.last().map_or_else(|| "the agent ended".into(), crate::i18n::Phrase::words), false);
             }
             // A session it could not open (a sign-in it needs is `AuthRequired`).
             Event::Error(e) if p.link == Link::Starting => fail(p, now, e.words(), false),

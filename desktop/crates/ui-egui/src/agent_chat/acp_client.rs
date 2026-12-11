@@ -530,7 +530,7 @@ impl AcpBackend {
     fn stop_guesser_after_teardown_failure(&mut self, why: &str) -> Event {
         log::warn!("next-step suggestions: {why}; stopping the guessing process");
         self.proc.shutdown(false);
-        self.finish_exit(vec![crate::i18n::tr("ui.agent_chat_exited").to_string()])
+        self.finish_exit(Vec::new())
     }
 
     fn new_session(&mut self) {
@@ -901,7 +901,7 @@ impl AcpBackend {
         self.request(Pending::Connections(what), what.method(), request.params());
     }
 
-    fn finish_exit(&mut self, tail: Vec<String>) -> Event {
+    fn finish_exit(&mut self, tail: Vec<crate::i18n::Phrase>) -> Event {
         self.revoke_cad();
         self.exited = true;
         self.session = None;
@@ -943,7 +943,7 @@ impl AcpBackend {
                     }
                 }
                 Ok(FromAgent::Exited(tail)) => {
-                    out.push(self.finish_exit(tail));
+                    out.push(self.finish_exit(tail.into_iter().map(crate::i18n::Phrase::theirs).collect()));
                     break;
                 }
                 Err(_) => break,
@@ -953,7 +953,7 @@ impl AcpBackend {
         // Drain replies first: an acknowledgement already waiting must keep the connection.
         if self.cancelling.is_some_and(|(_, started)| now.saturating_duration_since(started) >= CANCEL_GRACE) {
             self.proc.shutdown(false);
-            out.push(self.finish_exit(vec![crate::i18n::tr("ui.agent_chat_cancel_timeout").to_string()]));
+            out.push(self.finish_exit(vec![crate::i18n::Phrase::id("ui.agent_chat_cancel_timeout")]));
         }
         out
     }
