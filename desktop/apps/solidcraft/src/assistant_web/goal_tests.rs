@@ -1441,6 +1441,43 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main, "ask": 41,
+    })).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let state = goal.state();
+    assert!(state["workItems"]["comparisonError"].as_str()
+        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+    assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
+        "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
+}
+
+#[test]
+fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
+    let (mut fixture, history) = delivered_history();
+    fixture.git.text(&["checkout", "-q", "main"]).unwrap();
+    fixture.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let mut preview = delivery_preview(&mut fixture, &history);
+    preview["ask"] = 42.into();
+    let error = fixture.send(preview).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let state = fixture.state();
+    let reply = &state["workItemsDeliveryChange"];
+    assert_eq!(reply["status"], "failed", "{state}");
+    assert!(reply["error"].as_str()
+        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+    assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
+        "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
+}
+
+#[test]
 fn tickets_save_that_finishes_after_a_reload_is_not_taken_up() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("SaveRace.sc");
