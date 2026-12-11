@@ -4600,6 +4600,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn checked_out_publication_reports_the_files_it_installed() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+        git.text(&["add", "--", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "original model"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+        let commit = git.commit_object(&tree, &[base.clone()], "candidate\n").unwrap();
+        let publication = publish_target_outcome(
+            &git,
+            RefUpdate { name: "refs/heads/main".into(), new: commit.clone(), old: base },
+            &[],
+        ).unwrap();
+        assert!(publication.checked_out);
+        assert_eq!(publication.paths, ["model.txt"]);
+        assert_eq!(git.resolve("HEAD").unwrap(), commit);
+        assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn checked_out_publication_keeps_the_journal_when_a_guarded_ref_moves() {
         let root = crate::work_items::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
