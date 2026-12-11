@@ -80,9 +80,18 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
 /// that needs a working directory starts here. This helper reduces only `directory`; each
 /// argument that is itself a path is reduced by the caller where it is built. The version probe
 /// has no working directory and starts Git directly.
+///
+/// The command also disables hook execution centrally. The neutral hook path is the worktree's
+/// `HEAD` file: Git appends `/<hook-name>` to it, and no path beneath a regular file can resolve
+/// to a hook. That is the same file-based rule `Git::no_hooks_option` uses, and it works for a
+/// linked worktree (where `.git` is a file) and for a folder `git init` is about to create.
 pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
+    let directory = plain_path(directory)?;
     let mut command = git_program();
-    command.current_dir(plain_path(directory)?);
+    command.current_dir(&directory);
+    let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
+    no_hooks.push(directory.join(".git").join("HEAD"));
+    command.arg("-c").arg(no_hooks);
     Ok(command)
 }
 
@@ -96,6 +105,10 @@ pub(crate) const GIT_CREATION_FLAGS: u32 = 0x0800_0000;
 /// real Git has already exited 0; the app then saw a failure (#99, Windows 11, Git 2.56.1).
 /// A hidden console has no window to close. Children that set their own flags (the bounded history
 /// process) must include `GIT_CREATION_FLAGS`, because `creation_flags` replaces earlier flags.
+///
+/// `core.fsmonitor=false` is app-wide: a monitor configured by the person is trusted, but the
+/// window's own Git commands must never run it. `-c` options precede the subcommand appended by
+/// each caller.
 pub(crate) fn git_program() -> std::process::Command {
     #[allow(unused_mut)]
     let mut command = std::process::Command::new("git");
@@ -104,6 +117,7 @@ pub(crate) fn git_program() -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(GIT_CREATION_FLAGS);
     }
+    command.args(["-c", "core.fsmonitor=false"]);
     command
 }
 
@@ -420,9 +434,32 @@ mod tests {
     fn git_starts_with_a_hidden_console_on_windows() {
         // windows-sys `CREATE_NO_WINDOW`; the history crate passes the same flag with CREATE_SUSPENDED.
         assert_eq!(GIT_CREATION_FLAGS, 0x0800_0000);
-        // Every Git command still starts plain `git` in the plain working directory.
+        // Every Git command still starts plain `git` in the plain working directory, with the
+        // app-wide monitor and hook overrides in front of the subcommand.
         let command = git_command_in(Path::new("/tmp")).unwrap();
         assert_eq!(command.get_program(), "git");
         assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
+            "{args:?}"
+        );
+        let expected = Path::new("/tmp").join(".git").join("HEAD");
+        let expected = format!("core.hooksPath={}", expected.display());
+        assert!(args.iter().any(|arg| arg == &expected), "{args:?}");
+        let program = git_program();
+        let args: Vec<_> = program
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
+            "{args:?}"
+        );
     }
 }

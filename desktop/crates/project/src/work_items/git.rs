@@ -76,10 +76,24 @@ impl GitError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 
+/// The oldest Git every Work Items entry point accepts. `git config --show-scope` (Git 2.26)
+/// decides the floor; narrower definition transactions keep their own stricter check.
+pub(crate) const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.0, self.1, self.2)
     }
+}
+
+/// Refuse a Git older than the Work Items floor with the exact version the computer has.
+fn require_version(version: Version) -> Result<Version, GitError> {
+    if version < WORK_ITEMS_GIT {
+        return Err(GitError::Repository(format!(
+            "Work Items needs Git 2.26 or later; this computer has Git {version}"
+        )));
+    }
+    Ok(version)
 }
 
 /// One status entry: the two porcelain letters and the path, with both paths when renamed.
@@ -150,7 +164,7 @@ impl Git {
     /// repository is ambiguous for a project and is refused.
     pub fn open(root: &Path) -> Result<Self, GitError> {
         let root = canonical(root)?;
-        let version = version()?;
+        let version = require_version(version()?)?;
         let toplevel = canonical(Path::new(
             String::from_utf8_lossy(
                 &run_checked(&root, &["rev-parse", "--show-toplevel"], None)?.stdout,
@@ -373,7 +387,6 @@ impl Git {
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
-            OsStr::new("-c"), OsStr::new("core.fsmonitor=false"),
             OsStr::new("--no-optional-locks"), OsStr::new("status"),
             OsStr::new("--porcelain=v1"), OsStr::new("-z"), OsStr::new("-M"),
             OsStr::new("--untracked-files=all"),
@@ -623,7 +636,8 @@ impl Git {
         if commit.is_empty() || commit.starts_with('-') {
             return Err(GitError::Repository("expected a tree revision, not an option".into()));
         }
-        // Work Items supports Git 2.20, before rev-parse supported --end-of-options.
+        // The Work Items floor (Git 2.26) is newer than `--end-of-options` (2.24), but the
+        // `^{tree}` shape already refuses an option-shaped revision.
         self.text(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])
     }
 
@@ -908,7 +922,8 @@ impl Git {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
-        // The implicit stdin transaction supports create/update/verify as far back as Git 2.20.
+        // The implicit stdin transaction has supported create/update/verify well past the 2.26
+        // Work Items floor.
         let mut script = String::new();
         for (name, object) in expected {
             self.text(&["check-ref-format", name])?;
@@ -1047,14 +1062,13 @@ impl Git {
 
     /// Add a normal checkout on a local branch, for a person to edit. No `--force`.
     ///
-    /// `core.fsmonitor=false` for this command: a monitor configured in the repository must not
-    /// run inside the window's Git. Clean/smudge filters are deliberately kept, so a Git LFS
-    /// project's design files are checked out as the project expects.
+    /// The central Git constructor disables a person's fsmonitor for every command. Clean/smudge
+    /// filters are deliberately kept, so a Git LFS project's design files are checked out as the
+    /// project expects.
     pub(super) fn worktree_add_branch(&self, path: &Path, branch: &str) -> Result<(), GitError> {
         let path = plain_argument_path(path)?;
         let args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
-            "-c".into(), "core.fsmonitor=false".into(),
             "worktree".into(),
             "add".into(),
             "--quiet".into(),
@@ -1086,7 +1100,6 @@ impl Git {
         let path = plain_argument_path(path)?;
         let mut args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
-            "-c".into(), "core.fsmonitor=false".into(),
             "worktree".into(),
             "add".into(),
             "--detach".into(),
@@ -1456,16 +1469,20 @@ impl ConfigEntry {
     }
 }
 
-/// Run `git config --show-scope --includes --get-regexp` in `directory` and keep only entries in
-/// scopes the repository controls. `SYSTEM`, `GLOBAL` and `COMMAND` configuration belongs to the
-/// person running Git, exactly as Git itself treats it; anything else, including a scope this
-/// version of Git has not taught us, is content the repository can supply.
+/// Run `git config --show-scope --includes --null --get-regexp` in `directory` and keep only
+/// entries in scopes the repository controls. `SYSTEM`, `GLOBAL` and `COMMAND` configuration
+/// belongs to the person running Git, exactly as Git itself treats it; anything else, including a
+/// scope this version of Git has not taught us, is content the repository can supply.
+///
+/// The `--null` format is required because both a quoted subsection (which may contain a space)
+/// and a value may contain arbitrary text, including a newline. An include path that is a FIFO
+/// can still block this probe; that is an availability edge, never a trust boundary.
 pub(super) fn untrusted_configuration(
     directory: &Path,
     pattern: &str,
 ) -> Result<Vec<ConfigEntry>, GitError> {
     let mut command = git_command(directory, None, false)?;
-    command.args(["config", "--show-scope", "--includes", "--get-regexp", pattern]);
+    command.args(["config", "--show-scope", "--includes", "--null", "--get-regexp", pattern]);
     let output = command
         .output()
         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
@@ -1473,35 +1490,42 @@ pub(super) fn untrusted_configuration(
         Some(0) => parse_untrusted_config(&output.stdout),
         Some(1) => Ok(Vec::new()),
         _ => Err(git_failed(
-            format!("config --show-scope --includes --get-regexp {pattern}"),
+            format!("config --show-scope --includes --null --get-regexp {pattern}"),
             &output,
         )),
     }
 }
 
-/// Parse `<scope>\t<key> <value>` lines from `git config --show-scope --get-regexp`.
+/// Parse the NUL-delimited `git config --show-scope --null --get-regexp` output.
 ///
-/// Pure so the scope rule is testable without a child process: entries from `system`, `global`
-/// and `command` are trusted; `local`, `worktree` and unknown scopes are not.
+/// Each entry is `<scope>\0<key>\n<value>\0`; a key without a value is `<scope>\0<key>\0`, and an
+/// empty value keeps the newline (`<scope>\0<key>\n\0`). Splitting on the first newline after the
+/// NUL keeps spaces in quoted subsections and newlines inside values unambiguous. Pure so the
+/// scope rule is testable without a child process: entries from `system`, `global` and `command`
+/// are trusted; `local`, `worktree` and unknown scopes are not.
 fn parse_untrusted_config(stdout: &[u8]) -> Result<Vec<ConfigEntry>, GitError> {
-    let text = std::str::from_utf8(stdout).map_err(|_| {
-        GitError::Repository("the Git configuration listing is not UTF-8".into())
-    })?;
+    let invalid = || GitError::Repository("could not parse the Git configuration listing".into());
+    let mut chunks = stdout.split(|byte| *byte == 0).peekable();
     let mut found = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
+    while let Some(scope) = chunks.next() {
+        if scope.is_empty() && chunks.peek().is_none() {
+            break;
         }
-        let Some((scope, rest)) = line.split_once('\t') else {
-            return Err(GitError::Repository(
-                "could not parse the Git configuration listing".into(),
-            ));
+        let Some(rest) = chunks.next() else {
+            return Err(invalid());
         };
-        let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
-        if scope.is_empty() || key.is_empty() {
-            return Err(GitError::Repository(
-                "could not parse the Git configuration listing".into(),
-            ));
+        if scope.is_empty() || rest.is_empty() {
+            return Err(invalid());
+        }
+        let (key, value) = match rest.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, &[][..]),
+        };
+        let scope = std::str::from_utf8(scope).map_err(|_| invalid())?;
+        let key = std::str::from_utf8(key).map_err(|_| invalid())?;
+        let value = std::str::from_utf8(value).map_err(|_| invalid())?;
+        if key.is_empty() {
+            return Err(invalid());
         }
         if matches!(scope, "system" | "global" | "command") {
             continue;
@@ -1638,7 +1662,18 @@ mod tests {
 
     #[test]
     fn installed_git_is_recent_enough() {
-        assert!(version().unwrap() >= Version(2, 20, 0));
+        require_version(version().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn work_items_requires_git_2_26_with_a_clear_message() {
+        let error = require_version(Version(2, 25, 9)).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
+        );
+        assert_eq!(require_version(Version(2, 26, 0)).unwrap(), Version(2, 26, 0));
+        assert!(require_version(Version(2, 26, 0)).is_ok());
     }
 
     #[test]
@@ -1897,14 +1932,32 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_configuration_reads_spaced_subsections_and_multiline_values() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.my lfs.clean", "cat"]).unwrap();
+        git.text(&["config", "--local", "filter.multiline.clean", "line one\nline two"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.my lfs.clean")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|entry| entry.contains("line one\nline two")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scoped_config_parser_trusts_user_scopes_and_refuses_repository_scopes() {
         let entries = parse_untrusted_config(
-            b"system\tfilter.lfs.clean git-lfs clean -- %f\n\
-              global\tfilter.lfs.smudge git-lfs smudge -- %f\n\
-              command\tfilter.lfs.process git-lfs filter-process\n\
-              local\tfilter.local.clean cat\n\
-              worktree\tcore.fsmonitor true\n\
-              submodule\tfilter.unknown.clean cat\n",
+            b"system\0filter.lfs.clean\ngit-lfs clean -- %f\0\
+              global\0filter.lfs.smudge\ngit-lfs smudge -- %f\0\
+              command\0filter.lfs.process\ngit-lfs filter-process\0\
+              local\0filter.local.clean\ncat\0\
+              worktree\0core.fsmonitor\ntrue\0\
+              submodule\0filter.unknown.clean\ncat\0",
         )
         .unwrap();
         let scopes: Vec<_> = entries
@@ -1922,7 +1975,93 @@ mod tests {
     }
 
     #[test]
+    fn scoped_config_parser_keeps_spaces_and_newlines_out_of_the_separators() {
+        let entries = parse_untrusted_config(
+            b"local\0filter.my lfs.clean\ncat\0\
+              local\0filter.multi.clean\nline one\nline two\0\
+              local\0filter.bare.clean\0\
+              local\0filter.empty.clean\n\0",
+        )
+        .unwrap();
+        assert_eq!(entries[0].key, "filter.my lfs.clean");
+        assert_eq!(entries[0].value, "cat");
+        assert_eq!(entries[1].key, "filter.multi.clean");
+        assert_eq!(entries[1].value, "line one\nline two");
+        assert_eq!(entries[2].key, "filter.bare.clean");
+        assert_eq!(entries[2].value, "");
+        assert_eq!(entries[3].key, "filter.empty.clean");
+        assert_eq!(entries[3].value, "");
+    }
+
+    #[test]
     fn scoped_config_parser_rejects_output_it_cannot_read() {
-        assert!(parse_untrusted_config(b"local filter.x.clean cat\n").is_err());
+        assert!(parse_untrusted_config(b"local\0").is_err());
+        assert!(parse_untrusted_config(b"local").is_err());
+        assert!(parse_untrusted_config(b"local\0\0filter.x.clean\ncat\0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_open_refuses_a_git_older_than_2_26() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = crate::work_items::test_support::Temp::new("old-git-floor").keep();
+        let root = parent.join("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let bin = parent.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("git");
+        std::fs::write(
+            &fake,
+            b"#!/bin/sh\nfor arg in \"$@\"; do\n\
+              if [ \"$arg\" = version ]; then echo 'git version 2.25.9'; exit 0; fi\n\
+              if [ \"$arg\" = --show-toplevel ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT\"; exit 0; fi\n\
+              if [ \"$arg\" = --absolute-git-dir ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT/.git\"; exit 0; fi\n\
+              done\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outcome_path = parent.join("outcome.json");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "work_items::git::tests::old_git_floor_child",
+            ])
+            .env("PATH", path)
+            .env("INTCAD_TEST_OLD_GIT_ROOT", &root)
+            .env("INTCAD_TEST_OLD_GIT_OUTCOME", &outcome_path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(
+            value["error"].as_str().unwrap(),
+            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by git_open_refuses_a_git_older_than_2_26"]
+    fn old_git_floor_child() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("INTCAD_TEST_OLD_GIT_ROOT").unwrap(),
+        );
+        let outcome_path = std::path::PathBuf::from(
+            std::env::var_os("INTCAD_TEST_OLD_GIT_OUTCOME").unwrap(),
+        );
+        let value = match Git::open(&root) {
+            Ok(_) => serde_json::json!({"ok": true}),
+            Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+        };
+        std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
 }

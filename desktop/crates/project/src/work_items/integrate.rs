@@ -1201,7 +1201,7 @@ fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, Integ
     crate::path::git_command_in(&directory)
         .map_err(|error| IntegrationError::Io(error.to_string()))?
         .arg("-c").arg(no_hooks)
-        .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
+        .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")

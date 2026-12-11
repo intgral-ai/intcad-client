@@ -696,13 +696,18 @@ fn read_worktree_marker(registration: &Path, marker: &str, bounded: bool) -> std
 }
 
 pub(super) fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
-    let configured = git.output(&["config", "--get", "core.hooksPath"])?;
-    if configured.status.code() != Some(1) {
-        return Err(ActionError::Verification("Git hook configuration prevents Work Items publication".into()));
+    if let Some(entry) = git
+        .untrusted_configuration(r"^core\.hooksPath$")?
+        .first()
+    {
+        return Err(ActionError::Verification(format!(
+            "this repository's {} Git configuration defines `core.hooksPath`; Work Items will not run it",
+            entry.scope
+        )));
     }
+    let hooks = git.common_dir()?.join("hooks");
     for hook in ["reference-transaction", "post-index-change"] {
-        let path = git.text(&["rev-parse", "--git-path", &format!("hooks/{hook}")])?;
-        match std::fs::symlink_metadata(git.root().join(path)) {
+        match std::fs::symlink_metadata(hooks.join(hook)) {
             Ok(_) => return Err(ActionError::Verification(format!("the Git `{hook}` hook prevents Work Items publication"))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(ActionError::Io(error.to_string())),
@@ -2082,12 +2087,7 @@ fn record_adoption(
     let outcome = (|| -> Result<RecordOutcome, ActionError> {
         #[cfg(test)]
         tests::install_late_index_hook(git);
-        let mut add_args: Vec<String> = vec![
-            "-c".into(),
-            "core.fsmonitor=false".into(),
-            "add".into(),
-            "--".into(),
-        ];
+        let mut add_args: Vec<String> = vec!["add".into(), "--".into()];
         for plan in &plans {
             add_args.push(format!(":(literal){}", plan.path));
         }
@@ -3006,8 +3006,8 @@ fn retire_published(git: &Git, _journal: &Journal, path: &Path, backups: &Path, 
 /// Why the checkout may not be inspected or written safely, or `None` when it is safe.
 ///
 /// Only filters and monitors configured in the repository's own scopes are refused. A trusted
-/// `core.fsmonitor` belongs to the person running Git; every scan reached from these callers
-/// passes `-c core.fsmonitor=false` so it never runs inside the window's Git.
+/// `core.fsmonitor` belongs to the person running Git; the central Git constructor passes
+/// `-c core.fsmonitor=false` to every app command, so it never runs inside the window's Git.
 fn checkout_status_is_safe(git: &Git) -> Result<Option<String>, ActionError> {
     const UNSAFE: &str =
         "the checkout cannot be inspected safely with its current Git configuration or index flags";
@@ -3019,12 +3019,7 @@ fn checkout_status_is_safe(git: &Git) -> Result<Option<String>, ActionError> {
         }
         Err(_) => return Ok(Some(UNSAFE.into())),
     }
-    // `ls-files` reads the recorded index; `core.fsmonitor=false` keeps even that scan from
-    // consulting a person's configured monitor.
-    let files = git.output(&[
-        "-c", "core.fsmonitor=false",
-        "ls-files", "-v", "--stage", "-z",
-    ])?;
+    let files = git.output(&["ls-files", "-v", "--stage", "-z"])?;
     if !files.status.success() {
         return Ok(Some(UNSAFE.into()));
     }
@@ -5489,7 +5484,8 @@ pub(super) mod tests {
         std::fs::remove_file(&hook).unwrap();
         std::fs::remove_dir_all(parent).unwrap();
 
-        // A global core.hooksPath in an isolated HOME must not run either.
+        // A global core.hooksPath is the person's own configuration: it does not refuse the
+        // record, and the app's Git commands never run the hook.
         let (parent, root, design) = scratch_project("adopt-hook-global");
         let home = parent.join("home");
         let hooks = parent.join("global-hooks");
@@ -5499,6 +5495,7 @@ pub(super) mod tests {
         std::fs::write(&hook, b"#!/bin/sh\nprintf ran > ran-global-post-index-change\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.join(".gitconfig"), format!("[core]\n\thooksPath = {}\n", hooks.display())).unwrap();
+        std::fs::write(&design, b"globally hooked save\n").unwrap();
         let outcome_path = parent.join("hook-outcome.json");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "work_items::action::tests::adoption_hook_child"])
@@ -5512,9 +5509,7 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(status.code(), Some(0));
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
-        assert_eq!(value["status"], "notRecorded", "{value}");
-        assert_eq!(value["retryable"], false, "{value}");
-        assert!(value["reason"].as_str().unwrap().contains("hook"), "{value}");
+        assert_eq!(value["status"], "recorded", "{value}");
         assert!(!root.join("ran-global-post-index-change").exists(), "a global hook ran");
         std::fs::remove_dir_all(parent).unwrap();
     }
@@ -6465,6 +6460,180 @@ pub(super) mod tests {
             "recorded": recorded,
             "comparison": comparison,
             "comparisonError": comparison_error,
+        });
+        std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn publication_refuses_a_repository_hook_path() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let hooks = root.join("repository-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        git.text(&["config", "--local", "core.hooksPath", hooks.to_str().unwrap()]).unwrap();
+        let error = require_no_publication_hooks(&git).unwrap_err().to_string();
+        assert!(error.contains("core.hooksPath"), "{error}");
+        assert!(error.contains("local"), "{error}");
+        git.text(&["config", "--local", "--unset", "core.hooksPath"]).unwrap();
+        require_no_publication_hooks(&git).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn marker_script(parent: &Path, label: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = parent.join(format!("{label}-ran"));
+        let script = parent.join(format!("{label}.sh"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null 2>&1 || true\ntouch '{}'\nprintf '\\0\\0\\0\\0'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, marker)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_fsmonitor_scripts_never_run_in_a_write_a_record_or_a_revert() {
+        let (parent, root, _design) = scratch_project("fsmonitor-writer");
+        let git = Git::open(&root).unwrap();
+        let (script, marker) = marker_script(&parent, "writer-fsmonitor");
+        git.text(&["config", "--local", "core.fsmonitor", script.to_str().unwrap()]).unwrap();
+        Writer::begin(&git)
+            .unwrap()
+            .commit("note", &[("notes.txt".into(), Some(b"note\n".to_vec()))])
+            .unwrap();
+        assert!(!marker.exists(), "Writer::commit ran core.fsmonitor");
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let (parent, root, design) = scratch_project("fsmonitor-record");
+        let git = Git::open(&root).unwrap();
+        let (script, marker) = marker_script(&parent, "record-fsmonitor");
+        git.text(&["config", "--local", "core.fsmonitor", script.to_str().unwrap()]).unwrap();
+        std::fs::write(&design, b"saved under a repository monitor\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().unwrap();
+        let outcome = record_saved(&git, &snapshot, "Save under a repository monitor");
+        let RecordOutcome::NotRecorded { reason, .. } = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(reason.contains("core.fsmonitor"), "{reason}");
+        assert!(!marker.exists(), "record ran core.fsmonitor");
+        std::fs::remove_dir_all(parent).unwrap();
+
+        let (parent, root, _design) = scratch_project("fsmonitor-revert");
+        let git = Git::open(&root).unwrap();
+        let (script, marker) = marker_script(&parent, "revert-fsmonitor");
+        git.text(&["config", "--local", "core.fsmonitor", script.to_str().unwrap()]).unwrap();
+        std::fs::write(root.join("model.txt"), b"first\n").unwrap();
+        git.text(&["add", "--", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "first model"]).unwrap();
+        std::fs::write(root.join("model.txt"), b"second\n").unwrap();
+        git.text(&["add", "--", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "second model"]).unwrap();
+        let second = git.resolve("HEAD").unwrap();
+        git.text(&["update-ref", "refs/heads/release", &second]).unwrap();
+        let reverted =
+            crate::work_items::deliver::revert(&root, "refs/heads/release", &second, None).unwrap();
+        assert!(!reverted.is_empty());
+        assert!(!marker.exists(), "delivery revert ran core.fsmonitor");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_command_hooks_and_monitor_do_not_refuse_or_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (parent, root, design) = scratch_project("trusted-command-hooks");
+        let hooks = parent.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let marker = parent.join("hook-ran");
+        for hook in [
+            "post-index-change",
+            "reference-transaction",
+            "post-commit",
+            "pre-commit",
+            "commit-msg",
+            "post-merge",
+        ] {
+            let path = hooks.join(hook);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\ncat >/dev/null 2>&1 || true\ntouch '{}'\n",
+                    marker.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (monitor, monitor_marker) = marker_script(&parent, "trusted-monitor");
+        let outcome_path = parent.join("outcome.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "work_items::action::tests::trusted_command_hooks_child",
+            ])
+            .env("INTCAD_TEST_TRUSTED_HOOKS_ROOT", &root)
+            .env("INTCAD_TEST_TRUSTED_HOOKS_DESIGN", &design)
+            .env("INTCAD_TEST_TRUSTED_HOOKS_OUTCOME", &outcome_path)
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", hooks.to_str().unwrap())
+            .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+            .env("GIT_CONFIG_VALUE_1", monitor.to_str().unwrap())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "recorded", "{value}");
+        assert_eq!(value["revert"]["ok"], true, "{value}");
+        assert!(!marker.exists(), "a command-scope Git hook ran");
+        assert!(!monitor_marker.exists(), "a command-scope fsmonitor ran");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by trusted_command_hooks_and_monitor_do_not_refuse_or_run"]
+    fn trusted_command_hooks_child() {
+        let root = PathBuf::from(
+            std::env::var_os("INTCAD_TEST_TRUSTED_HOOKS_ROOT").unwrap(),
+        );
+        let design = PathBuf::from(
+            std::env::var_os("INTCAD_TEST_TRUSTED_HOOKS_DESIGN").unwrap(),
+        );
+        let outcome_path = PathBuf::from(
+            std::env::var_os("INTCAD_TEST_TRUSTED_HOOKS_OUTCOME").unwrap(),
+        );
+        let git = Git::open(&root).unwrap();
+        std::fs::write(&design, b"saved under the user's own hooks\n").unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("the saved design is in the project");
+        let recorded = record_saved(&git, &snapshot, "Save under trusted hooks");
+        let revert = match &recorded {
+            RecordOutcome::Recorded { commit, .. } => {
+                git.text(&["update-ref", "refs/heads/release", commit]).unwrap();
+                match crate::work_items::deliver::revert(
+                    &root,
+                    "refs/heads/release",
+                    commit,
+                    None,
+                ) {
+                    Ok(commit) => serde_json::json!({"ok": true, "commit": commit}),
+                    Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+                }
+            }
+            _ => serde_json::json!({"ok": false, "error": "record did not record"}),
+        };
+        let value = serde_json::json!({
+            "status": serde_json::to_value(&recorded).unwrap()["status"].clone(),
+            "recorded": recorded,
+            "revert": revert,
         });
         std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }

@@ -242,12 +242,6 @@ impl WorkItems {
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let root = project.root();
         let git = Git::open(root)?;
-        if git.version() < super::git::Version(2, 20, 0) {
-            return Err(StoreError::NotAProject(format!(
-                "Git {} is too old; Work Items needs 2.20 or newer",
-                git.version()
-            )));
-        }
         Ok(Self { git })
     }
 
