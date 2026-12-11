@@ -486,6 +486,11 @@ impl Git {
     /// A control character (including a newline) is refused: Git stores these values in config
     /// and the environment, and a line break would silently change the stored identity or the
     /// commit headers. The window trims the fields first; inner whitespace is allowed.
+    ///
+    /// In a linked worktree `git config --local` writes the repository's shared configuration
+    /// (`.git/config` of the common directory), so the identity applies to every checkout of
+    /// this repository. That is the intended scope: an identity is a property of the person and
+    /// the repository, not of one worktree.
     pub fn set_local_identity(&self, name: &str, email: &str) -> Result<(), GitError> {
         let name = name.trim();
         let email = email.trim();

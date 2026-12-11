@@ -1236,6 +1236,16 @@ fn initialization_commits_the_pending_project_files_on_existing_history() {
     let changed = git.text(&["diff-tree", "-r", "--name-only", &prior, &head]).unwrap();
     let changed: BTreeSet<String> = changed.lines().map(str::to_string).collect();
     assert_eq!(changed, preview, "the project-files commit changes exactly the previewed paths");
+    for (path, file) in &plan.baseline_files {
+        let (mode, object) = committed_entry(&repo, &head, path);
+        assert_eq!(mode, file.mode, "{path}: the previewed mode is committed");
+        assert_eq!(
+            object,
+            file_object(&repo, path),
+            "{path}: the committed blob holds the previewed bytes"
+        );
+        assert_eq!(file.old_sha256, None, "{path}: a new file has no old digest");
+    }
     assert!(git.blob(&head, "README.md").unwrap().is_some(), "earlier history is kept");
     assert!(git.blocking_status().unwrap().is_empty());
     store.create(item_draft("ticket", "Record after attach")).unwrap();
@@ -1265,15 +1275,82 @@ fn initialization_commits_a_modified_project_file_on_existing_history() {
     project::attach(&repo.path.join("Bracket.sc")).unwrap();
     WorkItems::apply_init(&WorkItems::plan_init(&repo.path).unwrap()).unwrap();
     let prior = repo.run(&["rev-parse", "HEAD"]);
+    let prior_git = Git::open(&repo.path).unwrap();
+    let old_ci = prior_git.blob(&prior, ".intcad/ci.toml").unwrap().unwrap();
+    let old_design = prior_git.blob(&prior, "Bracket.sc").unwrap().unwrap();
     let mut ci = std::fs::read_to_string(repo.path.join(".intcad/ci.toml")).unwrap();
     ci.push_str("# changed after the first baseline\n");
     std::fs::write(repo.path.join(".intcad/ci.toml"), ci).unwrap();
+    repo.write("Bracket.sc", b"modified design bytes\n");
     let plan = WorkItems::plan_init(&repo.path).unwrap();
     assert!(plan.create_baseline);
-    assert_eq!(plan.baseline_files.keys().cloned().collect::<Vec<_>>(), vec![".intcad/ci.toml"]);
-    WorkItems::apply_init(&plan).unwrap();
-    let changed = repo.run(&["diff-tree", "-r", "--name-only", &prior, "HEAD"]);
-    assert_eq!(changed, ".intcad/ci.toml");
+    assert_eq!(
+        plan.baseline_files.keys().cloned().collect::<Vec<_>>(),
+        vec![".intcad/ci.toml", "Bracket.sc"]
+    );
+    assert_eq!(
+        plan.baseline_files[".intcad/ci.toml"].old_sha256.as_deref(),
+        Some(hex_digest(&old_ci).as_str()),
+        "the preview shows the digest HEAD held"
+    );
+    assert_eq!(
+        plan.baseline_files["Bracket.sc"].old_sha256.as_deref(),
+        Some(hex_digest(&old_design).as_str())
+    );
+    let store = WorkItems::apply_init(&plan).unwrap();
+    let git = store.git();
+    let head = git.resolve("HEAD").unwrap();
+    let changed = git.text(&["diff-tree", "-r", "--name-only", &prior, &head]).unwrap();
+    assert_eq!(changed, ".intcad/ci.toml\nBracket.sc");
+    for (path, file) in &plan.baseline_files {
+        let (mode, object) = committed_entry(&repo, &head, path);
+        assert_eq!(mode, file.mode, "{path}");
+        assert_eq!(object, file_object(&repo, path), "{path}");
+    }
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn committed_entry(repo: &Repo, revision: &str, path: &str) -> (String, String) {
+    let text = repo.run(&["ls-tree", "-z", revision, "--", path]);
+    let (metadata, _) = text.split_once('\t').expect("an ls-tree entry");
+    let mut fields = metadata.split_whitespace();
+    let mode = fields.next().expect("a mode").to_string();
+    let _kind = fields.next().expect("an object kind");
+    let object = fields.next().expect("an object id").to_string();
+    (mode, object)
+}
+
+fn file_object(repo: &Repo, path: &str) -> String {
+    repo.run(&["hash-object", "--", path])
+}
+
+#[test]
+fn project_creation_and_attachment_refuse_an_existing_intcad_project_root_without_git() {
+    let parent = std::env::temp_dir().join(format!(
+        "intcad-intcad-nested-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&parent).unwrap();
+    let outer = project::create(&parent, "Outer", "Outer").unwrap();
+    let outer_root = outer.project.root().to_path_buf();
+    let error = project::create(&outer_root, "Inner", "Inner").unwrap_err();
+    assert!(error.to_string().contains("IntCAD project"), "{error}");
+    assert!(!outer_root.join("Inner").exists());
+
+    let designs = outer_root.join("designs");
+    std::fs::create_dir_all(&designs).unwrap();
+    let design = designs.join("Nested.sc");
+    std::fs::write(&design, b"design\n").unwrap();
+    let error = project::attach(&design).unwrap_err();
+    assert!(error.to_string().contains("already inside a project"), "{error}");
+    assert!(!designs.join(".intcad").exists());
+    assert_eq!(std::fs::read(&design).unwrap(), b"design\n");
+    std::fs::remove_dir_all(&parent).unwrap();
 }
 
 #[test]
@@ -1292,9 +1369,21 @@ fn create_saved_removes_the_project_when_the_save_fails() {
 }
 
 #[cfg(unix)]
+fn running_as_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+}
+
+#[cfg(unix)]
 #[test]
 fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        return;
+    }
     let parent = std::env::temp_dir().join(format!(
         "intcad-create-saved-cleanup-{}-{}",
         std::process::id(),
