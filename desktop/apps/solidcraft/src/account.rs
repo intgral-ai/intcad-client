@@ -671,7 +671,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
                 unix_seconds(),
                 refresh.expires_at_unix_seconds(),
                 staged.session_binding(),
-                None,
+                provider.email(),
                 || generation_current() && credentials.staged_login_is_current(&staged),
             );
             if adopted.is_ok()
@@ -2890,6 +2890,12 @@ mod tests {
             "expires_in": 600,
             "authentication_method": "Password"
         })
+    }
+
+    fn token_body_with_email(email: &str) -> serde_json::Value {
+        let mut body = token_body();
+        body["user"]["email"] = json!(email);
+        body
     }
 
     fn status_body_for(account: &str) -> serde_json::Value {
@@ -5596,6 +5602,38 @@ mod tests {
         wait_for_login(&mut port, true);
         assert!(port.runtime.service.is_some(), "the completed sign-in installed the account service");
         port
+    }
+
+    #[test]
+    fn sign_in_stores_the_provider_email() {
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body_with_email("name@example.com"))]);
+        let runtime =
+            harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &RecordingOpener::default());
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+
+        let IdentityStatus::Active { email, .. } = port.runtime.identity.as_ref().unwrap().status() else {
+            panic!("the completed sign-in must leave an active identity");
+        };
+        assert_eq!(email, Some("name@example.com".to_owned()));
+    }
+
+    #[test]
+    fn sign_in_without_an_email_stores_none() {
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let runtime =
+            harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &RecordingOpener::default());
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+
+        let IdentityStatus::Active { email, .. } = port.runtime.identity.as_ref().unwrap().status() else {
+            panic!("the completed sign-in must leave an active identity");
+        };
+        assert_eq!(email, None);
     }
 
     #[test]
