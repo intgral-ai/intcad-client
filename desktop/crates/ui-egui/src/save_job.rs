@@ -49,6 +49,25 @@ pub(crate) fn save_in_progress(app: &SolveApp) -> bool {
     app.saving.is_some()
 }
 
+/// The design whose save worker is still writing, for the Work Items guard.
+pub(crate) fn saving_session_uid(app: &SolveApp) -> Option<u64> {
+    app.saving.as_ref().map(|saving| saving.session_uid)
+}
+
+/// A save that stays in flight until [`end_test_save`]: the desktop host tests the deferred
+/// Work Items guard without timing a real write.
+#[cfg(feature = "test-support")]
+pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
+    let (send, done) = std::sync::mpsc::channel();
+    std::mem::forget(send);
+    app.saving = Some(Saving { command: "file.save", session_uid, done });
+}
+
+#[cfg(feature = "test-support")]
+pub fn end_test_save(app: &mut SolveApp) {
+    app.saving = None;
+}
+
 /// One unit of background record work. A newer save replaces a queued older one.
 #[derive(Clone)]
 enum RecordTask {

@@ -1441,6 +1441,20 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 }
 
 #[test]
+fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let uid = fixture.app.session.uid;
+    ui::save_job::begin_test_save(&mut fixture.app, uid);
+    fixture.frame(vec![], false, |_| {});
+    ui::save_job::end_test_save(&mut fixture.app);
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the save blocked publication");
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["status"], "failed", "{state}");
+    assert!(state["workItemsDeliveryChange"]["error"].as_str()
+        .is_some_and(|error| error.contains("Wait for the current save")), "{state}");
+}
+
+#[test]
 fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
     let mut goal = Goal::with_branches(&[]);
     goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
