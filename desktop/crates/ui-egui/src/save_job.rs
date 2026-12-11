@@ -629,7 +629,7 @@ mod tests {
         let document = h.app.session.doc.clone();
         let history = h.app.session.undo.len();
         let (_save_finish, save_done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save", done: save_done });
+        h.app.saving = Some(super::Saving { command: "file.save", session_uid: h.app.session.uid, done: save_done });
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         assert!(crate::dialogs::begin_applying(&h.app, &dialog).is_none());
         assert!(crate::dialogs::run_dialog(&mut h.app, &dialog).unwrap_err().contains("file operation"));
@@ -667,7 +667,7 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, done });
         let (tx, rx) = std::sync::mpsc::channel();
         h.app.control_rx = Some(rx);
         let (req, reply) =
@@ -696,7 +696,7 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, done });
         // A change that reaches the session past the window's guards.
         h.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
         finish.send((copy, Ok(json!({})), None)).unwrap();
@@ -704,6 +704,29 @@ mod tests {
         assert_eq!(h.app.session.path.as_deref(), path.to_str());
         assert_eq!(h.app.session.doc.name, "Plate");
         assert!(h.app.session.is_dirty(), "the sphere is not in the file");
+    }
+
+    /// A save worker that finishes after a delivery or reload replaced the session must not
+    /// adopt its copy: the replacement design keeps its own document, path and dirty state.
+    #[test]
+    fn a_save_for_a_replaced_session_is_not_taken_up() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let path = h.dir.join("Plate.solidcraft");
+        let mut copy = h.app.session.scratch();
+        copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+        copy.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+        let replacement = h.app.session.uid;
+        let (finish, done) = std::sync::mpsc::channel();
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: replacement.wrapping_add(1), done });
+        assert!(super::save_in_progress(&h.app));
+        finish.send((copy, Ok(json!({})), None)).unwrap();
+        super::tick(&mut h.app, false);
+        assert!(!super::save_in_progress(&h.app));
+        assert_eq!(h.app.session.uid, replacement);
+        assert_eq!(h.app.session.doc.features.len(), 1, "the stale save must not add its sphere");
+        assert!(h.app.status.as_ref().is_some_and(|(text, _, error)| *error && text.contains("replaced")), "{:?}", h.app.status);
     }
 
     /// #3044: Save writes on a worker while the window keeps drawing; the design waits (commands
