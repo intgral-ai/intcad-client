@@ -285,8 +285,14 @@ fn start_contribution_with(
         return Err(refused("the contribution branch name is not one Work Item contribution"));
     }
     git.text(&["check-ref-format", &plan.reference])?;
-    let (directory, existed) = validate_directory(git, &plan.directory)?;
+    // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
+    validate_directory(git, &plan.directory)?;
+    #[cfg(test)]
+    tests::before_lock_gate();
     let _lock = Lock::acquire(git)?;
+    // The folder is re-validated under the lock. Between the first look and this point another
+    // start may have created and registered its worktree here; that copy must be left alone.
+    let (directory, existed) = validate_directory(git, &plan.directory)?;
     action::require_no_unfinished_action(git)?;
     if git.is_partial_clone()? {
         return Err(refused("starting a contribution requires a complete local repository"));
@@ -376,9 +382,10 @@ fn start_contribution_with(
 }
 
 /// Undo a partly started contribution without touching anything that was not this call's: remove
-/// the worktree Git registered (if any), delete only the exact ref this call created, and remove
-/// the folder only when it was absent before the call. Cleanup failures are reported, never
-/// hidden, and never escalate to a recursive delete of someone else's files.
+/// only a worktree Git registers at this exact path on this start's own branch, delete only the
+/// exact ref this call created, and remove the folder only when it was absent before the call and
+/// is empty (or the symlink this call made). Cleanup failures are reported, never hidden, and
+/// never escalate to a recursive delete of someone else's files.
 fn rollback_contribution(
     git: &Git,
     reference: &str,
@@ -387,10 +394,30 @@ fn rollback_contribution(
     existed: bool,
 ) -> String {
     let mut cleanup = String::new();
-    if std::fs::symlink_metadata(directory).is_ok()
-        && let Err(error) = git.worktree_remove(directory)
-    {
-        cleanup.push_str(&format!("; the contribution checkout could not be removed: {error}"));
+    // A registered worktree at the same path may belong to a concurrent start (or an external
+    // Git user). Only this start's branch may be removed; `worktree remove --force` on another
+    // entry would delete that person's checkout and uncommitted work.
+    let mut foreign_worktree = false;
+    if std::fs::symlink_metadata(directory).is_ok() {
+        match git.worktrees() {
+            Ok(entries) => match entries.into_iter().find(|entry| same_path(&entry.path, directory)) {
+                Some(entry) if entry.branch.as_deref() == Some(reference) => {
+                    if let Err(error) = git.worktree_remove(directory) {
+                        cleanup.push_str(&format!("; the contribution checkout could not be removed: {error}"));
+                    }
+                }
+                Some(_) => {
+                    foreign_worktree = true;
+                    cleanup.push_str("; the folder is another branch's registered worktree and was left in place");
+                }
+                None => {}
+            },
+            Err(error) => {
+                // Without the registration list this call cannot prove the folder is its own.
+                foreign_worktree = true;
+                cleanup.push_str(&format!("; the contribution checkout's registration could not be checked: {error}"));
+            }
+        }
     }
     match git.ref_target(reference) {
         Ok(Some(tip)) if tip == commit => {
@@ -401,7 +428,7 @@ fn rollback_contribution(
         Ok(_) => cleanup.push_str("; the new branch moved and was not removed"),
         Err(error) => cleanup.push_str(&format!("; the new branch could not be checked: {error}")),
     }
-    if !existed {
+    if !existed && !foreign_worktree {
         match std::fs::symlink_metadata(directory) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 if let Err(error) = std::fs::remove_file(directory) {
@@ -525,6 +552,14 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
             )));
         }
     };
+    for entry in git.worktrees()? {
+        if same_path(&entry.path, &candidate) {
+            return Err(refused(format!(
+                "the contribution folder `{}` is already a registered Git worktree",
+                candidate.display()
+            )));
+        }
+    }
     for root in worktree_roots(git)? {
         if path_within(&candidate, &root) {
             return Err(refused(format!(
@@ -534,6 +569,24 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         }
     }
     Ok((without_verbatim(candidate), existed))
+}
+
+/// Whether two paths name the same folder, resolving what exists and normalizing the Windows
+/// verbatim prefix and case. Used only to compare a candidate with Git's own worktree list.
+fn same_path(left: &Path, right: &Path) -> bool {
+    let normalize = |path: &Path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = without_verbatim(path);
+        #[cfg(windows)]
+        {
+            path.to_string_lossy().replace('/', "\\").to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            path.to_string_lossy().into_owned()
+        }
+    };
+    normalize(left) == normalize(right)
 }
 
 /// Windows canonical paths carry a `\\?\` prefix; the page and Git's command line take the
@@ -636,6 +689,34 @@ mod tests {
     use crate::work_items::integrate::Integration;
     use crate::work_items::Item;
     use serde_json::json;
+
+    /// A test-only gate between folder validation and the writer lock, so a stale validation
+    /// can be interleaved deterministically with a start that registers the same folder.
+    static GATE_CLOSED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    static GATE_OPENED: std::sync::Condvar = std::sync::Condvar::new();
+
+    pub(super) fn before_lock_gate() {
+        let mut closed = GATE_CLOSED.lock().unwrap();
+        while *closed {
+            closed = GATE_OPENED.wait(closed).unwrap();
+        }
+    }
+
+    fn close_gate() {
+        *GATE_CLOSED.lock().unwrap() = true;
+    }
+
+    fn open_gate() {
+        *GATE_CLOSED.lock().unwrap() = false;
+        GATE_OPENED.notify_all();
+    }
+
+    struct OpenGateOnDrop;
+    impl Drop for OpenGateOnDrop {
+        fn drop(&mut self) {
+            open_gate();
+        }
+    }
 
     struct Fixture {
         parent: PathBuf,
@@ -974,6 +1055,94 @@ mod tests {
         assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!directory.exists(), "a directory this call created is removed after the failure");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn a_second_start_planned_for_the_same_folder_is_refused_after_the_first_registers_it() {
+        let fixture = Fixture::new();
+        let first = fixture.plan("Alice", None);
+        // Both plans are made while the folder is still absent or empty.
+        let second = fixture.plan("Bob", Some(&first.directory));
+        let started = start_contribution(&fixture.git, &first).unwrap();
+        std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
+        let error = start_contribution(&fixture.git, &second).unwrap_err();
+        assert!(error.to_string().contains("empty") || error.to_string().contains("worktree"), "{error}");
+        assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
+        assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
+        fixture.cleanup(&first);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn rollback_never_removes_another_starts_registered_worktree() {
+        let fixture = Fixture::new();
+        let first = fixture.plan("Alice", None);
+        let started = start_contribution(&fixture.git, &first).unwrap();
+        std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
+        // A losing start rolls back a different branch at the same path. It must not touch a
+        // registered worktree that belongs to another branch, even though the folder exists.
+        let other = format!("refs/heads/work/{}/{}", fixture.item, format::new_id());
+        let cleanup = rollback_contribution(&fixture.git, &other, &started.start_commit, &started.directory, false);
+        assert!(!cleanup.is_empty(), "a rollback that leaves another worktree says so");
+        assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
+        assert!(started.directory.join("Bracket.sc").is_file());
+        let listed = fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap();
+        assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "{listed}");
+        assert_eq!(fixture.git.ref_target(&first.reference).unwrap().as_deref(), Some(started.start_commit.as_str()));
+        fixture.cleanup(&first);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn rollback_removes_only_the_registered_worktree_this_start_created() {
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Alice", None);
+        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, false);
+        assert!(cleanup.is_empty(), "{cleanup}");
+        assert!(fixture.git.ref_target(&started.reference).unwrap().is_none());
+        assert!(!started.directory.exists());
+        assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&started.directory.display().to_string()),
+            "the start's own registration is gone");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn a_racing_second_start_leaves_the_first_copy_intact() {
+        let fixture = Fixture::new();
+        let first = fixture.plan("Alice", None);
+        let second = fixture.plan("Bob", Some(&first.directory));
+        assert_ne!(first.reference, second.reference);
+        let (reached_send, reached) = std::sync::mpsc::channel::<()>();
+        let (proceed_send, proceed) = std::sync::mpsc::channel::<()>();
+        let (git, plan) = (fixture.git.clone(), first.clone());
+        let winner = std::thread::spawn(move || {
+            start_contribution_with(&git, &plan, move |git, directory, branch| {
+                reached_send.send(()).expect("the test waits for the first start");
+                proceed.recv().expect("the test releases the first start");
+                git.worktree_add_branch(directory, branch)
+            })
+        });
+        reached.recv_timeout(std::time::Duration::from_secs(10)).expect("the first start reaches worktree add");
+        // The first start holds the writer lock and validated the empty folder. This start also
+        // validates the empty folder, then holds at the gate until the first start finishes; its
+        // validation is stale by the time it takes the lock.
+        close_gate();
+        let _gate = OpenGateOnDrop;
+        let (git, plan) = (fixture.git.clone(), second.clone());
+        let loser = std::thread::spawn(move || start_contribution(&git, &plan));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        proceed_send.send(()).expect("the first start is released");
+        let started = winner.join().unwrap().expect("the first start succeeds");
+        open_gate();
+        let error = loser.join().unwrap().expect_err("the second start is refused");
+        assert!(error.to_string().contains("empty") || error.to_string().contains("worktree"), "{error}");
+        assert!(started.directory.join("Bracket.sc").is_file(), "the first copy survives the second start");
+        let listed = fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap();
+        assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "the first copy is still registered: {listed}");
+        assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
+        fixture.cleanup(&first);
         std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 

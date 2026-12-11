@@ -1106,6 +1106,45 @@ impl Git {
         }
         Ok(())
     }
+
+    /// Every registered worktree and the branch it has checked out, if any.
+    ///
+    /// `git worktree list --porcelain` writes one `worktree <path>` line per entry, then a
+    /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
+    /// keeps the raw path; callers compare it with their own path.
+    pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
+        let text = self.text(&["worktree", "list", "--porcelain"])?;
+        let mut entries = Vec::new();
+        let mut current: Option<WorktreeEntry> = None;
+        for line in text.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(entry) = current.take() {
+                    entries.push(entry);
+                }
+                current = Some(WorktreeEntry { path: PathBuf::from(path), branch: None });
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                if let Some(entry) = current.as_mut() {
+                    entry.branch = Some(branch.to_string());
+                }
+            } else if line.is_empty() {
+                if let Some(entry) = current.take() {
+                    entries.push(entry);
+                }
+            }
+        }
+        if let Some(entry) = current.take() {
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+}
+
+/// One registered worktree, from [`Git::worktrees`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WorktreeEntry {
+    pub path: PathBuf,
+    /// The checked-out branch reference, absent for a detached worktree.
+    pub branch: Option<String>,
 }
 
 fn definition_io(error: std::io::Error) -> GitError {
