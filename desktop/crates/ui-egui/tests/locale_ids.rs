@@ -1,5 +1,5 @@
-//! The account surfaces, the right rail, the Tickets view and the Assistant must never show a raw
-//! message id (#115, #123).
+//! The account surfaces, the right rail, the Tickets view, the Assistant and the project panels
+//! must never show a raw message id (#115, #123).
 //!
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
@@ -8,10 +8,13 @@
 //! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
 //! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
 //! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
-//! `ui.agent_chat_skill_plain` and its like the same way (#123).
+//! `ui.agent_chat_skill_plain` and its like the same way (#123). So did the Files panel and file
+//! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
+//! surface dialogs, update verification and a few preferences.
 //!
-//! The ids are read from the source of those surfaces, so an id added there without an entry in
-//! English and in every catalog delivered complete fails here. This is an integration test
+//! The ids of those families are read from the source of those surfaces, written out whole (dots
+//! included), so an id added there without an entry in English and in every catalog delivered
+//! complete fails here. An id built at run time (`format!`) or outside the families is not read. This is an integration test
 //! because it must run where the library's own catalog guards in `i18n.rs` cannot.
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -35,10 +38,41 @@ const SURFACES: &[&str] = &[
     "crates/ui-egui/src/ui_kit/preferences_assistant.rs",
     "crates/ui-egui/src/ui_kit/fields.rs",
     "crates/ui-egui/src/viewport.rs",
+    // The Files panel and file tree, the DFM review, the New Project dialog, project settings,
+    // the surface dialogs, update verification and the preferences that name them.
+    "crates/ui-egui/src/file_tree_panel.rs",
+    "crates/ui-egui/src/file_tree.rs",
+    "crates/ui-egui/src/dfm_review.rs",
+    "crates/ui-egui/src/dfm_overlay.rs",
+    "crates/ui-egui/src/new_project.rs",
+    "crates/ui-egui/src/project_settings.rs",
+    "crates/ui-egui/src/dialogs_surface.rs",
+    "crates/ui-egui/src/update.rs",
+    "crates/ui-egui/src/prefs.rs",
+    "crates/ui-egui/src/prefs/interface.rs",
 ];
 
 /// The id families the surfaces own.
-const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_", "ui.agent_chat_", "ui.mastra_", "ui.host_", "ui.next_step_", "ai.prefs."];
+const PREFIXES: &[&str] = &[
+    "account.",
+    "rail.",
+    "ui.tickets_",
+    "ui.agent_chat_",
+    "ui.mastra_",
+    "ui.host_",
+    "ui.next_step_",
+    "ai.prefs.",
+    "ui.files_",
+    "ui.dfm_",
+    "new_project.",
+    "project_settings.",
+    "cmd.project.",
+    "ui.fair_",
+    "ui.match_",
+    "update.verification",
+    "prefs.new_design_project.",
+    "prefs.right_rail",
+];
 
 /// Messages that read the same in every language: the app's own name, which the record shows for
 /// a step the app took. Every other message must be written in each catalog's script.
@@ -137,10 +171,18 @@ fn sources() -> Vec<String> {
 }
 
 fn is_id_char(c: char) -> bool {
+    is_name_char(c) || c == '.'
+}
+
+/// A character of an argument name (`{name}`), which has no dots, unlike an id inside the
+/// arguments (`tr("ui.ai_model")`).
+fn is_name_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
 }
 
-/// Every string literal in `source` that is exactly an id of one of [`PREFIXES`].
+/// Every string literal in `source` that is exactly an id of one of [`PREFIXES`]: the prefix and
+/// what follows it up to the closing quote, dots included (`ui.dfm_check.title`), or the prefix
+/// alone where it is a whole id (`prefs.right_rail`).
 fn ids_in(source: &str) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for prefix in PREFIXES {
@@ -148,8 +190,9 @@ fn ids_in(source: &str) -> BTreeSet<String> {
         for (at, _) in source.match_indices(&opening) {
             let rest = &source[at + opening.len()..];
             let len = rest.find(|c: char| !is_id_char(c)).unwrap_or(rest.len());
-            if len > 0 && rest[len..].starts_with('"') {
-                ids.insert(format!("{prefix}{}", &rest[..len]));
+            let id = format!("{prefix}{}", &rest[..len]);
+            if rest[len..].starts_with('"') && !id.ends_with(['.', '_']) {
+                ids.insert(id);
             }
         }
     }
@@ -195,7 +238,7 @@ fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
         let names = calls.entry(id.to_string()).or_default();
         for (start, _) in args[..close].match_indices("(\"") {
             let name = &args[start + 2..];
-            let len = name.find(|c: char| !is_id_char(c)).unwrap_or(name.len());
+            let len = name.find(|c: char| !is_name_char(c)).unwrap_or(name.len());
             if len > 0 && name[len..].starts_with('"') {
                 names.insert(name[..len].to_string());
             }
@@ -256,6 +299,11 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "ui.mastra_runtime_failed",
         "ai.prefs.direct_streaming",
         "ui.agent_chat_models_heading",
+        "ui.dfm_check.title",
+        "prefs.right_rail",
+        "ui.files_move_to_recycle_bin",
+        "ui.files_move_to_trash_macos",
+        "ui.files_trash_unavailable",
     ] {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }
