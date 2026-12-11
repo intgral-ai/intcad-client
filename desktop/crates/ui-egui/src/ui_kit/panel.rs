@@ -1255,6 +1255,14 @@ impl<'a> Window<'a> {
             .min_width(inner_width)
             .max_width(inner_width)
             .default_width(inner_width)
+            // Never grow past the viewport: the body scrolls inside this bound, so the action
+            // row (and the first error lines) stay reachable at small window sizes.
+            .max_height(
+                (dimension(ctx.content_rect().height())
+                    - frame.total_margin().sum().y
+                    - Tokens::get().space_8 * 2.0)
+                    .max(0.0),
+            )
             .scroll(false)
             .frame(frame)
             .fade_in(false)

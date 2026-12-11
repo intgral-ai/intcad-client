@@ -42,8 +42,12 @@ impl Host {
 
     /// Draw the real desktop content, so a window's own action dispatch runs.
     fn frame(&mut self, events: Vec<egui::Event>) {
+        self.frame_at(egui::vec2(1400.0, 1000.0), events);
+    }
+
+    fn frame_at(&mut self, size: egui::Vec2, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -347,6 +351,44 @@ fn new_project_dialog_create_action_dispatches_without_engine_commands() {
     assert!(design.is_file(), "the window's Create action saved the open design");
     assert_eq!(host.app.session.path.as_deref(), Some(design.to_string_lossy().as_ref()));
     assert!(host.app.new_project_baseline.is_some(), "the baseline step follows Create");
+}
+
+#[test]
+fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
+    let mut host = Host::new();
+    let root = host.project("FitDialog");
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    baseline.needs_identity = true;
+    baseline.name = "Alice Designer".into();
+    baseline.email = "alice@example.invalid".into();
+    baseline.confirm_error = Some(
+        "`git update-index --add --cacheinfo 100644,e934adfd1b9e6221c1d83189148fb490f7e92f70,.intcad/.gitignore` failed (128): fatal: Unable to create 'C:\\Users\\intcad\\wi99\\Bracket\\.git\\intcad-work-items\\tmp\\20c161bb.index.lock': Invalid argument"
+            .into(),
+    );
+    host.app.new_project_baseline = Some(baseline);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.frame_at(screen.size(), Vec::new());
+    host.frame_at(screen.size(), Vec::new());
+
+    let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
+    assert!(screen.contains_rect(window), "the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
+    for (name, rect) in [
+        ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_name")))),
+        ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_email")))),
+        ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+    ] {
+        let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
+        assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
+    }
+    for handle in [
+        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_name")),
+        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_email")),
+        "dialog:ok".into(),
+    ] {
+        let at = ui::scenario::handle_at(&handle).unwrap_or_else(|| panic!("{handle} has no visible handle"));
+        assert!(screen.contains(at), "{handle} must be clickable at 1024x720: {at:?}");
+    }
 }
 
 #[test]

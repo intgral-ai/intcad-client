@@ -39,6 +39,8 @@ pub struct Baseline {
     pub applied: Option<Applied>,
     /// Why a confirmed baseline was not written; the preview stays for another try.
     pub confirm_error: Option<String>,
+    /// A confirm just failed: scroll its error into view once the body is laid out.
+    pub scroll_to_confirm_error: bool,
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
@@ -57,6 +59,7 @@ impl Baseline {
             email: String::new(),
             applied: None,
             confirm_error: None,
+            scroll_to_confirm_error: false,
             identity_mode: false,
         };
         baseline.reload();
@@ -267,7 +270,10 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 }
                 crate::tickets::project_changed(app);
             }
-            Err(error) => baseline.confirm_error = Some(error),
+            Err(error) => {
+                baseline.confirm_error = Some(error);
+                baseline.scroll_to_confirm_error = true;
+            }
         }
     }
     app.new_project_baseline = Some(baseline);
@@ -289,6 +295,16 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
         }
         ui_kit::text(ui, error, ui_kit::Text::Report("baseline_error", true));
     }
+    if let Some(error) = &baseline.confirm_error {
+        // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
+        // of a long baseline list is out of view, and a person who pressed Confirm must see why
+        // nothing happened. A fresh failure scrolls this first line into view.
+        let response = ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));
+        if baseline.scroll_to_confirm_error {
+            response.scroll_to_me(Some(egui::Align::TOP));
+            baseline.scroll_to_confirm_error = false;
+        }
+    }
     if baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
     {
@@ -298,6 +314,19 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
     if baseline.branch_required() {
         let note = crate::i18n::tr("ui.work_items_baseline_checkout_branch");
         ui_kit::text(ui, note, ui_kit::Text::Report("baseline_checkout_branch", true));
+    }
+    // The identity fields come before the plan's file list: they are what Confirm needs, and a
+    // window at 1024x720 must show them without scrolling past every baseline file.
+    if baseline.needs_identity {
+        ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_identity"), ui_kit::Text::Note("baseline_identity"));
+        let name_label = crate::i18n::tr("ui.work_items_baseline_name");
+        ui_kit::row(ui, name_label, |ui| {
+            let _ = ui_kit::text_field(ui, &mut baseline.name, "");
+        });
+        let email_label = crate::i18n::tr("ui.work_items_baseline_email");
+        ui_kit::row(ui, email_label, |ui| {
+            let _ = ui_kit::text_field(ui, &mut baseline.email, "");
+        });
     }
     if !baseline.identity_mode
         && let Some(plan) = &baseline.plan
@@ -350,17 +379,6 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
             }
         }
     }
-    if baseline.needs_identity {
-        ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_identity"), ui_kit::Text::Note("baseline_identity"));
-        let name_label = crate::i18n::tr("ui.work_items_baseline_name");
-        ui_kit::row(ui, name_label, |ui| {
-            let _ = ui_kit::text_field(ui, &mut baseline.name, "");
-        });
-        let email_label = crate::i18n::tr("ui.work_items_baseline_email");
-        ui_kit::row(ui, email_label, |ui| {
-            let _ = ui_kit::text_field(ui, &mut baseline.email, "");
-        });
-    }
     if let Some(applied) = &baseline.applied {
         if applied.identity_saved {
             ui_kit::text(
@@ -377,8 +395,5 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
                 ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
             });
         }
-    }
-    if let Some(error) = &baseline.confirm_error {
-        ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));
     }
 }
