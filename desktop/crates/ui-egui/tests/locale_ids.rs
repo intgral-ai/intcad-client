@@ -1,11 +1,14 @@
-//! The account surfaces, the right rail and the Tickets view must never show a raw message id
-//! (#115).
+//! The account surfaces, the right rail, the Tickets view and the Assistant must never show a raw
+//! message id (#115, #123).
 //!
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
 //! `ui.tickets_*` ids. When no catalog defined them, the window showed the ids themselves, so
 //! during a device sign-in it read `account.sign_in_code` instead of the code and the address to
-//! enter it at, and the Tickets view read `ui.tickets_title`.
+//! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
+//! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
+//! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
+//! `ui.agent_chat_skill_plain` and its like the same way (#123).
 //!
 //! The ids are read from the source of those surfaces, so an id added there without an entry in
 //! English and in every catalog delivered complete fails here. This is an integration test
@@ -26,15 +29,21 @@ const SURFACES: &[&str] = &[
     "apps/solidcraft/src/account.rs",
     // The Tickets view's words (`page_strings`), its host's messages, and the chat card's button.
     "crates/ui-egui/src/tickets.rs",
-    "crates/ui-egui/src/agent_chat/web.rs",
+    // The Assistant: its page's words, its panel, agents, connections, runtime and next steps.
+    "crates/ui-egui/src/agent_chat",
 ];
 
 /// The id families the surfaces own.
-const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_"];
+const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_", "ui.agent_chat_", "ui.mastra_", "ui.host_", "ui.next_step_", "ai.prefs."];
 
 /// Messages that read the same in every language: the app's own name, which the record shows for
 /// a step the app took. Every other message must be written in each catalog's script.
 const SAME_IN_EVERY_LANGUAGE: &[&str] = &["ui.tickets_actor_app"];
+
+/// Translations that are right but have no letter particular to their catalog's script: the
+/// Vietnamese "Theo camera" (follow the camera) needs no diacritic, and the Vietnamese catalog
+/// calls the Assistant's agent "AI Agent" throughout.
+const RIGHT_WITHOUT_SCRIPT: &[(&str, &str)] = &[("vi", "ai.prefs.follow_camera"), ("vi", "ui.agent_chat_pick")];
 
 /// The places the Tickets page fills in its words (`fill` in packages/assistant-web/src/tickets),
 /// which no Rust call shows: each catalog must keep them, or the page shows the bare template.
@@ -59,6 +68,10 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_why_subs", &["n"]),
     ("ui.tickets_why_waits", &["ids"]),
     ("ui.tickets_with_ticket", &["id"]),
+    // The Assistant page's own fills (`packages/assistant-web`).
+    ("ui.agent_chat_review_more_bodies", &["n"]),
+    ("ui.agent_chat_review_more_steps", &["n"]),
+    ("ui.agent_chat_web_turn", &["n"]),
 ];
 
 /// The catalogs every id must be defined in: English and the catalogs `i18n.rs` lists as
@@ -192,8 +205,13 @@ fn formatted() -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// Whether `text` is written in `locale`'s own script, so an English text copied into a
-/// translated catalog is caught. English and unknown locales need nothing.
+/// translated catalog is caught. English and unknown locales need nothing, nor does a text with no
+/// letters outside its placeholders (`{name}: {error}`).
 fn in_script(locale: &str, text: &str) -> bool {
+    let words: String = text.split('{').map(|part| part.split_once('}').map_or(part, |(_, rest)| rest)).collect();
+    if !words.chars().any(char::is_alphabetic) {
+        return true;
+    }
     let any = |ranges: &[(char, char)]| text.chars().any(|c| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)));
     match locale {
         "ar" => any(&[('\u{0600}', '\u{06ff}')]),
@@ -245,7 +263,11 @@ fn every_requested_id_is_defined_in_english_and_every_complete_catalog() {
                 None => missing.push(format!("{locale}: {id} is not defined")),
                 Some(text) if text.trim().is_empty() => missing.push(format!("{locale}: {id} is empty")),
                 Some(text) if text == id => missing.push(format!("{locale}: {id} is defined as its own id")),
-                Some(text) if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str()) && !in_script(locale, text) => {
+                Some(text)
+                    if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str())
+                        && !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str()))
+                        && !in_script(locale, text) =>
+                {
                     missing.push(format!("{locale}: {id} is not translated: {text:?}"))
                 }
                 Some(_) => {}

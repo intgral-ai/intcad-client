@@ -88,6 +88,17 @@ stays held. They are defined by the Client-authored pending overlay
 `535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
 catalogs, written the same way from the page and host source.
 
+## Assistant messages (#123)
+
+The Assistant (its page, panel, agents, connections, runtime, AI errors, next-step
+suggestions and preferences) requests 261 `ui.agent_chat_*`, `ui.mastra_*`,
+`ui.host_*`, `ui.next_step_*` and `ai.prefs.*` message ids that no restored catalog
+defined; the held overlays stay held. They are defined by the Client-authored pending
+overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
+`5ad3c5544f58b9a0dc26f1d6a9f49b64a265b7dbbe71b874618d596c388d4a65`) in the same six
+catalogs, written the same way from the UI and page source, and not yet reviewed by
+native speakers.
+
 The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
 surfaces request an id that one of those six merged catalogs does not define,
 or when a translation drops a value its English text or the Tickets page fills in.
