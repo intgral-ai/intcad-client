@@ -71,6 +71,7 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsCopyDetached", "ui.work_items_copy_detached"),
     ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
     ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+    ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
     ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
     ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
     ("workItemsSetupAction", "ui.work_items_setup_action"),

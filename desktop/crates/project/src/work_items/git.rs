@@ -1329,13 +1329,13 @@ fn is_reparse_attributes(attributes: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+pub(super) fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     is_reparse_attributes(metadata.file_attributes())
 }
 
 #[cfg(not(windows))]
-fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+pub(super) fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 

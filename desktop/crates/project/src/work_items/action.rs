@@ -3151,6 +3151,9 @@ fn write_or_verify_archive_file(
                     path.display()
                 )));
             }
+            // An interrupted archive may have left the right bytes with wider permissions. The
+            // file is accepted, but it is private state and keeps the private mode.
+            restrict_private_permissions(&path)?;
             return Ok(path);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -3397,8 +3400,11 @@ fn write_synced_mode(
         )));
     }
     write_new_synced(&temporary, bytes)?;
-    if private {
-        restrict_private_permissions(&temporary)?;
+    if private
+        && let Err(error) = restrict_private_permissions(&temporary)
+    {
+        remove_temporary(&temporary);
+        return Err(error);
     }
     let mode_result = match &existing {
         Some(metadata) => apply_existing_permissions(&temporary, metadata, private),
@@ -4648,7 +4654,9 @@ mod tests {
                     ("probe.txt".into(), Some(b"probe\n".to_vec())),
                 ], "blocked", true).is_err());
             }
-            let outcome = recover(&git).unwrap();
+            // On Unix the guard file's dev/ino is a second proof of ownership. Force the
+            // Windows path here: the child that exited is reclaimed by the guard token alone.
+            let outcome = crate::work_items::lock::ignore_guard_identity_for_test(|| recover(&git)).unwrap();
             assert!(!lock.exists(), "recovery releases the reclaimed writer lock");
             let archive = match (stop, outcome.as_slice()) {
                 ("before-install", [Recovery::OriginalIntact(id)]) => Some(git.private("pending").unwrap().join(id)),
@@ -5720,6 +5728,35 @@ mod tests {
             assert!(recover(&git).unwrap().is_empty(), "the journal was retired");
             std::fs::remove_dir_all(parent).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_restricts_an_existing_identical_archive_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (parent, root, design) = scratch_project("recover-idempotent-mode");
+        let git = Git::open(&root).unwrap();
+        let saved = b"saved B with wide permissions\n";
+        std::fs::write(&design, saved).unwrap();
+        let (_journal_path, journal) = crashed_adoption(&git, &root, &design, "adoption-journal");
+        std::fs::write(&design, b"external C\n").unwrap();
+        let recovery = git.private("recovery").unwrap().join(&journal.action);
+        let saved_dir = recovery.join("saved");
+        std::fs::create_dir_all(&saved_dir).unwrap();
+        let existing = saved_dir.join(sha256(saved));
+        std::fs::write(&existing, saved).unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        let outcomes = recover(&git).unwrap();
+        let [Recovery::Manual { directory, .. }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        let archived = archived_saved(directory, saved);
+        let mode = std::fs::metadata(&archived).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o022, 0, "an existing identical archive file is restricted too: {mode:o}");
+        assert_eq!(std::fs::read(&archived).unwrap(), saved);
+        assert!(!git.private("journal").unwrap().join(format!("{}.json", journal.action)).exists());
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

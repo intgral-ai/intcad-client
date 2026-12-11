@@ -542,7 +542,7 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' 
 type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
   | 'EditingBranch' | 'Detached'}`;
 
-type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By'}`;
+type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow'}`;
 
 type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
   | 'Folder' | 'FolderHint' | 'Create' | 'Check' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;

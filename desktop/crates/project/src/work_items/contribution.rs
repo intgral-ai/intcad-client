@@ -438,20 +438,32 @@ fn rollback_contribution(
         Ok(_) => cleanup.push_str("; the new branch moved and was not removed"),
         Err(error) => cleanup.push_str(&format!("; the new branch could not be checked: {error}")),
     }
-    if !existed && !foreign_worktree {
+    if !foreign_worktree {
         match std::fs::symlink_metadata(directory) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            // The folder this call created (or linked) is removed only when it was absent before.
+            Ok(meta) if !existed && meta.file_type().is_symlink() => {
                 if let Err(error) = std::fs::remove_file(directory) {
                     cleanup.push_str(&format!("; the link `{}` was left in place: {error}", directory.display()));
                 }
             }
-            Ok(meta) if meta.is_dir() => {
+            Ok(meta) if !existed && meta.is_dir() => {
                 if let Err(error) = std::fs::remove_dir(directory) {
                     cleanup.push_str(&format!("; the empty folder `{}` was left in place: {error}", directory.display()));
                 }
             }
-            Ok(_) => cleanup.push_str(&format!("; `{}` was left in place", directory.display())),
-            Err(_) => {}
+            Ok(_) if !existed => cleanup.push_str(&format!("; `{}` was left in place", directory.display())),
+            // `git worktree remove` removes the checkout folder even when the person had made the
+            // empty folder before starting. Roll back to that exact state: an empty folder, not a
+            // missing one.
+            Err(error) if existed && error.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(error) = std::fs::create_dir(directory) {
+                    cleanup.push_str(&format!(
+                        "; the pre-existing empty folder `{}` could not be restored: {error}",
+                        directory.display()
+                    ));
+                }
+            }
+            _ => {}
         }
     }
     cleanup
@@ -582,8 +594,9 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
 }
 
 /// Whether two paths name the same folder, resolving what exists and normalizing the Windows
-/// verbatim prefix and case. Used only to compare a candidate with Git's own worktree list.
-fn same_path(left: &Path, right: &Path) -> bool {
+/// verbatim prefix and case. Used to compare a candidate, a registered worktree and the window's
+/// own root.
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let left = canonical(left);
     let right = canonical(right);
@@ -642,7 +655,16 @@ fn path_within(candidate: &Path, root: &Path) -> bool {
 /// does not; both sides are normalized the same way, and comparison ignores case.
 #[cfg(any(windows, test))]
 fn windows_path_within(candidate: &str, root: &str) -> bool {
-    let normalize = |text: &str| without_verbatim_text(text).replace('/', "\\").to_lowercase();
+    // A trailing separator names the same folder, including on a drive root (`C:\`): dropping it
+    // makes the prefix test work there too (`C:\` -> `c:`, and `c:\repo` then has the separator
+    // the test needs). A bare separator is kept so it still means the current drive's root.
+    let normalize = |text: &str| {
+        let text = without_verbatim_text(text).replace('/', "\\").to_lowercase();
+        match text.trim_end_matches('\\') {
+            "" => text,
+            trimmed => trimmed.to_string(),
+        }
+    };
     let candidate = normalize(candidate);
     let root = normalize(root);
     candidate == root || candidate.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\'))
@@ -718,14 +740,16 @@ pub(super) fn registered_copy(
         .worktrees()
         .ok()?
         .into_iter()
-        .find(|entry| entry.branch.as_deref() == Some(reference))?;
+        // The window already has its own checkout open: opening it again as a contribution
+        // would start a second window on the same folder and branch.
+        .find(|entry| entry.branch.as_deref() == Some(reference) && !same_path(&entry.path, git.root()))?;
     let root = std::fs::symlink_metadata(&entry.path).ok()?;
-    if !root.is_dir() || root.file_type().is_symlink() {
+    if !root.is_dir() || root.file_type().is_symlink() || super::git::metadata_is_reparse(&root) {
         return None;
     }
     let design_path = entry.path.join(&design);
     let metadata = std::fs::symlink_metadata(&design_path).ok()?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    if !metadata.is_file() || metadata.file_type().is_symlink() || super::git::metadata_is_reparse(&metadata) {
         return None;
     }
     Some(ContributionCopy { directory: without_verbatim(entry.path), design: design_path })
@@ -1159,6 +1183,25 @@ mod tests {
     }
 
     #[test]
+    fn rollback_restores_a_preexisting_empty_folder() {
+        let fixture = Fixture::new();
+        let directory = fixture.root.parent().unwrap().join(format!("preexisting-{}", format::new_id()));
+        std::fs::create_dir(&directory).unwrap();
+        let plan = fixture.plan("Alice", Some(&directory));
+        let started = start_contribution(&fixture.git, &plan).unwrap();
+        assert_eq!(std::fs::canonicalize(&started.directory).unwrap(), std::fs::canonicalize(&directory).unwrap());
+        let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, true);
+        assert!(cleanup.is_empty(), "{cleanup}");
+        assert!(fixture.git.ref_target(&started.reference).unwrap().is_none());
+        assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&directory.display().to_string()),
+            "the start's own registration is gone");
+        assert!(directory.is_dir(), "the folder that existed before the start is restored");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "it is restored empty");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+        let _ = std::fs::remove_dir(&directory);
+    }
+
+    #[test]
     fn a_racing_second_start_leaves_the_first_copy_intact() {
         let fixture = Fixture::new();
         let first = fixture.plan("Alice", None);
@@ -1205,6 +1248,13 @@ mod tests {
         assert!(windows_path_within(r"C:\Repo\inside/file.sc", r"C:\Repo"));
         assert!(windows_path_within(r"\\?\UNC\server\share\x", r"\\server\share"));
         assert!(windows_path_within(r"\\server\share\x", r"\\?\UNC\server\share"));
+        // A trailing separator on the root, including a drive root, still contains its files.
+        assert!(windows_path_within(r"C:\Repo\inside", r"C:\Repo\"));
+        assert!(windows_path_within(r"C:\Repo", r"C:\Repo\"));
+        assert!(windows_path_within(r"C:\Repo", r"C:\"));
+        assert!(windows_path_within(r"C:\", r"C:\"));
+        assert!(windows_path_within(r"c:\nested\file.sc", r"C:\"));
+        assert!(windows_path_within(r"\\server\share\x", r"\\server\share\"));
     }
 
     #[test]
@@ -1215,6 +1265,8 @@ mod tests {
         assert!(!windows_path_within(r"\\server\share2\x", r"\\server\share"));
         assert!(!windows_path_within(r"\\?\UNC\server\share2\x", r"\\server\share"));
         assert!(!windows_path_within(r"D:\Repo", r"C:\Repo"));
+        assert!(!windows_path_within(r"D:\Repo", r"C:\"));
+        assert!(!windows_path_within(r"C:\Repo2\inside", r"C:\Repo\"));
     }
 
     #[cfg(windows)]

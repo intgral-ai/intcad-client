@@ -12,6 +12,7 @@
     "ui.work_items_contribution_starting": "Starting…",
     "ui.work_items_contribution_started": "Contribution started for {label} · {folder}",
     "ui.work_items_contribution_open": "Open in a new window",
+    "ui.work_items_contribution_in_window": "Open in this window",
     "ui.work_items_contribution_stale": "The Work Item changed. Refresh Tickets and start again.",
     "ui.work_items_contribution_refused": "The contribution was not started: {reason}",
     "ui.work_items_contribution_check": "Check folder"
@@ -29,6 +30,7 @@
     "ui.work_items_contribution_starting": "正在开始…",
     "ui.work_items_contribution_started": "已为 {label} 开始贡献 · {folder}",
     "ui.work_items_contribution_open": "在新窗口打开",
+    "ui.work_items_contribution_in_window": "已在此窗口中打开",
     "ui.work_items_contribution_stale": "工作项已变化。请刷新 Tickets 后重试。",
     "ui.work_items_contribution_refused": "贡献未开始：{reason}",
     "ui.work_items_contribution_check": "检查文件夹"

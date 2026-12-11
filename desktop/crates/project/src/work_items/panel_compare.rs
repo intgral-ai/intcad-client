@@ -63,8 +63,11 @@ pub(super) fn contributions(
             && contribution_uuid(&reference[prefix.len()..]))
         .map(|(reference, tip)| {
             let (label, author) = cached_contribution(&bounded, cache, &reference, &tip, &task);
+            // The window's own checkout is not a copy it can open again.
             let open = design.as_ref().is_some_and(|design| worktrees.iter().any(|entry| {
-                entry.branch.as_deref() == Some(reference.as_str()) && copy_present(&entry.path, design)
+                entry.branch.as_deref() == Some(reference.as_str())
+                    && !super::contribution::same_path(&entry.path, git.root())
+                    && copy_present(&entry.path, design)
             }));
             Contribution { reference, tip, label, author, open }
         }).collect())
@@ -73,11 +76,12 @@ pub(super) fn contributions(
 /// Whether one registered worktree folder holds the project's primary design as real files.
 fn copy_present(directory: &Path, design: &str) -> bool {
     let Ok(root) = std::fs::symlink_metadata(directory) else { return false };
-    if !root.is_dir() || root.file_type().is_symlink() {
+    if !root.is_dir() || root.file_type().is_symlink() || super::git::metadata_is_reparse(&root) {
         return false;
     }
-    std::fs::symlink_metadata(directory.join(design))
-        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+    std::fs::symlink_metadata(directory.join(design)).is_ok_and(|metadata| {
+        metadata.is_file() && !metadata.file_type().is_symlink() && !super::git::metadata_is_reparse(&metadata)
+    })
 }
 
 /// The label and author for one contribution row, from `(reference, tip)` when already read.

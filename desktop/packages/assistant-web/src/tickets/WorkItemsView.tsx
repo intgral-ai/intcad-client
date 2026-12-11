@@ -571,7 +571,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                       {branch.reference.replace(/^refs\/heads\//, '')}
                     </code>
                   </div>
-                  {branch.open && (
+                  {branch.open ? (
                     <button type="button" data-contribution-open={branch.reference}
                       className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                       disabled={!contributionPage || commentBlocksDefinition}
@@ -579,7 +579,11 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                         reference: branch.reference, page: contributionPage ?? '' })}>
                       {words.workItemsContributionOpen}
                     </button>
-                  )}
+                  ) : detail.checkout?.branch === branch.reference ? (
+                    <span data-contribution-in-window className="shrink-0 text-xs text-muted-foreground">
+                      {words.workItemsContributionInWindow}
+                    </span>
+                  ) : null}
                   <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                     ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
                     disabled={commentBlocksDefinition}

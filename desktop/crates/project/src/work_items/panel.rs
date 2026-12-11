@@ -2604,7 +2604,20 @@ mod tests {
         assert_eq!(row["label"], "Alice");
         assert_eq!(row["author"], "Bob");
         assert_eq!(row["tip"], tip);
-        assert_eq!(row["open"], true, "the registered worktree with its design can be opened: {row}");
+        assert_eq!(row["open"], false, "this window's own copy is not opened again: {row}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err(),
+            "the native route refuses the copy this window already has open");
+
+        // From the main worktree the same registered copy is another copy: it may be opened.
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the registered copy is listed");
+        assert_eq!(row["open"], true, "a registered copy in another worktree can be opened: {row}");
+        let copy = panel.contribution_copy(&context, "t01", &reference).unwrap();
+        assert_eq!(std::fs::canonicalize(&copy.directory).unwrap(), std::fs::canonicalize(&contribution_path).unwrap());
 
         panel.observe(Some(&task_path));
         let task_view = checkout_of(&panel);
@@ -2764,6 +2777,28 @@ mod tests {
 
         drop(panel);
         remove_worktree(&git, &path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_does_not_open_the_contribution_the_main_worktree_has_checked_out() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        git.text(&["checkout", "-q", reference.strip_prefix("refs/heads/").unwrap()]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the checked-out contribution is listed");
+        assert_eq!(row["open"], false, "the main worktree is this window's own copy: {row}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err(),
+            "the native route refuses this window's own checkout");
+
+        drop(panel);
+        git.text(&["checkout", "-q", "main"]).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 

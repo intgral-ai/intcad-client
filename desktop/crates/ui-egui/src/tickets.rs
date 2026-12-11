@@ -2463,6 +2463,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsContributionStarting", "ui.work_items_contribution_starting"),
         ("workItemsContributionStarted", "ui.work_items_contribution_started"),
         ("workItemsContributionOpen", "ui.work_items_contribution_open"),
+        ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
         ("workItemsContributionStale", "ui.work_items_contribution_stale"),
         ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
         ("workItemsSetupAction", "ui.work_items_setup_action"),

@@ -71,6 +71,27 @@ struct OwnerRecord {
 const MAX_GUARD_BYTES: u64 = 128;
 const MAX_OWNER_BYTES: u64 = 4096;
 
+#[cfg(test)]
+thread_local! {
+    static IGNORE_GUARD_IDENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only: run `f` as a platform that has no stable guard file identity (Windows), so
+/// recovery must prove the marker by its token alone. Everywhere else the Unix dev/ino check
+/// stays in force.
+#[cfg(test)]
+pub(crate) fn ignore_guard_identity_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IGNORE_GUARD_IDENTITY.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = IGNORE_GUARD_IDENTITY.with(|flag| flag.replace(true));
+    let _restore = Restore(previous);
+    f()
+}
+
 fn read_lock_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes)?;
@@ -130,8 +151,10 @@ impl Lock {
     /// Staleness is decided by the kernel lock on the writer guard, not by a PID: a live writer
     /// holds it for its whole lock, so a guard this can lock has no live holder. A marker is also
     /// never called stale when the guard cannot be checked. `acquire_for_recovery` repeats this
-    /// proof under the guard it locks and additionally requires the marker's recorded guard
-    /// identity and token to match that guard, so an explicit recovery cannot steal a live lock.
+    /// proof under the guard it locks and requires the marker's recorded guard token to equal the
+    /// token in that locked guard, plus its file identity where the platform has one (Unix), so an
+    /// explicit recovery cannot steal a live lock. Windows has no stable guard identity; the
+    /// token, read only under the guard lock, is the proof there.
     pub fn presence(git: &Git) -> Result<Presence, LockError> {
         let dir = lock_directory_read_only(git).map_err(|error| LockError::Io {
             path: PathBuf::new(),
@@ -227,6 +250,8 @@ impl Lock {
         };
         #[cfg(not(unix))]
         let identity = None;
+        #[cfg(test)]
+        let identity = if IGNORE_GUARD_IDENTITY.with(|flag| flag.get()) { None } else { identity };
         let token = read_lock_bytes(&mut guard.0, MAX_GUARD_BYTES).map_err(guard_io)?;
         let token = String::from_utf8(token)
             .map_err(|error| guard_io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
@@ -257,8 +282,13 @@ impl Lock {
                 Ok(meta) if meta.is_file() => {
                     let record = read_owner_bytes(&path).ok()
                         .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok())
-                        .filter(|record| identity.is_some() && record.guard_identity == identity
-                            && record.guard_token.as_deref() == Some(token.as_str()))
+                        // The token in the marker must equal the token in the guard this call
+                        // locked; that proves no other writer published it. Where the platform
+                        // gives the guard a stable file identity (Unix), the recorded identity
+                        // must match too, so a replaced guard holding copied bytes is refused.
+                        // Windows has no dev/ino pair here: the locked guard's token is its proof.
+                        .filter(|record| record.guard_token.as_deref() == Some(token.as_str())
+                            && identity.is_none_or(|identity| record.guard_identity == Some(identity)))
                         .ok_or_else(|| busy(&path))?;
                     // Keep the old marker in place so legacy writers cannot enter during recovery.
                     return Ok(Self {
@@ -404,6 +434,8 @@ mod tests {
         let second = Lock::acquire(&git).unwrap_err();
         assert!(matches!(second, LockError::Busy { .. }));
         assert!(super::super::action::recover(&git).is_err());
+        assert!(ignore_guard_identity_for_test(|| super::super::action::recover(&git)).is_err(),
+            "a live holder is never stolen, even where recovery proves the marker by token alone");
         assert!(!first.path().exists() || first.path().is_file());
         drop(first);
         let again = Lock::acquire(&git).unwrap();
@@ -516,6 +548,23 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert!(super::super::action::recover(&git).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_refuses_a_marker_whose_guard_token_does_not_match() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let lock = Lock::acquire(&git).unwrap();
+        let marker = lock.path().to_path_buf();
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+        record["guard_token"] = serde_json::Value::from(super::super::format::new_id());
+        std::fs::write(&marker, serde_json::to_vec(&record).unwrap()).unwrap();
+        drop(lock);
+        let before = std::fs::read(&marker).unwrap();
+        assert!(ignore_guard_identity_for_test(|| super::super::action::recover(&git)).is_err(),
+            "a marker naming another guard is not retired");
+        assert_eq!(std::fs::read(&marker).unwrap(), before);
         std::fs::remove_dir_all(root).unwrap();
     }
 
