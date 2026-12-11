@@ -1,5 +1,5 @@
-//! The account surfaces, the right rail, the Tickets view and the Assistant must never show a raw
-//! message id (#115, #123).
+//! The account surfaces, the right rail, the Tickets view, the Assistant and the project panels
+//! must never show a raw message id (#115, #123).
 //!
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
@@ -8,7 +8,9 @@
 //! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
 //! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
 //! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
-//! `ui.agent_chat_skill_plain` and its like the same way (#123).
+//! `ui.agent_chat_skill_plain` and its like the same way (#123). So did the Files panel and file
+//! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
+//! surface dialogs, update verification and a few preferences.
 //!
 //! The ids are read from the source of those surfaces, so an id added there without an entry in
 //! English and in every catalog delivered complete fails here. This is an integration test
@@ -35,10 +37,41 @@ const SURFACES: &[&str] = &[
     "crates/ui-egui/src/ui_kit/preferences_assistant.rs",
     "crates/ui-egui/src/ui_kit/fields.rs",
     "crates/ui-egui/src/viewport.rs",
+    // The Files panel and file tree, the DFM review, the New Project dialog, project settings,
+    // the surface dialogs, update verification and the preferences that name them.
+    "crates/ui-egui/src/file_tree_panel.rs",
+    "crates/ui-egui/src/file_tree.rs",
+    "crates/ui-egui/src/dfm_review.rs",
+    "crates/ui-egui/src/dfm_overlay.rs",
+    "crates/ui-egui/src/new_project.rs",
+    "crates/ui-egui/src/project_settings.rs",
+    "crates/ui-egui/src/dialogs_surface.rs",
+    "crates/ui-egui/src/update.rs",
+    "crates/ui-egui/src/prefs.rs",
+    "crates/ui-egui/src/prefs/interface.rs",
 ];
 
 /// The id families the surfaces own.
-const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_", "ui.agent_chat_", "ui.mastra_", "ui.host_", "ui.next_step_", "ai.prefs."];
+const PREFIXES: &[&str] = &[
+    "account.",
+    "rail.",
+    "ui.tickets_",
+    "ui.agent_chat_",
+    "ui.mastra_",
+    "ui.host_",
+    "ui.next_step_",
+    "ai.prefs.",
+    "ui.files_",
+    "ui.dfm_",
+    "new_project.",
+    "project_settings.",
+    "cmd.project.",
+    "ui.fair_",
+    "ui.match_",
+    "update.verification",
+    "prefs.new_design_project.",
+    "prefs.right_rail",
+];
 
 /// Messages that read the same in every language: the app's own name, which the record shows for
 /// a step the app took. Every other message must be written in each catalog's script.
