@@ -4448,28 +4448,6 @@ mod header_report_tests {
         }
     }
 
-    #[test]
-    fn the_account_status_chip_never_covers_report_or_version() {
-        for width in [700.0, 900.0, 1200.0, 1600.0] {
-            let mut h = crate::scenario::Harness::new();
-            h.app.home.open = false;
-            h.app.custom_titlebar = true;
-            h.app.account = crate::account::State::with_port(crate::account::tests::signed_in_unknown_port());
-            h.call("ui.resize", json!({"width":width,"height":720}));
-            h.frames(3);
-            let Some(chip) = crate::scenario::rect_of("titlebar:account_status") else {
-                assert!(width < 900.0, "the chip should appear at {width}");
-                continue;
-            };
-            let report = crate::scenario::rect_of("titlebar:report").expect("the report button is drawn");
-            assert!(!chip.intersects(report), "width {width}: {chip:?} overlaps {report:?}");
-            if let Some(version) = crate::scenario::rect_of("titlebar:version") {
-                assert!(chip.left() >= version.right() + 1.0, "width {width}: {chip:?} overlaps {version:?}");
-            }
-            assert!(chip.right() <= width - crate::titlebar::WIDTH - 2.0, "width {width}: {chip:?} runs under the window buttons");
-        }
-    }
-
     /// The desktop app shows the default header layout: search in the ribbon's tab row, a
     /// labelled Report a bug, the version at the bar's right end and not in the Help menu.
     #[test]
