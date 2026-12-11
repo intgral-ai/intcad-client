@@ -1334,7 +1334,7 @@ preference_settings! {
     /// message to the Assistant carries the note on the project's tickets. Off, the default: no
     /// Tickets item (a stored `right_rail_open` of `tickets` opens nothing) and no note, as before
     /// part tickets.
-    part_tickets: bool = false;
+    part_tickets: bool = false, PAGE_LAYOUT;
     /// A rail along the window's right edge with the Assistant's button, Files, then Review,
     /// Simulation and Autocomplete; an item opens its panel beside the rail. Off: no rail and
     /// the Assistant's button in the application bar, as before the rail was added.

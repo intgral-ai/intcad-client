@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::project::tickets::{Host, MAX_TEXT, MAX_TITLE};
 
 use super::{
-    ActionError, Discovery, Git, GitError, Item, Link, Lock, WorkItems, WorkItemsError, action, format,
+    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action, format,
     git::{DefinitionRefError, RefUpdate, Version},
 };
 
@@ -766,6 +766,7 @@ fn publish_prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::Link;
     use crate::work_items::panel_goal;
 
     fn requirement_project() -> (std::path::PathBuf, Git, String) {

@@ -2640,3 +2640,7 @@ mod msaa_tests {
         assert_eq!(super::scene_samples(Backend::Dx12, 8, &[1, 2, 4]), 4);
     }
 }
+
+#[cfg(test)]
+#[path = "prefs_tickets_tests.rs"]
+mod prefs_tickets_tests;
