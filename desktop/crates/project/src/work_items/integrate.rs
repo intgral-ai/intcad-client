@@ -1068,6 +1068,120 @@ fn comparison_attributes(git: &Git, admin: &Path) -> Result<String, IntegrationE
     Ok(format!("core.attributesFile={path}"))
 }
 
+fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, conflicts: &[Conflict]) -> Result<(), IntegrationError> {
+    let paths = |tip: &str| -> Result<Vec<String>, IntegrationError> {
+        let result = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tip])?;
+        if !result.status.success() {
+            return Err(IntegrationError::Invalid("could not verify CAD merge paths".into()));
+        }
+        let names = String::from_utf8(result.stdout).map_err(|_| IntegrationError::Invalid("a merge path is not UTF-8".into()))?;
+        Ok(names.split_terminator('\0').map(str::to_owned).collect())
+    };
+    let source_paths: std::collections::BTreeSet<_> = paths(source)?.into_iter().collect();
+    for path in paths(target)? {
+        let protected = !path.starts_with(".intcad/work-items/") && Path::new(&path).extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| whole_file_extensions().any(|known| known.eq_ignore_ascii_case(ext)));
+        if protected && source_paths.contains(&path)
+            && git.tree_entry(target, &path)? != git.tree_entry(source, &path)?
+            && !conflicts.iter().any(|conflict| conflict.path == path)
+        {
+            return Err(IntegrationError::Invalid(format!("`{path}` changed on both sides; configure Git to merge it as a whole file and reopen the comparison")));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
+    let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
+    if result.status.code() != Some(1) {
+        return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
+    }
+    Ok(())
+}
+
+fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, IntegrationError> {
+    let output = run_in(worktree, &["ls-files", "-u", "-z"])?;
+    if !output.status.success() {
+        return Err(IntegrationError::Git(GitError::Repository(
+            "`git ls-files -u` failed".into(),
+        )));
+    }
+    let mut entries = Vec::new();
+    for field in output.stdout.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(field).map_err(|_| {
+            IntegrationError::Invalid("a conflicted path is not UTF-8; resolve it with Git before retrying".into())
+        })?;
+        let Some((meta, path)) = text.split_once('\t') else {
+            continue;
+        };
+        let mut parts = meta.split_whitespace();
+        let mode = parts.next().unwrap_or("");
+        let object = parts.next().unwrap_or("");
+        let stage: u8 = parts
+            .next()
+            .and_then(|stage| stage.parse().ok())
+            .unwrap_or(0);
+        let bytes = git.object_bytes(object).ok().flatten().unwrap_or_default();
+        entries.push((
+            path.to_string(),
+            Stage {
+                stage,
+                mode: mode.into(),
+                object: object.into(),
+                bytes,
+            },
+        ));
+    }
+    let mut conflicts: Vec<Conflict> = Vec::new();
+    for (path, stage) in entries {
+        match conflicts.iter_mut().find(|conflict| conflict.path == path) {
+            Some(conflict) => conflict.stages.push(stage),
+            None => conflicts.push(Conflict {
+                path,
+                stages: vec![stage],
+            }),
+        }
+    }
+    Ok(conflicts)
+}
+
+fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, IntegrationError> {
+    let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
+    no_hooks.push(directory.join(".git").join("intcad-no-hooks"));
+    std::process::Command::new("git")
+        .current_dir(directory)
+        .arg("-c").arg(no_hooks)
+        .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .map_err(|error| IntegrationError::Io(format!("could not run `git`: {error}")))
+}
+
+pub(super) fn run_text(directory: &Path, args: &[&str]) -> Result<String, IntegrationError> {
+    let output = run_in(directory, args)?;
+    if !output.status.success() {
+        return Err(IntegrationError::Git(GitError::Failed {
+            command: args.join(" "),
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,118 +1303,4 @@ mod tests {
         assert!(reparse_attributes(0x0000_0400));
         assert!(!reparse_attributes(0));
     }
-}
-
-fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, conflicts: &[Conflict]) -> Result<(), IntegrationError> {
-    let paths = |tip: &str| -> Result<Vec<String>, IntegrationError> {
-        let result = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tip])?;
-        if !result.status.success() {
-            return Err(IntegrationError::Invalid("could not verify CAD merge paths".into()));
-        }
-        let names = String::from_utf8(result.stdout).map_err(|_| IntegrationError::Invalid("a merge path is not UTF-8".into()))?;
-        Ok(names.split_terminator('\0').map(str::to_owned).collect())
-    };
-    let source_paths: std::collections::BTreeSet<_> = paths(source)?.into_iter().collect();
-    for path in paths(target)? {
-        let protected = !path.starts_with(".intcad/work-items/") && Path::new(&path).extension().and_then(|ext| ext.to_str())
-            .is_some_and(|ext| whole_file_extensions().any(|known| known.eq_ignore_ascii_case(ext)));
-        if protected && source_paths.contains(&path)
-            && git.tree_entry(target, &path)? != git.tree_entry(source, &path)?
-            && !conflicts.iter().any(|conflict| conflict.path == path)
-        {
-            return Err(IntegrationError::Invalid(format!("`{path}` changed on both sides; configure Git to merge it as a whole file and reopen the comparison")));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
-    let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
-    if result.status.code() != Some(1) {
-        return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
-    }
-    Ok(())
-}
-
-fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, IntegrationError> {
-    let output = run_in(worktree, &["ls-files", "-u", "-z"])?;
-    if !output.status.success() {
-        return Err(IntegrationError::Git(GitError::Repository(
-            "`git ls-files -u` failed".into(),
-        )));
-    }
-    let mut entries = Vec::new();
-    for field in output.stdout.split(|byte| *byte == 0) {
-        if field.is_empty() {
-            continue;
-        }
-        let text = std::str::from_utf8(field).map_err(|_| {
-            IntegrationError::Invalid("a conflicted path is not UTF-8; resolve it with Git before retrying".into())
-        })?;
-        let Some((meta, path)) = text.split_once('\t') else {
-            continue;
-        };
-        let mut parts = meta.split_whitespace();
-        let mode = parts.next().unwrap_or("");
-        let object = parts.next().unwrap_or("");
-        let stage: u8 = parts
-            .next()
-            .and_then(|stage| stage.parse().ok())
-            .unwrap_or(0);
-        let bytes = git.object_bytes(object).ok().flatten().unwrap_or_default();
-        entries.push((
-            path.to_string(),
-            Stage {
-                stage,
-                mode: mode.into(),
-                object: object.into(),
-                bytes,
-            },
-        ));
-    }
-    let mut conflicts: Vec<Conflict> = Vec::new();
-    for (path, stage) in entries {
-        match conflicts.iter_mut().find(|conflict| conflict.path == path) {
-            Some(conflict) => conflict.stages.push(stage),
-            None => conflicts.push(Conflict {
-                path,
-                stages: vec![stage],
-            }),
-        }
-    }
-    Ok(conflicts)
-}
-
-fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, IntegrationError> {
-    let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
-    no_hooks.push(directory.join(".git").join("intcad-no-hooks"));
-    std::process::Command::new("git")
-        .current_dir(directory)
-        .arg("-c").arg(no_hooks)
-        .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .output()
-        .map_err(|error| IntegrationError::Io(format!("could not run `git`: {error}")))
-}
-
-pub(super) fn run_text(directory: &Path, args: &[&str]) -> Result<String, IntegrationError> {
-    let output = run_in(directory, args)?;
-    if !output.status.success() {
-        return Err(IntegrationError::Git(GitError::Failed {
-            command: args.join(" "),
-            status: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_string())
 }
