@@ -425,9 +425,9 @@ class ProtectedBuildGateTests(unittest.TestCase):
             flag = {"INTCAD_DESKTOP_CACHE_" + switch: "true"}
             restore, save = "cache_restore_" + suffix, "cache_save_" + suffix
             gate = gate_value(self.jobs, restore)
+            self.assertTrue(evaluate(gate, direct, build_contexts(release=False), variables=flag))
             self.assertIn("!cancelled()", gate)
             self.assertNotIn("always()", gate)
-            self.assertTrue(evaluate(gate, direct, build_contexts(release=False), variables=flag))
             facts = {builder: SimpleNamespace(result="success", outputs=SimpleNamespace(cache_handoff="42")),
                      restore: SimpleNamespace(result="success", outputs=SimpleNamespace(available="true"))}
             self.assertFalse(evaluate(gate_value(self.jobs, save), direct, facts, variables=flag))
