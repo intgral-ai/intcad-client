@@ -179,7 +179,6 @@ pub fn panel(app: &mut SolveApp, ctx: &egui::Context) {
     let command = spec.as_ref().map_or("", |s| crate::i18n::tr_label(s.label));
     let title = crate::i18n::format("sketch_panel.redefine_title", &[("command", command), ("name", name)]);
     let panel = ui_kit::Panel::new(&title, egui::Id::new("sc_redefine"), anchor, drag_bounds, side, frame);
-    crate::ui_kit::note_window_shown(ctx);
     let response = panel.window(ctx).show(ctx, |ui| {
         let (closed, action) = panel.feature(
             ui,
@@ -337,6 +336,9 @@ pub fn panel(app: &mut SolveApp, ctx: &egui::Context) {
         cancel |= closed || action == ui_kit::Action::Cancel;
         apply |= action == ui_kit::Action::Ok;
     });
+    if let Some(response) = &response {
+        crate::ui_kit::note_surface(ctx, response.response.rect, false);
+    }
     app.viewport.dialog_rect = response.map(|r| r.response.rect);
     if let Some(rect) = app.viewport.dialog_rect {
         crate::scenario::publish_rect("dialog:outer", rect);

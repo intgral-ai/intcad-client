@@ -3927,6 +3927,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             }
         });
         app.viewport.dialog_rect = response.map(|r| r.response.rect);
+        if let Some(rect) = app.viewport.dialog_rect {
+            crate::ui_kit::note_surface(ctx, rect, false);
+        }
         // OK and Cancel in the view's corner do what the dialog's own do (#6709).
         if app.issue_report.draft.is_none() {
             match corner {

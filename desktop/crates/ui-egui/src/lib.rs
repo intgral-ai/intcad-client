@@ -560,23 +560,8 @@ pub fn app_modal_open(app: &SolveApp) -> bool {
         || app.new_project_baseline.is_some()
         || app.new_project.is_some()
         || app.project_settings.is_some()
+        // The command dialog takes input for the whole window.
         || app.dialog.is_some()
-        || app.params.is_some()
-        || app.prefs_window.open
-        || !app.recoverable.is_empty()
-        || app.design_properties.is_some()
-        || app.bom.is_some()
-        || app.sketch_report.is_some()
-        || app.stand_up.is_some()
-        || app.applying.is_some()
-        || app.editing_state.is_some()
-        || app.help.menu
-        || app.help.about
-        || app.issue_report.draft.is_some()
-        || app.install_steps.is_some()
-        || app.toolbar_custom.customizing
-        || app.material_card_review.is_some()
-        || app.slicer_wait.is_some()
 }
 
 pub struct SolveApp {

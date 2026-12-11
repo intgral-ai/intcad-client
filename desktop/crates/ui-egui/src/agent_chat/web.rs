@@ -137,8 +137,8 @@ pub(crate) fn place(app: &mut SolveApp, ui: &egui::Ui, rect: egui::Rect) {
 /// while the picture viewer is open.
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.agent_chat.web_place.take()?;
-    if crate::app_modal_open(app) || crate::ui_kit::window_shown_recently(ctx)
-        || crate::dialogs_save_mesh::popup_open(ctx)
+    if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
+        || crate::ui_kit::web_view_hidden(ctx, rect)
     {
         return None;
     }

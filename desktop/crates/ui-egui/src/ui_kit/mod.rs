@@ -68,7 +68,7 @@ pub(crate) use choice::*;
 pub(crate) use color::*;
 pub(crate) use compare::*;
 pub(crate) use confirm::{Confirm, Tone};
-pub use container::{BackingTooltipExt, Container, DockEdges, Edge, Surface, note_window_shown, window_shown_recently};
+pub use container::{BackingTooltipExt, Container, DockEdges, Edge, Surface, note_surface, note_surface_for_test, web_view_hidden};
 pub(crate) use details::*;
 pub(crate) use disclosure::*;
 pub(crate) use drag::*;
