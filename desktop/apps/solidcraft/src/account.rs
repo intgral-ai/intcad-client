@@ -671,6 +671,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
                 unix_seconds(),
                 refresh.expires_at_unix_seconds(),
                 staged.session_binding(),
+                None,
                 || generation_current() && credentials.staged_login_is_current(&staged),
             );
             if adopted.is_ok()
@@ -2584,6 +2585,7 @@ mod tests {
                 refresh_token: Secret::new("rotated_refresh"),
                 provider_account_id: "provider_account".to_owned(),
                 expires_in: Some(Duration::from_secs(600)),
+                email: None,
             })
         }
     }
@@ -2623,6 +2625,10 @@ mod tests {
     }
 
     fn seed_identity(identity: &IdentityLifecycle, scope: &AuthenticatedHostScope, bearer: Secret) {
+        seed_identity_with_email(identity, scope, bearer, None);
+    }
+
+    fn seed_identity_with_email(identity: &IdentityLifecycle, scope: &AuthenticatedHostScope, bearer: Secret, email: Option<&str>) {
         let now = unix_seconds();
         identity
             .adopt_verified_login(
@@ -2633,6 +2639,7 @@ mod tests {
                 now,
                 now + 600,
                 scope.session_binding().as_str(),
+                email,
             )
             .unwrap();
     }
@@ -3203,6 +3210,21 @@ mod tests {
     }
 
     #[test]
+    fn active_status_carries_the_stored_email() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let scratch = IdentityScratch::new();
+        let identity = identity_fixture(&test_config(), &store, &scratch.0, ScriptedProduct::default());
+        seed_identity_with_email(&identity, &scope, Secret::new("fixture_bearer"), Some("name@example.com"));
+        let status = identity.status();
+        assert!(
+            matches!(&status, IdentityStatus::Active { email: Some(email), .. } if email == "name@example.com"),
+            "{status:?}"
+        );
+    }
+
+    #[test]
     fn desktop_identity_refresh_status_runs_one_bounded_read_and_keeps_label_while_recovering() {
         let product = ScriptedProduct::scripted(vec![
             Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes())),
@@ -3256,6 +3278,7 @@ mod tests {
                 now - 600,
                 now - 1,
                 scope.session_binding().as_str(),
+                None,
             )
             .unwrap();
         runtime.identity = Some(identity);
@@ -3464,6 +3487,7 @@ mod tests {
                     now - 600,
                     now - 1,
                     "binding",
+                    None,
                 )
                 .unwrap();
             let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
@@ -3546,6 +3570,7 @@ mod tests {
                 now,
                 now + 600,
                 staged.session_binding(),
+                None,
                 current,
             )
         };
@@ -3602,6 +3627,7 @@ mod tests {
                     unix_seconds(),
                     refresh.expires_at_unix_seconds(),
                     staged.session_binding(),
+                    None,
                 )
                 .unwrap();
             if committed {

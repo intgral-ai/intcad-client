@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use intcad_entitlement::CredentialStore;
 
 use crate::credentials::{MAX_ACCOUNT_BYTES, has_control, safe_token};
+use crate::display_email::valid_display_email;
 
 const RECORD_VERSION: u32 = 1;
 const COMMIT_KEY: &str = "session/commit";
@@ -61,6 +62,7 @@ pub(crate) struct StoredIdentity {
     pub issued_at_unix: u64,
     pub expires_at_unix: u64,
     pub session_binding: Option<String>,
+    pub email: Option<String>,
     pub pending: bool,
 }
 
@@ -79,6 +81,7 @@ impl fmt::Debug for StoredIdentity {
             .field("issued_at_unix", &self.issued_at_unix)
             .field("expires_at_unix", &self.expires_at_unix)
             .field("session_binding", &self.session_binding)
+            .field("email", &self.email.is_some())
             .field("pending", &self.pending)
             .finish()
     }
@@ -126,6 +129,8 @@ struct IdentityMeta {
     issued_at_unix: u64,
     expires_at_unix: u64,
     session_binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
     pending: bool,
 }
 
@@ -141,6 +146,7 @@ impl IdentityMeta {
             issued_at_unix: record.issued_at_unix,
             expires_at_unix: record.expires_at_unix,
             session_binding: record.session_binding.clone(),
+            email: record.email.clone(),
             pending: record.pending,
         }
     }
@@ -154,6 +160,7 @@ impl IdentityMeta {
             && self.verified_account_id.as_deref().is_none_or(|id| safe_token(id, MAX_ACCOUNT_BYTES))
             && self.expires_at_unix > self.issued_at_unix
             && self.session_binding.as_deref().is_none_or(|binding| safe_token(binding, MAX_BINDING_BYTES))
+            && self.email.as_deref().is_none_or(valid_display_email)
     }
 }
 
@@ -342,6 +349,7 @@ impl IdentityStore for CredentialIdentityStore {
             issued_at_unix: meta.issued_at_unix,
             expires_at_unix: meta.expires_at_unix,
             session_binding: meta.session_binding,
+            email: meta.email,
             pending: !activated,
         }))
     }
@@ -483,5 +491,55 @@ impl IdentityStore for CredentialIdentityStore {
             self.write_owned(&retained)?;
         }
         result.and(repair_result)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::{IdentityMeta, StoredIdentity};
+
+    fn record(email: Option<&str>) -> StoredIdentity {
+        StoredIdentity {
+            version: 1,
+            domain: "domain".to_owned(),
+            login_generation: 1,
+            token_generation: 1,
+            provider_account_id: "provider_account".to_owned(),
+            verified_account_id: Some("account".to_owned()),
+            access_token: "access".to_owned(),
+            refresh_token: "refresh".to_owned(),
+            issued_at_unix: 100,
+            expires_at_unix: 700,
+            session_binding: Some("binding".to_owned()),
+            pending: false,
+            email: email.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn meta_without_email_has_no_email_key() {
+        let meta = serde_json::to_string(&IdentityMeta::from_record(&record(None))).unwrap();
+        assert!(!meta.contains("\"email\""), "{meta}");
+    }
+
+    #[test]
+    fn meta_round_trips_the_email() {
+        let meta = serde_json::to_string(&IdentityMeta::from_record(&record(Some("name@example.com")))).unwrap();
+        let decoded: IdentityMeta = serde_json::from_str(&meta).unwrap();
+        assert!(decoded.valid());
+        assert_eq!(decoded.email.as_deref(), Some("name@example.com"));
+    }
+
+    #[test]
+    fn meta_with_an_invalid_email_is_not_valid() {
+        assert!(!IdentityMeta::from_record(&record(Some("no-at-sign"))).valid());
+    }
+
+    #[test]
+    fn debug_does_not_print_the_email() {
+        let debug = format!("{:?}", record(Some("name@example.com")));
+        assert!(!debug.contains("name@example.com"), "{debug}");
+        assert!(debug.contains("email: true"), "{debug}");
     }
 }
