@@ -91,6 +91,7 @@ impl AccountPort for ScriptPort {
         Ok(DeviceCode {
             user_code: "ABCD-1234".into(),
             verification_uri: "https://intcad.example/device".into(),
+            code_in_page: false,
             expires_at: Timestamp(0),
         })
     }
@@ -667,30 +668,108 @@ fn no_own_model_row() {
     assert!(h.widget("Own model: local").is_none(), "the panel does not show the own-model label");
 }
 
-#[test]
-fn waiting_controls_keep_a_group_gap() {
+/// A waiting device sign-in. The shown address carries the code when `code_in_page`.
+fn waiting_view(code_in_page: bool) -> AccountView {
     let mut view = AccountView::signed_out();
     view.sign_in_state = SignInState::Waiting;
     view.sign_in_prompt = Some(DeviceCode {
         user_code: "ABCD-1234".into(),
-        verification_uri: "https://intcad.example/device".into(),
+        verification_uri: if code_in_page {
+            "https://intcad.example/device?user_code=ABCD-1234".into()
+        } else {
+            "https://intcad.example/device".into()
+        },
+        code_in_page,
         expires_at: Timestamp(u64::MAX),
     });
-    let (mut h, _view, _calls) = harness(view, 800.0);
+    view
+}
+
+#[test]
+fn waiting_controls_keep_a_group_gap() {
+    let (mut h, _view, _calls) = harness(waiting_view(false), 800.0);
     open_panel(&mut h);
     let space = Tokens::get().space_8;
     let browser = scenario::rect_of("account:sign_in_browser").expect("the waiting panel offers Open sign-in page");
-    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the waiting panel offers Copy code");
     let cancel = scenario::rect_of("account:sign_in_cancel").expect("the waiting panel offers Cancel");
     assert!(
-        copy.left() - browser.right() >= space - 1.0,
-        "Open sign-in page and Copy code are {space_8} px apart: {browser:?} {copy:?}",
+        cancel.left() - browser.right() >= space - 1.0,
+        "Open sign-in page and Cancel are {space_8} px apart: {browser:?} {cancel:?}",
+        space_8 = space
+    );
+    let instruction = painted_rect(&h, "Enter this code on the page").expect("the waiting panel states the instruction");
+    let code = painted_rect(&h, "ABCD-1234").expect("the waiting panel shows the code");
+    assert!(
+        code.top() - instruction.bottom() >= space - 1.0,
+        "the instruction and the code are {space_8} px apart: {instruction:?} {code:?}",
         space_8 = space
     );
     assert!(
-        cancel.left() - copy.right() >= space - 1.0,
-        "Copy code and Cancel are {space_8} px apart: {copy:?} {cancel:?}",
+        browser.top() - code.bottom() >= space - 1.0,
+        "the code and the actions are {space_8} px apart: {code:?} {browser:?}",
         space_8 = space
+    );
+}
+
+#[test]
+fn waiting_asks_to_compare_when_the_page_carries_the_code() {
+    let (mut h, _view, _calls) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, "ABCD-1234"), "the code stays visible for comparison");
+    assert!(
+        painted(&h, "Your browser shows this code. Check that it matches, then confirm there."),
+        "the panel asks the person to compare the code with the page"
+    );
+    assert!(painted(&h, "Use another device or browser"), "the manual fallback is a disclosure");
+    assert!(
+        scenario::handle_at("account:sign_in_browser:copy").is_none(),
+        "Copy code is not offered beside a code the page already carries"
+    );
+    click(&mut h, "account:sign_in_browser:manual");
+    tick(&mut h, 2);
+    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the disclosure offers Copy code");
+    let address = painted_rect(&h, "https://intcad.example/device").expect("the disclosure shows the page address");
+    assert!(painted(&h, "Page address"), "the address is named");
+    assert!(copy.top() >= address.bottom(), "Copy code sits inside the disclosure, below the address: {copy:?} {address:?}");
+}
+
+#[test]
+fn a_new_attempt_closes_the_manual_disclosure() {
+    let (mut h, view, _calls) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    click(&mut h, "account:sign_in_browser:manual");
+    tick(&mut h, 2);
+    assert!(scenario::handle_at("account:sign_in_browser:copy").is_some(), "the disclosure opened");
+    set_view(&mut h, &view, |view| {
+        view.sign_in_prompt = Some(DeviceCode {
+            user_code: "EFGH-5678".into(),
+            verification_uri: "https://intcad.example/device?user_code=EFGH-5678".into(),
+            code_in_page: true,
+            expires_at: Timestamp(u64::MAX),
+        });
+    });
+    assert!(painted(&h, "EFGH-5678"), "the replacement code is shown");
+    assert!(
+        scenario::handle_at("account:sign_in_browser:copy").is_none(),
+        "a new attempt starts with the manual disclosure closed"
+    );
+}
+
+#[test]
+fn waiting_asks_to_enter_the_code_otherwise() {
+    let (mut h, _view, _calls) = harness(waiting_view(false), 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, "Enter this code on the page"), "the panel asks the person to type the code");
+    assert!(
+        !painted(&h, "Your browser shows this code. Check that it matches, then confirm there."),
+        "the compare wording belongs to a code-carrying page only"
+    );
+    let code = painted_rect(&h, "ABCD-1234").expect("the code stays visible");
+    let copy = scenario::rect_of("account:sign_in_browser:copy").expect("the copy fallback sits beside the code");
+    assert!(copy.left() >= code.right(), "Copy code is beside the code: {copy:?} {code:?}");
+    assert!(
+        (copy.center().y - code.center().y).abs() <= Tokens::get().control_height / 2.0,
+        "Copy code shares the code's row: {copy:?} {code:?}"
     );
 }
 
@@ -904,6 +983,7 @@ fn pending_prompt_offers_show_sign_in() {
     view.sign_in_prompt = Some(DeviceCode {
         user_code: "ABCD-1234".into(),
         verification_uri: "https://intcad.example/device".into(),
+        code_in_page: false,
         expires_at: Timestamp(u64::MAX),
     });
     let (mut h, _view, calls) = harness(view, 1400.0);

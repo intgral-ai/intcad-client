@@ -662,10 +662,13 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
     true
 }
 
-/// The short code and explicit actions, with a manual address behind a disclosure. The account
-/// panel is the one surface that finishes a device-code sign-in, so Chat and Review prompts only
-/// lead here. The browser action is requested only on the platform gesture that activated this
-/// button; an app-injected press, a mixed gesture, or a replayed synthetic key cannot launch it.
+/// The code shown large for comparison and the explicit actions, with the page address and copy
+/// fallback behind **Use another device or browser**. When the opened address already carries the
+/// code, copy moves into that disclosure; otherwise it sits beside the code the person must type.
+/// The account panel is the one surface that finishes a device-code sign-in, so Chat and Review
+/// prompts only lead here. The browser action is requested only on the platform gesture that
+/// activated this button; an app-injected press, a mixed gesture, or a replayed synthetic key
+/// cannot launch it.
 fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     let prompt = view.sign_in_prompt.as_ref();
@@ -679,7 +682,16 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
             .map_or((false, false), |(_, copied, manual)| (copied, manual))
     });
     if let Some(code) = prompt {
-        FileView::detail(ui, &crate::i18n::format("account.sign_in_code", &[("code", &code.user_code)]));
+        ui.add_space(t.space_8);
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(
+                egui::RichText::new(&code.user_code).font(FontId::monospace(t.font_heading)).color(t.form_ink),
+            ));
+            if !code.code_in_page {
+                ui.add_space(t.space_8);
+                copy_device_code(app, ui, code, &mut copied);
+            }
+        });
     }
     ui.add_space(t.space_8);
     let action = ui
@@ -694,14 +706,6 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                         action = Some(Action::OpenSignInBrowser);
                     }
                     ui.add_space(t.space_8);
-                    let label = if copied { "account.device_code_copied" } else { "account.copy_device_code" };
-                    let copy = button(ui, app.tr(label), Button::Normal);
-                    publish("account:sign_in_browser:copy", &copy);
-                    if app.trusted_click(&copy) && !device_code_expired(code) {
-                        ui.ctx().copy_text(code.user_code.clone());
-                        copied = true;
-                    }
-                    ui.add_space(t.space_8);
                 }
                 let response = button(ui, app.tr("account.sign_in_cancel"), Button::Normal);
                 publish("account:sign_in_cancel", &response);
@@ -713,14 +717,20 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
         .inner;
     if let Some(address) = prompt.and_then(|code| manual_address(&code.verification_uri)) {
         ui.add_space(t.space_8);
-        let response = crate::ui_kit::disclosure_label_button(ui, app.tr("account.sign_in_manually"), manual);
+        let response = crate::ui_kit::disclosure_label_button(ui, app.tr("account.use_another_device"), manual);
         publish("account:sign_in_browser:manual", &response);
         if response.clicked() {
             manual = !manual;
         }
         if manual {
             ui.add_space(t.space_8);
-            FileView::detail(ui, &crate::i18n::format("account.sign_in_address", &[("url", address)]));
+            let label = app.tr("account.page_address").to_string();
+            text(ui, &label, Text::Note("account_panel_page_address"));
+            text(ui, address, Text::MonoNote("account_panel_page_address_value"));
+            if let Some(code) = prompt.filter(|code| code.code_in_page) {
+                ui.add_space(t.space_8);
+                copy_device_code(app, ui, code, &mut copied);
+            }
         }
     }
     ui.data_mut(|data| data.insert_temp(state_id, (prompt_id, copied, manual)));
@@ -728,6 +738,19 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
         app.account.request(action);
     }
     action.is_some()
+}
+
+/// The copy fallback for the visible code. The clipboard write is local, but it stays disabled
+/// while another action is pending, like every other waiting control.
+fn copy_device_code(app: &SolveApp, ui: &mut Ui, code: &super::DeviceCode, copied: &mut bool) {
+    let enabled = app.account.pending_action().is_none();
+    let label = if *copied { "account.device_code_copied" } else { "account.copy_device_code" };
+    let response = ui.add_enabled_ui(enabled, |ui| button(ui, app.tr(label), Button::Normal)).inner;
+    publish("account:sign_in_browser:copy", &response);
+    if app.trusted_click(&response) && !device_code_expired(code) {
+        ui.ctx().copy_text(code.user_code.clone());
+        *copied = true;
+    }
 }
 
 /// The manual fallback shows only a safe HTTPS origin and path. Query and fragment can carry the
@@ -842,7 +865,12 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
             return false;
         }
         SignInState::Waiting if !view.sign_in_prompt.as_ref().is_some_and(device_code_expired) => {
-            FileView::detail(ui, app.tr("account.sign_in_waiting"));
+            let message = if view.sign_in_prompt.as_ref().is_some_and(|code| code.code_in_page) {
+                "account.sign_in_compare"
+            } else {
+                "account.sign_in_enter"
+            };
+            FileView::detail(ui, app.tr(message));
             return waiting_sign_in_controls(app, ui, view, focus_on_open);
         }
         SignInState::Waiting | SignInState::Expired | SignInState::Failed => {

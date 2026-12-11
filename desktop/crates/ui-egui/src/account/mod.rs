@@ -92,11 +92,30 @@ pub struct DeleteAccountGuide {
 }
 
 /// A started device-code login, shown by a terminal or the host.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceCode {
     pub user_code: String,
+    /// The address the host opens or shows: the provider's complete verification address when it
+    /// returned one, otherwise the bare verification page.
     pub verification_uri: String,
+    /// Whether [`DeviceCode::verification_uri`] already carries the code, so the person compares
+    /// the code with the page instead of typing or copying it.
+    pub code_in_page: bool,
     pub expires_at: Timestamp,
+}
+
+impl std::fmt::Debug for DeviceCode {
+    /// The user code admits one sign-in, and a complete address carries it in its query: print
+    /// only whether each is known, never its value.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeviceCode")
+            .field("user_code", &"<redacted>")
+            .field("verification_uri", &"<redacted>")
+            .field("code_in_page", &self.code_in_page)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// An own-model (bring-your-own-provider) sign-in, kept apart from the Intcad product account.

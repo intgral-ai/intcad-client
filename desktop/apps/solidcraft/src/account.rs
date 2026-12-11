@@ -552,6 +552,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
     let code = DeviceCode {
         user_code: prompt.user_code().to_owned(),
         verification_uri: prompt.verification_uri_complete().unwrap_or_else(|| prompt.verification_uri()).to_owned(),
+        code_in_page: prompt.verification_uri_complete().is_some(),
         expires_at,
     };
     if !publish(&status, attempt, LoginPhase::Waiting, Some(code)) {
@@ -7668,6 +7669,40 @@ mod tests {
         assert!(view.signed_in);
         assert_eq!(product.requests().len(), 2, "a refresh must not replay product verification or installation bootstrap");
         port.shutdown();
+    }
+
+    #[test]
+    fn device_code_marks_a_code_carrying_page() {
+        for (complete, code_in_page) in
+            [(Some("https://auth.example/device?user_code=BCDF-GHJK"), true), (None, false)]
+        {
+            let mut body = device_body();
+            body["verification_uri_complete"] = complete.map_or(json!(null), |url| json!(url));
+            let device = ScriptedDevice::scripted(vec![(200, body), (200, token_body())]);
+            let (gate_tx, gate_rx) = channel();
+            device.hold_token_success(gate_rx);
+            let product = ScriptedProduct::ok();
+            let timing = Arc::new(VirtualTiming::default());
+            let opener = RecordingOpener::default();
+            let runtime = harness_runtime(installed_session(), device.clone(), product.clone(), timing, &opener);
+            let startup = runtime.startup();
+            let mut port = DesktopAccountPort::new(runtime, &startup);
+
+            port.sign_in().unwrap();
+            wait_until("the device prompt", || port.begin_device_code().is_ok());
+            let prompt = port.begin_device_code().unwrap();
+            assert_eq!(prompt.code_in_page, code_in_page, "the shown address carries the code only when the provider returned a complete one");
+            assert_eq!(
+                prompt.verification_uri,
+                complete.unwrap_or("https://auth.example/device"),
+                "the prompt shows the complete address when it exists and the bare page otherwise"
+            );
+            assert!(!format!("{prompt:?}").contains("BCDF-GHJK"), "the sign-in code never appears in Debug output: {prompt:?}");
+            assert!(!format!("{prompt:?}").contains("user_code="), "the address's code never appears in Debug output: {prompt:?}");
+            gate_tx.send(()).unwrap();
+            wait_for_login(&mut port, true);
+            port.shutdown();
+        }
     }
 
     #[test]

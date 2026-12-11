@@ -4,10 +4,10 @@
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
 //! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
 //! `ui.tickets_*` ids. When no catalog defined them, the window showed the ids themselves, so
-//! during a device sign-in it read `account.sign_in_code` instead of the code and the address to
-//! enter it at, and the Tickets view read `ui.tickets_title`. The Assistant (its page, panel,
-//! agents, connections, runtime, AI errors, next-step suggestions and preferences) asks for
-//! `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and `ai.prefs.*` ids, and showed
+//! during a device sign-in it read `account.sign_in_compare` instead of the instruction. The
+//! Assistant (its page, panel, agents, connections, runtime, AI errors, next-step suggestions and
+//! preferences) asks for `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
+//! `ai.prefs.*` ids, and showed
 //! `ui.agent_chat_skill_plain` and its like the same way (#123). So did the Files panel and file
 //! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
 //! surface dialogs, update verification and a few preferences.
@@ -288,8 +288,10 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
     for id in [
         "account.title",
         "account.sign_in",
-        "account.sign_in_code",
-        "account.sign_in_address",
+        "account.sign_in_compare",
+        "account.sign_in_enter",
+        "account.use_another_device",
+        "account.page_address",
         "account.delete_request",
         "rail.files",
         "ui.tickets_title",
@@ -315,8 +317,8 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         Some(vec!["error"]),
         "the scan must read `Phrase::with` calls too"
     );
-    assert_eq!(formatted.get("account.sign_in_code").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["code"]));
-    assert_eq!(formatted.get("account.sign_in_address").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["url"]));
+    assert_eq!(formatted.get("account.panel_held").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["held"]));
+    assert_eq!(formatted.get("account.panel_balance").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["credits"]));
     assert_eq!(
         formatted.get("ui.tickets_start_message").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
         Some(vec!["id", "title"]),
@@ -377,43 +379,46 @@ fn every_formatted_message_keeps_the_values_it_is_given() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The acceptance case of #115: while a device sign-in waits, the code and the address to enter
-/// it at are readable in every required catalog.
+/// The acceptance case of #115: while a device sign-in waits, the instruction, the fallback and
+/// its labels are readable in every required catalog. The code and the page address are provider
+/// values shown as they are, not messages (#140).
 #[test]
-fn a_waiting_device_sign_in_shows_its_code_and_address() {
+fn a_waiting_device_sign_in_has_translated_instructions() {
     for locale in REQUIRED {
         let shown = Locale::for_language(locale);
-        let code = shown.format("account.sign_in_code", &[("code", "WDJB-MJHT")]);
-        assert!(code.contains("WDJB-MJHT") && !code.contains("account."), "{locale}: {code}");
-        let address = shown.format("account.sign_in_address", &[("url", "https://auth.example.test/activate")]);
-        assert!(address.contains("https://auth.example.test/activate") && !address.contains("account."), "{locale}: {address}");
-        for id in
-            ["account.sign_in_waiting", "account.sign_in_browser", "account.copy_device_code", "account.sign_in_cancel", "account.sign_in_manually"]
-        {
+        for id in [
+            "account.sign_in_compare",
+            "account.sign_in_enter",
+            "account.use_another_device",
+            "account.page_address",
+            "account.sign_in_browser",
+            "account.copy_device_code",
+            "account.device_code_copied",
+            "account.sign_in_cancel",
+        ] {
             assert_ne!(shown.text(id), id, "{locale}: {id}");
         }
     }
 }
 
-/// The widest line, in characters, that the account menu shows without wrapping. A proxy for
-/// font metrics, calibrated on the menu's minimum width (about 190 px, where about 31 Hebrew or
-/// Arabic characters fit); the Chat and Review prompts that show the same messages are wider.
-/// Check a narrower surface in a real window before it shows these messages.
-const MENU_LINE: usize = 30;
+/// The widest line, in characters, that the account panel shows without wrapping. A proxy for
+/// font metrics, calibrated on the panel's 288 px inner width, where about 30 Hebrew or Arabic
+/// characters fit at the instruction's label size. Check a narrower surface in a real window
+/// before it shows these messages.
+const PANEL_LINE: usize = 30;
 
 /// egui wraps a right-to-left line in stored order, so a wrapped Hebrew or Arabic sentence shows
-/// its end above its start (see `crate::bidi`). The instructions beside the device code are split
-/// with `\n` into lines the account menu does not wrap, and the address stands on its own line.
+/// its end above its start (see `crate::bidi`). The instructions are split with `\n` into lines
+/// the account panel does not wrap.
 #[test]
-fn right_to_left_sign_in_instructions_stay_in_order_in_the_menu() {
+fn right_to_left_sign_in_instructions_stay_in_order_in_the_panel() {
     for locale in ["ar", "he"] {
         let catalog = merged(locale);
-        for id in ["account.sign_in_waiting", "account.sign_in_address"] {
+        for id in ["account.sign_in_compare", "account.sign_in_enter", "account.use_another_device", "account.page_address"] {
             for line in catalog[id].lines() {
-                assert!(line.chars().count() <= MENU_LINE, "{locale}: {id} has a line the menu would wrap out of order: {line:?}");
+                assert!(line.chars().count() <= PANEL_LINE, "{locale}: {id} has a line the panel would wrap out of order: {line:?}");
             }
         }
-        assert!(catalog["account.sign_in_address"].lines().any(|line| line == "{url}"), "{locale}: the address must stand on its own line");
     }
 }
 
