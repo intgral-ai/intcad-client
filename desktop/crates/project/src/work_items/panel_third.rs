@@ -36,7 +36,7 @@ impl ThirdEdit {
         let git = pin.git.exact_local_objects();
         let owner = format::new_id();
         let worktree = git.private("worktrees").map_err(|error| error.to_string())?.join(&owner);
-        let tree = git.baseline_tree(&[(FILE.into(), "100644".into(), pin.object.clone())])
+        let tree = git.baseline_tree(&[(FILE.into(), pin.mode.clone(), pin.object.clone())])
             .map_err(|error| error.to_string())?;
         let head = git.commit_object(&tree, &[], "Work Items: third-result scratch seed\n").map_err(|error| error.to_string())?;
         git.worktree_add_unpopulated(&worktree, &head).map_err(|error| error.to_string())?;
@@ -45,7 +45,7 @@ impl ThirdEdit {
             require_safe_scratch_config(&worktree).map_err(|error| error.to_string())?;
             write_owned_file(&git, &admin, OWNER, owner.as_bytes(), false).map_err(|error| error.to_string())?;
             run_text(&worktree, &["read-tree", &tree]).map_err(|error| error.to_string())?;
-            write_worktree_file(&worktree, FILE, &bytes).map_err(|error| error.to_string())?;
+            write_worktree_file(&worktree, FILE, &bytes, Some(&pin.mode)).map_err(|error| error.to_string())?;
             let status = run_text(&worktree, &["status", "--porcelain", "--untracked-files=all"]).map_err(|error| error.to_string())?;
             if !status.is_empty() {
                 return Err("the third-result scratch seed is not a clean checkout".into());

@@ -930,8 +930,24 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
             #[cfg(not(unix))]
             let executable = false;
             let mode = if executable { "100755" } else { "100644" }.into();
-            let bytes = action::read_contained_worktree_file(root, &file, None)
-                .map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
+            const MAX_BASELINE_BYTES: u64 = 64 * 1024 * 1024;
+            let cap = if solidcraft_io::is_design_path(path) {
+                solidcraft_io::limits::Kind::Design.limit()
+            } else {
+                MAX_BASELINE_BYTES
+            };
+            let bytes = action::read_contained_worktree_file(root, &file, Some(cap))
+                .map_err(|error| {
+                    let text = error.to_string();
+                    if text.contains("larger than") {
+                        StoreError::NotAProject(format!(
+                            "`{path}` is larger than the {} MiB baseline limit",
+                            cap / (1024 * 1024)
+                        ))
+                    } else {
+                        StoreError::Io(format!("could not read `{path}`: {text}"))
+                    }
+                })?;
             return Ok((BaselineFile { sha256: init_digest(&bytes), mode, old_sha256: None }, bytes));
         }
     }

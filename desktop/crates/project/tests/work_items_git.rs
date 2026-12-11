@@ -698,6 +698,50 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
 }
 
 #[test]
+fn legacy_import_refuses_an_oversized_legacy_record() {
+    let (repo, _) = project("import-oversize-record");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let path = repo.path.join(format!(".intcad/tickets/{id}.json"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let error = migrate::import(&repo.path).unwrap_err();
+    assert!(error.to_string().contains("limit"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_import_accepts_a_symlinked_project_root() {
+    let (repo, _git) = project("import-symlink-root");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Linked root"}).to_string().as_bytes());
+    repo.commit_all("legacy store");
+    let alias = std::env::temp_dir().join(format!(
+        "intcad-project-alias-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::os::unix::fs::symlink(&repo.path, &alias).unwrap();
+    let report = migrate::import(&alias).unwrap();
+    assert_eq!(report.items, 1);
+    std::fs::remove_file(&alias).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn initialization_refuses_an_oversized_baseline_file() {
+    let repo = unborn_project("init-oversize-baseline");
+    let path = repo.path.join("requirements.md");
+    std::fs::remove_file(&path).unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let error = WorkItems::plan_init(&repo.path).unwrap_err();
+    assert!(error.to_string().contains("limit"), "{error}");
+}
+
+#[test]
 #[cfg(unix)]
 fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     let (repo, git) = project("import-symlink-record");
@@ -979,6 +1023,50 @@ fn resumable_conflicts(label: &str) -> (Repo, Git, String, String) {
     for path in ["first.txt", "second.txt"] { repo.write(path, b"current\n"); }
     let target = repo.commit_all("current changes");
     (repo, git, source, target)
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_third_choice_replaces_a_hard_link_without_changing_the_other_name() {
+    let (repo, _git, _source, _target) = resumable_conflicts("integration-third-hardlink");
+    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    let scratch = integration.worktree().to_path_buf();
+    let outside = std::env::temp_dir().join(format!(
+        "intcad-third-outside-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let conflict = scratch.join("first.txt");
+    let original = std::fs::read(&conflict).unwrap();
+    let outside_file = outside.join("first.txt");
+    std::fs::write(&outside_file, &original).unwrap();
+    std::fs::remove_file(&conflict).unwrap();
+    std::fs::hard_link(&outside_file, &conflict).unwrap();
+
+    integration.resolve("first.txt", integrate::Choice::Third(b"third\n".to_vec())).unwrap();
+    assert_eq!(std::fs::read(&outside_file).unwrap(), original, "the other hard link keeps the original bytes");
+    assert_eq!(std::fs::read(&conflict).unwrap(), b"third\n");
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_third_choice_refuses_a_fifo_destination_without_blocking() {
+    let (repo, _git, _source, _target) = resumable_conflicts("integration-third-fifo");
+    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
+    let scratch = integration.worktree().to_path_buf();
+    let conflict = scratch.join("first.txt");
+    std::fs::remove_file(&conflict).unwrap();
+    assert!(Command::new("mkfifo").arg(&conflict).status().unwrap().success());
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(integration.resolve("first.txt", integrate::Choice::Third(b"third\n".to_vec())));
+    });
+    let outcome = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO third-choice destination must be refused without blocking");
+    assert!(outcome.is_err(), "{outcome:?}");
 }
 
 #[test]
