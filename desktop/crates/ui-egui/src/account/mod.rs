@@ -35,8 +35,9 @@ pub enum Action {
     /// Start a sign-in and remember one browser intent for this attempt. Only a trusted platform
     /// activation may ask for this; a scenario or synthetic press starts a plain [`Action::SignIn`].
     SignInWithBrowser,
-    /// Open the system browser at the verification address the provider just returned. Only a
-    /// fresh explicit click may do this; a pending login never launches a browser by itself.
+    /// Open the system browser at the current verification address. A trusted press's one-time
+    /// intent opens this page automatically when the code arrives; this action is the person's
+    /// explicit **Open page again** / **Open sign-in page** press and keeps the trusted-click gate.
     OpenSignInBrowser,
     CancelSignIn,
     SignOut,

@@ -1689,6 +1689,10 @@ struct DesktopAccountPort {
     open_when_ready: Option<(u64, Instant)>,
     /// The revoked Server account id of a switch attempt that has not finished yet.
     switch_from: Option<(u64, String)>,
+    /// A switch attempt ended failed or expired. Keep its revoked Server account id so a retry
+    /// still shows the switch hint and reports the same account, until that retry finishes, is
+    /// canceled, signs out, or a new switch starts.
+    switch_retry: Option<String>,
     /// A switch revoked successfully and starts its sign-in once the cleanup confirms.
     switch_pending: Option<SwitchPending>,
     /// Held by the worker for staging, promotion and the final commit marker. Cancel and sign-out
@@ -1759,6 +1763,7 @@ impl DesktopAccountPort {
             login_status: Arc::new(Mutex::new(LoginStatus::default())),
             open_when_ready: None,
             switch_from: None,
+            switch_retry: None,
             switch_pending: None,
             persist_gate: Arc::new(Mutex::new(())),
             login_workers: Vec::new(),
@@ -2048,6 +2053,8 @@ impl DesktopAccountPort {
         }
         self.open_when_ready = None;
         self.switch_from = None;
+        self.switch_retry = None;
+        self.switch_pending = None;
         self.view.sign_in_state = SignInState::Idle;
         self.view.sign_in_prompt = None;
         self.view.sign_in_browser_opened = false;
@@ -2092,6 +2099,7 @@ impl DesktopAccountPort {
                 let same_account =
                     self.switch_from.take().is_some_and(|(attempt, revoked)| attempt == status.attempt && account == revoked);
                 self.open_when_ready = None;
+                self.switch_retry = None;
                 self.view = signed_in_view(account, None);
                 self.view.same_account_returned = same_account;
                 Some(())
@@ -2099,14 +2107,16 @@ impl DesktopAccountPort {
             LoginPhase::Expired => {
                 cleared = true;
                 self.open_when_ready = None;
-                self.switch_from = None;
+                self.switch_retry =
+                    self.switch_from.take().filter(|(attempt, _)| *attempt == status.attempt).map(|(_, account)| account);
                 self.view = AccountView { sign_in_state: SignInState::Expired, ..AccountView::signed_out() };
                 Some(())
             }
             LoginPhase::Failed(code) => {
                 cleared = true;
                 self.open_when_ready = None;
-                self.switch_from = None;
+                self.switch_retry =
+                    self.switch_from.take().filter(|(attempt, _)| *attempt == status.attempt).map(|(_, account)| account);
                 self.view = if self.runtime.credentials.is_revoked() {
                     AccountView { sign_out_error: Some(code), ..AccountView::unavailable() }
                 } else {
@@ -2162,6 +2172,12 @@ impl DesktopAccountPort {
             };
             (status.pending.is_some(), status.error.as_ref().map(|refusal| refusal.code), completed)
         };
+        if error.is_some() {
+            // A failed revocation starts nothing. In particular it must not leave a deferred
+            // switch intent that a later Retry sign out would start with its old press time.
+            self.switch_pending = None;
+            self.switch_retry = None;
+        }
         if completed && self.secure_store {
             // The worker deleted the marker only after the old authority was gone. This is the one
             // place a readable startup tombstone becomes ordinary signed-out state.
@@ -2625,17 +2641,20 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
+        // The intent belongs to the press, not to the moment the worker returns.
+        let at = Instant::now();
         self.sign_in()?;
         // `sign_in` cleared the old attempt's intent at the new attempt's fence; this press owns
         // exactly one intent for the attempt it just started.
-        self.open_when_ready = Some((self.login_attempt, Instant::now()));
+        self.open_when_ready = Some((self.login_attempt, at));
         Ok(())
     }
 
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
+        // Any manual launch attempt spends the attempt's one-time intent, even if it then fails.
+        self.open_when_ready = None;
         let prompt = self.begin_device_code()?;
         self.launch_sign_in_page(&prompt)?;
-        self.open_when_ready = None;
         self.view.sign_in_browser_opened = true;
         Ok(())
     }
@@ -2790,7 +2809,10 @@ impl DesktopAccountPort {
                 self.switch_pending = Some(pending);
                 return false;
             }
-            Ok(status) if status.error.is_some() => return false,
+            Ok(status) if status.error.is_some() => {
+                self.switch_retry = None;
+                return false;
+            }
             Ok(_) => {}
             Err(_) => {
                 self.switch_pending = Some(pending);
@@ -2800,6 +2822,8 @@ impl DesktopAccountPort {
         if self.logout != StartupLogout::Clear {
             return false;
         }
+        // A fresh switch never adopts a retained retry context; it carries its own revoked id.
+        self.switch_retry = None;
         match self.start_sign_in() {
             Ok(()) => {
                 if let Some(at) = pending.at {
@@ -2872,9 +2896,12 @@ impl DesktopAccountPort {
         self.identity_binding = None;
         self.login_attempt = self.login_attempt.wrapping_add(1);
         let attempt = self.login_attempt;
-        // A newer attempt ends the old attempt's browser intent and switch tracking.
+        // A newer attempt ends the old attempt's browser intent and any unstarted switch press.
+        // A sign-in started after a failed or expired switch attempt is that attempt's retry and
+        // keeps its revoked Server account id for the switch hint and the same-account notice.
         self.open_when_ready = None;
-        self.switch_from = None;
+        self.switch_pending = None;
+        self.switch_from = self.switch_retry.take().map(|account| (attempt, account));
         *login = LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() };
         self.view = AccountView { sign_in_state: SignInState::Starting, ..AccountView::signed_out() };
         drop(login);
@@ -7544,6 +7571,128 @@ mod tests {
         AccountPort::cancel_sign_in(&mut port).unwrap();
         drop(release);
         port.shutdown();
+    }
+
+    #[test]
+    fn sign_out_during_a_pending_switch_drops_it() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        port.switch_account_with_browser().unwrap();
+        wait_for_cleanup(&port);
+        assert!(port.view().sign_out_pending, "the switch cleanup still owns the view");
+        // `sign_out` is the same port path the panel's Retry sign out uses.
+        port.sign_out().unwrap();
+        let before = port.login_attempt;
+        wait_for_cleanup(&port);
+        for _ in 0..3 {
+            let _ = port.poll();
+        }
+        assert_eq!(port.login_attempt, before, "a sign-out retires the pending switch");
+        assert!(opener.urls().is_empty(), "the retired switch opens no page");
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_failed_switch_cleanup_starts_nothing_after_retry_sign_out() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        store.fail_delete.store(true, Ordering::SeqCst);
+        port.switch_account_with_browser().unwrap();
+        wait_until("the failed cleanup", || {
+            let _ = port.poll();
+            port.cleanup.lock().unwrap().error.is_some()
+        });
+        assert!(port.view().sign_out_error.is_some(), "the panel offers Retry sign out");
+        assert!(opener.urls().is_empty(), "the failed revocation opened no page");
+
+        store.fail_delete.store(false, Ordering::SeqCst);
+        port.sign_out().unwrap();
+        let before = port.login_attempt;
+        wait_for_cleanup(&port);
+        for _ in 0..3 {
+            let _ = port.poll();
+        }
+        assert_eq!(port.login_attempt, before, "Retry sign out starts no sign-in");
+        assert!(opener.urls().is_empty(), "a stale switch intent never opens the browser");
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_switch_retry_keeps_the_same_account_context() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![
+            (200, device_body()),
+            (400, json!({"error": "expired_token"})),
+            (200, device_body()),
+            (200, token_body()),
+        ]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![
+            ok_status("acct_desktop_0001"),
+            ok_status("acct_desktop_0001"),
+            Ok(WireResponse::new(201, installation_body().to_string().into_bytes())),
+            ok_status("acct_desktop_0001"),
+        ]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+        let revoked = port.view().account_label.clone();
+
+        port.switch_account_with_browser().unwrap();
+        wait_for_cleanup(&port);
+        wait_until("the expired switch attempt", || {
+            let _ = port.poll();
+            port.login_attempt > 0 && port.view().sign_in_state == SignInState::Expired
+        });
+        let opened_before = opener.urls().len();
+
+        // The panel's Try again is the same trusted start path.
+        port.sign_in_with_browser().unwrap();
+        wait_until("the retried switch prompt", || {
+            let _ = port.poll();
+            port.view().sign_in_prompt.is_some()
+        });
+        assert!(port.view().switch_account_pending, "the retry keeps the switch hint");
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        assert_eq!(port.view().account_label, revoked, "the provider returned the revoked account");
+        assert!(port.view().same_account_returned, "the retry still exposes the same-account flag");
+        assert!(opener.urls().len() > opened_before, "the retry press opens the page");
+        port.shutdown();
+    }
+
+    fn signed_in_switch_port(
+        store: &TestStore,
+        device: ScriptedDevice,
+        product: ScriptedProduct,
+        opener: &RecordingOpener,
+    ) -> DesktopAccountPort {
+        let runtime = harness_runtime(activate_session(store), device, product, Arc::new(VirtualTiming::default()), opener);
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+        }
+        let startup = runtime.startup();
+        DesktopAccountPort::new(runtime, &startup)
     }
 
     #[test]

@@ -282,9 +282,10 @@ const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 /// action for the current state. Returns whether an explicit action was taken.
 ///
 /// The panel shows one state at a time: signed out, starting, waiting, expired or failed, saved
-/// sign-in recovery, signed in, sign-out pending/recovery/failed, and upgrade. Waiting keeps the
-/// existing code and browser controls until the sign-in-step redesign (#140); every other state
-/// follows the approved account-entry design.
+/// sign-in recovery, signed in, sign-out pending/recovery/failed, and upgrade. The waiting state
+/// shows the provider code for comparison, the page address and copy fallback behind its
+/// disclosure, and the trusted browser action; every state follows the approved account-entry
+/// design.
 fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
@@ -339,9 +340,8 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     action
 }
 
-/// Signed out: why an account matters and the one primary browser sign-in action. While an
-/// attempt is starting, waiting, expired or failed, the existing shared sign-in controls keep it
-/// moving; `#140` replaces them with the step indicator, countdown and fallback disclosure.
+/// Signed out: why an account matters and the one primary browser sign-in action. Starting,
+/// waiting, expired and failed attempts share the code, browser and retry controls below.
 fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     ui.add_space(t.space_16);
