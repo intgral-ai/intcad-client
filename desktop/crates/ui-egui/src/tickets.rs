@@ -1402,13 +1402,13 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
             intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
         })
     {
-        return Some(crate::i18n::format("ui.work_items_session_busy", &[]));
+        return Some(trf("ui.work_items_session_busy", &[]));
     }
     for session in crate::documents::open_sessions(app) {
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            return Some(crate::i18n::format(
+            return Some(trf(
                 "ui.work_items_session_dirty",
                 &[("path", &relative.display().to_string())],
             ));
