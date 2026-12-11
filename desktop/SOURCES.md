@@ -69,6 +69,54 @@ The two new About section labels use the Client-authored pending overlay
 `ar`, `he`, `ja`, `vi` and `zh`. No donor locale files are imported; `build.rs`
 folds the overlay before compiling the catalogs.
 
+## Account and right-rail messages (#115)
+
+The account menu, the start page's account summary, the title-bar chip and the
+right rail request 79 `account.*` and `rail.*` message ids that no restored
+catalog defined. The held overlays listed in `LOCALE-ATTRIBUTION.md` stay held.
+The ids are defined by the Client-authored pending overlay
+`assets/locales/pending/issue115-account-and-right-rail.json` (SHA-256
+`9b576f9235bc5d354e64d249648d0e741e4e5042576331f1927ab16d2479740f`) in `en` and in the
+catalogs delivered complete (`ar`, `he`, `ja`, `vi` and `zh`). The strings were
+written with an AI coding agent from the UI source, without the held files, and
+are not yet reviewed by native speakers. Other locales fall back to English.
+
+The Tickets view's page and its host request 139 `ui.tickets_*` ids that no
+restored catalog defined either; the held `assets/locales/pending/part-tickets.json`
+stays held. They are defined by the Client-authored pending overlay
+`assets/locales/pending/issue115-tickets.json` (SHA-256
+`535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
+catalogs, written the same way from the page and host source.
+
+## Assistant messages (#123)
+
+The Assistant (its page, panel, agents, connections, runtime, AI errors, next-step
+suggestions and preferences) requests 261 `ui.agent_chat_*`, `ui.mastra_*`,
+`ui.host_*`, `ui.next_step_*` and `ai.prefs.*` message ids that no restored catalog
+defined; the held overlays stay held. They are defined by the Client-authored pending
+overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
+`ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce`) in the same six
+catalogs, written the same way from the UI and page source, and not yet reviewed by
+native speakers.
+
+The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
+surfaces request an id that one of those six merged catalogs does not define,
+or when a translation drops a value its English text or a page fills in.
+
+## Work Items messages (#101)
+
+The Work Items view requests `ui.work_items_*` ids that no restored catalog
+defines; the held overlays listed in `LOCALE-ATTRIBUTION.md` stay held. They are
+defined by the Client-authored pending overlays
+`assets/locales/pending/work-items-{definition,goal,history,read-only,shell,snapshot}.json`
+in `en` and `zh`, written with an AI coding agent from the page and host source
+and not yet reviewed by native speakers. Other locales fall back to English.
+The `locale_ids.rs` guard covers `account.*`, `rail.*`, `ui.tickets_*` and the
+Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
+`ai.prefs.*`, so it does not require `ui.work_items_*` in the complete catalogs;
+the Work Items page still reads them through the reading-order lookup with the
+English fallback.
+
 ## Per-path allowlist and deliberate exclusions
 
 `SOURCES.tsv` records, for every imported path, the frozen source SHA-256, the working

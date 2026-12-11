@@ -61,7 +61,7 @@ pub fn submit(app: &mut SolveApp, ctx: &egui::Context, text: &str) -> Result<(),
         return Err(tr("ui.agent_chat_ask_here_empty").to_string());
     }
     // Not now (a card waits for Accept or Reject, the queue is full): the box stays, with the words.
-    super::send_with(app, ctx, text, Some(selected))?;
+    super::send_with(app, ctx, text, Some(selected)).map_err(|why| why.words())?;
     close(app);
     // The answer comes in the conversation: show it.
     app.agent_chat.open = true;

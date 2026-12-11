@@ -255,6 +255,9 @@ fn mode(app: &SolveApp) -> agents::Mode {
 pub fn state(app: &mut SolveApp) -> String {
     // The host calls outside the app's own passes: the page's words are in the app's language.
     let _language = crate::i18n::scope(&app.preferences.language);
+    // The page is a web view, which orders right-to-left text itself; so is everything this words
+    // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
+    let _words = crate::i18n::reading_order();
     let selected = selected_count(app);
     let stamp = app.session.document_stamp();
     let custom_models = custom_models_accepted(app);
@@ -288,7 +291,8 @@ pub fn state(app: &mut SolveApp) -> String {
                 "objects": refs.iter().map(|reference| reference.label.as_str()).collect::<Vec<_>>(),
             }),
             Item::Review(card) => json!({
-                "kind": "review", "index": index, "review": card.id, "steps": card.words, "more": card.more,
+                "kind": "review", "index": index, "review": card.id, "more": card.more,
+                "steps": card.steps.iter().map(|step| step.words(units)).collect::<Vec<_>>(),
                 "made": card.made.iter().map(|b| json!({"name": b.name, "volume": b.after})).collect::<Vec<_>>(),
                 "changed": card.changed.iter().map(|b| json!({"name": b.name, "before": b.before, "after": b.after})).collect::<Vec<_>>(),
                 "removed": card.removed.iter().map(|b| json!({"name": b.name, "volume": b.before})).collect::<Vec<_>>(),
@@ -351,12 +355,12 @@ pub fn state(app: &mut SolveApp) -> String {
                 if *document_id != stamp.document_id || *revision != stamp.revision {
                     warnings.push(tr("ui.agent_chat_skill_binding_stale"));
                 }
-                json!({"kind": "skill", "line": line, "warnings": warnings, "terminal": terminal, "revalidate": terminal.is_some() && chat.task.is_some()})
+                json!({"kind": "skill", "line": line, "warnings": warnings, "terminal": terminal.as_ref().map(Phrase::words), "revalidate": terminal.is_some() && chat.task.is_some()})
             }
             Item::Permission { title, options, answer, .. } => json!({
                 "kind": "permission", "index": index,
                 "heading": trf("ui.agent_chat_permission", &[("title", title)]),
-                "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", option)])),
+                "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", &option.words())])),
                 "options": options.iter().map(|option| json!({"id": option.id, "name": option.name, "kind": option.kind})).collect::<Vec<_>>(),
             }),
             Item::Approval { id, title, answer, .. } => json!({"kind": "approval", "id": id, "title": title, "answer": answer}),
@@ -366,7 +370,7 @@ pub fn state(app: &mut SolveApp) -> String {
                     "undone": undone, "undoable": !undone && Arc::ptr_eq(doc, current_doc),
                 })
             }
-            Item::Notice { text, error } => json!({"kind": "notice", "text": text, "error": error}),
+            Item::Notice { text, error } => json!({"kind": "notice", "text": text.words(), "error": error}),
             // A notice to a page that reads no more of it; `problem` says which way out to offer.
             Item::Problem { kind, prefix, name } => json!({
                 "kind": "notice", "text": kind.words(name), "error": true,
@@ -417,7 +421,7 @@ pub fn state(app: &mut SolveApp) -> String {
     }
     // A model list that could not be had, or a typed model the agent refused.
     if let Some(note) = &chat.models_note {
-        notes.push(note.clone());
+        notes.push(note.words());
     }
     if chat.mastra {
         if let Some(runtime) = chat.runtime {
@@ -760,6 +764,9 @@ pub fn state(app: &mut SolveApp) -> String {
 /// `open_link` (`url`, web addresses only). Anything else is refused with the reason.
 pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::result::Result<(), String> {
     let _language = crate::i18n::scope(&app.preferences.language);
+    // The page is a web view, which orders right-to-left text itself; so is everything this words
+    // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
+    let _words = crate::i18n::reading_order();
     if message.len() > MAX_MESSAGE_BYTES {
         return Err("message too long".into());
     }
@@ -868,14 +875,20 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
             let (kept, _) = app.agent_chat.read_file_of(id).ok_or("file: that call has no file")?;
             let name = kept.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let kept = kept.to_string_lossy().into_owned();
-            let gone =
-                || trf("ui.agent_chat_file_error", &[("name", &name), ("error", &std::io::Error::from(std::io::ErrorKind::NotFound).to_string())]);
+            let gone = || {
+                crate::i18n::Phrase::format(
+                    "ui.agent_chat_file_error",
+                    &[("name", &name), ("error", &std::io::Error::from(std::io::ErrorKind::NotFound).to_string())],
+                )
+            };
             let now = app.agent_chat.work_dir.as_deref().and_then(|work| read_file::resolve(work, &kept));
             match now {
                 None => app.agent_chat.notice(gone(), true),
                 Some((file, read_file::Act::Preview { markdown })) => match read_file::preview(&file) {
                     Ok(text) => app.agent_chat.file_preview = Some(FilePreview { name, text, markdown }),
-                    Err(error) => app.agent_chat.notice(trf("ui.agent_chat_file_error", &[("name", &name), ("error", &error.to_string())]), true),
+                    Err(error) => app
+                        .agent_chat
+                        .notice(crate::i18n::Phrase::format("ui.agent_chat_file_error", &[("name", &name), ("error", &error.to_string())]), true),
                 },
                 Some((file, read_file::Act::Open)) => match &app.services.open_file {
                     Some(open) => open(&file.to_string_lossy()),
@@ -891,7 +904,7 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
                 return Err("revalidate: no finished task to check again".into());
             }
             if let Err(error) = task_runtime::revalidate(app) {
-                app.agent_chat.notice(error, true);
+                app.agent_chat.notice(crate::i18n::Phrase::theirs(error), true);
             }
         }
         "stop" => cancel(app),
@@ -909,7 +922,7 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
         "review" => {
             let id = action.get("id").and_then(Value::as_u64).ok_or("review: no id")?;
             match action.get("accept").and_then(Value::as_bool) {
-                Some(true) => super::review::accept(app, id)?,
+                Some(true) => super::review::accept(app, id).map_err(|why| why.reading())?,
                 Some(false) => super::review::reject(app, id),
                 None => return Err("review: accept must be true or false".into()),
             }
@@ -1126,11 +1139,11 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
 /// hold or tool row behind.
 fn run_check(app: &mut SolveApp) {
     let refusal = super::assistant_dfm_refusal(app);
-    let text = if refusal == intcad_entitlement::RefusalCode::UnsafeToStart {
-        tr("ui.dfm_check.assistant_unavailable").to_string()
+    let text = crate::i18n::Phrase::id(if refusal == intcad_entitlement::RefusalCode::UnsafeToStart {
+        "ui.dfm_check.assistant_unavailable"
     } else {
-        crate::account::refusal_text(app, refusal)
-    };
+        crate::account::refusal_id(refusal)
+    });
     app.agent_chat.notice(text, true);
 }
 

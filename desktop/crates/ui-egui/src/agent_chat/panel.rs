@@ -1402,7 +1402,7 @@ fn switcher(app: &mut SolveApp, ui: &mut egui::Ui) {
                             hint: tr("ui.agent_chat_model_search"),
                             choices: &choices,
                             custom,
-                            note: app.agent_chat.models_note.as_deref(),
+                            note: app.agent_chat.models_note.as_ref().map(crate::i18n::Phrase::words).as_deref(),
                             open_group: open.as_deref(),
                             enabled: true,
                         },
@@ -1452,7 +1452,12 @@ const FLATPAK_OVERRIDE: &str = "flatpak override --user ai.intgral.intcad --file
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn no_agents_message() -> String {
-    if std::env::var_os("FLATPAK_ID").is_some() { tr("ui.agent_chat_flatpak_none_found") } else { tr("ui.agent_chat_none_found") }.to_string()
+    no_agents_phrase().words()
+}
+
+/// [`no_agents_message`], worded where it is shown.
+pub(super) fn no_agents_phrase() -> crate::i18n::Phrase {
+    crate::i18n::Phrase::id(if std::env::var_os("FLATPAK_ID").is_some() { "ui.agent_chat_flatpak_none_found" } else { "ui.agent_chat_none_found" })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2052,7 +2057,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
                         ui.label(RichText::new(tr("ui.agent_chat_skill_binding_stale")).color(t.warning).size(t.font_caption));
                     }
                     if let Some(terminal) = terminal {
-                        ui.label(RichText::new(terminal).color(t.text_dim).size(t.font_caption));
+                        ui.label(RichText::new(terminal.words()).color(t.text_dim).size(t.font_caption));
                         #[cfg(not(target_arch = "wasm32"))]
                         if app.agent_chat.task.is_some() {
                             let button = ui_kit::button(ui, tr("ui.agent_chat_task_revalidate"), ui_kit::Button::Small);
@@ -2080,7 +2085,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
             Item::Permission { title, options, answer: given, .. } => {
                 ui_kit::assistant_approval(ui, &trf("ui.agent_chat_permission", &[("title", title)]), |ui| match given {
                     Some(a) => {
-                        ui.label(RichText::new(trf("ui.agent_chat_answered", &[("option", a)])).color(t.text_dim));
+                        ui.label(RichText::new(trf("ui.agent_chat_answered", &[("option", &a.words())])).color(t.text_dim));
                     }
                     None => {
                         ui_kit::assistant_actions(ui, |ui| {
@@ -2165,7 +2170,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
             Item::Notice { text, error } => {
                 ui_kit::assistant_banner(ui, if *error { ui_kit::AssistantTone::Error } else { ui_kit::AssistantTone::Neutral }, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(if *error { t.error } else { t.text_dim })).wrap());
+                    ui.add(egui::Label::new(RichText::new(text.words()).color(if *error { t.error } else { t.text_dim })).wrap());
                 });
             }
             // The sentence says it all here; the ways out the page offers with it are the page's.
@@ -2188,8 +2193,10 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     // The turn's changes so far, while it runs on a copy of the design: the card to come.
     #[cfg(any(not(target_arch = "wasm32"), test))]
-    if let Some((words, computing)) = super::review::progress(&app.agent_chat) {
-        running_review_card(ui, &words, computing);
+    if let Some((last, total, computing)) = super::review::progress(&app.agent_chat) {
+        let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
+        let words: Vec<String> = last.iter().map(|step| step.words(units)).collect();
+        running_review_card(ui, &words, total, computing);
     }
     match review_action {
         Some((id, true)) => {
@@ -2206,7 +2213,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if revalidate_task && let Err(error) = super::task_runtime::revalidate(app) {
-        app.agent_chat.notice(error, true);
+        app.agent_chat.notice(crate::i18n::Phrase::theirs(error), true);
     }
     let (mut send_now_clicked, mut send_queue_clicked) = (false, false);
     let mut remove: Option<usize> = None;
@@ -2340,17 +2347,17 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// The card of a turn still running on a copy of the design: its steps so far and the one
 /// computing, with how long it has taken.
 #[cfg(any(not(target_arch = "wasm32"), test))]
-fn running_review_card(ui: &mut egui::Ui, words: &[String], computing: Option<(f64, String)>) {
-    const SHOWN: usize = 12;
+fn running_review_card(ui: &mut egui::Ui, words: &[String], total: usize, computing: Option<(f64, String)>) {
     let t = Tokens::get();
     ui_kit::assistant_tool_frame(ui, false, |ui| {
         ui.spacing_mut().item_spacing.y = t.space_2;
         ui.label(RichText::new(tr("ui.agent_chat_review_title")).color(t.text).semibold());
-        let skipped = words.len().saturating_sub(SHOWN);
+        // `words`: the newest steps; the others are counted.
+        let skipped = total.saturating_sub(words.len());
         if skipped > 0 {
             ui.label(RichText::new(trf("ui.agent_chat_review_more_steps", &[("n", &skipped.to_string())])).color(t.text_dim).size(t.font_small));
         }
-        for words in words.iter().skip(skipped) {
+        for words in words {
             ui.add(egui::Label::new(RichText::new(format!("• {words}")).color(t.text_dim).size(t.font_small)).wrap());
         }
         if let Some((since, what)) = computing {
@@ -2373,8 +2380,8 @@ fn review_card(ui: &mut egui::Ui, card: &super::review::Card, units: summary::Un
     ui_kit::assistant_tool_frame(ui, false, |ui| {
         ui.spacing_mut().item_spacing.y = t.space_2;
         ui.label(RichText::new(tr("ui.agent_chat_review_title")).color(t.text).semibold());
-        for words in &card.words {
-            ui.add(egui::Label::new(RichText::new(format!("• {words}")).color(t.text_dim).size(t.font_small)).wrap());
+        for step in &card.steps {
+            ui.add(egui::Label::new(RichText::new(format!("• {}", step.words(units))).color(t.text_dim).size(t.font_small)).wrap());
         }
         if card.more > 0 {
             ui.label(RichText::new(trf("ui.agent_chat_review_more_steps", &[("n", &card.more.to_string())])).color(t.text_dim).size(t.font_small));
