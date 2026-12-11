@@ -79,6 +79,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         panel
     };
     let mut close = false;
+    crate::ui_kit::note_window_shown(ctx);
     panel.window(ctx).show(ctx, |ui| {
         let (closed, action) = panel.feature(
             ui,

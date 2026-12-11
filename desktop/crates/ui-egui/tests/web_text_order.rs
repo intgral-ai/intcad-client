@@ -75,6 +75,7 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRecoveryForce", "ui.work_items_recovery_force"),
     ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
     ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
+    ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
     ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
     ("workItemsLockRecover", "ui.work_items_lock_recover"),
     ("workItemsCopyRegion", "ui.work_items_copy_region"),

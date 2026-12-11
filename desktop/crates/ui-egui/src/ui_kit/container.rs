@@ -2,6 +2,25 @@
 //! A surface declares its purpose; the shell supplies the layout once per frame. Never infer
 //! floating/docked presentation from a panel name or keep a second layout preference here.
 use crate::frame::Side;
+
+/// The frame an `ui_kit` window, confirm or modal was last drawn. Native web views are child
+/// windows, so the app must hide them while any of these is on screen.
+fn window_signal_id() -> Id {
+    Id::new("intcad_ui_window_shown")
+}
+
+/// Record that a shared window or modal was shown this frame.
+pub fn note_window_shown(ctx: &Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.memory_mut(|memory| memory.data.insert_temp(window_signal_id(), frame));
+}
+
+/// Whether a shared window or modal was shown in this frame or the one before it.
+pub fn window_shown_recently(ctx: &Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.memory(|memory| memory.data.get_temp::<u64>(window_signal_id()))
+        .is_some_and(|shown| shown.saturating_add(1) >= frame)
+}
 use crate::{shell::LayoutMode, theme::Tokens};
 use egui::{Color32, Context, Frame, Id, Stroke, WidgetText};
 
@@ -141,6 +160,7 @@ impl BackingModal {
         self
     }
     pub fn show<R>(self, ctx: &Context, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
+        note_window_shown(ctx);
         if !crate::blur::enabled() || ctx.viewport_id() != egui::ViewportId::ROOT {
             return self.modal.show(ctx, body);
         }
@@ -264,6 +284,7 @@ impl<'a> FeatureWindow<'a> {
         background: Option<Background>,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
+        note_window_shown(ctx);
         let Some(background) = background else { return self.window.show(ctx, body) };
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, self.id));
         let slot = painter.add(egui::Shape::Noop);

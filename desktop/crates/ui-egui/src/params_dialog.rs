@@ -252,6 +252,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let mut outcome = (false, ui_kit::Action::None);
     let live = app.preferences.parameters_apply_live;
     let held_status = if live { None } else { held_status(held(&d, &all).len()) };
+    crate::ui_kit::note_window_shown(ctx);
     panel.window(ctx).show(ctx, |ui| {
         outcome = panel.feature(
             ui,
