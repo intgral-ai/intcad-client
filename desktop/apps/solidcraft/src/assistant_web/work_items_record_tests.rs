@@ -942,7 +942,7 @@ fn recovery_archive_multi_file_failure_writes_nothing() {
     let saved_b = design_bytes(8.0);
     adoption_archive(&mut host, "atomictest", &[
         ("A.sc", &saved_a, &base, Some(&base)),
-        ("missing/B.sc", &saved_b, &base, Some(&base)),
+        ("missing/B.sc", &saved_b, &base, None),
     ]);
     std::fs::remove_dir_all(host.root.join("missing")).unwrap();
     let before = std::fs::read(host.root.join("A.sc")).unwrap();
