@@ -29,8 +29,12 @@ const SURFACES: &[&str] = &[
     "apps/solidcraft/src/account.rs",
     // The Tickets view's words (`page_strings`), its host's messages, and the chat card's button.
     "crates/ui-egui/src/tickets.rs",
-    // The Assistant: its page's words, its panel, agents, connections, runtime and next steps.
+    // The Assistant: its page's words, its panel, agents, connections, runtime and next steps,
+    // its preferences page, its model picker and the viewport's Stop.
     "crates/ui-egui/src/agent_chat",
+    "crates/ui-egui/src/ui_kit/preferences_assistant.rs",
+    "crates/ui-egui/src/ui_kit/fields.rs",
+    "crates/ui-egui/src/viewport.rs",
 ];
 
 /// The id families the surfaces own.
@@ -40,12 +44,12 @@ const PREFIXES: &[&str] = &["account.", "rail.", "ui.tickets_", "ui.agent_chat_"
 /// a step the app took. Every other message must be written in each catalog's script.
 const SAME_IN_EVERY_LANGUAGE: &[&str] = &["ui.tickets_actor_app"];
 
-/// Translations that are right but have no letter particular to their catalog's script: the
-/// Vietnamese "Theo camera" (follow the camera) needs no diacritic, and the Vietnamese catalog
-/// calls the Assistant's agent "AI Agent" throughout.
-const RIGHT_WITHOUT_SCRIPT: &[(&str, &str)] = &[("vi", "ai.prefs.follow_camera"), ("vi", "ui.agent_chat_pick")];
+/// Translations that are right but have no letter particular to their catalog's script, exactly
+/// as written: the Vietnamese "Theo camera" (follow the camera) needs no diacritic, and the
+/// Vietnamese catalog names the agent picker "AI Agent", as many of its Assistant messages do.
+const RIGHT_WITHOUT_SCRIPT: &[(&str, &str, &str)] = &[("vi", "ai.prefs.follow_camera", "Theo camera"), ("vi", "ui.agent_chat_pick", "AI Agent")];
 
-/// The places the Tickets page fills in its words (`fill` in packages/assistant-web/src/tickets),
+/// The places the Tickets and Assistant pages fill in their words themselves (packages/assistant-web),
 /// which no Rust call shows: each catalog must keep them, or the page shows the bare template.
 const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_back_title", &["state"]),
@@ -68,9 +72,12 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("ui.tickets_why_subs", &["n"]),
     ("ui.tickets_why_waits", &["ids"]),
     ("ui.tickets_with_ticket", &["id"]),
-    // The Assistant page's own fills (`packages/assistant-web`).
-    ("ui.agent_chat_review_more_bodies", &["n"]),
+    // The Assistant page's own fills.
+    ("ui.agent_chat_model_custom", &["model"]),
+    ("ui.agent_chat_review_changed", &["bodies"]),
+    ("ui.agent_chat_review_made", &["bodies"]),
     ("ui.agent_chat_review_more_steps", &["n"]),
+    ("ui.agent_chat_review_removed", &["bodies"]),
     ("ui.agent_chat_web_turn", &["n"]),
 ];
 
@@ -121,7 +128,7 @@ fn sources() -> Vec<String> {
     let mut files = Vec::new();
     for surface in SURFACES {
         let path = root.join(surface);
-        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where the account UI, the right rail or the Tickets host moved");
+        assert!(path.exists(), "{surface} no longer exists; point SURFACES at where that surface moved");
         rust_files(&path, &mut files);
     }
     files.sort();
@@ -239,6 +246,10 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "ui.tickets_title",
         "ui.tickets_show",
         "ui.tickets_start_message",
+        "ui.agent_chat_skill_plain",
+        "ui.mastra_runtime_failed",
+        "ai.prefs.direct_streaming",
+        "ui.agent_chat_models_heading",
     ] {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }
@@ -265,7 +276,7 @@ fn every_requested_id_is_defined_in_english_and_every_complete_catalog() {
                 Some(text) if text == id => missing.push(format!("{locale}: {id} is defined as its own id")),
                 Some(text)
                     if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str())
-                        && !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str()))
+                        && !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str(), text.as_str()))
                         && !in_script(locale, text) =>
                 {
                     missing.push(format!("{locale}: {id} is not translated: {text:?}"))
@@ -378,7 +389,7 @@ fn every_required_catalog_keeps_the_english_placeholders() {
 
 /// The Tickets page fills these places itself, so every required catalog must carry them.
 #[test]
-fn every_tickets_page_placeholder_is_in_every_required_catalog() {
+fn every_page_placeholder_is_in_every_required_catalog() {
     let ids = requested();
     let mut wrong = Vec::new();
     for (id, names) in PAGE_PLACEHOLDERS {
