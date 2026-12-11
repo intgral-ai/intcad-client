@@ -1185,7 +1185,7 @@ fn decode_git_path(text: &str) -> Option<String> {
             continue;
         }
         i += 1;
-        let Some(&escaped) = bytes.get(i) else { return None };
+        let &escaped = bytes.get(i)?;
         i += 1;
         match escaped {
             b'\\' => out.push(b'\\'),
