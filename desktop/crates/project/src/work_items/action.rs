@@ -3,6 +3,12 @@
 //! A finished action installs its complete write set, checks the project-owned paths, and records
 //! exactly one ordinary commit if the tree changed. A failure keeps the pending bytes and the old
 //! bytes outside tracked paths so a person can inspect and retry the same action.
+//!
+//! Threat model: a project's `.git` may come from someone else. Nothing in `.git` may make the
+//! app write outside `.git/intcad-work-items/` or the selected work-tree files, follow a symlink
+//! while writing, or read outside the repository. Archive files are digest-named, directories
+//! are checked component by component, and symlinks are refused. Paths outside this model
+//! (for example a malicious `.git` that itself is a mount point) are out of scope.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -200,11 +206,18 @@ struct ArchiveFile {
     sha256: String,
     mode: String,
     kind: String,
+    label: String,
 }
 
-/// The manifest kept beside the flat saved digests.
+/// The manifest kept beside the flat digest files. One writer and one manifest format serve
+/// both saved-design adoption archives and install/publication archives.
+///
+/// Compatibility choice: recovery never reads an archived directory. Archives written by the
+/// previous `old/<path>` / `new/<path>` layout therefore remain untouched as manual artifacts;
+/// only the active journal plus staging/backups are read while resolving an action. New
+/// archives are self-describing through this manifest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct AdoptionArchive {
+struct ArchiveManifest {
     action: String,
     files: Vec<ArchiveFile>,
     journal: Journal,
@@ -945,13 +958,17 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
         {
             return Err(refuse());
         }
-        // Windows reserved device names are reserved with any extension. Only the single-digit
-        // COM0-9/LPT0-9 forms are included, as decided for this project.
+        // Windows reserved device names are reserved with any extension. Trailing dots/spaces
+        // above are refused on Unix too: a project shared with Windows must not acquire a name
+        // Windows silently aliases or rejects.
         let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit());
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+                | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
         if reserved {
             return Err(refuse());
         }
@@ -1335,7 +1352,13 @@ fn same_file_as(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
         Ok(named.dev() == opened.dev() && named.ino() == opened.ino())
     }
     #[cfg(not(unix))]
-    Ok(named.len() == opened.len())
+    {
+        // `volume_serial_number`/`file_index` are not stable in std on this toolchain, so this
+        // is the strongest portable identity check available: same length and modification time
+        // as the path. A same-size rewrite inside one timestamp tick is out of the model on
+        // those platforms.
+        Ok(named.len() == opened.len() && named.modified().ok() == opened.modified().ok())
+    }
 }
 
 /// Read a work-tree path only when it is a regular file inside the repository, without following
@@ -1497,9 +1520,17 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
 /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
 /// never read here: what Record now offers is what the committed project declared.
 fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
+    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
     let Ok(Some(bytes)) = git.blob(head, ".intcad/project.toml") else {
         return std::collections::BTreeSet::new();
     };
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        eprintln!(
+            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {} bytes is over the 1 MiB manifest limit",
+            bytes.len()
+        );
+        return std::collections::BTreeSet::new();
+    }
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return std::collections::BTreeSet::new();
     };
@@ -1512,6 +1543,7 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeS
     designs
         .iter()
         .filter_map(toml::Value::as_str)
+        .filter(|path| safe_path(path).is_ok())
         .filter(|path| {
             path.rsplit_once('.')
                 .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
@@ -1588,7 +1620,7 @@ fn unique_index_spelling<'a>(
     ignore_case: bool,
 ) -> Option<String> {
     let candidates: Vec<&str> = candidates.collect();
-    if candidates.iter().any(|candidate| *candidate == path) {
+    if candidates.contains(&path) {
         return Some(path.to_string());
     }
     if !ignore_case {
@@ -1931,6 +1963,8 @@ fn record_adoption(
         tests::interrupt_at("adoption-staged");
         // `write-tree` may refresh the index, which can run post-index-change like `git add`.
         let tree = git.text_without_hooks(&["write-tree"])?;
+        #[cfg(test)]
+        tests::concurrent_index_after_staging(git)?;
         let base_tree = git.commit_tree(&base)?;
         if tree == base_tree {
             return Ok(RecordOutcome::NoChange);
@@ -1977,7 +2011,7 @@ fn record_adoption(
         Ok(RecordOutcome::NoChange) => {
             // A stat-dirty path can stage to the baseline tree. Restore the index entry so the
             // checkout remains clean, then retire the journal.
-            if let Err(error) = restore_adoption_index(git, &plans) {
+            if let Err(error) = restore_adoption_index_to_head(git, &plans) {
                 return not_recorded(
                     format!(
                         "the index could not be restored after a no-change adoption ({error}); run recovery before recording again"
@@ -1998,16 +2032,16 @@ fn record_adoption(
         }
         Ok(result) => {
             let mut result = result;
-            if let Err(error) = remove_adoption_journal(&journal_path) {
-                if let RecordOutcome::Recorded { warning, .. } = &mut result {
-                    // The commit landed, so this is not a failed record. Report the blocked
-                    // state instead of silently claiming a clean checkout: only `recover` can
-                    // retire the journal, and until it does, later writes stay blocked.
-                    *warning = Some(format!(
-                        "the commit landed but its journal at `{}` could not be removed: {error}; run recover before recording again",
-                        journal_path.display()
-                    ));
-                }
+            if let Err(error) = remove_adoption_journal(&journal_path)
+                && let RecordOutcome::Recorded { warning, .. } = &mut result
+            {
+                // The commit landed, so this is not a failed record. Report the blocked state
+                // instead of silently claiming a clean checkout: only `recover` can retire the
+                // journal, and until it does, later writes stay blocked.
+                *warning = Some(format!(
+                    "the commit landed but its journal at `{}` could not be removed: {error}; run recover before recording again",
+                    journal_path.display()
+                ));
             }
             result
         }
@@ -2016,7 +2050,7 @@ fn record_adoption(
             // failure after a successful update is not proof: keep the index and the journal so
             // `recover` can identify the landed commit and clean up without a second commit.
             if !published {
-                if let Err(restore) = restore_adoption_index(git, &plans) {
+                if let Err(restore) = restore_adoption_index_to_head(git, &plans) {
                     return not_recorded(
                         format!(
                             "recording failed ({error}) and the index could not be restored ({restore}); run recovery before recording again"
@@ -2102,10 +2136,56 @@ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, 
     Ok(found)
 }
 
-fn restore_adoption_index(git: &Git, plans: &[AdoptionPlan]) -> Result<(), ActionError> {
+/// Restore the selected index entries to the CURRENT HEAD tree after a clean pre-ref failure.
+///
+/// The branch may have moved while the journal existed. Restoring to the journal's adoption base
+/// would then overwrite the branch's newer bytes in the index. Before changing anything, prove
+/// that (a) every selected index entry is still either the journal base or the staged saved blob
+/// (never a concurrent user change), and (b) HEAD holds either the base or the saved blob at that
+/// path. Otherwise leave the index untouched and report a state that needs explicit recovery.
+fn restore_adoption_index_to_head(git: &Git, plans: &[AdoptionPlan]) -> Result<(), ActionError> {
+    let head = git.resolve("HEAD")?;
+    let head_tree = git.commit_tree(&head)?;
+    let same = |left: &Option<(String, String)>, right: &Option<(String, String)>| {
+        left.as_ref().map(|(mode, object)| (mode.as_str(), object.as_str()))
+            == right.as_ref().map(|(mode, object)| (mode.as_str(), object.as_str()))
+    };
+    let saved_entry = |entry: &Option<(String, String, u32)>, blob: &str| {
+        entry.as_ref().is_some_and(|(mode, object, stage)| {
+            *stage == 0 && matches!(mode.as_str(), "100644" | "100755") && object == blob
+        })
+    };
     for plan in plans {
-        match &plan.old {
-            Some((mode, object)) => {
+        let index = staged_entry(git, &plan.path)?;
+        let index_base = match (&index, &plan.old) {
+            (None, None) => true,
+            (Some((mode, object, 0)), Some((base_mode, base_object))) => {
+                mode == base_mode && object == base_object
+            }
+            _ => false,
+        };
+        if !index_base && !saved_entry(&index, &plan.blob) {
+            return Err(ActionError::Verification(format!(
+                "the index entry for `{}` changed while recording; it was left untouched. Run recovery before recording again",
+                plan.path
+            )));
+        }
+        let head_entry = git.tree_entry(&head_tree, &plan.path)?;
+        let head_is_base = same(&head_entry, &plan.old);
+        let head_is_saved = head_entry.as_ref().is_some_and(|(mode, object)| {
+            matches!(mode.as_str(), "100644" | "100755") && object == &plan.blob
+        });
+        if !head_is_base && !head_is_saved {
+            return Err(ActionError::Verification(format!(
+                "the branch now holds different bytes at `{}`; the index was left untouched. Run recovery before recording again",
+                plan.path
+            )));
+        }
+    }
+    for plan in plans {
+        let head_entry = git.tree_entry(&head_tree, &plan.path)?;
+        match head_entry {
+            Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => {
                 let args = [
                     "update-index",
                     "--add",
@@ -2123,6 +2203,12 @@ fn restore_adoption_index(git: &Git, plans: &[AdoptionPlan]) -> Result<(), Actio
                     "--",
                     plan.path.as_str(),
                 ])?;
+            }
+            Some(_) => {
+                return Err(ActionError::Verification(format!(
+                    "`{}` is not a regular file in HEAD; the index was left untouched. Run recovery before recording again",
+                    plan.path
+                )));
             }
         }
     }
@@ -2457,7 +2543,7 @@ fn archive_adoption_journal(
     journal: &Journal,
     journal_path: &Path,
 ) -> Result<PathBuf, ActionError> {
-    let directory = adoption_archive_root(git, &journal.action)?;
+    let directory = git.private(&format!("recovery/{}", journal.action))?;
     // The journal may be the only reference to the saved bytes; copy them out of the object
     // database before the journal is retired so `recover` never discards a saved version. The
     // saved file is named by its digest and the manifest maps the original path to it, so no
@@ -2492,10 +2578,11 @@ fn archive_adoption_journal(
             path: entry.path.clone(),
             sha256: entry.new_sha256.clone(),
             mode: entry.old_mode.clone().unwrap_or_else(|| "100644".into()),
-            kind: "saved".into(),
+            kind: "adoption".into(),
+            label: "saved".into(),
         });
     }
-    let archive = AdoptionArchive {
+    let archive = ArchiveManifest {
         action: journal.action.clone(),
         files,
         journal: journal.clone(),
@@ -2745,6 +2832,8 @@ fn archive_action(
     staging: &Path,
     archive: &Path,
 ) -> Result<(), ActionError> {
+    let limit = solidcraft_io::limits::Kind::Design.limit();
+    let mut files = Vec::new();
     for entry in &journal.paths {
         safe_path(&entry.path)?;
         for (source, label, expected) in [
@@ -2758,26 +2847,43 @@ fn archive_action(
                 )));
             }
             if let Some(expected) = expected {
-                let bytes = std::fs::read(source.join(&entry.path))
-                    .map_err(|error| ActionError::Io(error.to_string()))?;
-                let destination = archive.join(label);
-                write_synced(&destination.join(&entry.path), &bytes)?;
-                if regular_file_digest(&destination, &entry.path)?.as_deref() != Some(expected) {
+                let bytes = read_private_regular(git, &source.join(&entry.path), Some(limit))?;
+                if sha256(&bytes) != expected {
                     return Err(ActionError::Verification(format!(
-                        "the archived {label} bytes for `{}` failed verification",
+                        "the {label} recovery bytes for `{}` changed while reading",
                         entry.path
                     )));
                 }
-                sync_archive_parents(&destination.join(&entry.path), git.git_dir())?;
+                write_or_verify_archive_file(
+                    git,
+                    archive,
+                    &format!("{label}/{expected}"),
+                    &bytes,
+                )?;
+                files.push(ArchiveFile {
+                    path: entry.path.clone(),
+                    sha256: expected.to_string(),
+                    mode: entry.old_mode.clone().unwrap_or_else(|| "100644".into()),
+                    kind: "install".into(),
+                    label: label.into(),
+                });
             }
         }
     }
-    let manifest = archive.join("action.json");
-    write_json(&manifest, journal)?;
-    sync_archive_parents(&manifest, git.git_dir())?;
-    // Without a directory sync, retain the original payload and an original manifest too.
+    let manifest = ArchiveManifest {
+        action: journal.action.clone(),
+        files,
+        journal: journal.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| ActionError::Io(error.to_string()))?;
+    write_or_verify_archive_json(git, archive, "action.json", &bytes)?;
+    // Without a directory sync, retain the archived payload and manifest in the staging area
+    // too, using the same contained writer rather than a path-following write.
     #[cfg(not(unix))]
-    write_json(&staging.join("action.json"), journal)?;
+    {
+        write_or_verify_archive_json(git, staging, "action.json", &bytes)?;
+    }
     std::fs::remove_file(journal_path).map_err(|error| ActionError::Io(error.to_string()))?;
     #[cfg(unix)]
     {
@@ -2786,47 +2892,6 @@ fn archive_action(
         let _ = std::fs::remove_dir_all(staging);
     }
     Ok(())
-}
-
-/// Create the adoption archive directory one component at a time, refusing a symlink anywhere
-/// in the private path. `git.private` uses `create_dir_all`, which follows a pre-created link.
-fn adoption_archive_root(git: &Git, action: &str) -> Result<PathBuf, ActionError> {
-    safe_path(action)?;
-    let mut directory = git.git_dir().to_path_buf();
-    for component in ["intcad-work-items", "recovery", action] {
-        directory.push(component);
-        match std::fs::symlink_metadata(&directory) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(ActionError::Verification(format!(
-                    "the recovery archive path `{}` is a symlink; refusing to write through it",
-                    directory.display()
-                )));
-            }
-            Ok(metadata) if !metadata.is_dir() => {
-                return Err(ActionError::Verification(format!(
-                    "the recovery archive path `{}` is not a directory",
-                    directory.display()
-                )));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&directory).map_err(|error| {
-                    ActionError::Io(format!(
-                        "could not create the recovery archive `{}`: {error}",
-                        directory.display()
-                    ))
-                })?;
-                sync_archive_parents(&directory, git.git_dir())?;
-            }
-            Err(error) => {
-                return Err(ActionError::Io(format!(
-                    "could not inspect the recovery archive `{}`: {error}",
-                    directory.display()
-                )));
-            }
-        }
-    }
-    Ok(directory)
 }
 
 /// Write one file below an archive root without following links and without overwriting.
@@ -2876,37 +2941,31 @@ fn archive_destination(git: &Git, root: &Path, relative: &str) -> Result<PathBuf
     Err(ActionError::Io("the recovery archive path is empty".into()))
 }
 
-fn write_archive_file(
-    git: &Git,
-    root: &Path,
-    relative: &str,
-    bytes: &[u8],
-) -> Result<PathBuf, ActionError> {
-    let path = archive_destination(git, root, relative)?;
-    match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(ActionError::Verification(format!(
-                "the recovery archive file `{}` is a symlink; refusing to write through it",
-                path.display()
-            )));
-        }
-        Ok(_) => {
-            return Err(ActionError::Verification(format!(
-                "the recovery archive file `{}` already exists; it is never overwritten",
-                path.display()
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(ActionError::Io(format!(
-                "could not inspect the recovery archive file `{}`: {error}",
-                path.display()
-            )));
-        }
+/// Read a private archive/staging file through a no-follow handle and prove it is still under
+/// `.git/intcad-work-items`. Used for source payloads and for verifying existing digest files.
+fn read_private_regular(git: &Git, path: &Path, max: Option<u64>) -> Result<Vec<u8>, ActionError> {
+    let private = git.git_dir().join("intcad-work-items");
+    let canonical = std::fs::canonicalize(path).map_err(|error| {
+        ActionError::Io(format!("could not resolve `{}`: {error}", path.display()))
+    })?;
+    if !canonical.starts_with(&private) {
+        return Err(ActionError::UnsafeFile(format!(
+            "`{}` is outside the Work Items private directory",
+            path.display()
+        )));
     }
-    write_new_synced(&path, bytes)?;
-    sync_archive_parents(&path, git.git_dir())?;
-    Ok(path)
+    let file = open_regular_no_follow(path, max).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidInput {
+            ActionError::UnsafeFile(format!(
+                "`{}` is not a regular private file ({error})",
+                path.display()
+            ))
+        } else {
+            ActionError::Io(format!("could not open `{}`: {error}", path.display()))
+        }
+    })?;
+    let name = path.to_string_lossy();
+    read_opened(file, &name, max)
 }
 
 /// An interrupted archive may leave a saved digest file behind. Accept it only when its bytes
@@ -2932,9 +2991,8 @@ fn write_or_verify_archive_file(
             )));
         }
         Ok(_) => {
-            let existing = std::fs::read(&path).map_err(|error| {
-                ActionError::Io(format!("could not read `{}`: {error}", path.display()))
-            })?;
+            let limit = solidcraft_io::limits::Kind::Design.limit();
+            let existing = read_private_regular(git, &path, Some(limit))?;
             if existing != bytes || sha256(&existing) != sha256(bytes) {
                 return Err(ActionError::Verification(format!(
                     "the recovery archive file `{}` holds different bytes; it is never overwritten",
@@ -2979,9 +3037,7 @@ fn write_or_verify_archive_json(
             )));
         }
         Ok(_) => {
-            let existing = std::fs::read(&path).map_err(|error| {
-                ActionError::Io(format!("could not read `{}`: {error}", path.display()))
-            })?;
+            let existing = read_private_regular(git, &path, Some(8 * 1024 * 1024))?;
             if existing != bytes {
                 return Err(ActionError::Verification(format!(
                     "the recovery archive manifest `{}` already differs; it is never overwritten",
@@ -3167,9 +3223,35 @@ mod tests {
         let branch = git.branch()?;
         let ref_name = format!("refs/heads/{branch}");
         let base = git.resolve(&ref_name)?;
-        let tree = git.commit_tree(&base)?;
+        let path = ".intcad/cache/branch-move";
+        let tree = git.tree_from(Some(&base), &[(path.into(), Some(b"moved elsewhere\n".to_vec()))])?;
         let moved = git.commit_object(&tree, &[base.clone()], "external branch move\n")?;
         git.update_ref(&RefUpdate { name: ref_name, new: moved, old: base })?;
+        // A real checkout would also move the index with the branch.
+        git.text_without_hooks(&["read-tree", &tree])?;
+        // Keep the work tree in step with the new tree (this path is outside the selected design).
+        std::fs::create_dir_all(git.root().join(".intcad/cache"))
+            .map_err(|error| ActionError::Io(error.to_string()))?;
+        std::fs::write(git.root().join(path), b"moved elsewhere\n")
+            .map_err(|error| ActionError::Io(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Put a different staged entry at the selected path after the saved bytes were staged, to
+    /// prove a concurrent index change is never overwritten by the failure handler.
+    pub(super) fn concurrent_index_after_staging(git: &Git) -> Result<(), ActionError> {
+        if std::env::var_os("INTCAD_TEST_CONCURRENT_INDEX").is_none() {
+            return Ok(());
+        }
+        let blob = git.write_blob(b"concurrent index content\n")?;
+        git.text_without_hooks(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            &blob,
+            "Box.sc",
+        ])?;
         Ok(())
     }
 
@@ -3195,7 +3277,8 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755));
             }
-            let _ = git.text(&["config", "core.hooksPath", &directory.to_string_lossy().to_string()]);
+            let directory = directory.to_string_lossy();
+            let _ = git.text(&["config", "core.hooksPath", directory.as_ref()]);
         }
     }
 
@@ -3236,8 +3319,16 @@ mod tests {
         git.resolve("HEAD").unwrap()
     }
 
+    fn archived_label(directory: &Path, label: &str, bytes: &[u8]) -> PathBuf {
+        directory.join(label).join(sha256(bytes))
+    }
+
     fn archived_saved(directory: &Path, bytes: &[u8]) -> PathBuf {
-        directory.join("saved").join(sha256(bytes))
+        archived_label(directory, "saved", bytes)
+    }
+
+    fn archive_manifest(directory: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(directory.join("action.json")).unwrap()).unwrap()
     }
 
     fn only_adoption_journal(git: &Git) -> (PathBuf, Journal) {
@@ -3956,9 +4047,19 @@ mod tests {
                 _ => panic!("{stop}: {outcomes:?}"),
             };
             if let Some(directory) = archive {
-                assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
-                assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"candidate\n");
-                assert!(directory.join("action.json").is_file());
+                assert_eq!(std::fs::read(archived_label(&directory, "old", b"old\n")).unwrap(), b"old\n");
+                assert_eq!(std::fs::read(archived_label(&directory, "new", b"candidate\n")).unwrap(), b"candidate\n");
+                let manifest = archive_manifest(&directory);
+                assert!(manifest["files"].as_array().unwrap().iter().any(|file| {
+                    file["path"] == "model.txt"
+                        && file["label"] == "old"
+                        && file["sha256"] == sha256(b"old\n")
+                }));
+                assert!(manifest["files"].as_array().unwrap().iter().any(|file| {
+                    file["path"] == "model.txt"
+                        && file["label"] == "new"
+                        && file["sha256"] == sha256(b"candidate\n")
+                }));
             }
             assert_eq!(git.resolve("HEAD").unwrap(), head);
             assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
@@ -3993,8 +4094,8 @@ mod tests {
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
         let outcomes = recover(&git).unwrap();
         let [Recovery::Manual { directory, .. }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
-        assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
-        assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"new\n");
+        assert_eq!(std::fs::read(archived_label(directory, "old", b"old\n")).unwrap(), b"old\n");
+        assert_eq!(std::fs::read(archived_label(directory, "new", b"new\n")).unwrap(), b"new\n");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
@@ -4158,14 +4259,21 @@ mod tests {
                 _ => panic!("{stop}: {outcome:?}"),
             };
             if let Some(archive) = archive {
-                let saved: Journal = serde_json::from_slice(&std::fs::read(archive.join("action.json")).unwrap()).unwrap();
-                assert_eq!(saved.action, manifest.action);
-                assert_eq!(saved.base, manifest.base);
-                assert_eq!(saved.commit, manifest.commit);
-                assert_eq!(saved.tree, manifest.tree);
+                let saved = archive_manifest(&archive);
+                let journal = &saved["journal"];
+                assert_eq!(journal["action"].as_str(), Some(manifest.action.as_str()));
+                assert_eq!(journal["base"].as_str(), Some(manifest.base.as_str()));
+                assert_eq!(journal["commit"].as_str(), manifest.commit.as_deref());
+                assert_eq!(journal["tree"].as_str(), manifest.tree.as_deref());
                 for path in ["first.txt", "second.txt"] {
-                    assert_eq!(std::fs::read(archive.join("old").join(path)).unwrap(), b"old\n");
-                    assert_eq!(std::fs::read(archive.join("new").join(path)).unwrap(), b"new\n");
+                    assert_eq!(std::fs::read(archived_label(&archive, "old", b"old\n")).unwrap(), b"old\n");
+                    assert_eq!(std::fs::read(archived_label(&archive, "new", b"new\n")).unwrap(), b"new\n");
+                    assert!(saved["files"].as_array().unwrap().iter().any(|file| {
+                        file["path"] == path && file["label"] == "old" && file["sha256"] == sha256(b"old\n")
+                    }));
+                    assert!(saved["files"].as_array().unwrap().iter().any(|file| {
+                        file["path"] == path && file["label"] == "new" && file["sha256"] == sha256(b"new\n")
+                    }));
                 }
             } else {
                 assert_eq!(git.parents(&tip).unwrap(), [base]);
@@ -4267,8 +4375,8 @@ mod tests {
                 assert!(matches!(outcome.as_slice(), [Recovery::Cleaned(_)]), "{outcome:?}");
             } else {
                 let [Recovery::Manual { directory, .. }] = outcome.as_slice() else { panic!("{state}: {outcome:?}") };
-                assert_eq!(std::fs::read(directory.join("new/new.txt")).unwrap(), b"saved\n");
-                assert_eq!(std::fs::read(directory.join("old/new.txt")).unwrap(), b"original\n");
+                assert_eq!(std::fs::read(archived_label(directory, "new", b"saved\n")).unwrap(), b"saved\n");
+                assert_eq!(std::fs::read(archived_label(directory, "old", b"original\n")).unwrap(), b"original\n");
             }
             assert!(!path.exists());
             assert_eq!(git.text(&["symbolic-ref", "--quiet", "HEAD"]).is_err(), state == "detached");
@@ -4685,6 +4793,11 @@ mod tests {
             "con/x",
             "COM9.txt",
             "lpt0",
+            "CONIN$",
+            "CONOUT$.txt",
+            "CLOCK$",
+            "COM¹.sc",
+            "LPT²",
             "a/",
             "a/\u{1}b",
         ] {
@@ -5073,6 +5186,61 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn recovery_refuses_symlinks_planted_in_private_archive_directories() {
+        for planted in ["action", "recovery-root", "old"] {
+            let root = crate::work_items::test_support::scratch_repo();
+            let git = Git::open(&root).unwrap();
+            for path in ["first.txt", "second.txt"] {
+                std::fs::write(root.join(path), b"original\n").unwrap();
+            }
+            git.text(&["add", "--", "first.txt", "second.txt"]).unwrap();
+            git.text(&["commit", "-qm", "original"]).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "work_items::action::tests::interrupt_writer_child"])
+                .env("INTCAD_TEST_ACTION_ROOT", &root)
+                .env("INTCAD_TEST_ACTION_STOP", "before-ref")
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(77));
+            let (journal_path, journal) = only_adoption_journal(&git);
+            let action = journal.action.clone();
+            let outside = crate::work_items::test_support::Temp::new("archive-outside").keep();
+            std::fs::create_dir_all(&outside).unwrap();
+            let private = git.git_dir().join("intcad-work-items");
+            match planted {
+                "action" => {
+                    let recovery = private.join("recovery");
+                    std::fs::create_dir_all(&recovery).unwrap();
+                    std::os::unix::fs::symlink(&outside, recovery.join(&action)).unwrap();
+                }
+                "recovery-root" => {
+                    std::os::unix::fs::symlink(&outside, private.join("recovery")).unwrap();
+                }
+                "old" => {
+                    let archive = git.private(&format!("recovery/{action}")).unwrap();
+                    std::os::unix::fs::symlink(&outside, archive.join("old")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let error = recover(&git).unwrap_err();
+            assert!(
+                error.to_string().contains("symlink")
+                    || error.to_string().contains("archive")
+                    || error.to_string().contains("Work Items state"),
+                "{planted}: {error}"
+            );
+            assert!(journal_path.exists(), "{planted}: the journal is kept");
+            assert!(
+                std::fs::read_dir(&outside).unwrap().next().is_none(),
+                "{planted}: nothing is written outside"
+            );
+            std::fs::remove_dir_all(&outside).unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_refuses_a_symlink_inside_the_archive_directory() {
         let (parent, root, design) = scratch_project("recover-archive-symlink");
         let git = Git::open(&root).unwrap();
@@ -5286,6 +5454,52 @@ mod tests {
         assert_eq!(git.parents(commit).unwrap(), [moved]);
         assert_eq!(git.blob(commit, "Box.sc").unwrap().unwrap(), b"saved across a branch race\n");
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn adoption_concurrent_index_change_is_preserved_and_not_retryable() {
+        let (parent, root, design) = scratch_project("adopt-concurrent-index");
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(&design, b"saved design\n").unwrap();
+        let outcome_path = parent.join("concurrent-outcome.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::adoption_concurrent_index_child"])
+            .env("INTCAD_TEST_ADOPTION_ROOT", &root)
+            .env("INTCAD_TEST_ADOPTION_DESIGN", &design)
+            .env("INTCAD_TEST_ADOPTION_OUTCOME", &outcome_path)
+            .env("INTCAD_TEST_CONCURRENT_INDEX", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["status"], "notRecorded", "{value}");
+        assert_eq!(value["retryable"], false, "{value}");
+        assert!(value["reason"].as_str().unwrap().contains("Box.sc"), "{value}");
+        assert_eq!(git.resolve("HEAD").unwrap(), base);
+        let (_, index_blob, stage) = staged_entry(&git, "Box.sc").unwrap().unwrap();
+        assert_eq!(stage, 0);
+        assert_eq!(index_blob, git.hash_blob(b"concurrent index content\n").unwrap(), "the concurrent index entry is preserved");
+        assert!(
+            std::fs::read_dir(git.private("journal").unwrap()).unwrap().any(|entry| {
+                entry.is_ok_and(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
+            }),
+            "the journal stays for explicit recovery"
+        );
+        assert_eq!(std::fs::read(&design).unwrap(), b"saved design\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    #[ignore = "launched by adoption_concurrent_index_change_is_preserved_and_not_retryable"]
+    fn adoption_concurrent_index_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+        let design = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_DESIGN").unwrap());
+        let outcome_path = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_OUTCOME").unwrap());
+        let git = Git::open(&root).unwrap();
+        let snapshot = snapshot_saved(&design).unwrap().expect("inside a usable project");
+        let outcome = record_saved(&git, &snapshot, "Save during index change");
+        std::fs::write(&outcome_path, serde_json::to_vec(&outcome).unwrap()).unwrap();
     }
 
     #[test]

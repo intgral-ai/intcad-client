@@ -597,15 +597,24 @@ impl Git {
         }
     }
 
-    /// A private path under `.git/intcad-work-items`, created when missing.
+    /// A private path under `.git/intcad-work-items`, created component by component.
+    ///
+    /// Threat model: the `.git` directory may come from someone else. Every component from
+    /// `intcad-work-items` down is checked with `symlink_metadata`; a symlink or non-directory
+    /// is refused rather than followed, so Work Items state can never write outside its private
+    /// directory. This is the only directory creator used for private state.
     pub fn private(&self, name: &str) -> Result<PathBuf, GitError> {
-        let path = self.private_path(name);
-        std::fs::create_dir_all(&path).map_err(|error| {
-            GitError::Repository(format!(
-                "could not make Work Items state at `{}`: {error}",
-                path.display()
-            ))
-        })?;
+        let mut path = self.git_dir.join("intcad-work-items");
+        ensure_private_directory(&path)?;
+        for component in name.split('/') {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(GitError::Repository(format!(
+                    "`{name}` is not a valid Work Items private path"
+                )));
+            }
+            path.push(component);
+            ensure_private_directory(&path)?;
+        }
         Ok(path)
     }
 
@@ -1196,6 +1205,32 @@ fn test_global_config() -> Option<&'static Path> {
             Some(std::path::PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" }))
         })
         .as_deref()
+}
+
+fn ensure_private_directory(path: &Path) -> Result<(), GitError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(GitError::Repository(format!(
+            "the Work Items state path `{}` is a symlink; refusing to write through it",
+            path.display()
+        ))),
+        Ok(metadata) if !metadata.is_dir() => Err(GitError::Repository(format!(
+            "the Work Items state path `{}` is not a directory",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(path).map_err(|error| {
+                GitError::Repository(format!(
+                    "could not make Work Items state at `{}`: {error}",
+                    path.display()
+                ))
+            })
+        }
+        Err(error) => Err(GitError::Repository(format!(
+            "could not inspect the Work Items state path `{}`: {error}",
+            path.display()
+        ))),
+    }
 }
 
 /// The design a `safe_write::temp_beside` name belongs to:

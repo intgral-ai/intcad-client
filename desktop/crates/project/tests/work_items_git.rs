@@ -1,7 +1,7 @@
 //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -337,8 +337,13 @@ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
     let [action::Recovery::Manual { directory, .. }] = recovered.as_slice() else {
         panic!("a moved ref must preserve the action for manual recovery: {recovered:?}");
     };
-    assert_eq!(std::fs::read(directory.join("old/README.md")).unwrap(), b"# Changed\n");
-    assert_eq!(std::fs::read(directory.join("new/README.md")).unwrap(), b"# Mine\n");
+    assert_eq!(std::fs::read(archived(directory, "old", b"# Changed\n")).unwrap(), b"# Changed\n");
+    assert_eq!(std::fs::read(archived(directory, "new", b"# Mine\n")).unwrap(), b"# Mine\n");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("action.json")).unwrap()).unwrap();
+    assert!(manifest["files"].as_array().unwrap().iter().any(|file| {
+        file["path"] == "README.md" && file["label"] == "old" && file["kind"] == "install"
+    }));
     let after = std::fs::read_dir(git.git_dir().join("intcad-work-items/journal"))
         .unwrap()
         .count();
@@ -408,7 +413,7 @@ fn recovery_keeps_the_pending_payload_when_the_original_is_intact() {
         panic!("the original branch and index should permit automatic archival: {recovered:?}");
     };
     let pending = git.git_dir().join("intcad-work-items/pending").join(id);
-    assert_eq!(std::fs::read(pending.join("new/README.md")).unwrap(), b"pending action\n");
+    assert_eq!(std::fs::read(archived(&pending, "new", b"pending action\n")).unwrap(), b"pending action\n");
     assert!(pending.join("action.json").is_file());
     assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
 }
@@ -1312,6 +1317,10 @@ fn initialization_commits_a_modified_project_file_on_existing_history() {
 fn hex_digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn archived(directory: &Path, label: &str, bytes: &[u8]) -> PathBuf {
+    directory.join(label).join(hex_digest(bytes))
 }
 
 fn committed_entry(repo: &Repo, revision: &str, path: &str) -> (String, String) {
