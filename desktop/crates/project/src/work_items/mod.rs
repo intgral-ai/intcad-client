@@ -27,6 +27,7 @@ mod panel_history_change;
 mod panel_history_snapshot;
 mod panel_preview;
 mod panel_third;
+pub mod policy;
 pub mod store;
 pub mod transport;
 
