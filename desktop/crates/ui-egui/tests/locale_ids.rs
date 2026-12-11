@@ -301,6 +301,8 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "ui.dfm_check.title",
         "prefs.right_rail",
         "ui.files_move_to_recycle_bin",
+        "ui.files_move_to_trash_macos",
+        "ui.files_trash_unavailable",
     ] {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }
