@@ -45,12 +45,12 @@ repository = "https://github.com/intgral-ai/intcad"
 robust = "1.2"
 # The one Platform Engine and the Platform crates this partial candidate needs.
 # No path copy of the Engine exists in this workspace.
-solidcraft-geom = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
-solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
-solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
-solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
-solidcraft-doc = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
-solidcraft-kernel = { git = "https://github.com/intgral-ai/intcad-platform", rev = "bf8988db47105666e33d29a5fad32d4d95d857db" }
+solidcraft-geom = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
+solidcraft-render = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
+solidcraft-engine = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
+solidcraft-io = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
+solidcraft-doc = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
+solidcraft-kernel = { git = "https://github.com/intgral-ai/intcad-platform", rev = "e8c576e144d40e69d2875eac7c4b4da5d28adede" }
 intcad-entitlement = { path = "crates/entitlement" }
 intcad-project = { path = "crates/project" }
 intcad-client-dfm = { path = "crates/client-dfm" }
