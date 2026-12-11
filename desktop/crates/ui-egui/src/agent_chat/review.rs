@@ -38,7 +38,7 @@ use solidcraft_engine::doc::{Document, ModelState};
 use solidcraft_engine::{DocumentStamp, Session};
 
 use super::{Item, gate, summary};
-use crate::i18n::{format as trf, tr};
+use crate::i18n::{Phrase, format as trf, tr};
 use crate::{ControlRequest, SolveApp};
 
 /// Steps a card names one by one; the rest are counted.
@@ -604,7 +604,7 @@ fn lost(app: &mut SolveApp) {
     }
     if preview.phase != Phase::Running {
         app.agent_chat.preview = None;
-        app.agent_chat.notice(tr("ui.agent_chat_review_lost").to_string(), true);
+        app.agent_chat.notice(Phrase::id("ui.agent_chat_review_lost"), true);
     }
 }
 
@@ -803,7 +803,7 @@ pub(crate) fn end(chat: &mut super::AgentChat) {
     match &preview.slot {
         Slot::Lost => {
             chat.preview = None;
-            chat.notice(tr("ui.agent_chat_review_lost").to_string(), true);
+            chat.notice(Phrase::id("ui.agent_chat_review_lost"), true);
             return;
         }
         Slot::Away(_) => {
@@ -877,12 +877,12 @@ fn set_outcome(chat: &mut super::AgentChat, id: u64, outcome: Outcome) {
 
 /// Accept: replay the turn's steps on the open design as one undo step, unless the design changed
 /// since the preview began. `Err`: why nothing changed.
-pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), String> {
+pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     let Some(copy) = app.agent_chat.preview.as_ref().filter(|p| p.id == id && p.phase == Phase::Review).and_then(Preview::here) else {
-        return Err(tr("ui.agent_chat_review_gone").to_string());
+        return Err(Phrase::id("ui.agent_chat_review_gone"));
     };
     if app.session.document_stamp() != copy.start {
-        let why = tr("ui.agent_chat_review_stale").to_string();
+        let why = Phrase::id("ui.agent_chat_review_stale");
         app.agent_chat.notice(why.clone(), true);
         super::preview_not_committed(app, id);
         return Err(why);
@@ -898,7 +898,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), String> {
     for (i, (command, params)) in steps.iter().enumerate() {
         if let Err(e) = app.run(command, params.clone()) {
             let _ = app.session.restore_checkpoint(checkpoint);
-            let why = trf("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
+            let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);
             super::preview_not_committed(app, id);
             return Err(why);

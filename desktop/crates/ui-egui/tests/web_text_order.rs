@@ -147,3 +147,15 @@ fn reading_order_is_display_order_where_nothing_is_right_to_left() {
     let hebrew = Locale::for_language("he");
     assert_eq!(hebrew.format_reading("ui.tickets_why_busy", &[("id", "T-3")]), catalog("he")["ui.tickets_why_busy"].replace("{id}", "T-3"));
 }
+
+/// Hebrew and Arabic pages lay out from the right; the other catalogs from the left.
+#[test]
+fn hebrew_and_arabic_are_written_right_to_left() {
+    use solidcraft_ui_egui::i18n::right_to_left;
+    for language in ["he", "ar"] {
+        assert!(right_to_left(language), "{language}");
+    }
+    for language in ["en", "zh", "ja", "vi", "de", "en-GB", "zh-TW"] {
+        assert!(!right_to_left(language), "{language}");
+    }
+}

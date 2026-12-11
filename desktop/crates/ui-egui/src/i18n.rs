@@ -435,6 +435,13 @@ impl Drop for LanguageScope {
     }
 }
 
+/// Whether `language` (a catalog id) is written right to left, so a page in it lays out from the
+/// right (#122).
+pub fn right_to_left(language: &str) -> bool {
+    // A catalog whose own name is written right to left is a right-to-left language.
+    LOCALES.iter().find(|catalog| catalog.id == language).is_some_and(|catalog| crate::bidi::has_rtl(catalog.name))
+}
+
 /// This thread's language, to carry into a worker thread with [`scope`].
 pub fn language() -> &'static str {
     CURRENT.with(|current| current.get().0.id)
@@ -470,6 +477,78 @@ pub fn tr_reading(id: &str) -> &str {
 /// [`format`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
 pub fn format_reading(id: &str, args: &[(&str, &str)]) -> String {
     CURRENT.with(|current| current.get().format_reading(id, args))
+}
+
+/// Something the app says, kept as its message id and arguments rather than as words, so it is
+/// worded where it is shown: in the language in force then, and in the order of the surface that
+/// shows it — egui's display order, or a web view's reading order under [`reading_order`]. A
+/// notice worded when it happened kept the order in force at that moment, and a web page showed
+/// an egui-time notice's words reversed (#122).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phrase {
+    /// A catalog message and its arguments, each itself a phrase.
+    Message(&'static str, Vec<(&'static str, Phrase)>),
+    /// Words that are not the app's own (an agent's, a provider's or the system's, a name, a
+    /// number), shown as they came.
+    Theirs(String),
+    /// Phrases said one after another.
+    Joined(Vec<Phrase>),
+}
+
+impl Phrase {
+    /// A catalog message without arguments.
+    pub fn id(id: &'static str) -> Self {
+        Self::Message(id, Vec::new())
+    }
+
+    /// A catalog message whose arguments are phrases.
+    pub fn with<const N: usize>(id: &'static str, args: [(&'static str, Phrase); N]) -> Self {
+        Self::Message(id, args.into())
+    }
+
+    /// A catalog message whose arguments are put in as given.
+    pub fn format(id: &'static str, args: &[(&'static str, &str)]) -> Self {
+        Self::Message(id, args.iter().map(|(name, value)| (*name, Self::Theirs((*value).to_string()))).collect())
+    }
+
+    /// Words that are not the app's own.
+    pub fn theirs(words: impl Into<String>) -> Self {
+        Self::Theirs(words.into())
+    }
+
+    /// Phrases said one after another.
+    pub fn joined(parts: impl IntoIterator<Item = Phrase>) -> Self {
+        Self::Joined(parts.into_iter().collect())
+    }
+
+    /// Says nothing: no words of its own and no message.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Message(..) => false,
+            Self::Theirs(words) => words.is_empty(),
+            Self::Joined(parts) => parts.iter().all(Self::is_empty),
+        }
+    }
+
+    /// The words, in this thread's language and order now ([`tr`], [`format`]).
+    pub fn words(&self) -> String {
+        match self {
+            Self::Message(id, args) if args.is_empty() => tr(id).to_string(),
+            Self::Message(id, args) => {
+                let words: Vec<(&str, String)> = args.iter().map(|(name, phrase)| (*name, phrase.words())).collect();
+                format(id, &words.iter().map(|(name, words)| (*name, words.as_str())).collect::<Vec<_>>())
+            }
+            Self::Theirs(words) => words.clone(),
+            Self::Joined(parts) => parts.iter().map(Self::words).collect(),
+        }
+    }
+
+    /// The words in reading order whatever order is in force: for words the app sends rather
+    /// than draws (to an agent, to a script).
+    pub fn reading(&self) -> String {
+        let _words = reading_order();
+        self.words()
+    }
 }
 pub fn tr_dyn(text: &str) -> String {
     CURRENT.with(|current| current.get().dynamic(text))

@@ -35,6 +35,7 @@ use super::runtime_client::{
     CallbackCall, ClientError, ClientNotice, CloseReason, HostDispatch, IdSource, ReplyPort, RuntimeAdmission, RuntimeClient, RuntimeLaunch,
     RuntimeSender, RuntimeServices, ScopeLifecycle, TransportCause,
 };
+use crate::i18n::Phrase;
 
 /// The runtime protocol's own default workflow when the preference names none.
 pub(crate) const DEFAULT_WORKFLOW: &str = "modeling";
@@ -833,7 +834,7 @@ impl MastraBackend {
         host: Arc<HostAi>,
         ids: Arc<dyn IdSource>,
         admission: Arc<RuntimeAdmission>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Phrase> {
         let wake = Arc::clone(&config.wake);
         // One framed value plus the notice's scope/enum overhead; never below one MiB.
         let drain_bytes = usize::try_from(launch.limits.frame_bytes).unwrap_or(1 << 20).saturating_add(1 << 20).max(1 << 20);
@@ -844,7 +845,7 @@ impl MastraBackend {
         let mut host_bridge = None;
         let mut bridge_fallback: Option<String> = None;
         if config.bridge.is_some() {
-            let tools = config.tools.clone().ok_or_else(|| crate::i18n::tr("ui.mastra_bridge_unavailable").to_string())?;
+            let tools = config.tools.clone().ok_or_else(|| Phrase::id("ui.mastra_bridge_unavailable"))?;
             match HostBridge::open_checked(tools, config.bridge_scope_check.take()) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
@@ -878,7 +879,7 @@ impl MastraBackend {
             ),
             Arc::new(move || wake()),
         )
-        .map_err(|error| crate::i18n::format("ui.mastra_runtime_failed", &[("error", &format!("{:?}", error.code))]))?;
+        .map_err(|error| Phrase::format("ui.mastra_runtime_failed", &[("error", &format!("{:?}", error.code))]))?;
         if let Some(bridge) = host_bridge.as_mut() {
             bridge.release_child();
         }
@@ -1007,16 +1008,16 @@ impl MastraBackend {
             return;
         }
         let Ok(session) = self.ids.next_id() else {
-            self.push(Event::Error(crate::i18n::format("ui.mastra_runtime_failed", &[("error", "session")])));
+            self.push(Event::Error(Phrase::format("ui.mastra_runtime_failed", &[("error", "session")])));
             return;
         };
         if !self.rebind_host_session(self.session.as_ref(), &session) {
-            self.push(Event::Error(crate::i18n::format("ui.mastra_runtime_failed", &[("error", "session")])));
+            self.push(Event::Error(Phrase::format("ui.mastra_runtime_failed", &[("error", "session")])));
             return;
         }
         let bridge = if self.config.bridge.is_some() {
             let Ok(bridge_id) = self.ids.next_id() else {
-                self.push(Event::Error(crate::i18n::format("ui.mastra_runtime_failed", &[("error", "bridge")])));
+                self.push(Event::Error(Phrase::format("ui.mastra_runtime_failed", &[("error", "bridge")])));
                 return;
             };
             Some(BridgeRef { name: BridgeName::SolidCraftApp, bridge_id })
@@ -1035,7 +1036,7 @@ impl MastraBackend {
                 self.session = Some(session);
                 self.session_ready = false;
             }
-            Err(_) => self.push(Event::Error(crate::i18n::format("ui.mastra_runtime_failed", &[("error", "session")]))),
+            Err(_) => self.push(Event::Error(Phrase::format("ui.mastra_runtime_failed", &[("error", "session")]))),
         }
     }
 
@@ -1113,7 +1114,7 @@ impl MastraBackend {
 
     fn begin_turn(&mut self, parts: &[PromptPart]) {
         if !self.session_ready || self.stopped {
-            self.push(Event::Error(crate::i18n::tr("ui.mastra_start_before_prompt").to_string()));
+            self.push(Event::Error(Phrase::id("ui.mastra_start_before_prompt")));
             self.push(Event::TurnEnded { reason: "error".into() });
             return;
         }
@@ -1127,19 +1128,19 @@ impl MastraBackend {
             budget.store(AGENT_TASKS_PER_TURN, Ordering::Release);
         }
         let (Some(session), Some(document)) = (self.session.clone(), self.document.clone()) else {
-            self.push(Event::Error(crate::i18n::tr("ui.mastra_document_missing").to_string()));
+            self.push(Event::Error(Phrase::id("ui.mastra_document_missing")));
             self.push(Event::TurnEnded { reason: "error".into() });
             return;
         };
         let (Ok(turn_id), Ok(workflow_run_id), Ok(workflow_id), Ok(connection_id)) =
             (self.ids.next_id(), self.ids.next_id(), Id::parse(&self.config.workflow_id), Id::parse(&self.next_connection))
         else {
-            self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+            self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
             self.push(Event::TurnEnded { reason: "error".into() });
             return;
         };
         let Some(host_session) = self.host_session_key(&session) else {
-            self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+            self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
             self.push(Event::TurnEnded { reason: "error".into() });
             return;
         };
@@ -1150,7 +1151,7 @@ impl MastraBackend {
         let blocks = match self.turn_blocks(&host_session, parts) {
             Ok(blocks) => blocks,
             Err(key) => {
-                self.push(Event::Error(crate::i18n::tr(key).to_string()));
+                self.push(Event::Error(Phrase::id(key)));
                 self.push(Event::TurnEnded { reason: "error".into() });
                 return;
             }
@@ -1168,19 +1169,19 @@ impl MastraBackend {
             Some(validation) => match validation.profile() {
                 Some(profile) => profile,
                 None => {
-                    self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                    self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                     self.push(Event::TurnEnded { reason: "error".into() });
                     return;
                 }
             },
             None => {
                 let Ok(profile_id) = Id::parse(NATIVE_PROFILE) else {
-                    self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                    self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                     self.push(Event::TurnEnded { reason: "error".into() });
                     return;
                 };
                 let Ok(digest) = Digest::parse(EMPTY_DIGEST) else {
-                    self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                    self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                     self.push(Event::TurnEnded { reason: "error".into() });
                     return;
                 };
@@ -1195,7 +1196,7 @@ impl MastraBackend {
         };
         if let Some(bridge) = self.host_bridge.as_ref() {
             let Some(active) = self.turn_active.clone() else {
-                self.push(Event::Error(crate::i18n::tr("ui.mastra_bridge_unavailable").to_string()));
+                self.push(Event::Error(Phrase::id("ui.mastra_bridge_unavailable")));
                 self.push(Event::TurnEnded { reason: "error".into() });
                 return;
             };
@@ -1216,7 +1217,7 @@ impl MastraBackend {
                 {
                     bridge.end_turn(generation);
                 }
-                self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                 self.push(Event::TurnEnded { reason: "error".into() });
             }
         }
@@ -1492,7 +1493,7 @@ impl MastraBackend {
                                 let old = self.session.replace(next.clone());
                                 if !self.rebind_host_session(old.as_ref(), &next) {
                                     self.session_ready = false;
-                                    self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                                    self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                                     return;
                                 }
                             }
@@ -1506,7 +1507,7 @@ impl MastraBackend {
                     }
                 } else if self.active.as_ref().is_some_and(|active| Scope::Turn(active.scope.clone()) == scope) && result.is_err() {
                     self.end_active();
-                    self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+                    self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
                     self.push(Event::TurnEnded { reason: "error".into() });
                 }
             }
@@ -1584,8 +1585,8 @@ fn close_reason(cause: CloseReason) -> &'static str {
     }
 }
 
-fn protocol_note(code: ErrorCode) -> String {
-    crate::i18n::format("ui.mastra_protocol_error", &[("code", &format!("{code:?}"))])
+fn protocol_note(code: ErrorCode) -> Phrase {
+    Phrase::format("ui.mastra_protocol_error", &[("code", &format!("{code:?}"))])
 }
 
 /// Host services: clock, ids, admission, lifecycle and the callback dispatcher. The fixed
@@ -2218,7 +2219,7 @@ impl ChatBackend for MastraBackend {
             self.on_notice(notice);
         }
         if let Some(error) = self.host_bridge.as_ref().and_then(HostBridge::take_error) {
-            self.push(Event::Error(error));
+            self.push(Event::Error(Phrase::theirs(error)));
         }
         let reported = self.config.connection_auth.lock().ok().and_then(|mut reported| reported.take());
         if let Some(available) = reported {
@@ -2233,8 +2234,7 @@ impl ChatBackend for MastraBackend {
         // prompt) on a multi-hundred-megabyte digest pass.
         if !self.packaged_verified && super::packaged_runtime::installed() {
             if let Err(error) = super::packaged_runtime::verify_current(&super::packaged_runtime::expectations()) {
-                let text = crate::i18n::format("ui.mastra_runtime_unusable", &[("reason", &error.to_string())]);
-                self.push(Event::Error(text));
+                self.push(Event::Error(Phrase::format("ui.mastra_runtime_unusable", &[("reason", &error.to_string())])));
                 return;
             }
             self.packaged_verified = true;
@@ -2278,7 +2278,7 @@ impl ChatBackend for MastraBackend {
             return;
         }
         let Ok(next) = self.ids.next_id() else {
-            self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string()));
+            self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure")));
             return;
         };
         let params = SessionResetParams { next_session_id: next.clone(), instructions: self.config.instructions.chars().take(4000).collect() };
@@ -2292,7 +2292,7 @@ impl ChatBackend for MastraBackend {
                 self.plan_set = false;
                 self.models_sent = false;
             }
-            Err(_) => self.push(Event::Error(crate::i18n::tr("ui.mastra_runtime_internal_failure").to_string())),
+            Err(_) => self.push(Event::Error(Phrase::id("ui.mastra_runtime_internal_failure"))),
         }
     }
 

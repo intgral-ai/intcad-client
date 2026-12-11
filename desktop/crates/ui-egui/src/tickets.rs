@@ -494,7 +494,7 @@ pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
     if let Err(reason) = send(app, ctx, text)
         && !reason.is_empty()
     {
-        app.tickets.error = Some(reason);
+        app.tickets.error = Some(reason.reading());
     }
 }
 
@@ -767,11 +767,11 @@ pub fn start_round(app: &mut SolveApp, ctx: &egui::Context, goal: &str, words: &
     ask_assistant(app, ctx, text);
 }
 
-/// Hand the Assistant a message in the person's voice. What the chat words on the way (its
-/// refusal, which the Tickets page shows, and the notices it adds to the conversation, which the
-/// Assistant page shows) goes to a web view as well: reading order (#122).
+/// Hand the Assistant a message in the person's voice. What the chat words on the way into what
+/// it keeps goes to a web view as well: reading order (#122). Its refusal, which the Tickets page
+/// shows, and its notices are phrases, worded where they are shown.
 #[cfg(not(target_arch = "wasm32"))]
-fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) -> Result<(), String> {
+fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) -> Result<(), crate::i18n::Phrase> {
     let _words = crate::i18n::reading_order();
     crate::agent_chat::send_with(app, ctx, text, None)
 }
@@ -787,7 +787,7 @@ fn ask_assistant(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     if let Err(reason) = send(app, ctx, text)
         && !reason.is_empty()
     {
-        app.tickets.error = Some(reason);
+        app.tickets.error = Some(reason.reading());
     }
 }
 
@@ -1548,7 +1548,7 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
             if let Err(reason) = send(app, ctx, tr("ui.tickets_ask_draft_message").to_string())
                 && !reason.is_empty()
             {
-                app.tickets.error = Some(reason);
+                app.tickets.error = Some(reason.reading());
             }
         }
         other => return Err(format!("unknown action {other}")),

@@ -23,6 +23,7 @@ use super::host_ai::go::{go_protocol, is_opencode_go};
 use super::host_ai::provider::{self, ANTHROPIC_VERSION, ProviderCall, ProviderReply, ProviderState, Reply, WireProtocol as GoProtocol, endpoint};
 use super::host_ai::{AiError, AiErrorCode, AiErrorDetails, ConnectionBinding, FinishReason, HostAi, TurnControl};
 use super::process::{AgentProcess, FromAgent, ProcessHandle};
+use crate::i18n::Phrase;
 
 /// Longest tool result handed back to the model.
 const MAX_TOOL_TEXT: usize = 20_000;
@@ -124,7 +125,7 @@ pub struct ApiBackend {
 }
 
 impl ApiBackend {
-    pub fn start(cfg: ApiConfig, ctx: StartContext) -> Result<ApiBackend, String> {
+    pub fn start(cfg: ApiConfig, ctx: StartContext) -> Result<ApiBackend, Phrase> {
         let binding = cfg.host_ai.bind(&cfg.connection_id, &cfg.model).map_err(direct_error)?;
         let protocol = binding.protocol();
         let streaming = cfg.streaming && cfg.host_ai.streaming_supported(&binding);
@@ -134,7 +135,7 @@ impl ApiBackend {
         let mcp = match &ctx.bridge {
             Some(b) => {
                 let argv = vec![b.cli.to_string_lossy().into_owned(), "mcp".into(), "--connect".into(), format!("127.0.0.1:{}", b.port)];
-                Some(AgentProcess::spawn(&argv, &ctx.cwd, &["SOLIDCRAFT_CONTROL_TOKEN"], || {})?)
+                Some(AgentProcess::spawn(&argv, &ctx.cwd, &["SOLIDCRAFT_CONTROL_TOKEN"], || {}).map_err(Phrase::theirs)?)
             }
             None => None,
         };
@@ -361,7 +362,7 @@ impl Worker {
     /// The single terminal path: flush any withheld redaction carry before `TurnEnded`.
     fn end_turn(&mut self, reason: &str) {
         if reason == "resource" {
-            self.send_error(Event::Error(AiError::exhausted("panel_events", PANEL_EVENTS as u32).message()));
+            self.send_error(Event::Error(AiError::exhausted("panel_events", PANEL_EVENTS as u32).phrase()));
         }
         let tail = self.redactor.borrow_mut().finish();
         if !tail.is_empty() {
@@ -372,7 +373,7 @@ impl Worker {
 
     fn run(&mut self, cmds: Receiver<Cmd>) {
         if let Err(e) = self.start_mcp() {
-            self.emit(Event::Error(e));
+            self.emit(Event::Error(Phrase::theirs(e)));
         }
         self.emit(Event::ToolsAvailable(!self.tools.is_empty()));
         self.emit(Event::Ready { agent: format!("{} · {}", self.binding.configuration().name, self.cfg.model), images: true });
@@ -420,7 +421,7 @@ impl Worker {
     }
 
     /// The endpoint's models, in the shape its protocol lists them.
-    fn model_list(&self) -> Result<Vec<ModelInfo>, String> {
+    fn model_list(&self) -> Result<Vec<ModelInfo>, Phrase> {
         self.cfg.host_ai.list_models(&self.binding).map_err(direct_error)
     }
 
@@ -489,7 +490,7 @@ impl Worker {
         let binding = match self.cfg.host_ai.bind(&self.cfg.connection_id, &self.cfg.model) {
             Ok(binding) if binding.protocol() == self.protocol => binding,
             Ok(_) => {
-                self.emit(Event::Error(crate::i18n::tr("ui.host_ai_reconnect_required").into()));
+                self.emit(Event::Error(Phrase::id("ui.host_ai_reconnect_required")));
                 self.end_turn("error");
                 return;
             }
@@ -638,7 +639,7 @@ impl Worker {
         (!effort.is_empty()).then_some(effort)
     }
 
-    fn request(&mut self) -> Result<Reply, String> {
+    fn request(&mut self) -> Result<Reply, Phrase> {
         self.internal_error.set(false);
         let go = self.protocol == Protocol::OpenAi && is_opencode_go(&self.binding.configuration().base_url);
         let first = if go { go_protocol(self.binding.model_id()) } else { self.protocol.into() };
@@ -672,7 +673,7 @@ impl Worker {
                 }
             }
         }
-        Err(first_error.unwrap_or_else(|| crate::i18n::tr("ui.ai_no_answer").into()))
+        Err(first_error.unwrap_or_else(|| Phrase::id("ui.ai_no_answer")))
     }
 
     /// One fresh child per physical attempt, including explicit compatibility attempts.
@@ -861,24 +862,24 @@ impl Worker {
 }
 
 /// What the chat says when a request ran out of time: the limit, and where to raise it.
-pub fn timed_out(limit_s: u64) -> String {
-    crate::i18n::format("ui.ai_request_timed_out", &[("seconds", &limit_s.to_string())])
+pub fn timed_out(limit_s: u64) -> Phrase {
+    Phrase::format("ui.ai_request_timed_out", &[("seconds", &limit_s.to_string())])
 }
 
 /// A failed request as people read it: one that ran into the endpoint's request timeout (the
 /// host says so, or it failed at the limit) says the limit and where to raise it.
 pub fn request_error(error: String, elapsed: Duration, limit_s: u64) -> String {
     if error == "timeout: global" || elapsed >= Duration::from_secs(limit_s) {
-        timed_out(limit_s)
+        timed_out(limit_s).words()
     } else {
         crate::i18n::tr("ui.host_ai_transport_failed").to_string()
     }
 }
 
-fn direct_error(error: AiError) -> String {
+fn direct_error(error: AiError) -> Phrase {
     match error.details() {
-        AiErrorDetails::Connection { http_status: Some(status), .. } => format!("HTTP {status}: {}", error.message()),
-        _ => error.message(),
+        AiErrorDetails::Connection { http_status: Some(status), .. } => Phrase::joined([Phrase::theirs(format!("HTTP {status}: ")), error.phrase()]),
+        _ => error.phrase(),
     }
 }
 
@@ -5447,7 +5448,7 @@ mod tests {
                 "tool {n}"
             );
         }
-        assert!(w.send_error(Event::Error("resource".into())));
+        assert!(w.send_error(Event::Error(Phrase::theirs("resource"))));
         assert!(w.send_terminal(Event::TurnEnded { reason: "resource".into() }));
         assert_eq!(w.pending.load(Ordering::SeqCst), PANEL_EVENTS);
         let events: Vec<Event> = rx.try_iter().map(|(_, event, _)| event).collect();
@@ -5486,7 +5487,7 @@ mod tests {
                 output: Some("applied".into()),
             }));
         }
-        assert!(w.send_error(Event::Error("resource".into())));
+        assert!(w.send_error(Event::Error(Phrase::theirs("resource"))));
         assert!(w.send_terminal(Event::TurnEnded { reason: "resource".into() }));
         let events: Vec<Event> = rx.try_iter().map(|(_, event, _)| event).collect();
         assert_eq!(events.iter().filter(|event| matches!(event, Event::Tool { status: Some(ToolStatus::InProgress), .. })).count(), 64);
@@ -6060,6 +6061,7 @@ mod tests {
         }
         let listing: Vec<&Event> = events.iter().filter(|e| matches!(e, Event::Models { .. } | Event::ModelsNote(_))).collect();
         let [Event::ModelsNote(Some(note)), Event::Models { current, available }] = listing[..] else { panic!("{events:?}") };
+        let note = note.words();
         assert!(note.starts_with("HTTP 401: ") && !note.contains("No auth credentials"), "{note}");
         assert_eq!(current, "local");
         assert_eq!(available.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["local"]);

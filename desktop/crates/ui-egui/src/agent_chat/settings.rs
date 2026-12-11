@@ -958,7 +958,7 @@ fn agents_section(app: &mut SolveApp, ui: &mut egui::Ui) {
                                 let running = chat.running_id == entry.id && chat.backend.is_some();
                                 let key = listing_key(protocol, &entry.base_url, entry.key);
                                 let (models, note) = if running {
-                                    (chat.models.as_slice(), chat.models_note.clone())
+                                    (chat.models.as_slice(), chat.models_note.as_ref().map(crate::i18n::Phrase::words))
                                 } else if let Some(models) = chat.models_cache.get(&entry.base_url).filter(|models| !models.is_empty()) {
                                     (models.as_slice(), None)
                                 } else {
@@ -1084,7 +1084,7 @@ fn agents_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         if let Some(s) = &app.services.secrets
             && s.delete(&id).is_err()
         {
-            app.agent_chat.notice(tr("ui.host_ai_key_unavailable"), true);
+            app.agent_chat.notice(crate::i18n::Phrase::id("ui.host_ai_key_unavailable"), true);
         }
         if app.agent_chat.agent_id.as_deref() == Some(id.as_str()) {
             app.agent_chat.agent_id = None;

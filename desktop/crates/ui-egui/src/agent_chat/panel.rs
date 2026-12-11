@@ -1402,7 +1402,7 @@ fn switcher(app: &mut SolveApp, ui: &mut egui::Ui) {
                             hint: tr("ui.agent_chat_model_search"),
                             choices: &choices,
                             custom,
-                            note: app.agent_chat.models_note.as_deref(),
+                            note: app.agent_chat.models_note.as_ref().map(crate::i18n::Phrase::words).as_deref(),
                             open_group: open.as_deref(),
                             enabled: true,
                         },
@@ -1452,7 +1452,12 @@ const FLATPAK_OVERRIDE: &str = "flatpak override --user ai.intgral.intcad --file
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn no_agents_message() -> String {
-    if std::env::var_os("FLATPAK_ID").is_some() { tr("ui.agent_chat_flatpak_none_found") } else { tr("ui.agent_chat_none_found") }.to_string()
+    no_agents_phrase().words()
+}
+
+/// [`no_agents_message`], worded where it is shown.
+pub(super) fn no_agents_phrase() -> crate::i18n::Phrase {
+    crate::i18n::Phrase::id(if std::env::var_os("FLATPAK_ID").is_some() { "ui.agent_chat_flatpak_none_found" } else { "ui.agent_chat_none_found" })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2165,7 +2170,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
             Item::Notice { text, error } => {
                 ui_kit::assistant_banner(ui, if *error { ui_kit::AssistantTone::Error } else { ui_kit::AssistantTone::Neutral }, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(if *error { t.error } else { t.text_dim })).wrap());
+                    ui.add(egui::Label::new(RichText::new(text.words()).color(if *error { t.error } else { t.text_dim })).wrap());
                 });
             }
             // The sentence says it all here; the ways out the page offers with it are the page's.
@@ -2206,7 +2211,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if revalidate_task && let Err(error) = super::task_runtime::revalidate(app) {
-        app.agent_chat.notice(error, true);
+        app.agent_chat.notice(crate::i18n::Phrase::theirs(error), true);
     }
     let (mut send_now_clicked, mut send_queue_clicked) = (false, false);
     let mut remove: Option<usize> = None;

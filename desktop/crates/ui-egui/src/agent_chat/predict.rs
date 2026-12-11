@@ -1495,8 +1495,8 @@ fn poll(app: &mut SolveApp, ctx: &egui::Context, now: f64, key: &Key, selection:
                 fail(p, now, tail.last().cloned().unwrap_or_else(|| "the agent ended".into()), false);
             }
             // A session it could not open (a sign-in it needs is `AuthRequired`).
-            Event::Error(e) if p.link == Link::Starting => fail(p, now, e, false),
-            Event::Error(e) => log::warn!("next-step suggestions: {e}"),
+            Event::Error(e) if p.link == Link::Starting => fail(p, now, e.words(), false),
+            Event::Error(e) => log::warn!("next-step suggestions: {}", e.words()),
             _ => {}
         }
     }
