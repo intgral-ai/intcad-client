@@ -1591,6 +1591,9 @@ struct CleanupStatus {
 struct DesktopAccountPort {
     runtime: AccountRuntime,
     view: AccountView,
+    /// The display email the identity record carried at the last verification. It is display
+    /// data only, never logged, and every revoke path clears it at once.
+    email: Option<String>,
     lifecycle: Option<LifecycleEvent>,
     restored: Option<AuthenticatedHostScope>,
     /// `true` until a reviewed sign-in path or confirmed cleanup has cleared a durable logout
@@ -1631,6 +1634,7 @@ impl DesktopAccountPort {
         let mut port = Self {
             runtime,
             view,
+            email: None,
             lifecycle: None,
             restored: startup.restored.clone(),
             logout: startup.logout,
@@ -1727,13 +1731,21 @@ impl DesktopAccountPort {
         }
     }
 
-    fn verified_restart_scope(&self) -> Option<AuthenticatedHostScope> {
-        self.restart.as_ref()?.shared.lock().ok()?.scope.clone()
+    /// The online-verified restart result while it is still unadopted: its account scope and the
+    /// display email the verified identity carried. The email is display data only.
+    fn verified_restart(&self) -> Option<(AuthenticatedHostScope, Option<String>)> {
+        let shared = self.restart.as_ref()?.shared.lock().ok()?;
+        let scope = shared.scope.clone()?;
+        let email = match shared.status.as_ref() {
+            Some(IdentityStatus::Active { email, .. }) => email.clone(),
+            _ => None,
+        };
+        Some((scope, email))
     }
 
     #[cfg(test)]
     fn verified_restart_account(&self) -> Option<String> {
-        self.verified_restart_scope().map(|scope| scope.account().as_str().to_owned())
+        self.verified_restart().map(|(scope, _)| scope.account().as_str().to_owned())
     }
 
     fn with_version_notice(&self, mut view: AccountView) -> AccountView {
@@ -1819,7 +1831,7 @@ impl DesktopAccountPort {
                 let account = status.account.clone()?;
                 self.logout = StartupLogout::Clear;
                 verified = true;
-                self.view = signed_in_view(account);
+                self.view = signed_in_view(account, self.email.clone());
                 Some(())
             }
             LoginPhase::Expired => {
@@ -1923,6 +1935,8 @@ impl DesktopAccountPort {
     /// an older switch can never clear a newer cleanup state.
     fn revoke(&mut self, event: LifecycleEvent) -> Result<(), Refusal> {
         self.identity_expired = false;
+        // The display email goes with the session, whichever path this revoke takes.
+        self.email = None;
         if !self.secure_store || (self.runtime.config.is_some() && self.runtime.identity.is_none()) {
             return Err(account_unavailable("no secure credential store is available"));
         }
@@ -2065,12 +2079,13 @@ impl DesktopAccountPort {
         if let Some((status, scope, version_unsupported)) = result {
             self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
             match (status, scope) {
-                (IdentityStatus::Active { account_id, .. }, Some(scope)) => {
+                (IdentityStatus::Active { account_id, email, .. }, Some(scope)) => {
                     // Reuse already handed-off authority for an unchanged scope. Reinstalling it
                     // would invalidate existing admissions and their operation/settlement state.
                     let admitted = self.authority_handed_off || self.runtime.install_verified_service_for(&scope);
                     self.runtime.identity_ready.store(admitted, Ordering::Release);
-                    self.view = if admitted { signed_in_view(account_id) } else { recovering_view(Some(account_id), false) };
+                    self.email = email.clone();
+                    self.view = if admitted { signed_in_view(account_id, email) } else { recovering_view(Some(account_id), false) };
                 }
                 (IdentityStatus::SignedOut, _) => {
                     if let Err(error) = self.revoke(LifecycleEvent::SignedOut) {
@@ -2128,7 +2143,7 @@ fn recovering_view(account_label: Option<String>, pending: bool) -> AccountView 
     }
 }
 
-fn signed_in_view(account: String) -> AccountView {
+fn signed_in_view(account: String, email: Option<String>) -> AccountView {
     AccountView {
         signed_in: true,
         sign_in_visible: false,
@@ -2139,9 +2154,13 @@ fn signed_in_view(account: String) -> AccountView {
         sign_out_recovery: false,
         sign_out_error: None,
         account_label: Some(account),
+        account_email: email,
         available: None,
         held: 0,
         settling: false,
+        credits_at: None,
+        credits_stale: false,
+        credits_refreshing: false,
         // An authenticated account still needs an online status and a model to say chat is
         // available; the commit-gate account service proves neither by itself.
         chat_available: false,
@@ -2164,7 +2183,7 @@ fn current_view(startup: &AccountStartup) -> AccountView {
         StartupLogout::Clear => {}
     }
     if let Some(scope) = startup.restored.as_ref() {
-        return signed_in_view(scope.account().as_str().to_owned());
+        return signed_in_view(scope.account().as_str().to_owned(), None);
     }
     if startup.identity_configured { AccountView::signed_out() } else { AccountView::unavailable() }
 }
@@ -2255,9 +2274,15 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn view(&self) -> AccountView {
-        self.with_version_notice(
-            self.verified_restart_scope().map_or_else(|| self.view.clone(), |scope| signed_in_view(scope.account().as_str().to_owned())),
-        )
+        let view = match self.verified_restart() {
+            Some((scope, email)) => {
+                // The unadopted restart result carries the freshest email; the cached one keeps
+                // the address while a later check only re-verifies the same login.
+                signed_in_view(scope.account().as_str().to_owned(), email.or_else(|| self.email.clone()))
+            }
+            None => self.view.clone(),
+        };
+        self.with_version_notice(view)
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
@@ -3136,6 +3161,22 @@ mod tests {
         )
     }
 
+    /// A verified restart runtime whose stored identity carries a display email.
+    fn verified_restart_runtime_with_email(session: CredentialSession, email: &str) -> AccountRuntime {
+        let opener = RecordingOpener::default();
+        let runtime = harness_runtime(
+            session,
+            ScriptedDevice::default(),
+            ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]),
+            Arc::new(VirtualTiming::default()),
+            &opener,
+        );
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity_with_email(runtime.identity.as_ref().unwrap(), &scope, bearer, Some(email));
+        }
+        runtime
+    }
+
     fn run_drive(
         device: ScriptedDevice,
         product: ScriptedProduct,
@@ -3228,6 +3269,58 @@ mod tests {
             matches!(&status, IdentityStatus::Active { email: Some(email), .. } if email == "name@example.com"),
             "{status:?}"
         );
+    }
+
+    #[test]
+    fn signed_in_view_carries_the_email() {
+        let view = signed_in_view("acct_desktop_0001".into(), Some("name@example.com".into()));
+        assert!(view.signed_in);
+        assert_eq!(view.account_label.as_deref(), Some("acct_desktop_0001"), "the label stays the Server account ID");
+        assert_eq!(view.account_email, Some("name@example.com".to_owned()));
+        assert_eq!(view.credits_at, None);
+        assert!(!view.credits_stale);
+        assert!(!view.credits_refreshing);
+        assert_eq!(signed_in_view("acct_desktop_0001".into(), None).account_email, None);
+    }
+
+    #[test]
+    fn the_account_view_debug_never_prints_the_email() {
+        let debug = format!("{:?}", signed_in_view("acct_desktop_0001".into(), Some("name@example.com".into())));
+        assert!(!debug.contains("name@example.com"), "the email must never appear in Debug output");
+        assert!(debug.contains("account_email: Some(\"<redacted>\")"), "{debug}");
+    }
+
+    #[test]
+    fn poll_identity_publishes_the_email() {
+        let runtime = verified_restart_runtime_with_email(active_session(), "name@example.com");
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(
+            port.view().account_email.as_deref() == Some("name@example.com"),
+            "a verified restart carries the stored email into the view"
+        );
+        let view = port.poll().expect("the verified restart is adopted once");
+        assert!(view.signed_in);
+        assert_eq!(view.account_email, Some("name@example.com".to_owned()));
+        assert_eq!(port.view().account_email, Some("name@example.com".to_owned()), "the cached view keeps the email");
+        port.shutdown();
+    }
+
+    #[test]
+    fn sign_out_clears_the_email() {
+        let runtime = verified_restart_runtime_with_email(active_session(), "name@example.com");
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.poll().expect("the verified restart is adopted once").signed_in);
+        assert_eq!(port.view().account_email, Some("name@example.com".to_owned()));
+
+        port.sign_out().unwrap();
+        assert_eq!(port.view().account_email, None, "a sign-out clears the display email at once");
+        wait_for_cleanup(&port);
+        assert_eq!(port.view().account_email, None);
+        port.shutdown();
     }
 
     #[test]
@@ -4664,7 +4757,7 @@ mod tests {
     #[test]
     fn poll_repaint_is_bounded_to_pending_worker_states() {
         assert_eq!(poll_repaint_after(&AccountView::signed_out()), None, "an idle window must not schedule frames");
-        assert_eq!(poll_repaint_after(&signed_in_view("alice".into())), Some(IDENTITY_POLL_INTERVAL));
+        assert_eq!(poll_repaint_after(&signed_in_view("alice".into(), None)), Some(IDENTITY_POLL_INTERVAL));
         assert_eq!(poll_repaint_after(&AccountView { sign_in_state: SignInState::Expired, ..AccountView::signed_out() }), None);
         assert_eq!(poll_repaint_after(&AccountView { sign_in_state: SignInState::Failed, ..AccountView::signed_out() }), None);
         for state in [SignInState::Starting, SignInState::Waiting] {

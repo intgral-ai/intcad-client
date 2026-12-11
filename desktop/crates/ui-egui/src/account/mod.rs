@@ -99,7 +99,7 @@ pub struct OwnModelView {
 }
 
 /// What the account UI shows. Only a host-composed [`AccountPort`] makes these values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountView {
     pub signed_in: bool,
     /// Show the explicit sign-in action; false without account support or during unconfirmed cleanup.
@@ -118,18 +118,56 @@ pub struct AccountView {
     /// The latest sign-out cleanup failed. The process stays fail-closed until a retry confirms it.
     pub sign_out_error: Option<RefusalCode>,
     pub account_label: Option<String>,
+    /// The provider display email from the identity record; `None` when unknown. It is display
+    /// data only: never log it, and [`AccountView`]'s `Debug` prints only whether one is known.
+    pub account_email: Option<String>,
     /// Credits a new billed operation may use; `None` when not known.
     pub available: Option<u64>,
     /// Credits held for operations still settling.
     pub held: u64,
     /// Held credits are still settling; say so beside the available amount.
     pub settling: bool,
+    /// When the last credit snapshot was taken, in seconds since the Unix epoch; `None` before
+    /// the first snapshot.
+    pub credits_at: Option<Timestamp>,
+    /// The last credit snapshot could not be refreshed; show it as not updated.
+    pub credits_stale: bool,
+    /// A credit refresh is due or running, so a bounded repaint is scheduled.
+    pub credits_refreshing: bool,
     /// Plain chat may run (an online, authorized session and an available model).
     pub chat_available: bool,
     /// Why billed tools are refused now, if they are.
     pub tool_blocked: Option<RefusalCode>,
     /// The own-model label, displayed separately from the product account.
     pub own_model_label: Option<String>,
+}
+
+impl std::fmt::Debug for AccountView {
+    /// The display email is person data: print only whether one is known, never its value.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccountView")
+            .field("signed_in", &self.signed_in)
+            .field("sign_in_visible", &self.sign_in_visible)
+            .field("sign_in_state", &self.sign_in_state)
+            .field("sign_in_prompt", &self.sign_in_prompt)
+            .field("sign_in_error", &self.sign_in_error)
+            .field("sign_out_pending", &self.sign_out_pending)
+            .field("sign_out_recovery", &self.sign_out_recovery)
+            .field("sign_out_error", &self.sign_out_error)
+            .field("account_label", &self.account_label)
+            .field("account_email", &self.account_email.as_ref().map(|_| "<redacted>"))
+            .field("available", &self.available)
+            .field("held", &self.held)
+            .field("settling", &self.settling)
+            .field("credits_at", &self.credits_at)
+            .field("credits_stale", &self.credits_stale)
+            .field("credits_refreshing", &self.credits_refreshing)
+            .field("chat_available", &self.chat_available)
+            .field("tool_blocked", &self.tool_blocked)
+            .field("own_model_label", &self.own_model_label)
+            .finish()
+    }
 }
 
 impl AccountView {
@@ -145,9 +183,13 @@ impl AccountView {
             sign_out_recovery: false,
             sign_out_error: None,
             account_label: None,
+            account_email: None,
             available: None,
             held: 0,
             settling: false,
+            credits_at: None,
+            credits_stale: false,
+            credits_refreshing: false,
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthRequired),
             own_model_label: None,
@@ -166,9 +208,13 @@ impl AccountView {
             sign_out_recovery: false,
             sign_out_error: None,
             account_label: None,
+            account_email: None,
             available: None,
             held: 0,
             settling: false,
+            credits_at: None,
+            credits_stale: false,
+            credits_refreshing: false,
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthUnavailable),
             own_model_label: None,
