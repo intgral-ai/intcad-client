@@ -1460,7 +1460,9 @@ fn tickets_closed_tab_leaves_the_reload_queue() {
     ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
     ui::tickets::test_reload_after_delivery(&mut goal.app, &opened);
     assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 2, "one request per path");
-    ui::documents::close(&mut goal.app, 1, true);
+    let index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.path.as_deref() == Some(opened[0].as_str())).unwrap();
+    ui::documents::close(&mut goal.app, index, true);
     assert!(!ui::tickets::test_reload_queue(&goal.app).iter().any(|(path, _)| path == &opened[0]),
         "closing a tab removes its queued request");
     let tabs = ui::documents::open_sessions(&goal.app).len();
