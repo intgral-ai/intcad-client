@@ -1338,6 +1338,9 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     for (key, value) in [
         ("user.name", "IntCAD Test"),
         ("user.email", "test@example.invalid"),
+        // Before `apply_init` commits, so no detached automatic maintenance races the removal.
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
     ] {
         assert!(
             std::process::Command::new("git")
@@ -1789,6 +1792,17 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         .output()
         .unwrap();
     assert!(cloned.status.success());
+    // The clone commits later; keep detached automatic maintenance out of its `.git` too.
+    for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&clone)
+                .args(["config", key, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let fetched = std::process::Command::new("git")
         .current_dir(&clone)
         .args(["fetch", "-q", "origin"])
