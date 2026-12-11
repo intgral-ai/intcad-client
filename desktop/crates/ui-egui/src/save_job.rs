@@ -71,7 +71,7 @@ pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
     let path = crate::documents::open_sessions(app).into_iter()
         .find(|session| session.uid == session_uid)
         .and_then(|session| session.path.clone());
-    let root = crate::tickets::root(app);
+    let root = if path.is_none() { crate::tickets::root(app) } else { None };
     app.saving = Some(Saving { command: "file.save", session_uid, path, root, done });
 }
 
@@ -195,7 +195,7 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
             } else {
                 app.session.path.clone()
             };
-            let root = crate::tickets::root(app);
+            let root = if path.is_none() { crate::tickets::root(app) } else { None };
             app.saving = Some(Saving { command, session_uid: app.session.uid, path, root, done: rx });
             return true;
         }
