@@ -528,7 +528,7 @@ mod tests {
         let meta = serde_json::to_string(&IdentityMeta::from_record(&record(Some("name@example.com")))).unwrap();
         let decoded: IdentityMeta = serde_json::from_str(&meta).unwrap();
         assert!(decoded.valid());
-        assert_eq!(decoded.email.as_deref(), Some("name@example.com"));
+        assert!(decoded.email.as_deref() == Some("name@example.com"), "the email must round-trip");
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn debug_does_not_print_the_email() {
         let debug = format!("{:?}", record(Some("name@example.com")));
-        assert!(!debug.contains("name@example.com"), "{debug}");
+        assert!(!debug.contains("name@example.com"), "the record Debug output must not contain the email");
         assert!(debug.contains("email: true"), "{debug}");
     }
 }

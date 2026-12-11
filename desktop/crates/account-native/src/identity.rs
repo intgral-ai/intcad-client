@@ -262,12 +262,30 @@ pub struct IdentityLogoutFence {
     id: [u8; 16],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum IdentityStatus {
     SignedOut,
     Recovering,
     Active { account_id: String, login_generation: u64, token_generation: u64, expires_at_unix: u64, email: Option<String> },
     PendingVerification { account_id: String },
+}
+
+impl fmt::Debug for IdentityStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignedOut => formatter.write_str("SignedOut"),
+            Self::Recovering => formatter.write_str("Recovering"),
+            Self::Active { account_id, login_generation, token_generation, expires_at_unix, email } => formatter
+                .debug_struct("Active")
+                .field("account_id", account_id)
+                .field("login_generation", login_generation)
+                .field("token_generation", token_generation)
+                .field("expires_at_unix", expires_at_unix)
+                .field("email", &email.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::PendingVerification { account_id } => formatter.debug_struct("PendingVerification").field("account_id", account_id).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -978,7 +996,7 @@ impl IdentityLifecycle {
         if response.provider_account_id != old.provider_account_id {
             return Err(IdentityError::SessionChanged);
         }
-        if let Some(email) = response.email {
+        if let Some(email) = response.email.filter(|email| valid_display_email(email)) {
             old.email = Some(email);
         }
         let access = response.access_token.expose_secret();
@@ -1514,7 +1532,7 @@ mod tests {
     use crate::identity_store::StoredIdentity;
     use crate::identity_transport::RefreshResponse;
 
-    use super::IdentityLifecycle;
+    use super::{IdentityLifecycle, IdentityStatus};
 
     fn record(email: Option<&str>) -> StoredIdentity {
         StoredIdentity {
@@ -1547,12 +1565,33 @@ mod tests {
     #[test]
     fn refresh_replaces_the_email() {
         let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(Some("new@example.com")), 1_000).unwrap();
-        assert_eq!(rotated.email.as_deref(), Some("new@example.com"));
+        assert!(rotated.email.as_deref() == Some("new@example.com"), "a valid refresh email must replace the stored email");
     }
 
     #[test]
     fn refresh_keeps_the_email_when_the_response_has_none() {
         let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(None), 1_000).unwrap();
-        assert_eq!(rotated.email.as_deref(), Some("old@example.com"));
+        assert!(rotated.email.as_deref() == Some("old@example.com"), "a refresh without an email must keep the stored email");
+    }
+
+    #[test]
+    fn refresh_keeps_the_email_when_the_response_email_is_invalid() {
+        let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(Some("no-at-sign")), 1_000).unwrap();
+        assert!(rotated.email.as_deref() == Some("old@example.com"), "an invalid refresh email must keep the stored email");
+    }
+
+    #[test]
+    fn status_debug_does_not_print_the_email() {
+        let active = |email: Option<&str>| IdentityStatus::Active {
+            account_id: "account".to_owned(),
+            login_generation: 1,
+            token_generation: 1,
+            expires_at_unix: 700,
+            email: email.map(str::to_owned),
+        };
+        let debug = format!("{:?}", active(Some("name@example.com")));
+        assert!(!debug.contains("name@example.com"), "status Debug must not contain the email");
+        assert!(debug.contains("email: Some(\"<redacted>\")"), "status Debug must only show that an email is present: {debug}");
+        assert!(format!("{:?}", active(None)).contains("email: None"), "status Debug must show when no email is stored");
     }
 }

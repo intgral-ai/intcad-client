@@ -255,8 +255,14 @@ mod tests {
     fn parse_success_reads_the_user_email() {
         let with_email = parse_success(&body(Some("name@example.com"))).unwrap();
         assert_eq!(with_email.provider_account_id, "user_01");
-        assert_eq!(with_email.email.as_deref(), Some("name@example.com"));
+        assert!(with_email.email.as_deref() == Some("name@example.com"), "a valid user email must be read");
         let without_email = parse_success(&body(None)).unwrap();
-        assert_eq!(without_email.email, None);
+        assert!(without_email.email.is_none(), "a missing user email must stay empty");
+    }
+
+    #[test]
+    fn parse_success_ignores_an_invalid_user_email() {
+        let invalid_email = parse_success(&body(Some("no-at-sign"))).unwrap();
+        assert!(invalid_email.email.is_none(), "an invalid user email must not be carried into the refresh response");
     }
 }
