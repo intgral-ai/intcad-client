@@ -193,6 +193,16 @@ fn data_folder() -> Option<PathBuf> {
     folder.map(|folder| folder.join("assistant-web-view"))
 }
 
+/// What tells the page its state: first the language and direction it lays out in, so a Hebrew or
+/// Arabic page runs from the right with Latin names in their place (#122), then the state.
+fn page_script(language: &str, state: &str) -> String {
+    let lang = solidcraft_ui_egui::i18n::effective_language(language);
+    let dir = if solidcraft_ui_egui::i18n::right_to_left(lang) { "rtl" } else { "ltr" };
+    format!(
+        "document.documentElement.lang={lang:?};document.documentElement.dir={dir:?};window.__assistantHost&&window.__assistantHost.state({state})"
+    )
+}
+
 /// Whether this run's window can hold the web view at all.
 fn available() -> bool {
     // On Linux the view is a child of an X11 window; a native Wayland window has no such child.
@@ -334,7 +344,7 @@ pub struct AssistantWeb {
     /// The colour last put behind the page, where the view is not seen through.
     backed: Option<egui::Color32>,
     shown: bool,
-    /// The state the page was last told, to tell it only changes.
+    /// What the page was last told (its language, direction and state), to tell it only changes.
     told: String,
     /// The page has the keyboard.
     focused: bool,
@@ -487,7 +497,8 @@ impl AssistantWeb {
             Page::Assistant => web::state(solve),
             Page::Tickets => solidcraft_ui_egui::tickets::page_state(solve),
         };
-        if state != self.told {
+        let script = page_script(&solve.preferences.language, &state);
+        if script != self.told {
             // Before the page hears of a picture, the host can serve it.
             if let Ok(mut held) = self.pictures.lock() {
                 *held = match self.page {
@@ -497,9 +508,9 @@ impl AssistantWeb {
                 .into_iter()
                 .collect();
             }
-            match view.evaluate_script(&format!("window.__assistantHost&&window.__assistantHost.state({state})")) {
+            match view.evaluate_script(&script) {
                 Ok(()) => {
-                    self.told = state;
+                    self.told = script;
                     #[cfg(target_os = "linux")]
                     self.at_work.set(true);
                 }
@@ -1220,6 +1231,20 @@ mod tests {
         let second = super::start_gtk();
         assert_eq!(first, second, "the second web view sees the first one's start");
         assert_eq!(super::GTK_STARTS.load(std::sync::atomic::Ordering::SeqCst), 1, "GTK is started once");
+    }
+
+    /// The page lays out in the app's language: from the right in Hebrew and Arabic, from the left
+    /// otherwise, and "system" follows the system language (#122).
+    #[test]
+    fn the_page_is_told_its_language_and_direction_before_its_state() {
+        for (language, lang, dir) in [("he", "he", "rtl"), ("ar", "ar", "rtl"), ("en", "en", "ltr"), ("zh", "zh", "ltr")] {
+            let script = page_script(language, "{}");
+            assert!(script.contains(&format!("document.documentElement.lang={lang:?}")), "{language}: {script}");
+            assert!(script.contains(&format!("document.documentElement.dir={dir:?}")), "{language}: {script}");
+            assert!(script.ends_with("window.__assistantHost&&window.__assistantHost.state({})"), "{language}: {script}");
+        }
+        // The host tells the page again when the script changes: a language change alone does.
+        assert_ne!(page_script("he", "{}"), page_script("en", "{}"));
     }
 
     #[cfg(target_os = "linux")]
