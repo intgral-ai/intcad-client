@@ -1392,6 +1392,87 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
 }
 
 #[test]
+fn tickets_delivery_removing_the_open_design_closes_its_tab() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    std::sync::Arc::make_mut(&mut changed.doc).name = "Frame".into();
+    let replacement = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[
+        ("Box.sc".into(), None),
+        ("Frame.sc".into(), Some(replacement)),
+    ]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "replace design\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap();
+    let state = goal.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({
+        "type": "ticket_work_items_compare_prepare", "context": context, "comparison": comparison,
+    })).unwrap();
+    let state = goal.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
+        .unwrap_or_else(|| panic!("the replacement candidate is ready: {state}")).to_string();
+    goal.send(json!({
+        "type": "ticket_work_items_delivery_confirm", "context": context, "comparison": comparison,
+        "targetTip": main, "tree": candidate,
+    })).unwrap();
+
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the removed design's tab did not settle");
+        std::thread::yield_now();
+    }
+    assert!(!goal.root.join("Box.sc").exists());
+    assert_ne!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+    assert!(goal.git.status().unwrap().is_empty());
+}
+
+#[test]
+fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
+    let mut goal = Goal::with_branches(&[]);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    let features = goal.app.session.doc.features.len();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    let error = goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(goal.app.session.is_dirty());
+    assert_eq!(goal.app.session.doc.features.len(), features);
+
+    let (mut undo, history) = delivered_history();
+    undo.git.text(&["checkout", "-q", "main"]).unwrap();
+    undo.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    let dirty_features = undo.app.session.doc.features.len();
+    let preview = delivery_preview(&mut undo, &history);
+    let error = undo.send(preview.clone()).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    let mut restore = preview;
+    restore["change"] = json!({"operation": "restore", "version": "delivery", "path": "Box.sc"});
+    let error = undo.send(restore).unwrap_err();
+    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(undo.app.session.is_dirty());
+    assert_eq!(undo.app.session.doc.features.len(), dirty_features);
+}
+
+#[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
     let task = format!("refs/heads/task/{}", "goal");

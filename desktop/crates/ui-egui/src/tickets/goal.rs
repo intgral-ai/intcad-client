@@ -422,6 +422,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
     }
+    if matches!(operation, DeliveryPreview | DeliveryConfirm)
+        && let Some(root) = super::root(app)
+        && let Some(blocker) = super::session_update_blocker(app, &root, field("target"))
+    {
+        return Err(blocker);
+    }
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
