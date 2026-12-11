@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::credentials::{MAX_ACCOUNT_BYTES, has_control, safe_token};
 use crate::device_code::WORKOS_TOKEN_URL;
+use crate::display_email::display_email;
 use crate::form::form_encode;
 use crate::http::Secret;
 
@@ -33,6 +34,7 @@ pub struct RefreshResponse {
     pub refresh_token: Secret,
     pub provider_account_id: String,
     pub expires_in: Option<Duration>,
+    pub email: Option<String>,
 }
 
 impl fmt::Debug for RefreshResponse {
@@ -43,6 +45,7 @@ impl fmt::Debug for RefreshResponse {
             .field("refresh_token", &"<redacted>")
             .field("provider_account_id", &self.provider_account_id)
             .field("expires_in", &self.expires_in)
+            .field("email", &self.email.is_some())
             .finish()
     }
 }
@@ -158,7 +161,8 @@ fn parse_success(body: &[u8]) -> Result<RefreshResponse, RefreshTransportError> 
         .ok_or(RefreshTransportError::Protocol)?
         .to_owned();
     let expires_in = value.get("expires_in").and_then(Value::as_u64).filter(|seconds| (1..=3600).contains(seconds)).map(Duration::from_secs);
-    Ok(RefreshResponse { access_token, refresh_token, provider_account_id, expires_in })
+    let email = display_email(&value);
+    Ok(RefreshResponse { access_token, refresh_token, provider_account_id, expires_in, email })
 }
 
 fn required_secret(value: &Value, field: &str) -> Result<Secret, RefreshTransportError> {
@@ -227,4 +231,38 @@ pub(crate) fn map_refresh_http_error(error: ureq::Error) -> RefreshHttpError {
 pub(crate) fn parse_retry_after(value: &str) -> Option<Duration> {
     let seconds: u64 = value.trim().parse().ok()?;
     (seconds <= MAX_RETRY_AFTER_SECONDS).then(|| Duration::from_secs(seconds))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::parse_success;
+
+    fn body(email: Option<&str>) -> Vec<u8> {
+        let mut value = serde_json::json!({
+            "access_token": "access_token_value",
+            "refresh_token": "refresh_token_value",
+            "user": {"id": "user_01"},
+            "expires_in": 600,
+        });
+        if let Some(email) = email {
+            value["user"]["email"] = serde_json::json!(email);
+        }
+        value.to_string().into_bytes()
+    }
+
+    #[test]
+    fn parse_success_reads_the_user_email() {
+        let with_email = parse_success(&body(Some("name@example.com"))).unwrap();
+        assert_eq!(with_email.provider_account_id, "user_01");
+        assert!(with_email.email.as_deref() == Some("name@example.com"), "a valid user email must be read");
+        let without_email = parse_success(&body(None)).unwrap();
+        assert!(without_email.email.is_none(), "a missing user email must stay empty");
+    }
+
+    #[test]
+    fn parse_success_ignores_an_invalid_user_email() {
+        let invalid_email = parse_success(&body(Some("no-at-sign"))).unwrap();
+        assert!(invalid_email.email.is_none(), "an invalid user email must not be carried into the refresh response");
+    }
 }

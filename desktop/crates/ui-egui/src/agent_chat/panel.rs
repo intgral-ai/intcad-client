@@ -267,6 +267,7 @@ pub(crate) fn centre_preferred(_app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    let return_focus = crate::account::take_prompt_focus_return(app, &ctx, crate::account::PromptContext::Chat);
     let gap = crate::shell::SHELL_GAP;
     let available = ui.available_rect_before_wrap();
     app.agent_chat.dock_space = Some(available);
@@ -303,12 +304,23 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     // takes every press on it): inside the gap the room keeps around the box, which stays put.
     let grip = ctx.global_style().interaction.resize_grab_radius_side.min(gap);
     let width = wanted.min(bounds.width().max(0.0));
+    let t = Tokens::get();
+    let card = Container::new(&ctx, Surface::Popup);
+    let frame = card
+        .frame(&ctx, t.dialog_body, crate::frame::Side::Left)
+        .inner_margin(egui::Margin::symmetric(t.space_12 as i8, t.space_6 as i8))
+        .shadow(egui::Shadow::NONE);
+    let margin = frame.total_margin().sum();
+    let prompt_height = (t.control_height + margin.y).ceil();
+    let reserve = prompt_height + grip + t.space_4;
+    let show_prompt = width > margin.x && bounds.height() >= CENTRE_HEIGHT + reserve && crate::account::has_product_prompt(app);
+    let height_limit = if show_prompt { bounds.height() - reserve } else { bounds.height() }.max(0.0);
     // A height the person set is as tall as the page may be: it lays out to the view it is given.
     let (height, most) = if set.1 > 0.0 {
-        let height = set.1.max(CENTRE_HEIGHT).min(bounds.height().max(0.0));
+        let height = set.1.max(CENTRE_HEIGHT).min(height_limit);
         (height, height)
     } else {
-        let most = (window.height() / 2.0).min(bounds.height()).max(0.0);
+        let most = (window.height() / 2.0).min(height_limit);
         (app.agent_chat.web_height.unwrap_or(CENTRE_HEIGHT).min(most), most)
     };
     app.agent_chat.web_centre = Some(most);
@@ -332,11 +344,26 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     let view = if app.agent_chat.web_clips { Rect::from_min_max(pos2(rect.left(), bounds.bottom() - most), rect.right_bottom()) } else { rect };
     app.agent_chat.web_reveal = app.agent_chat.web_clips.then_some(height);
     // A layer of its own over the view, so a menu or a sheet over it hides the native view. It
-    // holds only what is shown: above it the window's own view takes the pointer.
+    // also holds the prompt above the top drag grip. A host that clips only shows the foot of
+    // `view` inside `rect`, so the reserved part of that native view does not cover the prompt.
     let edges = Rect::from_min_max(pos2(rect.left() - grip, rect.top() - grip), pos2(rect.right() + grip, rect.bottom()));
-    Container::new(&ctx, Surface::Viewport).area(Id::new("sc_agent_chat_centre")).fixed_pos(edges.min).show(&ctx, |ui| {
+    let prompt_bottom = edges.top() - t.space_4;
+    let prompt = show_prompt.then(|| Rect::from_min_size(pos2(rect.left(), prompt_bottom - prompt_height), vec2(width, prompt_height)));
+    let top = prompt.map_or(edges.top(), |prompt| prompt.top());
+    Container::new(&ctx, Surface::Viewport).area(Id::new("sc_agent_chat_centre")).fixed_pos(pos2(edges.left(), top)).show(&ctx, |ui| {
         ui.allocate_rect(edges, Sense::hover());
         centre_edges(app, ui, rect, grip, bounds);
+        let anchor = ui.interact(rect, Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
+        if let Some(prompt) = prompt {
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("sc_agent_chat_centre_prompt").max_rect(prompt));
+            child.set_clip_rect(child.clip_rect().intersect(prompt));
+            card.show_frame(&mut child, frame, prompt, |ui| {
+                crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat);
+            });
+        }
         web::place(app, ui, view);
     });
     crate::scenario::publish_rect("agent_chat:panel", rect);
@@ -901,6 +928,7 @@ fn dock_drag(app: &mut SolveApp, ui: &egui::Ui, drag: &egui::Response, left: boo
 /// Deliberately not a conversation: the conversation has one interface, the page.
 #[cfg(not(target_arch = "wasm32"))]
 fn unavailable(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
     let problem = app.agent_chat.web_problem.unwrap_or(web::Problem::Failed);
     let (title, body, settings, page, retry) = match problem {
         web::Problem::NativeWayland => (
@@ -942,21 +970,20 @@ fn unavailable(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
         });
         crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat);
+        // No page and no composer here: the panel itself takes the keyboard back. The anchor
+        // stands every frame: egui drops focus for a widget it no longer sees.
+        let anchor = ui.interact(ui.max_rect(), Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
     });
-}
-
-/// Whether the production native shell shows its own product-account prompt above the web view.
-/// It reads the cached account snapshot only; no port call happens on a paint pass.
-#[cfg(not(target_arch = "wasm32"))]
-fn web_sign_in_needed(app: &SolveApp) -> bool {
-    app.account.is_installed() && app.account.view().product_sign_in_required()
 }
 
 /// Reserve a visible strip above the native web view for the local sign-in prompt. The web view
 /// is placed below this strip, so the prompt cannot be hidden underneath it.
 #[cfg(not(target_arch = "wasm32"))]
 fn web_sign_in_strip(app: &mut SolveApp, ui: &mut egui::Ui, rect: &mut Rect) {
-    if !web_sign_in_needed(app) || rect.height() <= 0.0 {
+    if rect.height() <= 0.0 {
         return;
     }
     let t = Tokens::get();
@@ -977,6 +1004,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
     // conversation and the message box.
     #[cfg(not(target_arch = "wasm32"))]
     if web::active(app, ui.ctx()) {
+        let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
         if app.agent_chat.detection.is_none() && app.agent_chat.detecting.is_none() {
             refresh(app, ui.ctx());
         }
@@ -984,6 +1012,12 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
         // app's own entry, so it stays above the page and never becomes model authentication.
         let mut rect = ui.available_rect_before_wrap();
         web_sign_in_strip(app, ui, &mut rect);
+        // The page owns the composer, so the panel itself is the return target. The anchor stands
+        // every frame: egui drops focus for a widget it no longer sees.
+        let anchor = ui.interact(rect, Id::new("agent_chat:panel"), Sense::focusable_noninteractive());
+        if return_focus {
+            anchor.request_focus();
+        }
         ui.allocate_rect(rect, Sense::hover());
         // Floating, the strip at the panel's inner edge stays the app's: it is what one drags to
         // make the panel wider, and a native view over it would take the drag.
@@ -1023,6 +1057,7 @@ fn body(app: &mut SolveApp, ui: &mut egui::Ui, left: bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn desktop_body(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let return_focus = crate::account::take_prompt_focus_return(app, ui.ctx(), crate::account::PromptContext::Chat);
     if app.agent_chat.detection.is_none() && app.agent_chat.detecting.is_none() {
         refresh(app, ui.ctx());
     }
@@ -1055,6 +1090,10 @@ fn desktop_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     // The product account is separate from the selected agent/model's own authentication.
     if crate::account::show_product_prompt(app, ui, crate::account::PromptContext::Chat) {
         ui.add_space(crate::theme::Tokens::get().space_8);
+    }
+    if return_focus {
+        // The prompt disappears after sign-in: the composer is the conversation's first control.
+        ui.memory_mut(|memory| memory.request_focus(Id::new("sc_agent_chat_input")));
     }
     if state == State::NeedsAuth {
         inset(ui, |ui| auth_box(app, ui));
@@ -1402,7 +1441,7 @@ fn switcher(app: &mut SolveApp, ui: &mut egui::Ui) {
                             hint: tr("ui.agent_chat_model_search"),
                             choices: &choices,
                             custom,
-                            note: app.agent_chat.models_note.as_deref(),
+                            note: app.agent_chat.models_note.as_ref().map(crate::i18n::Phrase::words).as_deref(),
                             open_group: open.as_deref(),
                             enabled: true,
                         },
@@ -1452,7 +1491,12 @@ const FLATPAK_OVERRIDE: &str = "flatpak override --user ai.intgral.intcad --file
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn no_agents_message() -> String {
-    if std::env::var_os("FLATPAK_ID").is_some() { tr("ui.agent_chat_flatpak_none_found") } else { tr("ui.agent_chat_none_found") }.to_string()
+    no_agents_phrase().words()
+}
+
+/// [`no_agents_message`], worded where it is shown.
+pub(super) fn no_agents_phrase() -> crate::i18n::Phrase {
+    crate::i18n::Phrase::id(if std::env::var_os("FLATPAK_ID").is_some() { "ui.agent_chat_flatpak_none_found" } else { "ui.agent_chat_none_found" })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2052,7 +2096,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
                         ui.label(RichText::new(tr("ui.agent_chat_skill_binding_stale")).color(t.warning).size(t.font_caption));
                     }
                     if let Some(terminal) = terminal {
-                        ui.label(RichText::new(terminal).color(t.text_dim).size(t.font_caption));
+                        ui.label(RichText::new(terminal.words()).color(t.text_dim).size(t.font_caption));
                         #[cfg(not(target_arch = "wasm32"))]
                         if app.agent_chat.task.is_some() {
                             let button = ui_kit::button(ui, tr("ui.agent_chat_task_revalidate"), ui_kit::Button::Small);
@@ -2080,7 +2124,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
             Item::Permission { title, options, answer: given, .. } => {
                 ui_kit::assistant_approval(ui, &trf("ui.agent_chat_permission", &[("title", title)]), |ui| match given {
                     Some(a) => {
-                        ui.label(RichText::new(trf("ui.agent_chat_answered", &[("option", a)])).color(t.text_dim));
+                        ui.label(RichText::new(trf("ui.agent_chat_answered", &[("option", &a.words())])).color(t.text_dim));
                     }
                     None => {
                         ui_kit::assistant_actions(ui, |ui| {
@@ -2165,7 +2209,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
             }
             Item::Notice { text, error } => {
                 ui_kit::assistant_banner(ui, if *error { ui_kit::AssistantTone::Error } else { ui_kit::AssistantTone::Neutral }, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(if *error { t.error } else { t.text_dim })).wrap());
+                    ui.add(egui::Label::new(RichText::new(text.words()).color(if *error { t.error } else { t.text_dim })).wrap());
                 });
             }
             // The sentence says it all here; the ways out the page offers with it are the page's.
@@ -2188,8 +2232,10 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     // The turn's changes so far, while it runs on a copy of the design: the card to come.
     #[cfg(any(not(target_arch = "wasm32"), test))]
-    if let Some((words, computing)) = super::review::progress(&app.agent_chat) {
-        running_review_card(ui, &words, computing);
+    if let Some((last, total, computing)) = super::review::progress(&app.agent_chat) {
+        let units = summary::Units { units: &app.session.doc.units, decimals: app.preferences.length_decimals };
+        let words: Vec<String> = last.iter().map(|step| step.words(units)).collect();
+        running_review_card(ui, &words, total, computing);
     }
     match review_action {
         Some((id, true)) => {
@@ -2206,7 +2252,7 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if revalidate_task && let Err(error) = super::task_runtime::revalidate(app) {
-        app.agent_chat.notice(error, true);
+        app.agent_chat.notice(crate::i18n::Phrase::theirs(error), true);
     }
     let (mut send_now_clicked, mut send_queue_clicked) = (false, false);
     let mut remove: Option<usize> = None;
@@ -2340,17 +2386,17 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// The card of a turn still running on a copy of the design: its steps so far and the one
 /// computing, with how long it has taken.
 #[cfg(any(not(target_arch = "wasm32"), test))]
-fn running_review_card(ui: &mut egui::Ui, words: &[String], computing: Option<(f64, String)>) {
-    const SHOWN: usize = 12;
+fn running_review_card(ui: &mut egui::Ui, words: &[String], total: usize, computing: Option<(f64, String)>) {
     let t = Tokens::get();
     ui_kit::assistant_tool_frame(ui, false, |ui| {
         ui.spacing_mut().item_spacing.y = t.space_2;
         ui.label(RichText::new(tr("ui.agent_chat_review_title")).color(t.text).semibold());
-        let skipped = words.len().saturating_sub(SHOWN);
+        // `words`: the newest steps; the others are counted.
+        let skipped = total.saturating_sub(words.len());
         if skipped > 0 {
             ui.label(RichText::new(trf("ui.agent_chat_review_more_steps", &[("n", &skipped.to_string())])).color(t.text_dim).size(t.font_small));
         }
-        for words in words.iter().skip(skipped) {
+        for words in words {
             ui.add(egui::Label::new(RichText::new(format!("• {words}")).color(t.text_dim).size(t.font_small)).wrap());
         }
         if let Some((since, what)) = computing {
@@ -2373,8 +2419,8 @@ fn review_card(ui: &mut egui::Ui, card: &super::review::Card, units: summary::Un
     ui_kit::assistant_tool_frame(ui, false, |ui| {
         ui.spacing_mut().item_spacing.y = t.space_2;
         ui.label(RichText::new(tr("ui.agent_chat_review_title")).color(t.text).semibold());
-        for words in &card.words {
-            ui.add(egui::Label::new(RichText::new(format!("• {words}")).color(t.text_dim).size(t.font_small)).wrap());
+        for step in &card.steps {
+            ui.add(egui::Label::new(RichText::new(format!("• {}", step.words(units))).color(t.text_dim).size(t.font_small)).wrap());
         }
         if card.more > 0 {
             ui.label(RichText::new(trf("ui.agent_chat_review_more_steps", &[("n", &card.more.to_string())])).color(t.text_dim).size(t.font_small));
@@ -2959,13 +3005,13 @@ mod tests {
     #[test]
     fn production_web_shell_reserves_a_visible_sign_in_prompt_for_a_signed_out_desktop() {
         let mut app = crate::test_support::sample_app();
-        assert!(!web_sign_in_needed(&app), "no installed port needs no prompt");
-        app.account = crate::account::State::with_port(Box::new(crate::account::tests::FakeAccountPort::signed_out(Default::default())));
-        assert!(web_sign_in_needed(&app));
         let ctx = crate::fonts::test_context();
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
         crate::scenario::clear_handles();
         let mut rect = egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(580.0, 380.0));
+        crate::test_support::frame(&ctx, input.clone(), |ui| web_sign_in_strip(&mut app, ui, &mut rect));
+        assert_eq!(rect.top(), 20.0, "no installed port needs no prompt");
+        app.account = crate::account::State::with_port(Box::new(crate::account::tests::FakeAccountPort::signed_out(Default::default())));
         let mut output = crate::test_support::frame(&ctx, input, |ui| {
             web_sign_in_strip(&mut app, ui, &mut rect);
         });

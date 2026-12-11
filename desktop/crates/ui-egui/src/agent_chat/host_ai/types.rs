@@ -227,6 +227,11 @@ impl AiError {
         crate::i18n::tr(self.message_id).to_string()
     }
 
+    /// [`Self::message`], worded where it is shown (#122).
+    pub fn phrase(&self) -> crate::i18n::Phrase {
+        crate::i18n::Phrase::id(self.message_id)
+    }
+
     pub fn details(&self) -> &AiErrorDetails {
         &self.details
     }

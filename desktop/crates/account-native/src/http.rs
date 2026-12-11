@@ -1301,7 +1301,7 @@ impl<T: Transport> HttpAccountService<T> {
     }
 
     /// Read one authenticated `/v1/status` snapshot and return the exact server account id with it.
-    fn status_snapshot(&self) -> Result<(String, Availability), Refusal> {
+    pub fn status_snapshot(&self) -> Result<(String, Availability), Refusal> {
         self.parse_status_snapshot(&self.status_value()?)
     }
 

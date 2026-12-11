@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use intcad_entitlement::CredentialStore;
 
 use crate::credentials::{CredentialLogoutFence, CredentialSession, MAX_ACCOUNT_BYTES, StagedLogin, safe_token, unavailable};
+use crate::display_email::valid_display_email;
 use crate::http::{Secret, WireConnection};
 use crate::identity_journal::{
     ATTEMPT_MANUAL_RETRY_AVAILABLE, ATTEMPT_MANUAL_RETRY_SPENT, AttemptRecord, CurrentLoginRecord, IdentityJournal, JournalError, RevocationRecord,
@@ -261,12 +262,30 @@ pub struct IdentityLogoutFence {
     id: [u8; 16],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum IdentityStatus {
     SignedOut,
     Recovering,
-    Active { account_id: String, login_generation: u64, token_generation: u64, expires_at_unix: u64 },
+    Active { account_id: String, login_generation: u64, token_generation: u64, expires_at_unix: u64, email: Option<String> },
     PendingVerification { account_id: String },
+}
+
+impl fmt::Debug for IdentityStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignedOut => formatter.write_str("SignedOut"),
+            Self::Recovering => formatter.write_str("Recovering"),
+            Self::Active { account_id, login_generation, token_generation, expires_at_unix, email } => formatter
+                .debug_struct("Active")
+                .field("account_id", account_id)
+                .field("login_generation", login_generation)
+                .field("token_generation", token_generation)
+                .field("expires_at_unix", expires_at_unix)
+                .field("email", &email.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::PendingVerification { account_id } => formatter.debug_struct("PendingVerification").field("account_id", account_id).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -410,7 +429,7 @@ impl IdentityLifecycle {
         expires_at_unix: u64,
         session_binding: &str,
     ) -> Result<(), IdentityError> {
-        self.adopt_login_inner(provider_account_id, None, access_token, refresh_token, issued_at_unix, expires_at_unix, session_binding, || true)
+        self.adopt_login_inner(provider_account_id, None, access_token, refresh_token, issued_at_unix, expires_at_unix, session_binding, None, || true)
     }
 
     /// Adopt an explicit login with the product account that the server already verified.
@@ -425,6 +444,7 @@ impl IdentityLifecycle {
         issued_at_unix: u64,
         expires_at_unix: u64,
         session_binding: &str,
+        email: Option<&str>,
     ) -> Result<(), IdentityError> {
         self.adopt_verified_login_if_current(
             provider_account_id,
@@ -434,6 +454,7 @@ impl IdentityLifecycle {
             issued_at_unix,
             expires_at_unix,
             session_binding,
+            email,
             || true,
         )
     }
@@ -449,6 +470,7 @@ impl IdentityLifecycle {
         issued_at_unix: u64,
         expires_at_unix: u64,
         session_binding: &str,
+        email: Option<&str>,
         current: impl FnOnce() -> bool,
     ) -> Result<(), IdentityError> {
         self.adopt_login_inner(
@@ -459,6 +481,7 @@ impl IdentityLifecycle {
             issued_at_unix,
             expires_at_unix,
             session_binding,
+            email,
             current,
         )
     }
@@ -473,11 +496,13 @@ impl IdentityLifecycle {
         issued_at_unix: u64,
         expires_at_unix: u64,
         session_binding: &str,
+        email: Option<&str>,
         staged_is_current: impl FnOnce() -> bool,
     ) -> Result<(), IdentityError> {
         if !safe_token(provider_account_id, MAX_ACCOUNT_BYTES)
             || verified_account_id.is_some_and(|account| !safe_token(account, MAX_ACCOUNT_BYTES))
             || !safe_token(session_binding, MAX_BINDING_BYTES)
+            || email.is_some_and(|email| !valid_display_email(email))
             || !valid_text(access_token.expose_secret(), MAX_TOKEN_BYTES)
             || !valid_text(refresh_token.expose_secret(), MAX_TOKEN_BYTES)
             || expires_at_unix <= issued_at_unix
@@ -522,6 +547,7 @@ impl IdentityLifecycle {
             issued_at_unix,
             expires_at_unix,
             session_binding: Some(session_binding.to_owned()),
+            email: email.map(str::to_owned),
             pending: true,
         };
         self.observe(login_generation);
@@ -800,6 +826,7 @@ impl IdentityLifecycle {
                     login_generation: record.login_generation,
                     token_generation: record.token_generation,
                     expires_at_unix: record.expires_at_unix,
+                    email: record.email,
                 })
             }
         })();
@@ -968,6 +995,9 @@ impl IdentityLifecycle {
     fn rotated_record(mut old: StoredIdentity, response: RefreshResponse, issued_at_unix: u64) -> Result<StoredIdentity, IdentityError> {
         if response.provider_account_id != old.provider_account_id {
             return Err(IdentityError::SessionChanged);
+        }
+        if let Some(email) = response.email.filter(|email| valid_display_email(email)) {
+            old.email = Some(email);
         }
         let access = response.access_token.expose_secret();
         let refresh = response.refresh_token.expose_secret();
@@ -1490,5 +1520,78 @@ fn lock_file(path: &Path, wait: &LockWait) -> Result<FileLock, IdentityError> {
             Err(TryLockError::WouldBlock) => wait.poll()?,
             Err(TryLockError::Error(_)) => return Err(IdentityError::Busy),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::http::Secret;
+    use crate::identity_store::StoredIdentity;
+    use crate::identity_transport::RefreshResponse;
+
+    use super::{IdentityLifecycle, IdentityStatus};
+
+    fn record(email: Option<&str>) -> StoredIdentity {
+        StoredIdentity {
+            version: 1,
+            domain: "domain".to_owned(),
+            login_generation: 1,
+            token_generation: 1,
+            provider_account_id: "provider_account".to_owned(),
+            verified_account_id: Some("account".to_owned()),
+            access_token: "access".to_owned(),
+            refresh_token: "refresh".to_owned(),
+            issued_at_unix: 100,
+            expires_at_unix: 700,
+            session_binding: Some("binding".to_owned()),
+            pending: false,
+            email: email.map(str::to_owned),
+        }
+    }
+
+    fn response(email: Option<&str>) -> RefreshResponse {
+        RefreshResponse {
+            access_token: Secret::new("rotated_access"),
+            refresh_token: Secret::new("rotated_refresh"),
+            provider_account_id: "provider_account".to_owned(),
+            expires_in: Some(Duration::from_secs(600)),
+            email: email.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn refresh_replaces_the_email() {
+        let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(Some("new@example.com")), 1_000).unwrap();
+        assert!(rotated.email.as_deref() == Some("new@example.com"), "a valid refresh email must replace the stored email");
+    }
+
+    #[test]
+    fn refresh_keeps_the_email_when_the_response_has_none() {
+        let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(None), 1_000).unwrap();
+        assert!(rotated.email.as_deref() == Some("old@example.com"), "a refresh without an email must keep the stored email");
+    }
+
+    #[test]
+    fn refresh_keeps_the_email_when_the_response_email_is_invalid() {
+        let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(Some("no-at-sign")), 1_000).unwrap();
+        assert!(rotated.email.as_deref() == Some("old@example.com"), "an invalid refresh email must keep the stored email");
+    }
+
+    #[test]
+    fn status_debug_does_not_print_the_email() {
+        let active = |email: Option<&str>| IdentityStatus::Active {
+            account_id: "account".to_owned(),
+            login_generation: 1,
+            token_generation: 1,
+            expires_at_unix: 700,
+            email: email.map(str::to_owned),
+        };
+        let debug = format!("{:?}", active(Some("name@example.com")));
+        assert!(!debug.contains("name@example.com"), "status Debug must not contain the email");
+        assert!(debug.contains("email: Some(\"<redacted>\")"), "status Debug must only show that an email is present: {debug}");
+        assert!(format!("{:?}", active(None)).contains("email: None"), "status Debug must show when no email is stored");
     }
 }

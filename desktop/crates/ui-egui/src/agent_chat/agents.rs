@@ -271,10 +271,10 @@ impl Entry {
     }
     /// What to tell someone starting an agent that was found but didn't start (#9034): the reason,
     /// and how to install it again. `None` when nothing was seen wrong.
-    pub fn problem_hint(&self) -> Option<String> {
+    pub fn problem_hint(&self) -> Option<crate::i18n::Phrase> {
         let problem = self.problem.as_deref()?;
         let program = self.argv.first().map(String::as_str).unwrap_or_default();
-        Some(crate::i18n::format(
+        Some(crate::i18n::Phrase::format(
             "ui.agent_chat_reinstall",
             &[("agent", &self.name), ("program", program), ("error", problem), ("install", self.install)],
         ))

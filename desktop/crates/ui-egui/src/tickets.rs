@@ -23,7 +23,9 @@ use intcad_project::project::tickets::{self, Actor, Event, Goal, GoalState, Stat
 
 use crate::SolveApp;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-use crate::i18n::{format as trf, tr};
+// Everything this host words goes to the Tickets page (a web view) or to the Assistant, both of
+// which order right-to-left text themselves: reading order, never egui's display order (#122).
+use crate::i18n::{format_reading as trf, tr_reading as tr};
 
 /// What the host keeps between frames for a Tickets view.
 #[derive(Default)]
@@ -489,10 +491,10 @@ pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
         }
     }
     let text = trf("ui.tickets_start_message", &[("id", &ticket.id), ("title", &ticket.title)]);
-    if let Err(reason) = crate::agent_chat::send_with(app, ctx, text, None)
+    if let Err(reason) = send(app, ctx, text)
         && !reason.is_empty()
     {
-        app.tickets.error = Some(reason);
+        app.tickets.error = Some(reason.reading());
     }
 }
 
@@ -765,6 +767,15 @@ pub fn start_round(app: &mut SolveApp, ctx: &egui::Context, goal: &str, words: &
     ask_assistant(app, ctx, text);
 }
 
+/// Hand the Assistant a message in the person's voice. What the chat words on the way into what
+/// it keeps goes to a web view as well: reading order (#122). Its refusal, which the Tickets page
+/// shows, and its notices are phrases, worded where they are shown.
+#[cfg(not(target_arch = "wasm32"))]
+fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) -> Result<(), crate::i18n::Phrase> {
+    let _words = crate::i18n::reading_order();
+    crate::agent_chat::send_with(app, ctx, text, None)
+}
+
 /// Send the Assistant a message for the person, when an agent is connected.
 #[cfg(not(target_arch = "wasm32"))]
 fn ask_assistant(app: &mut SolveApp, ctx: &egui::Context, text: String) {
@@ -773,10 +784,10 @@ fn ask_assistant(app: &mut SolveApp, ctx: &egui::Context, text: String) {
         app.tickets.refusal = Some(serde_json::json!({ "kind": "offline" }));
         return;
     }
-    if let Err(reason) = crate::agent_chat::send_with(app, ctx, text, None)
+    if let Err(reason) = send(app, ctx, text)
         && !reason.is_empty()
     {
-        app.tickets.error = Some(reason);
+        app.tickets.error = Some(reason.reading());
     }
 }
 
@@ -1006,6 +1017,8 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_state(app: &mut SolveApp) -> String {
     let _language = crate::i18n::scope(&app.preferences.language);
+    // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
+    let _words = crate::i18n::reading_order();
     let project = root(app).is_some();
     refresh(app);
     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
@@ -1270,6 +1283,8 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// and whether the step was taken, so the page shows a success only for a step that was.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result<(), String> {
+    // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
+    let _words = crate::i18n::reading_order();
     let _language = crate::i18n::scope(&app.preferences.language);
     let n = app.tickets.answered.last().map_or(1, |(n, _, _)| n.saturating_add(1));
     if message.len() > MAX_MESSAGE_BYTES {
@@ -1530,10 +1545,10 @@ fn act(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &serde_json:
                 app.tickets.refusal = Some(serde_json::json!({ "kind": "offline" }));
                 return Ok(());
             }
-            if let Err(reason) = crate::agent_chat::send_with(app, ctx, tr("ui.tickets_ask_draft_message").to_string(), None)
+            if let Err(reason) = send(app, ctx, tr("ui.tickets_ask_draft_message").to_string())
                 && !reason.is_empty()
             {
-                app.tickets.error = Some(reason);
+                app.tickets.error = Some(reason.reading());
             }
         }
         other => return Err(format!("unknown action {other}")),
