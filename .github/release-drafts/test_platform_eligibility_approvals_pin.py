@@ -15,18 +15,18 @@ from platform_release_eligibility import verify_platform_release_eligibility
 HERE = Path(__file__).resolve().parent
 APPROVALS = HERE / "platform_eligibility_approvals.json"
 FIXTURES = HERE / "fixtures"
-RECORD = FIXTURES / "platform-release-eligibility-47645199779.json"
-ARCHIVE = FIXTURES / "platform-release-eligibility-47645199779.zip"
-CLIENT_LOCK = FIXTURES / "client-628ad5c-desktop-Cargo.lock"
+RECORD = FIXTURES / "platform-release-eligibility-48664651911.json"
+ARCHIVE = FIXTURES / "platform-release-eligibility-48664651911.zip"
+CLIENT_LOCK = FIXTURES / "client-acfca17-desktop-Cargo.lock"
 CONTRACT = HERE / "client_release_formats.v1.json"
 
 SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
-SOURCE_REVISION = "628ad5cf3336213f5859f098e184078a6e1da869"
-SOURCE_TREE = "21529dbe36c5afcd2881c4002ef4075a43da554b"
-ENGINE = "bf8988db47105666e33d29a5fad32d4d95d857db"
-PLATFORM_RUN = 47645199779
-GATE_JOB = 146085786682
-ARTIFACT = 15988266976
+SOURCE_REVISION = "acfca17121591acb2c7096188ce6679698c72783"
+SOURCE_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
+ENGINE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
+PLATFORM_RUN = 48664651911
+GATE_JOB = 149609126882
+ARTIFACT = 16469545983
 
 
 def digest(raw):
@@ -50,19 +50,19 @@ class ApprovedPlatformPinTest(unittest.TestCase):
         self.assertEqual(pins.gate_job_id, GATE_JOB)
         self.assertEqual(pins.archive_sha256, digest(ARCHIVE.read_bytes()))
         record = pins.record
-        self.assertEqual(record.control_sha, "1932375babb9fe5b8f9905d3db48c58bbbce042b")
+        self.assertEqual(record.control_sha, "721c67ad6462a01b46994260e2f56bb8706ead4c")
         self.assertEqual(record.run_id, PLATFORM_RUN)
         self.assertEqual(
             record.policy_sha256,
-            "6fb1ec68c2829812885dfd84cd5fc3596f8ef568bdf2ec460dd0bc30b339ebb5",
+            "e79c6948bfe0eea72e16937299d2a6c0a9f91b7d715152867213ac74d23274bd",
         )
         self.assertEqual(record.source_revision, ENGINE)
         self.assertEqual(
-            record.source_tree, "deec47961f6b3a7411ac508d4926ddf6be096fa2",
+            record.source_tree, "2efa85c766d2f8210b43e6c76f1912c423da881c",
         )
         self.assertEqual(
             record.source_lock_sha256,
-            "c70683b9fc8614bbefe38149b2047ee2aae4b49ec9493dfdcd12f8e60253d941",
+            "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1",
         )
         self.assertEqual(record.record_sha256, digest(RECORD.read_bytes()))
         # The reviewed fixture itself must satisfy the pinned record and Engine.

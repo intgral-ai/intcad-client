@@ -20,7 +20,7 @@ import linux_build_payload as payload
 CONTROL = "a" * 40
 SOURCE = "b" * 40
 TREE = "c" * 40
-ENGINE = "bf8988db47105666e33d29a5fad32d4d95d857db"
+ENGINE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 LOCK = b"synthetic raw desktop lock bytes\n"
 RUN = 47414539506
 ARTIFACT = 3768310747
@@ -67,8 +67,8 @@ def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=EN
         # Persistence-only producer provenance, not release eligibility.
         "qualification": {
             "commit": engine, "repository": payload.PLATFORM,
-            "run_id": 47258570109, "run_attempt": 1,
-            "artifact_id": 15806466215, "record_sha256": "e" * 64,
+            "run_id": 48622176063, "run_attempt": 1,
+            "artifact_id": 16444314125, "record_sha256": "e" * 64,
         },
         "build": {
             "runner": {
@@ -208,7 +208,7 @@ class PayloadAcceptanceTests(PayloadFixture):
         self.assertEqual(payload.BINARIES, ("intcad", "intcad-cli"))
         self.assertEqual(payload.MEMBERS, ("intcad", "intcad-cli", "inventory.json"))
         self.assertEqual(payload.TARGET, "x86_64-unknown-linux-gnu")
-        self.assertEqual(payload.ENGINE_REVISION, "bf8988db47105666e33d29a5fad32d4d95d857db")
+        self.assertEqual(payload.ENGINE_REVISION, "e8c576e144d40e69d2875eac7c4b4da5d28adede")
 
     def test_returns_only_small_independently_pinned_facts(self):
         facts = self.verify()

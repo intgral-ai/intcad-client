@@ -94,14 +94,23 @@ _ENGINE_SOURCE = re.compile(
 )
 _API = "repos/intgral-ai/intcad-platform/actions/"
 # Exact GitHub signed-download hosts. pipelines is the documented download
-# host; productionresultssa0 is observed for the historical eligibility ZIP
-# and gate-job logs. No wildcard blob or regional alias is accepted.
-_REDIRECT_HOSTS = frozenset({
-    "pipelines.actions.githubusercontent.com",
-    "productionresultssa0.blob.core.windows.net",
-})
+# host. GitHub now redirects eligibility ZIPs and gate-job logs to the bounded
+# productionresultssaN regional family, so only a hostname that fully matches
+# one to three decimal digits is accepted. No wildcard blob, suffix or
+# substring match is allowed.
+_REDIRECT_HOSTS = frozenset({"pipelines.actions.githubusercontent.com"})
+_PRODUCTION_RESULTS_HOST = re.compile(
+    r"productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net"
+)
 _ACCEPT = "application/vnd.github+json"
 _USER_AGENT = "intcad-client-release-admission"
+
+
+def _approved_host(hostname):
+    if hostname in _REDIRECT_HOSTS:
+        return True
+    return (type(hostname) is str
+            and _PRODUCTION_RESULTS_HOST.fullmatch(hostname) is not None)
 
 
 def _approved_redirect(url):
@@ -112,7 +121,7 @@ def _approved_redirect(url):
         return False
     return (target.scheme == "https" and port in (None, 443)
             and target.username is None and target.password is None
-            and target.hostname in _REDIRECT_HOSTS)
+            and _approved_host(target.hostname))
 
 
 class _BoundedGitHubRedirect(HTTPRedirectHandler):
@@ -411,7 +420,7 @@ def provider_fetch(path, limit, token=None):
                      and final_port in (None, 443) and final.username is None
                      and final.password is None
                      and (final.hostname == "api.github.com"
-                          or final.hostname in _REDIRECT_HOSTS),
+                          or _approved_host(final.hostname)),
                      "Platform eligibility provider read failed")
             raw = response.read(limit + 1)
     except (HTTPError, URLError, http.client.HTTPException, OSError) as error:
