@@ -1511,7 +1511,7 @@ fn tickets_recovery_waits_for_a_save_in_this_checkout() {
     ui::save_job::end_test_save(&mut goal.app);
     ui::tickets::tick(&mut goal.app);
     assert!(!ui::tickets::test_recovery_pending(&goal.app), "recovery runs once the save is done");
-    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"]["completed"], true);
+    assert_eq!(ui::tickets::test_recovery_page(&goal.app)["recovered"], "completed");
     ui::tickets::tick(&mut goal.app);
     let until = Instant::now() + Duration::from_secs(10);
     while !goal.app.file_load.idle() {
@@ -1661,8 +1661,13 @@ fn tickets_guard_sees_saves_and_loads_in_this_checkout() {
     let uid = goal.app.session.uid;
     ui::save_job::begin_test_save(&mut goal.app, uid);
     let error = open(&mut goal).unwrap_err();
-    ui::save_job::end_test_save(&mut goal.app);
     assert!(error.contains("Wait for the current save"), "{error}");
+    let mut replacement = Session::default();
+    replacement.path = Some(goal.root.join("Box.sc").to_string_lossy().into_owned());
+    goal.app.session = replacement;
+    let error = open(&mut goal).unwrap_err();
+    assert!(error.contains("Wait for the current save"), "a replaced session's save still holds its file: {error}");
+    ui::save_job::end_test_save(&mut goal.app);
     ui::tickets::test_file_load_busy(&mut goal.app, Some(&goal.root.join("Box.sc").to_string_lossy()));
     let error = open(&mut goal).unwrap_err();
     ui::tickets::test_file_load_busy(&mut goal.app, None);

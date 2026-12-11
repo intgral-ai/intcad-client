@@ -242,14 +242,11 @@ impl FileLoad {
     }
     /// The paths of running and queued file operations, for the Work Items window guard.
     pub fn busy_paths(&self) -> impl Iterator<Item = &str> {
-        let mut paths: Vec<&str> = self.running.iter().map(|running| running.request.path.as_str())
-            .chain(self.queued.iter().map(|request| request.path.as_str()))
-            .collect();
+        let paths = self.running.iter().map(|running| running.request.path.as_str())
+            .chain(self.queued.iter().map(|request| request.path.as_str()));
         #[cfg(feature = "test-support")]
-        if let Some(path) = &self.test_busy_path {
-            paths.push(path);
-        }
-        paths.into_iter()
+        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
+        paths
     }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {

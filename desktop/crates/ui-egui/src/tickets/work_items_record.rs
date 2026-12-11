@@ -71,6 +71,15 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
+    // A save or file load in this checkout may still write the files recovery would replace.
+    // Defer the whole scan; the next frame retries once the writer settles.
+    if crate::save_job::save_in_progress_within(app, &root)
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+        })
+    {
+        return;
+    }
     let key = format!(
         "{}|{}",
         root.display(),
