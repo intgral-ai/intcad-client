@@ -1720,6 +1720,10 @@ fn tickets_guard_sees_saves_and_loads_in_this_checkout() {
     let error = open(&mut goal).unwrap_err();
     assert!(error.contains("Wait for the current save"), "a replaced session's save still holds its file: {error}");
     ui::save_job::end_test_save(&mut goal.app);
+    ui::save_job::begin_test_save_unsaved(&mut goal.app, goal.root.clone());
+    let error = open(&mut goal).unwrap_err();
+    assert!(error.contains("Wait for the current save"), "an unsaved save still holds its project: {error}");
+    ui::save_job::end_test_save(&mut goal.app);
     ui::tickets::test_file_load_busy(&mut goal.app, Some(&goal.root.join("Box.sc").to_string_lossy()));
     let error = open(&mut goal).unwrap_err();
     ui::tickets::test_file_load_busy(&mut goal.app, None);

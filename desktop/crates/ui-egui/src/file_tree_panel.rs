@@ -1153,9 +1153,10 @@ fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context) {
     } else {
         trf("ui.files_reload_dirty", &[("name", &name)])
     };
+    let discard = if request.missing { tr("ui.files_discard_and_close") } else { tr("ui.files_discard_and_reload") };
     let (closed, action) = ui_kit::Confirm::new(egui::Id::new("sc_files_reload"), "revert", tr("ui.files_reload"))
         .tone(ui_kit::Tone::Warning)
-        .actions(tr("ui.files_discard_and_reload"), tr("ui.files_cancel"), None)
+        .actions(discard, tr("ui.files_cancel"), None)
         .show(ctx, true, |ui| {
             ui_kit::text(ui, &message, ui_kit::Text::Note(&message));
         });
