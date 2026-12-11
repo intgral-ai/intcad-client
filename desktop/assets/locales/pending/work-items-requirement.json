@@ -1,0 +1,36 @@
+{
+  "en": {
+    "ui.work_items_requirement_add": "Add volume requirement",
+    "ui.work_items_requirement_heading": "Add a volume requirement",
+    "ui.work_items_requirement_title": "Requirement title",
+    "ui.work_items_requirement_path": "Model",
+    "ui.work_items_requirement_path_hint": "A design file named in the project manifest and present at this goal revision.",
+    "ui.work_items_requirement_maximum": "Maximum volume (mm³)",
+    "ui.work_items_requirement_maximum_hint": "Greater than 0 and at most 1,000,000,000,000 mm³.",
+    "ui.work_items_requirement_create": "Add requirement",
+    "ui.work_items_requirement_cancel": "Cancel",
+    "ui.work_items_requirement_recording": "Recording the volume requirement…",
+    "ui.work_items_requirement_recorded": "Volume requirement recorded locally. The goal now links it.",
+    "ui.work_items_requirement_requires": "requires: {title} (≤ {max} mm³ on {path})",
+    "ui.work_items_requirement_stale": "The goal moved. Refresh and open it again before adding a requirement.",
+    "ui.work_items_requirement_refused": "The volume requirement was not recorded.",
+    "ui.work_items_requirement_uncertain": "The requirement may have been recorded. Do not submit again. Refresh, then inspect the goal and its requirement link."
+  },
+  "zh": {
+    "ui.work_items_requirement_add": "添加体积要求",
+    "ui.work_items_requirement_heading": "添加体积要求",
+    "ui.work_items_requirement_title": "要求标题",
+    "ui.work_items_requirement_path": "模型",
+    "ui.work_items_requirement_path_hint": "项目清单中列出、且在此目标版本中存在的设计文件。",
+    "ui.work_items_requirement_maximum": "最大体积（mm³）",
+    "ui.work_items_requirement_maximum_hint": "大于 0，且不超过 1,000,000,000,000 mm³。",
+    "ui.work_items_requirement_create": "添加要求",
+    "ui.work_items_requirement_cancel": "取消",
+    "ui.work_items_requirement_recording": "正在记录体积要求…",
+    "ui.work_items_requirement_recorded": "体积要求已在本地记录。目标现已链接该要求。",
+    "ui.work_items_requirement_requires": "需要 {title}（≤ {max} mm³，基于 {path}）",
+    "ui.work_items_requirement_stale": "目标已移动。请刷新并重新打开目标后再添加要求。",
+    "ui.work_items_requirement_refused": "体积要求未记录。",
+    "ui.work_items_requirement_uncertain": "该要求可能已被记录。请勿再次提交。刷新后检查目标及其要求链接。"
+  }
+}

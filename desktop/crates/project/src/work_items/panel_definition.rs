@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::value::{RawValue, to_raw_value};
+use serde_json::{json, value::{RawValue, to_raw_value}};
 use sha2::{Digest, Sha256};
 
 use crate::project::tickets::{Host, MAX_TEXT, MAX_TITLE};
 
 use super::{
-    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action, format,
+    ActionError, Discovery, Git, GitError, Item, Link, Lock, WorkItems, WorkItemsError, action, format,
     git::{DefinitionRefError, RefUpdate, Version},
 };
 
@@ -17,6 +17,12 @@ use super::{
 // release notes record the update-ref --stdin flush/deadlock fix. One-shot
 // writers and readers don't need this feature-specific floor.
 const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
+
+/// The largest whole-design volume a person may type, in mm³ (a cubic metre is
+/// 1e9 mm³). The Engine measures millimetres; a larger bound is a typo, not a check.
+pub const MAX_VOLUME_MM3: f64 = 1.0e12;
+
+const REQUIREMENT_PATH: &str = "choose a design file named in the project manifest and present at the goal revision";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +67,106 @@ pub struct EditDefinition {
     pub target: DefinitionPin,
     pub title: String,
     pub description: String,
+}
+
+/// The single typed requirement Decision 6 allows: one whole-design volume bound
+/// linked from a goal. Title, model path and maximum are the person's whole input.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddVolumeRequirement {
+    pub item: String,
+    pub target: DefinitionPin,
+    pub title: String,
+    pub path: String,
+    pub max_mm3: f64,
+}
+
+/// The goal's requirement, as the page displays it from the pinned tip.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeRequirement {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub max_mm3: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RequirementReceipt {
+    pub request: String,
+    #[serde(flatten)]
+    pub result: RequirementResult,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RequirementResult {
+    Recorded {
+        item: String,
+        requirement: String,
+        reference: String,
+        commit: String,
+    },
+    Stale,
+    Refused {
+        error: String,
+    },
+    Uncertain {
+        #[serde(flatten)]
+        publication: RequirementEvidence,
+        error: String,
+    },
+}
+
+impl RequirementResult {
+    pub(super) fn refused(error: impl Into<String>) -> Self {
+        Self::Refused { error: error.into() }
+    }
+
+    pub(super) fn reconcile(&mut self, git: &Git) {
+        if let Self::Uncertain { publication, .. } = self
+            && publication.is_exact_tip(git)
+        {
+            *self = publication.recorded();
+        }
+    }
+}
+
+/// A prepared requirement commit verified before Git was asked to publish it.
+#[derive(Clone, Debug, Serialize)]
+pub struct RequirementEvidence {
+    pub(super) item: String,
+    pub(super) requirement: String,
+    pub(super) reference: String,
+    pub(super) commit: String,
+    #[serde(skip)]
+    pub(super) parent: String,
+    #[serde(skip)]
+    pub(super) goal_blob: String,
+    #[serde(skip)]
+    pub(super) requirement_blob: String,
+}
+
+impl RequirementEvidence {
+    fn is_exact_tip(&self, git: &Git) -> bool {
+        let expected = format!("{}\0{}\0", self.reference, self.commit);
+        git.text(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", &self.reference])
+            .is_ok_and(|target| target == expected)
+            && git.parents(&self.commit).is_ok_and(|parents| parents == [self.parent.as_str()])
+            && git.tree_entry(&self.commit, &Item::path(&self.item))
+                .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.goal_blob))
+            && git.tree_entry(&self.commit, &Item::path(&self.requirement))
+                .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.requirement_blob))
+    }
+
+    fn recorded(&self) -> RequirementResult {
+        RequirementResult::Recorded {
+            item: self.item.clone(),
+            requirement: self.requirement.clone(),
+            reference: self.reference.clone(),
+            commit: self.commit.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -178,11 +284,7 @@ impl Request {
 
     pub(super) fn fingerprint(&self, actor: &str) -> Result<[u8; 32], String> {
         let (title, description) = self.text();
-        if title.len() > MAX_TITLE * 4 || title.chars().count() > MAX_TITLE
-            || title.trim().is_empty() || title.chars().any(char::is_control)
-        {
-            return Err(format!("a title must be one nonempty line of up to {MAX_TITLE} characters"));
-        }
+        validate_title(title)?;
         if description.len() > MAX_TEXT * 4 || description.chars().count() > MAX_TEXT
             || description.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         {
@@ -208,6 +310,46 @@ pub(super) fn actor(host: &Host) -> Result<&str, &'static str> {
     let actor = host.account.as_ref().filter(|_| host.enabled).map(|person| person.account.trim());
     actor.filter(|actor| !actor.is_empty() && actor.len() <= 1024 && !actor.chars().any(char::is_control))
         .ok_or("sign in to record a Work Item definition")
+}
+
+fn validate_title(title: &str) -> Result<(), String> {
+    if title.len() > MAX_TITLE * 4 || title.chars().count() > MAX_TITLE
+        || title.trim().is_empty() || title.chars().any(char::is_control)
+    {
+        return Err(format!("a title must be one nonempty line of up to {MAX_TITLE} characters"));
+    }
+    Ok(())
+}
+
+impl AddVolumeRequirement {
+    pub(super) fn fingerprint(&self, actor: &str) -> Result<[u8; 32], String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(&(actor, self)).map_err(|error| error.to_string())?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.item.len() > 128 || format::safe_id(&self.item).is_err() {
+            return Err("a valid Work Item ID is required".into());
+        }
+        let target = &self.target;
+        if target.reference.len() > 1024 || !target.reference.starts_with("refs/heads/")
+            || !matches!(target.tip.len(), 40 | 64) || !target.tip.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("a local branch and full commit ID are required".into());
+        }
+        validate_title(&self.title)?;
+        if self.path.len() > 1024 || action::safe_path(&self.path).is_err() {
+            return Err(REQUIREMENT_PATH.into());
+        }
+        if !self.max_mm3.is_finite() || self.max_mm3 <= 0.0 || self.max_mm3 > MAX_VOLUME_MM3 {
+            return Err(format!(
+                "a maximum volume must be greater than 0 and at most {} mm³",
+                MAX_VOLUME_MM3
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn refused(error: impl Into<String>) -> WorkItemsError {
@@ -317,6 +459,213 @@ fn edit_bytes(git: &Git, id: &str, parent: &str, path: &str, title: &str, descri
     Ok(bytes)
 }
 
+#[derive(Deserialize)]
+struct ManifestDesigns {
+    #[serde(default)]
+    designs: Vec<String>,
+}
+
+/// The project manifest's design files that are regular files at `tip`, in
+/// manifest order. A select offers only these; free text is never accepted.
+pub(super) fn requirement_models(git: &Git, tip: &str) -> Result<Vec<String>, GitError> {
+    let manifest_path = format!("{}/{}", crate::project::FOLDER, crate::project::MANIFEST);
+    let Some((mode, blob)) = git.tree_entry(tip, &manifest_path)? else { return Ok(Vec::new()) };
+    if mode != "100644" {
+        return Ok(Vec::new());
+    }
+    let bytes = git.history_blob(&blob)?;
+    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(Vec::new()) };
+    let Ok(manifest) = toml::from_str::<ManifestDesigns>(text) else { return Ok(Vec::new()) };
+    let mut models = Vec::new();
+    for design in manifest.designs {
+        if action::safe_path(&design).is_err()
+            || design == manifest_path
+            || design.starts_with(&format!("{}/", crate::project::FOLDER))
+            || models.contains(&design)
+        {
+            continue;
+        }
+        if git.tree_entry(tip, &design)?.is_some_and(|(mode, _)| matches!(mode.as_str(), "100644" | "100755")) {
+            models.push(design);
+        }
+    }
+    Ok(models)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VolumeLimit {
+    path: String,
+    max_mm3: f64,
+}
+
+#[derive(Deserialize)]
+struct TypedVolumeRequirement {
+    volume_limit: VolumeLimit,
+}
+
+/// The goal's single displayed volume requirement, read from the exact tip.
+pub(super) fn volume_requirement(git: &Git, tip: &str, goal: &str) -> Result<Option<VolumeRequirement>, WorkItemsError> {
+    let path = Item::path(goal);
+    let Some(goal_bytes) = git.blob(tip, &path)? else { return Ok(None) };
+    let goal = format::parse_item(&goal_bytes)?;
+    if goal.kind != "goal" {
+        return Ok(None);
+    }
+    let Some(link) = goal.links.iter().find(|link| link.rel == "requires") else { return Ok(None) };
+    let requirement_path = Item::path(&link.id);
+    let Some(requirement_bytes) = git.blob(tip, &requirement_path)? else { return Ok(None) };
+    let requirement = format::parse_item(&requirement_bytes)?;
+    if requirement.id != link.id || requirement.kind != "requirement" {
+        return Ok(None);
+    }
+    let Ok(TypedVolumeRequirement { volume_limit: limit }) =
+        serde_json::from_slice::<TypedVolumeRequirement>(&requirement_bytes)
+    else {
+        return Ok(None);
+    };
+    if !limit.max_mm3.is_finite() || limit.max_mm3 < 0.0 {
+        return Ok(None);
+    }
+    Ok(Some(VolumeRequirement {
+        id: requirement.id,
+        title: requirement.title,
+        path: limit.path,
+        max_mm3: limit.max_mm3,
+    }))
+}
+
+/// Add the single `requires` edge to the goal document without reserializing
+/// its other members; an absent `links` member is added, an existing array is
+/// appended to and keeps every other link's raw bytes.
+fn add_requires_bytes(original: &[u8], id: &str, requirement: &str) -> Result<Vec<u8>, WorkItemsError> {
+    let item = format::parse_item(original)?;
+    if item.id != id || item.kind != "goal" || !item.editable() {
+        return Err(refused("the pinned item is not an editable goal"));
+    }
+    if item.links.iter().any(|link| link.rel == "requires") {
+        return Err(refused("one requirement per goal in this release"));
+    }
+    let mut document: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_slice(original).map_err(format::FormatError::from)?;
+    let mut links: Vec<Box<RawValue>> = match document.get("links") {
+        Some(raw) => serde_json::from_str(raw.get()).map_err(format::FormatError::from)?,
+        None => Vec::new(),
+    };
+    links.push(to_raw_value(&json!({"rel": "requires", "id": requirement})).map_err(format::FormatError::from)?);
+    document.insert("links".into(), to_raw_value(&links).map_err(format::FormatError::from)?);
+    let mut bytes = serde_json::to_vec_pretty(&document).map_err(format::FormatError::from)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn verify_requirement_candidate(
+    git: &Git, commit: &str, parent: &str, goal_path: &str, goal_bytes: &[u8],
+    requirement_path: &str, requirement_bytes: &[u8],
+) -> Result<(), WorkItemsError> {
+    let changed = git.output(&["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", parent, commit])?;
+    let mut expected = [goal_path, requirement_path];
+    expected.sort_unstable();
+    if git.parents(commit)? != [parent]
+        || !changed.status.success()
+        || changed.stdout != format!("{}\0{}\0", expected[0], expected[1]).as_bytes()
+        || git.blob(commit, goal_path)?.as_deref() != Some(goal_bytes)
+        || git.blob(commit, requirement_path)?.as_deref() != Some(requirement_bytes)
+        || !git.tree_entry(commit, goal_path)?.is_some_and(|(mode, _)| mode == "100644")
+        || !git.tree_entry(commit, requirement_path)?.is_some_and(|(mode, _)| mode == "100644")
+    {
+        return Err(refused("the prepared commit did not contain exactly the requested requirement change"));
+    }
+    Ok(())
+}
+
+fn finish_requirement_publication(
+    git: &Git, publication: RequirementEvidence, result: Result<(), DefinitionRefError>,
+) -> RequirementResult {
+    let error = match result {
+        Err(DefinitionRefError::BeforeCommit(error)) => return RequirementResult::refused(error.to_string()),
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            format!("{error}; refresh to verify the local branch before retrying")
+        }
+        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
+        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
+    };
+    RequirementResult::Uncertain { publication, error }
+}
+
+pub(super) fn record_requirement(
+    store: &WorkItems, actor: &str, draft: &AddVolumeRequirement,
+) -> Result<RequirementResult, WorkItemsError> {
+    draft.validate().map_err(refused)?;
+    let git = store.git();
+    let _lock = Lock::acquire(git)?;
+    available(git)?;
+    action::require_no_unfinished_action(git)?;
+    let head = git.resolve("HEAD")?;
+    let reference = WorkItems::task_ref_for(&draft.item);
+    if draft.target.reference != reference || symbolic_target(git, &reference)?.is_some() {
+        return Err(refused("only the canonical local task branch can take a requirement"));
+    }
+    match git.ref_target(&reference)?.as_deref() {
+        Some(tip) if tip == draft.target.tip => {}
+        Some(_) => return Ok(RequirementResult::Stale),
+        None => return Err(refused("the local task branch does not exist")),
+    }
+    let parent = draft.target.tip.as_str();
+    match git.identity() {
+        Ok(identities) if identities.iter().all(|identity| !identity.trim().is_empty()) => {}
+        Ok(_) => return Err(refused("Git has no author identity: configure user.name and user.email")),
+        Err(error) => {
+            return Err(refused(format!(
+                "Git has no author identity: configure user.name and user.email ({error})"
+            )));
+        }
+    }
+    let goal_path = Item::path(&draft.item);
+    let goal_original = git.blob(parent, &goal_path)?
+        .ok_or_else(|| refused("no goal definition at the pinned revision"))?;
+    let goal = format::parse_item(&goal_original)?;
+    if goal.id != draft.item || goal.kind != "goal" || !goal.editable() {
+        return Err(refused("the pinned item is not an editable goal"));
+    }
+    if goal.links.iter().any(|link| link.rel == "requires") {
+        return Err(refused("one requirement per goal in this release"));
+    }
+    if !requirement_models(git, parent)?.iter().any(|model| model == &draft.path) {
+        return Err(refused(REQUIREMENT_PATH));
+    }
+    let requirement = format::new_id();
+    let requirement_path = Item::path(&requirement);
+    if git.tree_entry(parent, &requirement_path)?.is_some() {
+        return Err(refused("the new Work Item ID already exists"));
+    }
+    let goal_bytes = add_requires_bytes(&goal_original, &draft.item, &requirement)?;
+    let mut rule = Item::new(requirement.clone(), "requirement", draft.title.trim().into());
+    rule.extra.insert("volume_limit".into(), json!({"path": draft.path, "max_mm3": draft.max_mm3}));
+    let requirement_bytes = format::item_bytes(&rule)?;
+    let tree = git.record_tree(parent, &[(&goal_path, &goal_bytes), (&requirement_path, &requirement_bytes)])?;
+    let message = format!("Work Items: add volume requirement\n\nWork-Items-Actor: {actor}\n");
+    let commit = git.definition_commit(&tree, parent, &message)?;
+    verify_requirement_candidate(git, &commit, parent, &goal_path, &goal_bytes, &requirement_path, &requirement_bytes)?;
+    let evidence = RequirementEvidence {
+        item: draft.item.clone(),
+        requirement,
+        reference: reference.clone(),
+        commit: commit.clone(),
+        parent: parent.into(),
+        goal_blob: git.hash_blob(&goal_bytes)?,
+        requirement_blob: git.hash_blob(&requirement_bytes)?,
+    };
+    let update = RefUpdate { name: reference.clone(), new: commit, old: parent.into() };
+    let publish = publish_prepared(git, &update, &head, None);
+    if matches!(&publish, Err(DefinitionRefError::BeforeCommit(_)))
+        && git.ref_target(&reference).is_ok_and(|tip| tip.as_deref().is_some_and(|tip| tip != parent))
+    {
+        return Ok(RequirementResult::Stale);
+    }
+    Ok(finish_requirement_publication(git, evidence, publish))
+}
+
 pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
     let git = store.git();
     let _lock = Lock::acquire(git)?;
@@ -417,6 +766,168 @@ fn publish_prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_items::panel_goal;
+
+    fn requirement_project() -> (std::path::PathBuf, Git, String) {
+        let root = crate::work_items::test_support::scratch_repo();
+        let design = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2,"width":3,"height":4})).unwrap();
+        std::fs::write(&design, solidcraft_io::write_design(&engine.doc)).unwrap();
+        crate::project::attach(&design).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        (root, git, tip)
+    }
+
+    fn draft(tip: &str, path: &str, max_mm3: f64) -> AddVolumeRequirement {
+        AddVolumeRequirement {
+            item: "goal".into(),
+            target: DefinitionPin { reference: "refs/heads/task/goal".into(), tip: tip.into() },
+            title: "Volume bound".into(),
+            path: path.into(),
+            max_mm3,
+        }
+    }
+
+    #[test]
+    fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
+        let (root, git, tip) = requirement_project();
+        let store = WorkItems::open(&root).unwrap();
+        let result = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap();
+        let RequirementResult::Recorded { item, requirement, reference, commit } = result else {
+            panic!("the requirement was not recorded: {result:?}");
+        };
+        assert_eq!((item.as_str(), reference.as_str()), ("goal", "refs/heads/task/goal"));
+        assert_eq!(git.resolve(&reference).unwrap(), commit);
+        assert_eq!(git.parents(&commit).unwrap(), [tip.as_str()]);
+
+        let changed = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &tip, &commit]).unwrap();
+        let mut paths: Vec<_> = changed.lines().collect();
+        paths.sort_unstable();
+        let mut expected = vec![Item::path("goal"), Item::path(&requirement)];
+        expected.sort_unstable();
+        assert_eq!(paths, expected, "exactly the goal and its new requirement changed");
+
+        let goal = format::parse_item(&git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
+        assert_eq!(goal.kind, "goal");
+        assert_eq!(goal.links.len(), 1);
+        assert_eq!(goal.links[0].rel, "requires");
+        assert_eq!(goal.links[0].id, requirement);
+        assert!(goal.links[0].extra.is_empty());
+        assert!(goal.extra.is_empty());
+        assert!(goal.description.is_empty());
+
+        let rule = format::parse_item(&git.blob(&commit, &Item::path(&requirement)).unwrap().unwrap()).unwrap();
+        assert_eq!(rule.kind, "requirement");
+        assert_eq!(rule.title, "Volume bound");
+        assert!(rule.links.is_empty());
+        assert!(rule.description.is_empty());
+        assert_eq!(rule.extra.len(), 1);
+        assert_eq!(rule.extra["volume_limit"], serde_json::json!({"path": "Bracket.sc", "max_mm3": 25.0}));
+
+        let request = || panel_goal::Request {
+            id: "review".into(), context: "1".into(), item: "goal".into(),
+            tip: commit.clone(), actor: "alice".into(),
+        };
+        let review = panel_goal::GoalReviewJob::new(&git, request()).run().result.unwrap();
+        assert!(review.view.can_confirm, "reasons: {:?}", review.view.reasons);
+        assert_eq!(review.view.max_mm3, Some(25.0));
+        assert_eq!(review.view.check.as_ref().unwrap().measured, Some(24.0));
+        let prepared = panel_goal::GoalConfirmJob::new(&git, request(), review).run().prepared.unwrap();
+        let published = panel_goal::publish(&git, prepared);
+        assert!(matches!(published, panel_goal::GoalPublication::Recorded { .. }), "{published:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requirement_add_refuses_a_second_requirement_a_moved_pin_and_an_invalid_input() {
+        let (root, git, tip) = requirement_project();
+        let store = WorkItems::open(&root).unwrap();
+        let RequirementResult::Recorded { commit, .. } =
+            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+                panic!("the first requirement was not recorded");
+            };
+        let error = record_requirement(&store, "alice", &draft(&commit, "Bracket.sc", 30.0)).unwrap_err().to_string();
+        assert!(error.contains("one requirement per goal in this release"), "{error}");
+        assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "a refused requirement writes nothing");
+        assert!(matches!(record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap(), RequirementResult::Stale));
+        for (path, max_mm3) in [
+            ("Missing.sc", 25.0),
+            ("../Bracket.sc", 25.0),
+            (".intcad/project.toml", 25.0),
+            ("Bracket.sc", 0.0),
+            ("Bracket.sc", -1.0),
+            ("Bracket.sc", f64::INFINITY),
+            ("Bracket.sc", f64::NAN),
+            ("Bracket.sc", MAX_VOLUME_MM3 + 1.0),
+        ] {
+            let refused = record_requirement(&store, "alice", &draft(&commit, path, max_mm3)).unwrap_err().to_string();
+            assert!(!refused.is_empty(), "{path} {max_mm3}");
+            assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requirement_add_preserves_every_other_goal_field_and_link() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let design = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2,"width":3,"height":4})).unwrap();
+        std::fs::write(&design, solidcraft_io::write_design(&engine.doc)).unwrap();
+        crate::project::attach(&design).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.key = Some("G01".into());
+        goal.description = "A described goal".into();
+        goal.links.push(Link { rel: "parent".into(), id: "other".into(), extra: Default::default() });
+        goal.extra.insert("future".into(), serde_json::json!({"kept": true}));
+        let original = format::item_bytes(&goal).unwrap();
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(original.clone())),
+            (Item::path("other"), Some(format::item_bytes(&Item::new("other".into(), "ticket", "Other".into())).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let RequirementResult::Recorded { commit, requirement, .. } =
+            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+                panic!("the requirement was not recorded");
+            };
+        let patched = format::parse_item(&git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
+        assert_eq!(patched.key.as_deref(), Some("G01"));
+        assert_eq!(patched.title, "Close bracket work");
+        assert_eq!(patched.description, "A described goal");
+        assert_eq!(patched.extra["future"], serde_json::json!({"kept": true}));
+        assert_eq!(patched.links.len(), 2);
+        assert_eq!((patched.links[0].rel.as_str(), patched.links[0].id.as_str()), ("parent", "other"));
+        assert_eq!((patched.links[1].rel.as_str(), patched.links[1].id.as_str()), ("requires", requirement.as_str()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requirement_add_requires_a_configured_identity() {
+        let (root, git, tip) = requirement_project();
+        git.text(&["config", "user.name", ""]).unwrap();
+        git.text(&["config", "user.email", ""]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let error = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        assert!(error.contains("Git has no author identity") && error.contains("user.name") && error.contains("user.email"), "{error}");
+        assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), tip);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn definition_transaction_floor_is_independent_of_repository_read_support() {

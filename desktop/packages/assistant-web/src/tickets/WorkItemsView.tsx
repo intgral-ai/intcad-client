@@ -12,6 +12,7 @@ import { WorkItemsHistoryView } from './WorkItemsHistoryView';
 import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
+import { WorkItemRequirementForm } from './WorkItemRequirementForm';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
 /** The Work Items surface with no project, or with nothing readable as Work Items. */
@@ -173,6 +174,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   const goalPin = detail?.definition?.kind === 'goal' && !detail.error && detail.locations.find(location =>
     location.reference === `refs/heads/task/${detail.id}` && !location.error);
   const [contributionOpen, setContributionOpen] = useState(false);
+  const [requirementOpen, setRequirementOpen] = useState(false);
   const [contributionLabel, setContributionLabel] = useState('');
   const [contributionFolder, setContributionFolder] = useState('');
   const [contributionLabelEdited, setContributionLabelEdited] = useState(false);
@@ -195,6 +197,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   }, [started?.status]);
   useEffect(() => {
     setContributionOpen(false);
+    setRequirementOpen(false);
     setContributionPlanRequest(null);
     setContributionStartRequest(null);
     setContributionLabel('');
@@ -301,6 +304,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
     }} />;
   const error = view.error ?? detail?.error;
   const links = detail?.definition?.links ?? [];
+  const hasRequirement = links.some(link => link.rel === 'requires');
   return (
     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
@@ -451,6 +455,15 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                   title: detail.definition.title, description: detail.definition.description ?? '' });
               }}>{words.workItemsEdit}</Button>
             )}
+            {canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && (
+              <Button size="sm" variant="ghost" data-work-items-requirement-start
+                disabled={commentBlocksDefinition || !!view.definitionAdmissionError}
+                onClick={() => setRequirementOpen(true)}>{words.workItemsRequirementAdd}</Button>
+            )}
+            {requirementOpen && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && (
+              <WorkItemRequirementForm view={view} pin={detail.editTarget} words={words} canWrite={canWrite}
+                onClose={() => setRequirementOpen(false)} />
+            )}
             {canComment && tip && contributionPage && (
               <Button size="sm" variant="ghost" data-work-items-contribution-start disabled={commentBlocksDefinition || contributionBusy}
                 onClick={openContributionForm}>{words.workItemsContributionStart}</Button>
@@ -548,9 +561,17 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
               );
             })}
             {links.length ? <ul className="space-y-1 text-sm">
-              {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
-              </li>)}
+              {links.map((link, i) => {
+                const volume = link.rel === 'requires' && detail?.volumeRequirement?.id === link.id
+                  ? detail.volumeRequirement : null;
+                return <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+                  {volume
+                    ? fill(words.workItemsRequirementRequires, {
+                        title: volume.title, max: String(volume.maxMm3), path: volume.path,
+                      })
+                    : <>{link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}</>}
+                </li>;
+              })}
             </ul> : null}
             <section className="space-y-2">
               <h2 className="text-sm font-semibold">{words.workItemsLocations}</h2>

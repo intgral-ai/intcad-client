@@ -503,6 +503,11 @@ export type TicketStringKey =
   | 'workItemsDefStale' | 'workItemsDefExclusive' | 'workItemsDefRecording' | 'workItemsDefRecorded'
   | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
   | 'workItemsDefNativeDetail' | 'workItemsDefRetainedDraft'
+  | 'workItemsRequirementAdd' | 'workItemsRequirementHeading' | 'workItemsRequirementTitle'
+  | 'workItemsRequirementPath' | 'workItemsRequirementPathHint' | 'workItemsRequirementMaximum'
+  | 'workItemsRequirementMaximumHint' | 'workItemsRequirementCreate' | 'workItemsRequirementCancel'
+  | 'workItemsRequirementRecording' | 'workItemsRequirementRecorded' | 'workItemsRequirementStale'
+  | 'workItemsRequirementRefused' | 'workItemsRequirementUncertain' | 'workItemsRequirementRequires'
   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
@@ -745,6 +750,14 @@ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' |
   | { status: 'refused'; error: string }
 );
 
+/** One goal's typed volume requirement write: the same receipt protocol as a definition. */
+export type WorkItemRequirementReceipt = { request: string } & (
+  | { status: 'recorded'; item: string; requirement: string; reference: string; commit: string }
+  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: string }
+  | { status: 'stale' }
+  | { status: 'refused'; error: string }
+);
+
 /** A contribution row: the person label and latest author travel with the branch. */
 export interface WorkItemsContribution {
   reference: string;
@@ -806,6 +819,8 @@ export interface WorkItemsSnapshot {
   detail: {
     id: string;
     editTarget?: WorkItemDefinitionPin | null;
+    requirementModels?: string[];
+    volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
@@ -818,6 +833,7 @@ export interface WorkItemsSnapshot {
   createBase?: WorkItemDefinitionPin | null;
   definitionAdmissionError?: string | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
+  requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
   history?: WorkItemsHistory | null;

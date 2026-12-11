@@ -17,7 +17,11 @@ use super::panel_goal;
 use super::panel_history_change as delivery_change;
 use super::panel_history_snapshot as delivery_snapshot;
 use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
-pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+pub use super::panel_definition::{
+    AddVolumeRequirement, CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin,
+    DefinitionReceipt, DefinitionResult, EditDefinition, RequirementReceipt, RequirementResult,
+    VolumeRequirement,
+};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
 pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
@@ -48,6 +52,7 @@ pub struct Snapshot {
     create_base: Option<DefinitionPin>,
     definition_admission_error: Option<String>,
     definition_receipt: Option<DefinitionReceipt>,
+    requirement_receipt: Option<RequirementReceipt>,
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
@@ -276,6 +281,10 @@ struct Detail {
     definition: Option<Item>,
     #[serde(rename = "editTarget")]
     edit_target: Option<DefinitionPin>,
+    #[serde(rename = "requirementModels")]
+    requirement_models: Vec<String>,
+    #[serde(rename = "volumeRequirement")]
+    volume_requirement: Option<VolumeRequirement>,
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Contribution>,
@@ -299,6 +308,7 @@ pub struct Panel {
     comment_receipts: VecDeque<CommentReply>,
     uncertain_items: BTreeMap<String, CommentReply>,
     definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
+    requirement_receipts: BTreeMap<String, ([u8; 32], RequirementReceipt)>,
     pending_goal: Option<panel_goal::Request>,
     pending_goal_confirmation: Option<panel_goal::Request>,
     goal_review: Option<panel_goal::Review>,
@@ -1333,6 +1343,49 @@ impl Panel {
         }
     }
 
+    /// Add the one typed volume requirement and its goal link under the same
+    /// exclusive-access requirement as create and edit.
+    pub fn submit_requirement(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        if request.len() > 128 || format::safe_id(request).is_err() {
+            return;
+        }
+        let mut receipt = RequirementReceipt { request: request.into(), result: RequirementResult::Stale };
+        let identity = panel_definition::actor(host).map_err(str::to_owned)
+            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+        match identity {
+            Err(error) => receipt.result = RequirementResult::refused(error),
+            Ok((actor, fingerprint)) => {
+                if let Some((original, cached)) = self.requirement_receipts.get(request) {
+                    if original == &fingerprint {
+                        receipt = cached.clone();
+                    } else {
+                        receipt.result = RequirementResult::refused("this requirement request ID is already in use");
+                    }
+                } else if self.requirement_receipts.len() == MAX_DEFINITION_REQUESTS {
+                    receipt.result = RequirementResult::refused("reopen the project before recording more requirements");
+                } else {
+                    let displayed = view.detail.as_ref().filter(|detail| detail.id == draft.item)
+                        .and_then(|detail| detail.edit_target.as_ref());
+                    receipt.result = match (&self.store, displayed) {
+                        _ if view.comparison.is_some() => RequirementResult::refused("close the open comparison before recording a requirement"),
+                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, actor, &draft)
+                            .unwrap_or_else(|error| RequirementResult::refused(error.to_string())),
+                        (Some(_), Some(_)) => RequirementResult::Stale,
+                        _ => RequirementResult::refused("choose a writable local goal in this checkout"),
+                    };
+                    self.requirement_receipts.insert(request.into(), (fingerprint, receipt.clone()));
+                    if let RequirementResult::Recorded { item, .. } = &receipt.result {
+                        self.read(Some(item));
+                    }
+                }
+            }
+        }
+        if let Some(view) = self.snapshot.as_mut() {
+            view.requirement_receipt = Some(receipt);
+        }
+    }
+
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
@@ -1406,6 +1459,7 @@ impl Panel {
         self.comment_receipts.clear();
         self.uncertain_items.clear();
         self.definition_receipts.clear();
+        self.requirement_receipts.clear();
         self.read(None);
     }
 
@@ -1459,9 +1513,18 @@ impl Panel {
             for (_, receipt) in self.definition_receipts.values_mut() {
                 receipt.result.reconcile(store.git());
             }
+            for (_, receipt) in self.requirement_receipts.values_mut() {
+                receipt.result.reconcile(store.git());
+            }
             if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.definition_receipt.as_mut())
                 && matches!(reply.result, DefinitionResult::Uncertain { .. })
                 && let Some((_, reconciled)) = self.definition_receipts.get(&reply.request)
+            {
+                *reply = reconciled.clone();
+            }
+            if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.requirement_receipt.as_mut())
+                && matches!(reply.result, RequirementResult::Uncertain { .. })
+                && let Some((_, reconciled)) = self.requirement_receipts.get(&reply.request)
             {
                 *reply = reconciled.clone();
             }
@@ -1530,6 +1593,7 @@ impl Panel {
             baseline_missing: false, comment: None,
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
+            requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
             comparison: None, comparison_error: None,
             history: None, checkout: checkout(root, &[]),
         };
@@ -1759,6 +1823,10 @@ mod tests {
             id: "t01".into(),
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
             edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
+            requirement_models: vec!["Bracket.sc".into()],
+            volume_requirement: Some(VolumeRequirement {
+                id: "limit".into(), title: "Volume bound".into(), path: "Bracket.sc".into(), max_mm3: 25.0,
+            }),
             events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
             contributions: vec![Contribution {
@@ -1789,7 +1857,7 @@ mod tests {
     fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
         let snapshot = Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
-            definition_admission_error: None, definition_receipt: None, comment: None,
+            definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, history: None, checkout: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
@@ -1893,7 +1961,7 @@ mod tests {
         panel.record_delivery_outcome(&request, &recorded);
         panel.snapshot = Some(Snapshot {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
-            definition_admission_error: None, definition_receipt: None, comment: None,
+            definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, history: None, checkout: None,
         });
         assert!(panel.close("1"));
@@ -1930,6 +1998,49 @@ mod tests {
         assert_eq!(panel.delivery_results.len(), length);
         assert_eq!(panel.delivery_results.back().unwrap().commit, "b");
         assert_eq!(panel.delivery_results.iter().filter(|pin| pin.generation == "last").count(), 1);
+    }
+
+    #[test]
+    fn requirement_receipt_is_refused_when_signed_out_and_stale_on_another_pin() {
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2, "width":3, "height":4})).unwrap();
+        std::fs::write(&design_path, solidcraft_io::write_design(&engine.doc)).unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "goal"));
+        let detail = panel.snapshot().unwrap().detail.as_ref().unwrap();
+        let target = detail.edit_target.clone().unwrap();
+        assert!(detail.requirement_models.contains(&"Bracket.sc".to_string()));
+        let draft = AddVolumeRequirement {
+            item: "goal".into(), target: target.clone(), title: "Volume bound".into(),
+            path: "Bracket.sc".into(), max_mm3: 25.0,
+        };
+        panel.submit_requirement(&Host::default(), &context, "signed-out", draft.clone());
+        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["requirementReceipt"].clone();
+        assert_eq!(receipt(&panel)["status"], "refused");
+        assert!(receipt(&panel)["error"].as_str().unwrap().contains("sign in"));
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut moved = draft.clone();
+        moved.target.tip = "f".repeat(40);
+        panel.submit_requirement(&host, &context, "moved", moved);
+        assert_eq!(receipt(&panel)["status"], "stale");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2363,7 +2474,9 @@ impl From<&Discovery> for Row {
 
 fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
     let mut view = Detail {
-        id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
+        id: discovery.id.clone(), definition: None, edit_target: None,
+        requirement_models: Vec::new(), volume_requirement: None,
+        events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
         history_targets: HistoryTargets::Idle,
     };
@@ -2382,6 +2495,12 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
             }
         }
         view.definition = found.item.clone();
+        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
+                .unwrap_or_default();
+            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
+                .ok().flatten();
+        }
         if writable {
             view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
         }

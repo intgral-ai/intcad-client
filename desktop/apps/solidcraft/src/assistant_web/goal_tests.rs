@@ -55,10 +55,22 @@ impl Drop for Goal {
 
 impl Goal {
     fn new() -> Self {
-        Self::with_branches(&[])
+        Self::build(&[], true, true)
+    }
+
+    fn bare() -> Self {
+        Self::build(&[], false, true)
+    }
+
+    fn bare_signed_out() -> Self {
+        Self::build(&[], false, false)
     }
 
     fn with_branches(branches: &[&str]) -> Self {
+        Self::build(branches, true, true)
+    }
+
+    fn build(branches: &[&str], with_requirement: bool, signed_in: bool) -> Self {
         let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
         std::fs::create_dir(&root).unwrap();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
@@ -78,17 +90,24 @@ impl Goal {
             git.text(&["update-ref", &format!("refs/heads/{branch}"), &head]).unwrap();
         }
         let mut goal = Item::new("goal".into(), "goal", "Bounded volume".into());
-        goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
-        let mut requirement = Item::new("limit".into(), "requirement", "Volume limit".into());
-        requirement.extra.insert("volume_limit".into(), json!({"path":"Box.sc","max_mm3":25}));
-        let tree = git.tree_from(Some(&head), &[goal, requirement].map(|item| (Item::path(&item.id), Some(format::item_bytes(&item).unwrap())))).unwrap();
+        let items = if with_requirement {
+            goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
+            let mut requirement = Item::new("limit".into(), "requirement", "Volume limit".into());
+            requirement.extra.insert("volume_limit".into(), json!({"path":"Box.sc","max_mm3":25}));
+            vec![goal, requirement]
+        } else {
+            vec![goal]
+        };
+        let tree = git.tree_from(Some(&head), &items.into_iter()
+            .map(|item| (Item::path(&item.id), Some(format::item_bytes(&item).unwrap())))
+            .collect::<Vec<_>>()).unwrap();
         let tip = git.commit_object(&tree, &[head], "goal").unwrap();
         git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
 
         session.path = Some(path.to_string_lossy().into_owned());
         session.mark_saved();
         let mut app = SolveApp::new(session, Default::default());
-        app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+        app.account = ui::account::State::with_port(Box::new(Account::signed_in(if signed_in { "alice" } else { "" })));
         app.home.open = false;
         app.preferences.right_rail = true;
         app.preferences.part_tickets = true;
@@ -113,6 +132,10 @@ impl Goal {
 
     fn post(&mut self, payload: Value) {
         self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+    }
+
+    fn send(&mut self, payload: Value) -> Result<(), String> {
+        ui::tickets::receive(&mut self.app, &self.ctx, &payload.to_string())
     }
 
     fn request(&mut self, operation: &str, id: &str) -> Value {
@@ -186,6 +209,98 @@ impl Goal {
         });
         output.textures_delta.clear();
     }
+}
+
+#[test]
+fn tickets_requirement_host_adds_the_closure_shape_and_a_goal_review_measures_it() {
+    let mut goal = Goal::bare();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let target = state["workItems"]["detail"]["editTarget"].clone();
+    assert_eq!(state["workItems"]["detail"]["requirementModels"], json!(["Box.sc"]));
+    let result = goal.send(json!({
+        "type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-1",
+        "draft": {"item": "goal", "target": target, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0},
+    }));
+    assert!(result.is_ok(), "the page payload was refused: {result:?}");
+    let state = goal.state();
+    let receipt = state["workItems"]["requirementReceipt"].clone();
+    let commit = receipt["commit"].as_str().unwrap().to_string();
+    let requirement = receipt["requirement"].as_str().unwrap().to_string();
+    assert_eq!(receipt, json!({
+        "request": "requirement-1", "status": "recorded", "item": "goal", "requirement": requirement.clone(),
+        "reference": GOAL_REF, "commit": commit.clone(),
+    }));
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), commit);
+    assert_eq!(goal.git.parents(&commit).unwrap(), [goal.tip.as_str()]);
+    assert_eq!(
+        goal.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &commit]).unwrap(),
+        "Work Items: add volume requirement\n\nWork-Items-Actor: alice",
+    );
+    let goal_item = format::parse_item(&goal.git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
+    assert_eq!(goal_item.links.len(), 1);
+    assert_eq!((goal_item.links[0].rel.as_str(), goal_item.links[0].id.as_str()), ("requires", requirement.as_str()));
+    let rule = format::parse_item(&goal.git.blob(&commit, &Item::path(&requirement)).unwrap().unwrap()).unwrap();
+    assert_eq!(rule.kind, "requirement");
+    assert_eq!(rule.extra["volume_limit"], json!({"path": "Box.sc", "max_mm3": 25.0}));
+    let detail = state["workItems"]["detail"].clone();
+    assert_eq!(detail["volumeRequirement"], json!({
+        "id": requirement.clone(), "title": "Volume bound", "path": "Box.sc", "maxMm3": 25.0,
+    }));
+
+    goal.tip = commit;
+    goal.prepare_confirmation();
+    goal.frame(vec![], false, |_| {});
+    let closed = goal.git.resolve(GOAL_REF).unwrap();
+    assert_ne!(closed, goal.tip, "the confirmed closure advanced the goal");
+    assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], closed);
+}
+
+#[test]
+fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_other_route() {
+    let mut signed_out = Goal::bare_signed_out();
+    let state = signed_out.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let target = state["workItems"]["detail"]["editTarget"].clone();
+    let payload = |target: Value, extra: Option<(&str, Value)>| {
+        let mut draft = json!({"item": "goal", "target": target, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0});
+        if let Some((key, value)) = extra {
+            draft[key] = value;
+        }
+        json!({"type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-1", "draft": draft})
+    };
+    assert!(signed_out.send(payload(target.clone(), None)).is_ok());
+    let refused = signed_out.state()["workItems"]["requirementReceipt"].clone();
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("sign in"));
+
+    let mut goal = Goal::bare();
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    let target = state["workItems"]["detail"]["editTarget"].clone();
+    let mut wrong = target.clone();
+    wrong["tip"] = json!("f".repeat(40));
+    let result = goal.send(json!({
+        "type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-moved",
+        "draft": {"item": "goal", "target": wrong, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0},
+    }));
+    assert!(result.is_ok());
+    assert_eq!(goal.state()["workItems"]["requirementReceipt"]["status"], "stale");
+    let error = goal.send(json!({
+        "type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-extra",
+        "draft": {"item": "goal", "target": target, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0, "actor": "mallory"},
+    })).unwrap_err();
+    assert!(error.contains("invalid Work Item requirement draft"), "{error}");
+    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "no refused draft wrote a commit");
+
+    let message = json!({
+        "type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-assistant",
+        "draft": {"item": "goal", "target": target, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0},
+    }).to_string();
+    let error = ui::agent_chat::web::act(&mut goal.app, &goal.ctx, &message).unwrap_err();
+    assert!(error.contains("unknown action"), "{error}");
+    assert!(intcad_project::command::find("work_item.requirement_add").is_none());
+    assert!(intcad_project::command::find("work_item.add_volume_requirement").is_none());
 }
 
 #[test]

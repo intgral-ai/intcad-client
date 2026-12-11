@@ -1843,6 +1843,24 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 serde_json::from_value(draft).map(|draft| panel.submit_edit(host, context, field("request"), draft))
             }.map_err(|error| format!("invalid Work Item definition draft: {error}"))
         }
+        "ticket_work_items_requirement_add" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+                return Ok(()); // Delayed IPC from a different activation.
+            }
+            let signed_in_host = app.account.is_installed();
+            if signed_in_host {
+                pass_host(app);
+            }
+            let unavailable = tickets::Host::default();
+            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
+            let panel = &mut app.tickets.work_items;
+            let draft = action.get("draft").cloned().unwrap_or_default();
+            serde_json::from_value(draft)
+                .map(|draft| panel.submit_requirement(host, context, field("request"), draft))
+                .map_err(|error| format!("invalid Work Item requirement draft: {error}"))
+        }
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
             // ref, or file path is accepted from the embedded page.
@@ -2631,6 +2649,21 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalAbsent", "ui.work_items_goal_absent"),
         ("workItemsGoalRefresh", "ui.work_items_goal_refresh"),
         ("workItemsGoalCurrentTip", "ui.work_items_goal_current_tip"),
+        ("workItemsRequirementAdd", "ui.work_items_requirement_add"),
+        ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
+        ("workItemsRequirementTitle", "ui.work_items_requirement_title"),
+        ("workItemsRequirementPath", "ui.work_items_requirement_path"),
+        ("workItemsRequirementPathHint", "ui.work_items_requirement_path_hint"),
+        ("workItemsRequirementMaximum", "ui.work_items_requirement_maximum"),
+        ("workItemsRequirementMaximumHint", "ui.work_items_requirement_maximum_hint"),
+        ("workItemsRequirementCreate", "ui.work_items_requirement_create"),
+        ("workItemsRequirementCancel", "ui.work_items_requirement_cancel"),
+        ("workItemsRequirementRecording", "ui.work_items_requirement_recording"),
+        ("workItemsRequirementRecorded", "ui.work_items_requirement_recorded"),
+        ("workItemsRequirementStale", "ui.work_items_requirement_stale"),
+        ("workItemsRequirementRefused", "ui.work_items_requirement_refused"),
+        ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+        ("workItemsRequirementRequires", "ui.work_items_requirement_requires"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
