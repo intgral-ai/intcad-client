@@ -1,5 +1,6 @@
 //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1213,6 +1214,110 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
 }
 
 #[test]
+fn initialization_commits_the_pending_project_files_on_existing_history() {
+    let repo = Repo::new("init-project-files");
+    repo.write("Bracket.sc", b"synthetic design\n");
+    project::attach(&repo.path.join("Bracket.sc")).unwrap();
+    let prior = repo.run(&["rev-parse", "HEAD"]);
+    let plan = WorkItems::plan_init(&repo.path).unwrap();
+    assert!(!plan.create_repository);
+    assert!(plan.create_baseline, "the project files need a commit on top of HEAD");
+    let preview: BTreeSet<String> = plan.baseline_files.keys().cloned().collect();
+    assert!(preview.contains(".intcad/project.toml"));
+    assert!(preview.contains(".intcad/ci.toml"));
+    assert!(preview.contains("Bracket.sc"));
+    assert!(preview.contains("requirements.md"));
+    assert!(!preview.contains("README.md"), "already tracked and unchanged");
+
+    let store = WorkItems::apply_init(&plan).unwrap();
+    let git = store.git();
+    let head = git.resolve("HEAD").unwrap();
+    assert_eq!(git.parents(&head).unwrap(), [prior.clone()]);
+    let changed = git.text(&["diff-tree", "-r", "--name-only", &prior, &head]).unwrap();
+    let changed: BTreeSet<String> = changed.lines().map(str::to_string).collect();
+    assert_eq!(changed, preview, "the project-files commit changes exactly the previewed paths");
+    assert!(git.blob(&head, "README.md").unwrap().is_some(), "earlier history is kept");
+    assert!(git.blocking_status().unwrap().is_empty());
+    store.create(item_draft("ticket", "Record after attach")).unwrap();
+}
+
+#[test]
+fn initialization_refuses_unrelated_changes_on_existing_history() {
+    let repo = Repo::new("init-project-files-dirty");
+    repo.write("Bracket.sc", b"synthetic design\n");
+    project::attach(&repo.path.join("Bracket.sc")).unwrap();
+    repo.write("private-notes.txt", b"do not commit\n");
+    let prior = repo.run(&["rev-parse", "HEAD"]);
+    let plan = WorkItems::plan_init(&repo.path).unwrap();
+    assert!(plan.create_baseline);
+    assert!(plan.pending.iter().any(|entry| entry.contains("private-notes.txt")), "{:?}", plan.pending);
+
+    let error = WorkItems::apply_init(&plan).unwrap_err();
+    assert!(error.to_string().contains("private-notes.txt"), "{error}");
+    assert_eq!(repo.run(&["rev-parse", "HEAD"]), prior);
+    assert_eq!(repo.read("private-notes.txt"), b"do not commit\n");
+}
+
+#[test]
+fn initialization_commits_a_modified_project_file_on_existing_history() {
+    let repo = Repo::new("init-project-files-modified");
+    repo.write("Bracket.sc", b"synthetic design\n");
+    project::attach(&repo.path.join("Bracket.sc")).unwrap();
+    WorkItems::apply_init(&WorkItems::plan_init(&repo.path).unwrap()).unwrap();
+    let prior = repo.run(&["rev-parse", "HEAD"]);
+    let mut ci = std::fs::read_to_string(repo.path.join(".intcad/ci.toml")).unwrap();
+    ci.push_str("# changed after the first baseline\n");
+    std::fs::write(repo.path.join(".intcad/ci.toml"), ci).unwrap();
+    let plan = WorkItems::plan_init(&repo.path).unwrap();
+    assert!(plan.create_baseline);
+    assert_eq!(plan.baseline_files.keys().cloned().collect::<Vec<_>>(), vec![".intcad/ci.toml"]);
+    WorkItems::apply_init(&plan).unwrap();
+    let changed = repo.run(&["diff-tree", "-r", "--name-only", &prior, "HEAD"]);
+    assert_eq!(changed, ".intcad/ci.toml");
+}
+
+#[test]
+fn create_saved_removes_the_project_when_the_save_fails() {
+    let parent = std::env::temp_dir().join(format!(
+        "intcad-create-saved-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&parent).unwrap();
+    let error = project::create_saved(&parent, "Broken", "Broken", |_| Err("the design disk is full".into()))
+        .unwrap_err();
+    assert!(error.to_string().contains("the design disk is full"), "{error}");
+    assert!(!parent.join("Broken").exists(), "a failed save must leave no partial project");
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = std::env::temp_dir().join(format!(
+        "intcad-create-saved-cleanup-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&parent).unwrap();
+    let error = project::create_saved(&parent, "Stuck", "Stuck", |design| {
+        let root = design.parent().expect("the design is inside the project");
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Err("the save was refused".into())
+    })
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("the save was refused"), "{text}");
+    assert!(text.contains("could not be removed"), "the cleanup failure is reported: {text}");
+    let root = parent.join("Stuck");
+    assert!(root.exists());
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[test]
 fn initialization_does_not_commit_an_unselected_neighbour_file() {
     let repo = unborn_project("init-neighbour");
     repo.write("unrelated.txt", b"private notes\n");
@@ -1234,8 +1339,12 @@ fn initialization_refuses_to_collect_files_from_nested_roots() {
     repo.write("nested-repo/model.sc", b"other repository\n");
     assert!(WorkItems::plan_init_with_paths(&repo.path, &["nested-repo/model.sc".into()]).is_err());
 
-    let nested = project::create(&repo.path, "Other", "Other").unwrap();
-    assert!(nested.design.is_file());
+    // The preflight refuses creating a project inside another repository, so the nested
+    // project marker is placed directly here: this test is about the selection refusing to
+    // cross it.
+    std::fs::create_dir_all(repo.path.join("Other/.intcad")).unwrap();
+    repo.write("Other/.intcad/project.toml", b"schema_version = 1\n");
+    repo.write("Other/Other.sc", b"synthetic design\n");
     assert!(WorkItems::plan_init_with_paths(&repo.path, &["Other/Other.sc".into()]).is_err());
 
     repo.run(&["init", "-q", "--bare", "nested.git"]);
@@ -1294,10 +1403,17 @@ fn unborn_project(label: &str) -> Repo {
 #[test]
 fn a_project_inside_another_repository_is_refused_as_ambiguous() {
     let repo = Repo::new("nested");
-    let inner = repo.path.join("designs").join("inner");
+    // Creation inside this repository is refused now; an older checkout can still present the
+    // shape, so build the project outside and move it in before planning.
+    let building = repo.path.parent().unwrap().join(format!("intcad-wi-nested-build-{}", repo.path.file_name().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(&building).unwrap();
+    let made = project::create(&building, "Bracket", "Bracket").unwrap();
+    let inner = repo.path.join("designs");
     std::fs::create_dir_all(&inner).unwrap();
-    let made = project::create(&inner, "Bracket", "Bracket").unwrap();
-    let error = WorkItems::plan_init(made.project.root()).unwrap_err();
+    std::fs::rename(made.project.root(), inner.join("inner")).unwrap();
+    std::fs::remove_dir_all(&building).unwrap();
+    let made_root = inner.join("inner");
+    let error = WorkItems::plan_init(&made_root).unwrap_err();
     assert!(
         error.to_string().contains("inside another Git repository"),
         "{error}"

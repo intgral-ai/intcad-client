@@ -19,6 +19,7 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -494,6 +495,9 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if root.exists() {
         return Err(ProjectError::TargetExists { path: root.display().to_string() });
     }
+    // Refuse before the folder exists: a project nested inside another repository would make
+    // Work Items ambiguous, and a refusal here leaves nothing on disk to clean up.
+    refuse_nested_repository(&root, false)?;
     let design = root.join(design_file_name(if design_name.trim().is_empty() { name } else { design_name }));
     fs::create_dir(&root).map_err(|error| ProjectError::io(&root, &error))?;
     // Build the inside under a temporary name, then give it its real name: a half-written
@@ -524,6 +528,79 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     Ok(CreatedProject { project, design })
 }
 
+/// Make the project, save the design into it through the caller's save route, and remove the
+/// whole folder if that save fails. The desktop window and the `project.create` command share
+/// this so a failed save never leaves a half project and a later retry never finds one.
+pub fn create_saved(
+    parent: &Path,
+    name: &str,
+    design_name: &str,
+    save: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<CreatedProject, ProjectError> {
+    let made = create(parent, name, design_name)?;
+    let design = made.design.clone();
+    if let Err(error) = save(&design) {
+        let root = made.project.root().to_path_buf();
+        return match fs::remove_dir_all(&root) {
+            Ok(()) => Err(ProjectError::Invalid {
+                file: "design".into(),
+                message: format!("the design could not be saved ({error}); the new project folder was removed"),
+            }),
+            Err(cleanup) => Err(ProjectError::Io {
+                path: root.display().to_string(),
+                message: format!(
+                    "the design could not be saved ({error}) and the new project folder could not be removed ({cleanup}); remove it before retrying"
+                ),
+            }),
+        };
+    }
+    Ok(made)
+}
+
+/// Refuse a project root that would sit inside a different Git repository.
+///
+/// A missing `git` executable is not a refusal here: project files do not need Git, and the
+/// baseline preview reports the missing executable. Any other spawn error is likewise left to
+/// that preview. Only a repository that Git names successfully is compared.
+fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectError> {
+    let directory = if existing {
+        root
+    } else {
+        root.parent().filter(|parent| parent.is_dir()).unwrap_or(root)
+    };
+    let output = match Command::new("git")
+        .current_dir(directory)
+        .args(["rev-parse", "--show-toplevel"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("LC_ALL", "C")
+        .output()
+    {
+        Ok(output) => output,
+        // No Git: the baseline step explains how to install it. Do not block project files.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Ok(()),
+    };
+    if !output.status.success() {
+        return Ok(());
+    }
+    let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let toplevel = fs::canonicalize(&toplevel).unwrap_or(toplevel);
+    if existing {
+        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if toplevel == root {
+            return Ok(());
+        }
+    }
+    Err(ProjectError::Invalid {
+        file: "project".into(),
+        message: format!(
+            "the project folder would be inside another Git repository rooted at `{}`; put the project at that repository's root or choose a folder outside it",
+            toplevel.display()
+        ),
+    })
+}
+
 /// Put a `.intcad/` folder beside an existing, saved design file. The design is never moved or
 /// rewritten; only `.intcad/` and the Spec files whose names are free are made. Refused when a
 /// project already covers the design, so opening an old design never changes it by itself.
@@ -542,6 +619,10 @@ pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
     if folder.exists() || building.exists() {
         return Err(ProjectError::TargetExists { path: folder.display().to_string() });
     }
+    // A design already inside a repository rooted at its own folder is allowed (the project is
+    // that repository); a design in a subfolder of a larger repository is ambiguous and is
+    // refused before `.intcad/` or any Spec file is written.
+    refuse_nested_repository(root, true)?;
     let name = design.file_stem().and_then(|stem| stem.to_str()).map(str::trim).filter(|stem| !stem.is_empty()).unwrap_or("design").to_string();
     let specs = match build_project(root, &building, &name, design) {
         Ok(specs) => specs,

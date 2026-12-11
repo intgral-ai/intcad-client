@@ -58,16 +58,15 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
 /// Make the project and save the open design into it through the normal save path. A failed save
 /// removes the folder just made, so a retry never finds half a project.
 pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, String> {
-    let made = intcad_project::project::create(Path::new(folder), name, name).map_err(|error| error.to_string())?;
-    let root = made.project.root().to_path_buf();
-    let design = made.design.to_string_lossy().into_owned();
-    // `project::create` writes the project files only. The desktop save command writes the open
-    // design, so later save recording sees the same path and session as any other save.
-    if let Err(error) = app.run("file.save_as", json!({ "path": design, "overwrite": true })) {
-        let _ = std::fs::remove_dir_all(&root);
-        return Err(error);
-    }
-    let root = root.to_string_lossy().into_owned();
+    // The project layer writes the files, the desktop save command writes the open design, and
+    // a failed save removes the folder it made. Both this window and `project.create` share the
+    // same helper so their cleanup cannot drift apart.
+    let made = intcad_project::project::create_saved(Path::new(folder), name, name, |design| {
+        app.run("file.save_as", json!({ "path": design.to_string_lossy(), "overwrite": true }))
+            .map(|_| ())
+    })
+    .map_err(|error| error.to_string())?;
+    let root = made.project.root().to_string_lossy().into_owned();
     crate::tickets::project_changed(app);
     Ok(root)
 }
