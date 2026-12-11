@@ -1390,7 +1390,6 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
 
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
-#[cfg(not(target_arch = "wasm32"))]
 /// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
 /// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
 #[cfg(not(target_arch = "wasm32"))]
