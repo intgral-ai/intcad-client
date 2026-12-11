@@ -3,12 +3,18 @@
     "ui.work_items_session_dirty": "Save or discard your changes to {path} first; this operation updates this window's files",
     "ui.work_items_session_busy": "Wait for the current save or file load to finish; this operation updates this window's files",
     "ui.work_items_recovery_completed": "An interrupted delivery was completed.",
+    "ui.work_items_recovery_waiting": "Recovery waits for the current save or file load to finish",
+    "ui.work_items_recovery_force": "Recover anyway",
+    "ui.work_items_recovery_force_warning": "A save or file load has not finished; recovering now may conflict with it",
     "ui.work_items_recovery_undone": "An interrupted delivery was undone."
   },
   "zh": {
     "ui.work_items_session_dirty": "请先保存或放弃对 {path} 的更改；此操作会更新此窗口中的文件",
     "ui.work_items_session_busy": "请等待当前保存或文件加载完成；此操作会更新此窗口中的文件",
     "ui.work_items_recovery_completed": "已补全一个中断的交付。",
+    "ui.work_items_recovery_waiting": "恢复正在等待当前保存或文件加载完成",
+    "ui.work_items_recovery_force": "仍然恢复",
+    "ui.work_items_recovery_force_warning": "保存或文件加载尚未完成；现在恢复可能会与它冲突",
     "ui.work_items_recovery_undone": "已撤销一个中断的交付。"
   }
 }

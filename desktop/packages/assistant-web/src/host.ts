@@ -498,6 +498,7 @@ export type TicketStringKey =
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
+  | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
@@ -588,6 +589,8 @@ export interface WorkItemsUnrecorded {
   lock?: { pid: number | null; error: string | null } | null;
   /** Checked-out publications an interrupted recovery finished and/or restored. */
   recovered?: { completed: boolean; undone: boolean } | null;
+  /** A recovery scan waiting for this checkout's save, record job or file load. */
+  recoveryWait?: { waiting: boolean; canForce: boolean } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }

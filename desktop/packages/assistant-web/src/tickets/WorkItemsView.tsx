@@ -109,10 +109,11 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
-    || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered);
+    || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
+  const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
   const inspect = () => {
     if (inspectOpen) setInspectOpen(false);
     else {
@@ -359,6 +360,13 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
           <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
             className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
             {(unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error) && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
+            {unrecorded.recoveryWait?.waiting && <div role="status" data-work-items-recovery-wait className="space-y-1">
+              <p>{words.workItemsRecoveryWaiting}</p>
+              {unrecorded.recoveryWait.canForce && <>
+                <p role="alert" className="break-words text-xs">{words.workItemsRecoveryForceWarning}</p>
+                <Button size="sm" variant="secondary" onClick={recoverAnyway}>{words.workItemsRecoveryForce}</Button>
+              </>}
+            </div>}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}
             {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">

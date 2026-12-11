@@ -2065,7 +2065,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             result
         }
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
-        | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover" => {
+        | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover"
+        | "ticket_work_items_recovery_force" => {
             work_items_record::receive(app, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
@@ -2652,6 +2653,9 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
         ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
         ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
+        ("workItemsRecoveryWaiting", "ui.work_items_recovery_waiting"),
+        ("workItemsRecoveryForce", "ui.work_items_recovery_force"),
+        ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),

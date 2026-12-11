@@ -84,15 +84,25 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
-    // A save or file load in this checkout may still write the files recovery would replace.
-    // Defer the whole scan; the next frame retries once the writer settles.
-    if crate::save_job::save_in_progress_within(app, &root)
+    // A save, record job or file load in this checkout may still write the files recovery would
+    // replace. Defer the whole scan; the next frame retries once the writer settles.
+    let blocked = crate::save_job::save_in_progress_within(app, &root)
+        || app.save_record.busy()
         || app.file_load.busy_paths().any(|path| {
             intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
-        })
-    {
+        });
+    if blocked && !app.tickets.work_items_record.force_recovery {
+        let state = &mut app.tickets.work_items_record;
+        let since = *state.deferred_since.get_or_insert_with(std::time::Instant::now);
+        state.wait = Some(RecoveryWait {
+            waiting: true,
+            can_force: since.elapsed() >= std::time::Duration::from_secs(30),
+        });
         return;
     }
+    app.tickets.work_items_record.deferred_since = None;
+    app.tickets.work_items_record.wait = None;
+    app.tickets.work_items_record.force_recovery = false;
     let key = format!(
         "{}|{}",
         root.display(),
@@ -218,6 +228,9 @@ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Opt
 fn clear(state: &mut State) {
     state.scanned = None;
     state.recovered = None;
+    state.deferred_since = None;
+    state.wait = None;
+    state.force_recovery = false;
     state.paths.clear();
     state.manual.clear();
     state.inspect = None;
@@ -272,6 +285,7 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         return Err(error);
     }
     let result = match kind {
+        "ticket_work_items_recovery_force" => force_recovery(app),
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
@@ -284,6 +298,23 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         app.tickets.work_items_record.error = Some(error.clone());
     }
     result
+}
+
+/// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
+fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
+    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+    if crate::save_job::save_in_progress_within(app, &root)
+        || app.save_record.busy()
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+        })
+    {
+        app.tickets.work_items_record.force_recovery = true;
+        app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+    }
+    changed(app);
+    tick(app);
+    Ok(())
 }
 
 /// The page's **Recover** action for the writer-lock banner. `recover` takes the guard and proves

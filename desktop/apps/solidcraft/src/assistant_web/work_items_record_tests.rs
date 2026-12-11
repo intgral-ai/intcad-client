@@ -651,6 +651,20 @@ fn recovery_wait_is_visible_and_can_be_forced_after_timeout() {
 }
 
 #[test]
+fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
+    let mut signed_out = Host::signed_out("force-out");
+    let context = signed_out.context();
+    let error = signed_out.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap_err();
+    assert!(error.contains("sign in"), "{error}");
+
+    let mut host = Host::new("force-routes");
+    let message = json!({"type":"ticket_work_items_recovery_force","context":"1"}).to_string();
+    let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
+    assert!(error.contains("unknown") || error.contains("not"), "{error}");
+    assert!(intcad_project::command::find("ticket_work_items_recovery_force").is_none());
+}
+
+#[test]
 fn record_manual_recovery_shows_its_directory_without_record_now() {
     let mut host = Host::new("manual");
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
