@@ -314,6 +314,10 @@ struct Detail {
     edit_target: Option<DefinitionPin>,
     #[serde(rename = "requirementModels")]
     requirement_models: Vec<String>,
+    /// Why this goal cannot take a volume requirement in this release, when closure would not
+    /// accept one. The page hides Add and says this instead of offering a refused step.
+    #[serde(rename = "requirementError")]
+    requirement_error: Option<String>,
     #[serde(rename = "volumeRequirement")]
     volume_requirement: Option<VolumeRequirement>,
     events: Vec<Event>,
@@ -1928,6 +1932,7 @@ mod tests {
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
             edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
             requirement_models: vec!["Bracket.sc".into()],
+            requirement_error: None,
             volume_requirement: Some(VolumeRequirement {
                 id: "limit".into(), title: "Volume bound".into(), path: "Bracket.sc".into(), max_mm3: 25.0,
             }),
@@ -2702,7 +2707,7 @@ impl From<&Discovery> for Row {
 fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None,
-        requirement_models: Vec::new(), volume_requirement: None,
+        requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
         events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
         history_targets: HistoryTargets::Idle,
@@ -2725,6 +2730,8 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
         if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
             view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
                 .unwrap_or_default();
+            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+                .err().map(|error| error.to_string());
             view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
                 .ok().flatten();
         }

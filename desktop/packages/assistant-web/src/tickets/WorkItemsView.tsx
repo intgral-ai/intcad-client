@@ -453,10 +453,13 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                   title: detail.definition.title, description: detail.definition.description ?? '' });
               }}>{words.workItemsEdit}</Button>
             )}
-            {canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && (
+            {canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
               <Button size="sm" variant="ghost" data-work-items-requirement-start
                 disabled={commentBlocksDefinition || !!view.definitionAdmissionError}
                 onClick={() => setRequirementOpen(true)}>{words.workItemsRequirementAdd}</Button>
+            )}
+            {detail.definition?.kind === 'goal' && !hasRequirement && detail.requirementError && (
+              <p role="status" className="text-sm">{fill(words.workItemsRequirementUnavailable, { reason: detail.requirementError })}</p>
             )}
             {requirementOpen && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && (
               <WorkItemRequirementForm view={view} pin={detail.editTarget} words={words} canWrite={canWrite}

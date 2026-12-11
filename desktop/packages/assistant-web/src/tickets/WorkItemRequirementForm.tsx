@@ -27,7 +27,8 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
   const missingReceipt = request !== null && !reply && timedOut;
   const max = Number(maximum);
   const validMax = Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3;
-  const ready = canWrite && !waiting && !reply && !!title.trim() && !!path && validMax;
+  const retryable = reply?.status === 'refused' || reply?.status === 'stale';
+  const ready = canWrite && !waiting && (!reply || retryable) && !!title.trim() && !!path && validMax;
   useEffect(() => { titleInput.current?.focus(); }, []);
   useEffect(() => {
     if (!request) return;

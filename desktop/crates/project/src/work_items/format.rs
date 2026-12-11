@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// The format this module writes and the newest one it can edit.
@@ -39,12 +39,23 @@ pub struct Item {
     /// interpret yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Typed edges to other definitions, by id and never by title.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Typed edges to other definitions, by id and never by title. A raw `null` reads as no
+    /// links (a hand-written or older patch may use it).
+    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
     /// Fields written by a newer writer, preserved on round trip.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A `null` for a defaulted collection reads as empty; a missing member is handled by
+/// `#[serde(default)]`, but a raw patch can write the member explicitly as null.
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// A `{rel, id}` edge, such as `parent`, `requires` or `resolves`.

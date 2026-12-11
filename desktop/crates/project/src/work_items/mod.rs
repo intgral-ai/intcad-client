@@ -49,6 +49,7 @@ pub use git::{Git, GitError};
 pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError};
 pub use migrate::ImportReport;
+pub use panel_definition::MAX_VOLUME_MM3;
 pub use store::{CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
 pub use transport::{Publish, PublishReport};
 

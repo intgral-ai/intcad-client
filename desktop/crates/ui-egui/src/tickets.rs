@@ -2740,6 +2740,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRequirementStale", "ui.work_items_requirement_stale"),
         ("workItemsRequirementRefused", "ui.work_items_requirement_refused"),
         ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+        ("workItemsRequirementUnavailable", "ui.work_items_requirement_unavailable"),
         ("workItemsRequirementRequires", "ui.work_items_requirement_requires"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),

@@ -353,7 +353,7 @@ impl AddVolumeRequirement {
             return Err("a local branch and full commit ID are required".into());
         }
         validate_title(&self.title)?;
-        if self.path.len() > 1024 || action::safe_path(&self.path).is_err() {
+        if !canonical_project_path(&self.path) {
             return Err(REQUIREMENT_PATH.into());
         }
         if !self.max_mm3.is_finite() || self.max_mm3 <= 0.0 || self.max_mm3 > MAX_VOLUME_MM3 {
@@ -479,6 +479,20 @@ struct ManifestDesigns {
     designs: Vec<String>,
 }
 
+/// The most design files the requirement form offers. A manifest is untrusted text; beyond this
+/// bound the list stops rather than building an unbounded page.
+const MAX_REQUIREMENT_MODELS: usize = 256;
+
+/// The canonical project-path rule the closure's `check::pin_inputs` applies to a model path:
+/// a repository-relative sequence of ordinary components, at most 1,024 UTF-8 bytes, with no
+/// colon at all (Windows normalizes it away elsewhere, and closure rejects it on every platform).
+fn canonical_project_path(path: &str) -> bool {
+    path.len() <= 1024
+        && !path.contains(':')
+        && action::safe_path(path).is_ok()
+        && path.split('/').all(|component| !matches!(component, "" | "." | ".."))
+}
+
 /// The project manifest's design files that are regular files at `tip`, in
 /// manifest order. A select offers only these; free text is never accepted.
 pub(super) fn requirement_models(git: &Git, tip: &str) -> Result<Vec<String>, GitError> {
@@ -492,7 +506,10 @@ pub(super) fn requirement_models(git: &Git, tip: &str) -> Result<Vec<String>, Gi
     let Ok(manifest) = toml::from_str::<ManifestDesigns>(text) else { return Ok(Vec::new()) };
     let mut models = Vec::new();
     for design in manifest.designs {
-        if action::safe_path(&design).is_err()
+        if models.len() == MAX_REQUIREMENT_MODELS {
+            break;
+        }
+        if !canonical_project_path(&design)
             || design == manifest_path
             || design.starts_with(&format!("{}/", crate::project::FOLDER))
             || models.contains(&design)
@@ -504,6 +521,34 @@ pub(super) fn requirement_models(git: &Git, tip: &str) -> Result<Vec<String>, Gi
         }
     }
     Ok(models)
+}
+
+/// A goal closure can accept only a standalone goal (no description, no other links, no extra
+/// fields) with exactly one volume requirement. The authoring form refuses the same goals with
+/// the same reason, so it never offers an Add that the closure would reject.
+pub(super) fn requirement_admission(git: &Git, tip: &str, id: &str) -> Result<(), WorkItemsError> {
+    let path = Item::path(id);
+    let bytes = git.blob(tip, &path)?.ok_or_else(|| refused("no goal definition at the pinned revision"))?;
+    let goal = format::parse_item(&bytes)?;
+    if goal.id != id || goal.kind != "goal" || !goal.editable() {
+        return Err(refused("the pinned item is not an editable goal"));
+    }
+    if !goal.description.trim().is_empty() {
+        return Err(refused(
+            "closure accepts only a standalone goal; remove its description or close it outside this form",
+        ));
+    }
+    if !goal.links.is_empty() {
+        return Err(refused(
+            "closure accepts exactly one volume requirement link; this goal already has links",
+        ));
+    }
+    if !goal.extra.is_empty() {
+        return Err(refused(
+            "closure accepts only a standalone goal; this goal has additional fields",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -538,6 +583,15 @@ pub(super) fn volume_requirement(git: &Git, tip: &str, goal: &str) -> Result<Opt
     else {
         return Ok(None);
     };
+    // Only closure's exact shape is shown as a requirement: no description, no other links and
+    // no extra fields beyond the typed limit. Anything else is not what a review would accept.
+    if !requirement.links.is_empty()
+        || !requirement.description.trim().is_empty()
+        || requirement.extra.len() != 1
+        || !canonical_project_path(&limit.path)
+    {
+        return Ok(None);
+    }
     if !limit.max_mm3.is_finite() || limit.max_mm3 < 0.0 {
         return Ok(None);
     }
@@ -563,6 +617,7 @@ fn add_requires_bytes(original: &[u8], id: &str, requirement: &str) -> Result<Ve
     let mut document: BTreeMap<String, Box<RawValue>> =
         serde_json::from_slice(original).map_err(format::FormatError::from)?;
     let mut links: Vec<Box<RawValue>> = match document.get("links") {
+        Some(raw) if raw.get() == "null" => Vec::new(),
         Some(raw) => serde_json::from_str(raw.get()).map_err(format::FormatError::from)?,
         None => Vec::new(),
     };
@@ -637,6 +692,9 @@ pub(super) fn record_requirement(
     if goal.links.iter().any(|link| link.rel == "requires") {
         return Err(refused("one requirement per goal in this release"));
     }
+    // The same admission the form used: a described goal, another link or an extra field is
+    // not a shape closure accepts, so no requirement is written for it.
+    requirement_admission(git, parent, &draft.item)?;
     if !requirement_models(git, parent)?.iter().any(|model| model == &draft.path) {
         return Err(refused(REQUIREMENT_PATH));
     }
@@ -807,6 +865,68 @@ mod tests {
     }
 
     #[test]
+    fn requirement_models_refuses_a_noncanonical_design_path() {
+        let (root, git, tip) = requirement_project();
+        let manifest_path = ".intcad/project.toml";
+        let manifest = git.blob(&tip, manifest_path).unwrap().unwrap();
+        let manifest = String::from_utf8(manifest).unwrap().replace(
+            "designs = [\"Bracket.sc\"]",
+            "designs = [\"Bracket.sc\", \"Bracket:1.sc\"]",
+        );
+        let tree = git.tree_from(Some(&tip), &[
+            (manifest_path.into(), Some(manifest.into_bytes())),
+            ("Bracket:1.sc".into(), Some(b"a regular file with a colon\n".to_vec())),
+        ]).unwrap();
+        let moved = git.commit_object(&tree, &[tip.clone()], "colon design\n").unwrap();
+        let models = requirement_models(&git, &moved).unwrap();
+        assert_eq!(models, vec!["Bracket.sc".to_string()], "closure rejects a colon path; the picker must not offer it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requirement_add_refuses_a_goal_closure_cannot_accept() {
+        for (label, edit) in [
+            ("description", (|goal: &mut Item| goal.description = "explain it".into()) as fn(&mut Item)),
+            ("other link", (|goal: &mut Item| goal.links.push(Link { rel: "parent".into(), id: "other".into(), extra: Default::default() })) as fn(&mut Item)),
+            ("extra", (|goal: &mut Item| { goal.extra.insert("future".into(), serde_json::json!(true)); }) as fn(&mut Item)),
+        ] {
+            let (root, git, tip) = requirement_project();
+            let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+            edit(&mut goal);
+            let tree = git.tree_from(Some(&tip), &[
+                (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+                (Item::path("other"), Some(format::item_bytes(&Item::new("other".into(), "ticket", "Other".into())).unwrap())),
+            ]).unwrap();
+            let moved = git.commit_object(&tree, &[tip.clone()], "goal shape\n").unwrap();
+            git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
+            let store = WorkItems::open(&root).unwrap();
+            let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+            assert!(error.contains("standalone") || error.contains("description") || error.contains("link") || error.contains("field"),
+                "{label}: {error}");
+            assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{label}: nothing was written");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn volume_requirement_ignores_a_requirement_closure_cannot_accept() {
+        let (root, git, tip) = requirement_project();
+        let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
+        goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
+        let mut requirement = Item::new("limit".into(), "requirement", "Bound".into());
+        requirement.description = "not the closure shape".into();
+        requirement.extra.insert("volume_limit".into(), serde_json::json!({"path":"Bracket.sc","max_mm3":25.0}));
+        let tree = git.tree_from(Some(&tip), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("limit"), Some(format::item_bytes(&requirement).unwrap())),
+        ]).unwrap();
+        let commit = git.commit_object(&tree, &[tip], "shaped requirement\n").unwrap();
+        assert!(volume_requirement(&git, &commit, "goal").unwrap().is_none(),
+            "a requirement with extra fields or a description is not closure's shape");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
         let (root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
@@ -886,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn requirement_add_preserves_every_other_goal_field_and_link() {
+    fn requirement_add_preserves_a_standalone_goal_key_and_title() {
         let root = crate::work_items::test_support::scratch_repo();
         let design = root.join("Bracket.sc");
         let mut engine = solidcraft_engine::Session::default();
@@ -899,9 +1019,6 @@ mod tests {
         let head = git.resolve("HEAD").unwrap();
         let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
         goal.key = Some("G01".into());
-        goal.description = "A described goal".into();
-        goal.links.push(Link { rel: "parent".into(), id: "other".into(), extra: Default::default() });
-        goal.extra.insert("future".into(), serde_json::json!({"kept": true}));
         let original = format::item_bytes(&goal).unwrap();
         let tree = git.tree_from(Some(&head), &[
             (Item::path("goal"), Some(original.clone())),
@@ -917,11 +1034,10 @@ mod tests {
         let patched = format::parse_item(&git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
         assert_eq!(patched.key.as_deref(), Some("G01"));
         assert_eq!(patched.title, "Close bracket work");
-        assert_eq!(patched.description, "A described goal");
-        assert_eq!(patched.extra["future"], serde_json::json!({"kept": true}));
-        assert_eq!(patched.links.len(), 2);
-        assert_eq!((patched.links[0].rel.as_str(), patched.links[0].id.as_str()), ("parent", "other"));
-        assert_eq!((patched.links[1].rel.as_str(), patched.links[1].id.as_str()), ("requires", requirement.as_str()));
+        assert!(patched.description.is_empty());
+        assert!(patched.extra.is_empty());
+        assert_eq!(patched.links.len(), 1);
+        assert_eq!((patched.links[0].rel.as_str(), patched.links[0].id.as_str()), ("requires", requirement.as_str()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -942,6 +1058,105 @@ mod tests {
         let error = require_transaction_git(Version(2, 33, 9)).unwrap_err();
         assert!(error.to_string().contains("requires Git 2.34.0 or newer"));
         assert!(require_transaction_git(Version(2, 34, 0)).is_ok());
+    }
+
+    #[test]
+    fn requirement_add_refuses_bad_paths_on_a_fresh_goal_before_any_requirement() {
+        let (root, git, tip) = requirement_project();
+        let manifest_path = ".intcad/project.toml";
+        let manifest = String::from_utf8(git.blob(&tip, manifest_path).unwrap().unwrap()).unwrap().replace(
+            "designs = [\"Bracket.sc\"]",
+            "designs = [\"Bracket.sc\", \"Bracket:1.sc\"]",
+        );
+        let tree = git.tree_from(Some(&tip), &[
+            (manifest_path.into(), Some(manifest.into_bytes())),
+            ("Bracket:1.sc".into(), Some(b"colon\n".to_vec())),
+            ("Other.sc".into(), Some(b"not in the manifest\n".to_vec())),
+        ]).unwrap();
+        let moved = git.commit_object(&tree, &[tip.clone()], "model list\n").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        for path in ["Missing.sc", "Other.sc", ".intcad/project.toml", "Bracket:1.sc"] {
+            let error = record_requirement(&store, "alice", &draft(&moved, path, 25.0)).unwrap_err().to_string();
+            assert!(error.contains("design") || error.contains("path") || error.contains("manifest"), "{path}: {error}");
+            assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{path}: a refusal writes nothing");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requirement_add_refuses_a_non_goal_unfinished_action_and_bad_title() {
+        // A task branch that holds a ticket, not a goal.
+        let (root, git, tip) = requirement_project();
+        let ticket = Item::new("goal".into(), "ticket", "Not a goal".into());
+        let tree = git.tree_from(Some(&tip), &[(Item::path("goal"), Some(format::item_bytes(&ticket).unwrap()))]).unwrap();
+        let moved = git.commit_object(&tree, &[tip.clone()], "ticket\n").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        assert!(error.contains("editable goal"), "{error}");
+
+        // An unfinished action blocks a new requirement before anything is staged.
+        let journal = git.private("journal").unwrap();
+        std::fs::write(journal.join("action.json"), b"{}").unwrap();
+        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        assert!(error.contains("unfinished action"), "{error}");
+        std::fs::remove_file(journal.join("action.json")).unwrap();
+
+        // Title rules are the definition title rules.
+        for title in ["", "line\nbreak", "control\u{7}title", &"x".repeat(201)] {
+            let mut bad = draft(&moved, "Bracket.sc", 25.0);
+            bad.title = title.into();
+            assert!(record_requirement(&store, "alice", &bad).is_err(), "{title:?} must be refused");
+        }
+        assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn add_requires_bytes_handles_null_links_crlf_and_duplicate_keys() {
+        let original = br#"{
+  "v": 1,
+  "id": "goal",
+  "kind": "goal",
+  "title": "Close it",
+  "links": null
+}
+"#;
+        let bytes = add_requires_bytes(original, "goal", "limit").unwrap();
+        let item = format::parse_item(&bytes).unwrap();
+        assert_eq!(item.links.len(), 1, "links:null reads as no links");
+        assert_eq!((item.links[0].rel.as_str(), item.links[0].id.as_str()), ("requires", "limit"));
+
+        let crlf = b"{\r\n  \"v\": 1,\r\n  \"id\": \"goal\",\r\n  \"kind\": \"goal\",\r\n  \"title\": \"Close it\"\r\n}\r\n";
+        let bytes = add_requires_bytes(crlf, "goal", "limit").unwrap();
+        let item = format::parse_item(&bytes).unwrap();
+        assert_eq!(item.links.len(), 1);
+        assert!(!bytes.windows(2).any(|pair| pair == b"\r\n"), "the stored document uses one newline style");
+
+        // A duplicate key is refused by the item parser rather than silently collapsed.
+        let duplicate = br#"{
+  "v": 1,
+  "id": "goal",
+  "kind": "goal",
+  "title": "Close it",
+  "links": [{"rel": "parent", "id": "first"}],
+  "links": [{"rel": "parent", "id": "second"}]
+}
+"#;
+        assert!(add_requires_bytes(duplicate, "goal", "limit").is_err(), "duplicate members are refused");
+    }
+
+    #[test]
+    fn requirement_volume_limit_has_one_definition_across_page_native_and_check() {
+        assert_eq!(MAX_VOLUME_MM3, 1.0e12);
+        let page = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx"
+        )).unwrap();
+        assert!(page.contains("const MAX_VOLUME_MM3 = 1e12;"), "the page keeps the native limit");
+        assert!(page.contains("max_mm3: max"), "the page writes the typed member the closure reads");
+        // The closure's own shape is exercised end to end: the added requirement is measured and
+        // confirmed by `requirement_add_commits_the_closure_shape_and_a_goal_review_confirms`.
     }
 
     #[test]

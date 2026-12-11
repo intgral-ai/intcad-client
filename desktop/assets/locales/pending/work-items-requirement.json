@@ -14,7 +14,8 @@
     "ui.work_items_requirement_requires": "requires: {title} (≤ {max} mm³ on {path})",
     "ui.work_items_requirement_stale": "The goal moved. Refresh and open it again before adding a requirement.",
     "ui.work_items_requirement_refused": "The volume requirement was not recorded.",
-    "ui.work_items_requirement_uncertain": "The requirement may have been recorded. Do not submit again. Refresh, then inspect the goal and its requirement link."
+    "ui.work_items_requirement_uncertain": "The requirement may have been recorded. Do not submit again. Refresh, then inspect the goal and its requirement link.",
+    "ui.work_items_requirement_unavailable": "This goal cannot take a volume requirement: {reason}"
   },
   "zh": {
     "ui.work_items_requirement_add": "添加体积要求",
@@ -31,6 +32,7 @@
     "ui.work_items_requirement_requires": "需要 {title}（≤ {max} mm³，基于 {path}）",
     "ui.work_items_requirement_stale": "目标已移动。请刷新并重新打开目标后再添加要求。",
     "ui.work_items_requirement_refused": "体积要求未记录。",
-    "ui.work_items_requirement_uncertain": "该要求可能已被记录。请勿再次提交。刷新后检查目标及其要求链接。"
+    "ui.work_items_requirement_uncertain": "该要求可能已被记录。请勿再次提交。刷新后检查目标及其要求链接。",
+    "ui.work_items_requirement_unavailable": "此目标无法添加体积要求：{reason}"
   }
 }
