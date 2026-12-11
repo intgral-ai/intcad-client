@@ -172,7 +172,7 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 80
     env:
       CACHE_COPY_DIAG_ENABLED: ${{ vars.CACHE_COPY_DIAG_ENABLED }}
       CACHE_COPY_DIAG_SHA: ${{ vars.CACHE_COPY_DIAG_SHA }}

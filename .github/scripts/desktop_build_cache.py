@@ -104,15 +104,15 @@ REPOSITORY_ID = "1472230509"
 MAIN_REF = "refs/heads/main"
 EVENTS = ("workflow_dispatch", "workflow_call")
 FALLBACK_LINE = (
-    "INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; "
+    "::warning::INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; "
     "building without compiler cache"
 )
 SNAPSHOT_FALLBACK_LINE = (
-    "INTCAD_SCCACHE_FALLBACK snapshot restore failed; "
+    "::warning::INTCAD_SCCACHE_FALLBACK snapshot restore failed; "
     "continuing with an empty local cache"
 )
 SAVE_FALLBACK_LINE = (
-    "INTCAD_SCCACHE_FALLBACK snapshot save skipped; this build stays local-only"
+    "::warning::INTCAD_SCCACHE_FALLBACK snapshot save skipped; this build stays local-only"
 )
 CLIENT_KEYS = (
     "RUSTC_WRAPPER",

@@ -146,20 +146,27 @@ jobs:
     # returns cold for an absent or inaccessible key, false on other failures.
     needs: [admit, release_admission]
     if: >-
-      needs.admit.result == 'success' && needs.release_admission.result == 'success' &&
-      needs.release_admission.outputs.approved == 'true' &&
-      needs.release_admission.outputs.run_id == github.run_id &&
-      needs.release_admission.outputs.run_attempt == github.run_attempt &&
-      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      !cancelled() &&
+      needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
-      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
       github.event.repository.visibility == 'private' &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1' &&
-      vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+      vars.INTCAD_DESKTOP_CACHE_LINUX == 'true' &&
+      (
+        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+         needs.release_admission.result == 'success' &&
+         needs.release_admission.outputs.approved == 'true' &&
+         needs.release_admission.outputs.run_id == github.run_id &&
+         needs.release_admission.outputs.run_attempt == github.run_attempt &&
+         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+         needs.release_admission.result == 'skipped')
+      )
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -205,21 +212,28 @@ jobs:
     name: Restore the private Windows sccache snapshot
     needs: [admit, release_admission]
     if: >-
-      needs.admit.result == 'success' && needs.release_admission.result == 'success' &&
-      needs.release_admission.outputs.approved == 'true' &&
-      needs.release_admission.outputs.run_id == github.run_id &&
-      needs.release_admission.outputs.run_attempt == github.run_attempt &&
-      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      !cancelled() &&
+      needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
-      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
       github.event.repository.visibility == 'private' &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1' &&
-      vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
-    runs-on: windows-2025
+      vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true' &&
+      (
+        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+         needs.release_admission.result == 'success' &&
+         needs.release_admission.outputs.approved == 'true' &&
+         needs.release_admission.outputs.run_id == github.run_id &&
+         needs.release_admission.outputs.run_attempt == github.run_attempt &&
+         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+         needs.release_admission.result == 'skipped')
+      )
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -236,7 +250,7 @@ jobs:
         continue-on-error: true
         env:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
-        run: python -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64
+        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64
       - name: Upload the verified sccache snapshot
         id: restore_upload
         if: steps.restore.outputs.available == 'true'
@@ -253,21 +267,28 @@ jobs:
     name: Restore the private macOS sccache snapshot
     needs: [admit, release_admission]
     if: >-
-      needs.admit.result == 'success' && needs.release_admission.result == 'success' &&
-      needs.release_admission.outputs.approved == 'true' &&
-      needs.release_admission.outputs.run_id == github.run_id &&
-      needs.release_admission.outputs.run_attempt == github.run_attempt &&
-      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      !cancelled() &&
+      needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
-      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
       github.event.repository.visibility == 'private' &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1' &&
-      vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
-    runs-on: macos-15
+      vars.INTCAD_DESKTOP_CACHE_MACOS == 'true' &&
+      (
+        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+         needs.release_admission.result == 'success' &&
+         needs.release_admission.outputs.approved == 'true' &&
+         needs.release_admission.outputs.run_id == github.run_id &&
+         needs.release_admission.outputs.run_attempt == github.run_attempt &&
+         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+         needs.release_admission.result == 'skipped')
+      )
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -485,7 +506,7 @@ jobs:
         id: cache_package
         continue-on-error: true
         timeout-minutes: 8
-        if: steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        if: github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
           INTCAD_CACHE_RECEIPT: ${{ steps.cache_materialize.outputs.materialization }}
@@ -587,7 +608,7 @@ jobs:
         id: cache_package
         continue-on-error: true
         timeout-minutes: 8
-        if: steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        if: github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
         run: python -B control/.github/scripts/desktop_build_cache.py package --platform windows-x64
@@ -652,7 +673,7 @@ jobs:
         id: cache_package
         continue-on-error: true
         timeout-minutes: 8
-        if: steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+        if: github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
         env:
           INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
         run: python3 -B control/.github/scripts/desktop_build_cache.py package --platform macos-arm64
@@ -728,7 +749,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
-    runs-on: windows-2025
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -752,7 +773,7 @@ jobs:
           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
           INTCAD_CACHE_RESTORE_STATE: ${{ needs.cache_restore_windows_x64.outputs.available }}
           INTCAD_CACHE_ARTIFACT: ${{ runner.temp }}/intcad-sccache-save-windows-x64/snapshot.tar.gz
-        run: python -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64
+        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64
 
   cache_save_macos_arm64:
     name: Save the private macOS sccache snapshot
@@ -770,7 +791,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1' &&
       vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
-    runs-on: macos-15
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read

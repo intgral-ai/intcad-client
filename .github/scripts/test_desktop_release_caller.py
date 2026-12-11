@@ -27,6 +27,7 @@ SHARED_GROUP = "int1501-protected-desktop-build"
 BUILDERS = ("build", "windows", "macos")
 LANES = {"build": ("linux_x64", "LINUX"), "windows": ("windows_x64", "WINDOWS"),
          "macos": ("macos_arm64", "MACOS")}
+PLATFORMS = {"linux_x64": "linux-x64", "windows_x64": "windows-x64", "macos_arm64": "macos-arm64"}
 INVALID_FACT = {
     "event_name": "push",
     "workflow_ref": BUILD_REF,
@@ -205,6 +206,14 @@ def build_contexts(*, release, result="success", approved="true", run_id=RUN_ID,
         source_revision=source_revision,
     ) if release else SimpleNamespace(result="skipped", outputs=_EmptyOutputs())
     return {"admit": admitted, "release_admission": gate}
+
+
+def step_if(job, name):
+    block = job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+    return re.search(r"^        if: (.+)$", block, flags=re.M).group(1)
+
+
+PRIVATE = SimpleNamespace(repository=SimpleNamespace(visibility="private"))
 
 
 class ProtectedReleaseCallerTests(unittest.TestCase):
@@ -397,6 +406,82 @@ class ProtectedBuildGateTests(unittest.TestCase):
             self.assertIn("permissions:\n      contents: read\n", self.jobs[builder])
             for forbidden in ("id-token:", "AWS_", "secrets.", "desktop_build_cache.py save", "desktop_build_cache.py restore"):
                 self.assertNotIn(forbidden, self.jobs[builder])
+
+    def test_cache_helper_jobs_run_on_linux(self):
+        for suffix, platform in PLATFORMS.items():
+            for op in ("restore", "save"):
+                job = self.jobs[f"cache_{op}_{suffix}"]
+                with self.subTest(job=f"cache_{op}_{suffix}"):
+                    self.assertIn("    runs-on: ubuntu-22.04\n", job)
+                    self.assertNotRegex(job, r"runs-on: (windows|macos)")
+                    self.assertIn(
+                        f"run: python3 -B control/.github/scripts/desktop_build_cache.py {op} --platform {platform}\n",
+                        job)
+                    self.assertNotIn("python -B", job)
+
+    def test_direct_dispatch_restores_read_only(self):
+        direct = github_context(workflow_ref=BUILD_REF, event=PRIVATE)
+        for builder, (suffix, switch) in LANES.items():
+            flag = {"INTCAD_DESKTOP_CACHE_" + switch: "true"}
+            restore, save = "cache_restore_" + suffix, "cache_save_" + suffix
+            gate = gate_value(self.jobs, restore)
+            self.assertTrue(evaluate(gate, direct, build_contexts(release=False), variables=flag))
+            self.assertIn("!cancelled()", gate)
+            self.assertNotIn("always()", gate)
+            facts = {builder: SimpleNamespace(result="success", outputs=SimpleNamespace(cache_handoff="42")),
+                     restore: SimpleNamespace(result="success", outputs=SimpleNamespace(available="true"))}
+            self.assertFalse(evaluate(gate_value(self.jobs, save), direct, facts, variables=flag))
+
+    def test_direct_dispatch_restore_fails_closed(self):
+        # Each case must deny: (github overrides, facts mutation, variables, cancelled)
+        # - admit result "failure"; admit source_commit ""
+        # - release_admission result "success" and "failure" (not skipped)
+        # - event_name "push"; workflow_ref ".../other.yml@refs/heads/main"
+        # - ref "refs/heads/dev"; ref_protected False; actor_id "99"; run_attempt "2"
+        # - repository "fork/intcad-client"; repository_id "42"
+        # - visibility "public"; switch "" and "false"; cancelled=True
+        direct = github_context(workflow_ref=BUILD_REF, event=PRIVATE)
+        skipped = build_contexts(release=False)
+        failed_admit = {"admit": SimpleNamespace(
+            result="failure", outputs=SimpleNamespace(source_commit=SOURCE))}
+        empty_source = {"admit": SimpleNamespace(
+            result="success", outputs=SimpleNamespace(source_commit=""))}
+        for suffix, switch in LANES.values():
+            flag = "INTCAD_DESKTOP_CACHE_" + switch
+            gate = gate_value(self.jobs, "cache_restore_" + suffix)
+            cases = {
+                "failed admit": (direct, skipped | failed_admit, {}, False),
+                "empty source commit": (direct, skipped | empty_source, {}, False),
+                "successful admission": (direct, build_contexts(release=True), {}, False),
+                "failed admission": (direct, build_contexts(release=True, result="failure"), {}, False),
+                "push event": (direct | {"event_name": "push"}, skipped, {}, False),
+                "other workflow ref": (direct | {
+                    "workflow_ref": f"{REPOSITORY}/.github/workflows/other.yml@refs/heads/main"}, skipped, {}, False),
+                "unprotected dev ref": (direct | {"ref": "refs/heads/dev"}, skipped, {}, False),
+                "unprotected main": (direct | {"ref_protected": False}, skipped, {}, False),
+                "other actor": (direct | {"actor_id": "99"}, skipped, {}, False),
+                "second attempt": (direct | {"run_attempt": "2"}, skipped, {}, False),
+                "fork repository": (direct | {"repository": "fork/intcad-client"}, skipped, {}, False),
+                "other repository id": (direct | {"repository_id": "42"}, skipped, {}, False),
+                "public repository": (direct | {"event": SimpleNamespace(
+                    repository=SimpleNamespace(visibility="public"))}, skipped, {}, False),
+                "switch unset": (direct, skipped, {flag: ""}, False),
+                "switch false": (direct, skipped, {flag: "false"}, False),
+                "cancelled": (direct, skipped, {}, True),
+            }
+            for name, (context, facts, variables, cancelled) in cases.items():
+                with self.subTest(lane=suffix, case=name):
+                    self.assertFalse(evaluate(gate, context, facts,
+                                              cancelled=cancelled,
+                                              variables={flag: "true"} | variables))
+
+    def test_direct_dispatch_never_packages_a_snapshot(self):
+        for builder in BUILDERS:
+            with self.subTest(builder=builder):
+                condition = step_if(self.jobs[builder], "Package the local sccache snapshot")
+                self.assertTrue(
+                    condition.startswith(f"github.workflow_ref == '{CALLER_REF}' && "), condition)
+                self.assertIn("steps.build.outcome == 'success'", condition)
 
     def test_only_verified_handoffs_reach_helpers(self):
         for builder, (suffix, switch) in LANES.items():

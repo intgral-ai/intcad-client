@@ -1774,6 +1774,12 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
             self.assertEqual(read_output(output), {"packed": "false"})
 
+    def test_fallback_lines_are_single_line_github_warnings(self):
+        for line in (cache.FALLBACK_LINE, cache.SNAPSHOT_FALLBACK_LINE, cache.SAVE_FALLBACK_LINE):
+            self.assertTrue(line.startswith("::warning::INTCAD_SCCACHE_FALLBACK "), line)
+            self.assertNotIn("\n", line)
+            self.assertNotIn("\r", line)
+
 
 class SaveTests(unittest.TestCase):
     def save(self, root, artifact, response=None, credentials=CREDENTIALS):
