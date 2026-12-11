@@ -139,8 +139,12 @@ fn ids_in(source: &str) -> BTreeSet<String> {
 /// argument names the call substitutes.
 fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // `trf` is how tickets.rs imports `crate::i18n::format`.
-    let calls_at = source.match_indices("format(\"").chain(source.match_indices("trf(\"")).map(|(at, call)| at + call.len());
+    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order).
+    let calls_at = source
+        .match_indices("format(\"")
+        .chain(source.match_indices("trf(\""))
+        .chain(source.match_indices("format_reading(\""))
+        .map(|(at, call)| at + call.len());
     for start in calls_at {
         let rest = &source[start..];
         let Some(end) = rest.find('"') else { continue };

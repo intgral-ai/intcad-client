@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::SolveApp;
+use solidcraft_ui_egui::i18n::Locale;
 
 /// The catalogs as the build merged them, in the reading order they are written in.
 fn catalog(locale: &str) -> BTreeMap<String, String> {
@@ -39,6 +40,8 @@ fn the_tickets_page_gets_its_words_in_reading_order() {
         let catalog = catalog(locale);
         let state: Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app(locale))).unwrap();
         for (key, id) in TICKETS_WORDS {
+            // The display order differs, so the check cannot pass by accident.
+            assert_ne!(Locale::for_language(locale).text(id), catalog[*id], "{locale}: {id} reads the same in both orders");
             assert_eq!(state["strings"][key].as_str(), Some(catalog[*id].as_str()), "{locale}: {key} ({id})");
         }
     }
@@ -62,13 +65,78 @@ fn the_tickets_host_words_nothing_in_display_order() {
     let imports: Vec<&str> = source.lines().filter(|line| line.trim_start().starts_with("use crate::i18n")).collect();
     assert_eq!(imports, ["use crate::i18n::{format_reading as trf, tr_reading as tr};"], "tickets.rs must word everything in reading order");
     assert!(!source.contains("crate::i18n::tr(") && !source.contains("crate::i18n::format("), "tickets.rs calls the display-order lookup by path");
+    // Its messages to the Assistant go through `send`, which words the chat's refusal and notices
+    // in reading order too.
+    assert_eq!(source.matches("agent_chat::send_with(").count(), 1, "tickets.rs hands the Assistant messages only through `send`");
+}
+
+/// A refusal the Tickets page shows is in reading order: with no agent connected, "Hand all to the
+/// Assistant" leaves the page `ui.tickets_why_offline`.
+#[test]
+fn a_tickets_refusal_reaches_the_page_in_reading_order() {
+    for locale in ["he", "ar"] {
+        let catalog = catalog(locale);
+        let id = "ui.tickets_why_offline";
+        assert_ne!(Locale::for_language(locale).text(id), catalog[id], "{locale}: {id} reads the same in both orders");
+        let mut app = app(locale);
+        {
+            // The app words a step in its language, as its own frame does.
+            let _language = solidcraft_ui_egui::i18n::scope(locale);
+            solidcraft_ui_egui::tickets::run_all(&mut app, &egui::Context::default());
+        }
+        let state: Value = serde_json::from_str(&solidcraft_ui_egui::tickets::page_state(&mut app)).unwrap();
+        assert_eq!(state["error"].as_str(), Some(catalog[id].as_str()), "{locale}");
+    }
+}
+
+/// The scope the web views hold while they word their state: reading order inside, display order
+/// again outside, and a nested scope restores its caller's order.
+#[test]
+fn the_reading_order_scope_covers_everything_worded_inside_it() {
+    use solidcraft_ui_egui::i18n::{format, reading_order, scope, tr};
+    let catalog = catalog("he");
+    let _hebrew = scope("he");
+    let id = "ui.tickets_standalone";
+    let display = Locale::for_language("he").text(id).to_string();
+    assert_eq!(tr(id), display);
+    {
+        let _words = reading_order();
+        assert_eq!(tr(id), catalog[id]);
+        assert_eq!(format("ui.tickets_why_busy", &[("id", "T-3")]), catalog["ui.tickets_why_busy"].replace("{id}", "T-3"));
+        {
+            let _again = reading_order();
+            assert_eq!(tr(id), catalog[id]);
+        }
+        assert_eq!(tr(id), catalog[id], "an inner scope restores reading order");
+    }
+    assert_eq!(tr(id), display, "display order again outside the scope");
+}
+
+/// The four messages the app sends the Assistant in the person's voice, in reading order.
+#[test]
+fn the_messages_to_the_assistant_keep_reading_order() {
+    for locale in ["he", "ar"] {
+        let catalog = catalog(locale);
+        let words = Locale::for_language(locale);
+        for (id, args) in [
+            ("ui.tickets_start_message", &[("id", "T-1"), ("title", "Plate")][..]),
+            ("ui.tickets_run_all_message", &[][..]),
+            ("ui.tickets_ask_draft_message", &[][..]),
+            ("ui.tickets_round_message", &[("n", "2"), ("id", "G-1"), ("words", "thinner")][..]),
+        ] {
+            let mut expected = catalog[id].clone();
+            for (name, value) in args {
+                expected = expected.replace(&format!("{{{name}}}"), value);
+            }
+            assert_eq!(words.format_reading(id, args), expected, "{locale}: {id}");
+        }
+    }
 }
 
 /// Where nothing is written right to left, reading order and display order are the same text,
 /// English fallback included, so the reading-order lookup changes nothing for those languages.
 #[test]
 fn reading_order_is_display_order_where_nothing_is_right_to_left() {
-    use solidcraft_ui_egui::i18n::Locale;
     let english: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/locales/en.json"))).unwrap();
     for language in ["en", "zh", "ja", "de"] {
         let locale = Locale::for_language(language);

@@ -364,6 +364,34 @@ fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
 }
 
 thread_local! {
+    /// [`tr`] and [`format`] give reading order while a [`reading_order`] scope is held.
+    static READING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Held while this thread words something that is not drawn by egui (see [`reading_order`]).
+#[must_use]
+pub struct ReadingOrder {
+    previous: bool,
+    // Drop on the thread where the scope was entered.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// While the returned scope is held, [`tr`] and [`format`] on this thread give the catalogs'
+/// reading order instead of egui's display order: for a web view's state, a web view's action and
+/// a message to the Assistant, everything they word on the way included (#122). Nested scopes
+/// restore the caller's order.
+pub fn reading_order() -> ReadingOrder {
+    let previous = READING.with(|reading| reading.replace(true));
+    ReadingOrder { previous, _thread: std::marker::PhantomData }
+}
+
+impl Drop for ReadingOrder {
+    fn drop(&mut self) {
+        READING.with(|reading| reading.set(self.previous));
+    }
+}
+
+thread_local! {
     // Helpers without an app reference share a render scope. Nested renders restore
     // their caller's locale; no owned language strings or persistent global setting.
     static CURRENT: Cell<Locale> = const { Cell::new(Locale(&ENGLISH)) };
@@ -413,6 +441,9 @@ pub fn language() -> &'static str {
 }
 
 pub fn tr(id: &str) -> &str {
+    if READING.with(Cell::get) {
+        return tr_reading(id);
+    }
     CURRENT.with(|current| current.get().text(id))
 }
 pub fn tr_label(label: &str) -> &str {
@@ -427,6 +458,9 @@ pub(crate) fn each_english_message(mut f: impl FnMut(&str, &str)) {
     }
 }
 pub fn format(id: &str, args: &[(&str, &str)]) -> String {
+    if READING.with(Cell::get) {
+        return format_reading(id, args);
+    }
     CURRENT.with(|current| current.get().format(id, args))
 }
 /// [`tr`] in reading order, for a web view or the Assistant (see [`Locale::reading`]).
