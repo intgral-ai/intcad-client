@@ -43,6 +43,7 @@ pub use action::{
     record_saved, recover, recovery_archives, restore_recovery_archive, snapshot_saved,
     unfinished_action, unrecorded_changes,
 };
+pub use actor::{Actor, ActorKind, actor_of_commit};
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
 pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,

@@ -1,4 +1,125 @@
 //! Who acted on a Work Item: the signed-in person, or an agent acting for them.
+//!
+//! A commit names its actor in trailers, so the history says whether a person or an agent
+//! recorded the change, which agent it was, and which signed-in account it belongs to.
+
+/// Which kind of actor recorded a Work Item change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorKind {
+    /// The signed-in person recorded the change.
+    Human,
+    /// An agent acting for the signed-in person recorded the change.
+    Agent,
+}
+
+/// The identity a Work Items commit and its events attribute the change to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Actor {
+    /// Whether a person or an agent recorded the change.
+    pub kind: ActorKind,
+    /// The signed-in account the change belongs to.
+    pub account: String,
+    /// The agent's name, when an agent recorded the change.
+    pub agent: Option<String>,
+}
+
+/// The longest accepted account or agent name, in bytes.
+const MAX_NAME_BYTES: usize = 200;
+/// The trailer naming the account a change belongs to.
+const ACTOR_TRAILER: &str = "Work-Items-Actor: ";
+/// The trailer naming the agent that acted for the account.
+const AGENT_TRAILER: &str = "Work-Items-Agent: ";
+/// The refusal for a write with no signed-in account.
+const SIGN_IN_REFUSAL: &str = "sign in to record Work Items";
+const ACCOUNT_REFUSAL: &str =
+    "the account name must be 1–200 bytes on one line, with no control characters";
+const AGENT_REFUSAL: &str =
+    "the agent name must be 1–200 bytes on one line, with no control characters or colons";
+
+impl Actor {
+    /// A signed-in person, by their account name.
+    pub fn human(account: &str) -> Result<Self, &'static str> {
+        Ok(Self { kind: ActorKind::Human, account: account_name(account)?, agent: None })
+    }
+
+    /// An agent acting for a signed-in person, by the account name and the agent's name.
+    pub fn agent(account: &str, agent: &str) -> Result<Self, &'static str> {
+        Ok(Self {
+            kind: ActorKind::Agent,
+            account: account_name(account)?,
+            agent: Some(agent_name(agent)?),
+        })
+    }
+
+    /// Whether an agent, rather than a person, recorded the change.
+    pub fn is_agent(&self) -> bool {
+        self.kind == ActorKind::Agent
+    }
+
+    /// The actor as a reader of a commit or a panel row should see it.
+    pub fn label(&self) -> String {
+        match &self.agent {
+            Some(agent) => format!("agent {agent} for {}", self.account),
+            None => self.account.clone(),
+        }
+    }
+
+    /// The commit trailers that attribute a change to this actor; always ends with a newline.
+    pub fn trailers(&self) -> String {
+        let mut trailers = format!("{ACTOR_TRAILER}{}\n", self.account);
+        if let Some(agent) = &self.agent {
+            trailers.push_str(&format!("{AGENT_TRAILER}{agent}\n"));
+        }
+        trailers
+    }
+
+    /// The provenance an event records: reported by the actor, not measured by the app.
+    pub fn provenance(&self) -> &'static str {
+        match self.kind {
+            ActorKind::Human => "human_reported_unverified",
+            ActorKind::Agent => "agent_reported_unverified",
+        }
+    }
+}
+
+/// The actor a Work Items commit names in its trailers, if it names one.
+pub fn actor_of_commit(message: &str) -> Option<Actor> {
+    let mut trailers = message
+        .lines()
+        .rev()
+        .take_while(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    trailers.reverse();
+    let actor = trailers.iter().rposition(|line| line.starts_with(ACTOR_TRAILER))?;
+    let account = trailers[actor].strip_prefix(ACTOR_TRAILER)?;
+    let agent = trailers[actor + 1..].iter().find_map(|line| line.strip_prefix(AGENT_TRAILER));
+    match agent {
+        Some(agent) => Actor::agent(account, agent).ok(),
+        None => Actor::human(account).ok(),
+    }
+}
+
+/// One account name: the signed-in person, or a refusal when nobody is signed in.
+fn account_name(account: &str) -> Result<String, &'static str> {
+    if account.is_empty() {
+        return Err(SIGN_IN_REFUSAL);
+    }
+    clean_name(account).ok_or(ACCOUNT_REFUSAL)
+}
+
+/// One agent name: bounded, one line, and never containing the trailer's colon.
+fn agent_name(agent: &str) -> Result<String, &'static str> {
+    match clean_name(agent) {
+        Some(agent) if !agent.contains(':') => Ok(agent),
+        _ => Err(AGENT_REFUSAL),
+    }
+}
+
+/// A name that fits on one trailer line: non-empty, at most 200 bytes, no control characters.
+fn clean_name(name: &str) -> Option<String> {
+    (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
+}
 
 #[cfg(test)]
 mod tests {
