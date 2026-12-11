@@ -272,7 +272,8 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
     }
   }, [view.comparison?.id]);
   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} checkout={view.checkout} context={context} words={words}
-    canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+    canChoose={canComment} error={view.comparisonError} identity={view.comparisonIdentity}
+    thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
     snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals} snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy}
@@ -313,11 +314,14 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
             {record?.status === 'recorded' && record.warning && (
               <p role="alert" className="w-full break-words text-xs">{record.warning}</p>
             )}
-            {record?.status === 'notRecorded' && record.retryable && (
+            {record?.status === 'notRecorded' && record.retryable && canComment && (
               <Button size="sm" onClick={retry}>{words.workItemsRecordRetry}</Button>
             )}
-            {record?.status === 'notRecorded' && !record.retryable && (
+            {record?.status === 'notRecorded' && !record.retryable && canComment && (
               <Button size="sm" onClick={inspect}>{words.workItemsRecordInspect}</Button>
+            )}
+            {record?.status === 'notRecorded' && !canComment && (
+              <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>
             )}
             {record?.status === 'notRecorded' && record.identity && (
               <GitIdentity context={context} words={words} />
@@ -343,6 +347,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
               {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" onClick={recordNow}>{words.workItemsRecordNow}</Button>}
               <Button size="sm" onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
             </div>}
+            {unrecorded.paths.length > 0 && !canComment && <p className="text-xs">{words.workItemsRecordSignIn}</p>}
             {inspectOpen && unrecorded.inspect?.length ? <ul className="space-y-2 border-t border-border pt-2">
               {unrecorded.inspect.map(entry => <li key={entry.path} className="space-y-1">
                 <p className="break-all font-mono text-xs">{entry.path}</p>

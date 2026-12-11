@@ -1900,6 +1900,8 @@ mod tests {
         assert!(IntegrationError::Git(identity()).is_identity());
         assert!(crate::work_items::contribution::ContributionError::Git(identity()).is_identity());
         assert!(crate::work_items::deliver::DeliveryError::Git(identity()).is_identity());
+        assert!(crate::work_items::WorkItemsError::Integration(IntegrationError::Git(identity())).is_identity(),
+            "an integration's identity refusal is typed through the Work Items error too");
         assert!(ComparisonFailure::from_integration(IntegrationError::Git(identity())).identity);
         assert!(!ComparisonFailure::from_integration(IntegrationError::Invalid("not identity".into())).identity);
     }

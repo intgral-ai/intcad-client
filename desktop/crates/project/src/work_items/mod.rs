@@ -91,7 +91,8 @@ impl WorkItemsError {
             Self::Store(error) => error.is_identity(),
             Self::Git(error) => error.is_identity(),
             Self::Action(error) => error.is_identity(),
-            Self::Lock(_) | Self::Format(_) | Self::Integration(_) => false,
+            Self::Integration(error) => error.is_identity(),
+            Self::Lock(_) | Self::Format(_) => false,
         }
     }
 }

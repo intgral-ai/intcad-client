@@ -1153,6 +1153,7 @@ impl SolveApp {
     pub fn end_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
+        crate::save_job::clear_record_state(self);
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.

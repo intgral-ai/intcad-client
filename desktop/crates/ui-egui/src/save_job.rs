@@ -76,6 +76,9 @@ struct RecordReply {
     root: PathBuf,
     path: Option<String>,
     outcome: intcad_project::work_items::RecordOutcome,
+    /// The `RecordState::generation` that started this job; an older reply is discarded.
+    #[cfg(not(target_arch = "wasm32"))]
+    generation: u64,
 }
 
 /// The saved design being recorded, and the last outcome.
@@ -89,6 +92,13 @@ pub struct RecordState {
     /// repository's own `user.name` and `user.email`, run it again.
     #[cfg(not(target_arch = "wasm32"))]
     identity_retry: Option<RecordTask>,
+    /// Bumped when an account change revokes the page state: a reply from an older generation is
+    /// dropped instead of restoring another account's status.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) generation: u64,
+    /// The generation the running worker was started with.
+    #[cfg(not(target_arch = "wasm32"))]
+    running_generation: u64,
     pub(crate) last: Option<RecordStatus>,
 }
 
@@ -258,11 +268,15 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_record(app: &mut SolveApp, task: RecordTask) {
     let (tx, rx) = std::sync::mpsc::channel();
+    let generation = app.save_record.generation;
     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
-        let _ = tx.send(run_record_task(task));
+        let _ = tx.send(run_record_task(task, generation));
     });
     match spawned {
-        Ok(_) => app.save_record.running = Some(rx),
+        Ok(_) => {
+            app.save_record.running = Some(rx);
+            app.save_record.running_generation = generation;
+        }
         Err(error) => {
             let root = current_root(app).unwrap_or_default();
             report(
@@ -313,6 +327,9 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
         };
         app.save_record.running = None;
         let Some(reply) = reply else {
+            if app.save_record.running_generation != app.save_record.generation {
+                continue;
+            }
             report(
                 app,
                 RecordStatus {
@@ -327,6 +344,9 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
             );
             continue;
         };
+        if reply.generation != app.save_record.generation {
+            continue;
+        }
         complete_record(app, reply);
         if !wait {
             return;
@@ -335,7 +355,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_record_task(task: RecordTask) -> RecordReply {
+fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
     use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
     let root = task.root();
     let path = task.path();
@@ -374,7 +394,7 @@ fn run_record_task(task: RecordTask) -> RecordReply {
             },
         },
     };
-    RecordReply { task, root, path, outcome }
+    RecordReply { task, root, path, outcome, generation }
 }
 
 /// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
@@ -400,7 +420,11 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
     }
     let path = snapshot.root.join(&snapshot.path);
     match snapshot_saved(&path) {
-        Ok(Some(fresh)) if fresh.blob == snapshot.blob => record_saved(&git, &fresh, &message),
+        // The branch can change between the check above and this fresh snapshot. A snapshot on
+        // another branch is not the one the save was taken on: never record it there.
+        Ok(Some(fresh)) if fresh.blob == snapshot.blob && fresh.branch_ref == snapshot.branch_ref => {
+            record_saved(&git, &fresh, &message)
+        }
         Ok(Some(_)) => RecordOutcome::Superseded,
         Ok(None) => outcome,
         Err(error) => RecordOutcome::NotRecorded {
@@ -503,6 +527,19 @@ pub fn after_identity(app: &mut SolveApp) {
     }
 }
 
+/// An explicit sign-out or account switch revokes the page's record state: the status, the
+/// queued job and any identity retry belong to the previous account. A worker already running
+/// still finishes, but its reply is discarded by the generation check.
+pub fn clear_record_state(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.save_record.generation = app.save_record.generation.wrapping_add(1);
+        app.save_record.queued = None;
+        app.save_record.identity_retry = None;
+    }
+    app.save_record.last = None;
+}
+
 /// The rule every new Work Items write follows: the native account port is installed and the
 /// host carries a non-empty signed-in account and has part tickets enabled
 /// (`workItemsCanComment`). The embedded page never supplies an identity.
@@ -520,12 +557,20 @@ pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
             .is_some_and(|person| !person.account.trim().is_empty())
 }
 
-/// The last record state for the Work Items page, when it belongs to the open checkout.
+/// The last record state for the Work Items page, when it belongs to the open checkout and the
+/// open design. A status from a save of another design in the same project is not shown.
 pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
     let status = app.save_record.last.as_ref()?;
     let root = current_root(app)?;
     if status.root != root {
         return None;
+    }
+    if let (Some(status_path), Some(open)) = (status.path.as_deref(), app.session.path.as_deref()) {
+        let status_path = Path::new(status_path);
+        let absolute = if status_path.is_absolute() { status_path.to_path_buf() } else { status.root.join(status_path) };
+        if absolute != Path::new(open) {
+            return None;
+        }
     }
     let short = |commit: &str| commit.chars().take(7).collect::<String>();
     Some(match &status.view {
@@ -678,7 +723,7 @@ mod tests {
         let root = std::env::temp_dir();
         super::RecordReply {
             task: super::RecordTask::Current(root.clone()), root,
-            path: Some("Box.sc".into()), outcome,
+            path: Some("Box.sc".into()), outcome, generation: 0,
         }
     }
 

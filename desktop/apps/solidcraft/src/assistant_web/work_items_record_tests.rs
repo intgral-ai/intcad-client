@@ -28,6 +28,23 @@ impl AccountPort for Account {
     fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
 }
 
+/// An account port that reports one explicit lifecycle event on demand.
+struct LifecycleAccount(std::sync::Arc<std::sync::Mutex<Option<ui::account::LifecycleEvent>>>);
+
+impl AccountPort for LifecycleAccount {
+    fn view(&self) -> AccountView {
+        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
+    }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { self.0.lock().unwrap().take() }
+}
+
 struct Host {
     app: SolveApp,
     ctx: egui::Context,
@@ -92,13 +109,40 @@ impl Host {
         app.preferences.right_rail_open = "tickets".into();
         ui::tickets::set_host(&mut app, true);
         ui::tickets::pass_host(&mut app);
-        Self { app, ctx: egui::Context::default(), root, design }
+        let ctx = egui::Context::default();
+        ui::fonts::setup_bundled_fonts(&ctx);
+        Self { app, ctx, root, design }
     }
 
     fn git_text(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("git").current_dir(&self.root).args(args).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Draw the real desktop content, so a window's own action dispatch runs.
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(raw, |ui| crate::content_ui(&mut self.app, ui));
+        output.textures_delta.clear();
+    }
+
+    /// Press the open window's OK action as the person does, not `confirm()` behind its back.
+    fn click_dialog_ok(&mut self) {
+        self.frame(vec![]);
+        self.frame(vec![]);
+        let at = ui::scenario::handle_at("dialog:ok").expect("the window's OK button is laid out");
+        for event in [
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        ] {
+            self.frame(vec![event]);
+        }
     }
 
     fn head(&self) -> String { self.git_text(&["rev-parse", "HEAD"]) }
@@ -226,6 +270,72 @@ fn record_two_quick_saves_never_lose_the_last_save() {
 }
 
 #[test]
+fn record_two_snapshots_in_flight_record_the_last_save() {
+    let mut host = Host::new("two-snapshots");
+    let base = host.count();
+    // One snapshot for bytes changed outside the save path...
+    let mut first_doc = host.app.session.scratch();
+    first_doc.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&first_doc.doc)).unwrap();
+    let first = intcad_project::work_items::snapshot_saved(std::path::Path::new(&host.design))
+        .unwrap().expect("the changed design is a saved snapshot");
+    ui::save_job::after_save(&mut host.app, Some(Ok(first)));
+    // ...and a second save before that record has reported: it may queue behind or supersede
+    // the first, but the last save must be the bytes recorded on the branch.
+    host.change_design();
+    assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+    ui::save_job::tick(&mut host.app, true);
+    host.wait_record();
+    let count = host.count();
+    assert!((base + 1..=base + 2).contains(&count), "one or two commits, never a lost save: {count}");
+    let bytes = std::fs::read(&host.design).unwrap();
+    assert_eq!(host.show_bytes(&format!("HEAD:{}", host.relative())), bytes, "the last save is in the branch tree");
+    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+}
+
+#[test]
+fn record_status_and_banner_follow_the_open_design_in_one_project() {
+    let mut host = Host::new("scope");
+    // Scan the banner for the first design.
+    host.frame(vec![]);
+    let base = std::fs::read(&host.design).unwrap();
+    // A tracked modification appears and another design in the same project is opened.
+    let mut changed = host.app.session.scratch();
+    changed.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+    let other = host.root.join("Other.sc");
+    std::fs::write(&other, &base).unwrap();
+    host.app.session.path = Some(other.to_string_lossy().into_owned());
+    host.frame(vec![]);
+    let relative = host.relative();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap()
+        .iter().any(|path| path == &relative), "the banner rescans for the new open design: {state}");
+
+    // A record status belongs to the design whose save produced it, not to the whole project.
+    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    host.change_design();
+    host.save("file.save", json!({}));
+    assert!(ui::save_job::record_status(&host.app).is_some(), "the save recorded a status");
+    assert!(ui::save_job::record_page(&host.app).is_some());
+    host.app.session.path = Some(host.root.join("Other.sc").to_string_lossy().into_owned());
+    assert!(ui::save_job::record_page(&host.app).is_none(), "another design in the project does not inherit the save status");
+}
+
+#[test]
+fn record_page_state_clears_on_an_account_lifecycle() {
+    let mut host = Host::new("lifecycle");
+    host.change_design();
+    host.save("file.save", json!({}));
+    assert!(ui::save_job::record_status(&host.app).is_some());
+    let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::AccountSwitched)));
+    host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
+    host.app.drain_account_lifecycle();
+    assert!(ui::save_job::record_status(&host.app).is_none(), "an account change clears the record page state");
+    assert!(host.state()["workItemsRecord"].is_null(), "the page no longer shows the previous account's record status");
+}
+
+#[test]
 fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_removed() {
     let mut host = Host::new("failure");
     let base = host.count();
@@ -329,24 +439,65 @@ fn record_missing_identity_child() {
     let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
     assert!(reason.to_ascii_lowercase().contains("identity"), "{reason}");
 
-    ui::new_project_baseline::open_identity(&mut host.app, &host.root);
-    let mut baseline = host.app.new_project_baseline.take().expect("the identity form is open");
-    assert!(baseline.identity_only() && baseline.needs_identity);
-    assert!(!baseline.ready(), "the form waits for both fields");
-    baseline.name = "Local Person".into();
-    baseline.email = "local@example.invalid".into();
-    assert!(baseline.ready());
-    let applied = baseline.confirm().unwrap();
-    assert!(applied.identity_saved, "the identity-only form reports no branch or commit");
-    assert!(applied.branch.is_empty() && applied.commit.is_empty());
-    ui::save_job::after_identity(&mut host.app);
+    // The page's identity action opens the form; its OK button (the real window action) writes
+    // the repository-local identity and retries the record by itself.
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+    {
+        let baseline = host.app.new_project_baseline.as_mut().expect("the identity form is open");
+        assert!(baseline.identity_only() && baseline.needs_identity);
+        assert!(!baseline.ready(), "the form waits for both fields");
+        baseline.name = "Local Person".into();
+        baseline.email = "local@example.invalid".into();
+        assert!(baseline.ready());
+    }
+    host.click_dialog_ok();
     host.wait_record();
 
-    assert_eq!(host.count(), base + 1, "the pending save records after the identity is written");
+    assert_eq!(host.count(), base + 1, "the pending save records after the window's identity OK");
     assert_eq!(host.git_text(&["config", "--local", "user.name"]), "Local Person");
     assert_eq!(host.git_text(&["config", "--local", "user.email"]), "local@example.invalid");
     assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
     assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+
+    // A new untracked design has no banner entry, so only this save's retry can record it.
+    let mut new_design = Host::with_identity("identity-new-design", false, true);
+    let new_base = new_design.count();
+    let added = new_design.root.join("New.sc");
+    new_design.change_design();
+    new_design.save("file.save_as", json!({"path": added.to_string_lossy(), "overwrite": true}));
+    assert_eq!(new_design.count(), new_base, "no identity means no commit for the new design");
+    assert_eq!(new_design.state()["workItemsRecord"]["identity"], true);
+    let context = new_design.context();
+    new_design.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+    {
+        let baseline = new_design.app.new_project_baseline.as_mut().expect("the identity form is open");
+        baseline.name = "Local Person".into();
+        baseline.email = "local@example.invalid".into();
+    }
+    new_design.click_dialog_ok();
+    new_design.wait_record();
+    assert_eq!(new_design.count(), new_base + 1, "the new untracked design records after identity");
+    assert!(new_design.commit_paths("HEAD").contains(&"New.sc".to_string()), "{:?}", new_design.commit_paths("HEAD"));
+
+    // A signed-out person may still set the repository-local identity and record a save whose
+    // snapshot was already taken: neither needs the account.
+    let mut signed_out = Host::with_identity("identity-signed-out", false, false);
+    let signed_out_base = signed_out.count();
+    signed_out.change_design();
+    signed_out.save("file.save", json!({}));
+    assert_eq!(signed_out.state()["workItemsRecord"]["identity"], true);
+    let context = signed_out.context();
+    signed_out.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+    {
+        let baseline = signed_out.app.new_project_baseline.as_mut().expect("the identity form opens signed out");
+        baseline.name = "Signed Out Person".into();
+        baseline.email = "signed-out@example.invalid".into();
+    }
+    signed_out.click_dialog_ok();
+    signed_out.wait_record();
+    assert_eq!(signed_out.count(), signed_out_base + 1, "the snapshot's record retries signed out");
+    assert_eq!(signed_out.state()["workItemsRecord"]["status"], "recorded");
 }
 
 #[test]

@@ -256,12 +256,17 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if action == ui_kit::Action::Ok && baseline.ready() {
         match baseline.confirm() {
-            Ok(_) if baseline.identity_only() => {
-                crate::save_job::after_identity(app);
-                crate::tickets::work_items_record_changed(app);
-                return;
+            Ok(applied) => {
+                if applied.identity_saved {
+                    // The form's OK wrote the repository's own identity. A save record that was
+                    // refused only for that identity retries now, without another click, and the
+                    // page's record status is refreshed.
+                    crate::save_job::after_identity(app);
+                    crate::tickets::work_items_record_changed(app);
+                    return;
+                }
+                crate::tickets::project_changed(app);
             }
-            Ok(_) => crate::tickets::project_changed(app),
             Err(error) => baseline.confirm_error = Some(error),
         }
     }

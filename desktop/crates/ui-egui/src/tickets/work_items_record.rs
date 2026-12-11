@@ -48,7 +48,11 @@ pub fn tick(app: &mut SolveApp) {
         clear(&mut app.tickets.work_items_record);
         return;
     };
-    let key = root.display().to_string();
+    let key = format!(
+        "{}|{}",
+        root.display(),
+        app.session.path.as_deref().unwrap_or_default()
+    );
     if app.tickets.work_items_record.scanned.as_deref() == Some(key.as_str()) {
         return;
     }
@@ -148,14 +152,22 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         return Err("the Work Items selection is no longer current".into());
     }
     if !crate::save_job::panel_write_allowed(app) {
-        return Err("sign in to record saved Work Items changes".into());
+        let error = "sign in to record saved Work Items changes".to_string();
+        app.tickets.work_items_record.error = Some(error.clone());
+        return Err(error);
     }
-    match kind {
+    let result = match kind {
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
         _ => Err(format!("unknown Work Items record action {kind}")),
+    };
+    if let Err(error) = &result {
+        // The page has no request/response channel for these routes; the banner's error line is
+        // the one place a native refusal can be read.
+        app.tickets.work_items_record.error = Some(error.clone());
     }
+    result
 }
 
 /// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,

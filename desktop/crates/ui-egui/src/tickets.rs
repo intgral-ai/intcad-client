@@ -361,6 +361,7 @@ pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
 pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
     contribution::account_changed(&mut app.tickets);
+    crate::save_job::clear_record_state(app);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2424,6 +2425,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordCurrent", "ui.work_items_record_current"),
         ("workItemsRecordManual", "ui.work_items_record_manual"),
         ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
+        ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

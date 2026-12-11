@@ -2,12 +2,14 @@ import { useEffect, useRef } from 'react';
 import { post } from '../host';
 import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
 import { CheckoutNote } from './parts';
+import { GitIdentity } from './GitIdentity';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, thirdEditor, thirdBusy, thirdRetained }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, thirdEditor, thirdBusy, thirdRetained }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
+  identity?: boolean;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
@@ -54,6 +56,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
       <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {error && identity && <GitIdentity context={context} words={words} />}
         {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}

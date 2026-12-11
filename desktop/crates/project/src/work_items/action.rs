@@ -1104,12 +1104,25 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
         Ok(_) => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    // Open with no-follow/non-blocking and check the size before reading. A symlink, FIFO or
-    // oversize file is simply "not a saved design" for the save worker.
+    // Open with no-follow/non-blocking and check the size before reading. An absent path is
+    // simply not a saved design; a symlink, special file or oversize file is a refusal with a
+    // reason, so the save job can say "Saved, but not recorded" instead of losing it silently.
     let limit = solidcraft_io::limits::Kind::Design.limit();
     let file = match open_regular_no_follow(design_path, Some(limit)) {
         Ok(file) => file,
-        Err(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{}` cannot be recorded: {error}",
+                design_path.display()
+            )));
+        }
+        Err(error) => {
+            return Err(ActionError::Io(format!(
+                "could not open the saved design `{}`: {error}",
+                design_path.display()
+            )));
+        }
     };
     let canonical = std::fs::canonicalize(design_path).map_err(|error| {
         ActionError::Io(format!(
@@ -4649,7 +4662,8 @@ mod tests {
         let target_blob = git.hash_blob(target_bytes).unwrap();
         assert_eq!(git.object_kind(&target_blob).unwrap(), None);
 
-        assert!(snapshot_saved(&root.join("secrets.json")).unwrap().is_none());
+        let error = snapshot_saved(&root.join("secrets.json")).unwrap_err().to_string();
+        assert!(error.contains("regular") || error.contains("cannot be recorded"), "{error}");
         assert_eq!(git.object_kind(&target_blob).unwrap(), None, "snapshot_saved wrote a symlink target");
 
         let forged = SavedSnapshot {
@@ -5548,7 +5562,25 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(limit.saturating_add(1)).unwrap();
         drop(file);
-        assert!(snapshot_saved(&path).unwrap().is_none());
+        let error = snapshot_saved(&path).unwrap_err().to_string();
+        assert!(error.contains("design limit") || error.contains("cannot be recorded"), "{error}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn snapshot_saved_reports_a_refused_file_instead_of_nothing() {
+        let (parent, root, design) = scratch_project("snapshot-refusals");
+        // A path that does not exist is simply not a saved design.
+        assert!(snapshot_saved(&root.join("Gone.sc")).unwrap().is_none());
+
+        // A symlink is not a saved design the app may record, and the refusal says so.
+        #[cfg(unix)]
+        {
+            let link = root.join("Linked.sc");
+            std::os::unix::fs::symlink(&design, &link).unwrap();
+            let error = snapshot_saved(&link).unwrap_err().to_string();
+            assert!(error.contains("regular") || error.contains("cannot be recorded"), "{error}");
+        }
         std::fs::remove_dir_all(parent).unwrap();
     }
 
