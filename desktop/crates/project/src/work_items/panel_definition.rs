@@ -1148,6 +1148,35 @@ mod tests {
     }
 
     #[test]
+    fn requirement_uncertainty_reconciles_from_the_exact_branch_without_writing() {
+        let (root, git, tip) = requirement_project();
+        let store = WorkItems::open(&root).unwrap();
+        let RequirementResult::Recorded { commit, requirement, .. } =
+            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            panic!("the requirement was not recorded");
+        };
+        let goal = git.blob(&commit, &Item::path("goal")).unwrap().unwrap();
+        let requirement_bytes = git.blob(&commit, &Item::path(&requirement)).unwrap().unwrap();
+        let mut result = RequirementResult::Uncertain {
+            publication: RequirementEvidence {
+                item: "goal".into(),
+                requirement: requirement.clone(),
+                reference: "refs/heads/task/goal".into(),
+                commit: commit.clone(),
+                parent: tip.clone(),
+                goal_blob: git.hash_blob(&goal).unwrap(),
+                requirement_blob: git.hash_blob(&requirement_bytes).unwrap(),
+            },
+            error: "the acknowledgement was lost".into(),
+        };
+        result.reconcile(&git);
+        assert!(matches!(&result, RequirementResult::Recorded { commit: recorded, .. } if recorded == &commit),
+            "an uncertain requirement reconciles to Recorded from the exact branch tip: {result:?}");
+        assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "reconciliation writes nothing");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn requirement_volume_limit_has_one_definition_across_page_native_and_check() {
         assert_eq!(MAX_VOLUME_MM3, 1.0e12);
         let page = std::fs::read_to_string(concat!(
