@@ -1858,6 +1858,35 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
 }
 
 #[test]
+fn a_failed_delivery_rescans_recovery_without_refresh() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(error.contains("injected publication failure"), "{error}");
+    ui::tickets::tick(&mut goal.app);
+    let state = goal.state();
+    assert!(state["workItemsUnrecorded"]["manual"].as_array().is_some_and(|manual| !manual.is_empty()), "recovery is shown without Refresh: {state}");
+}
+
+#[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
     let task = format!("refs/heads/task/{}", "goal");
