@@ -19,18 +19,32 @@ const PANEL_ORIGIN: &str = "account_panel_keyboard_origin";
 const RESTORE_PROMPT: &str = "account_panel_restore_prompt";
 const ENTER_FOCUS: &str = "account_panel_enter_focus";
 const PANEL_SIGN_IN_STATE: &str = "account_panel_sign_in_state";
+const PANEL_FOCUS_PASS: &str = "account_panel_focus_pass";
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum PanelFocus {
-    #[default]
-    None,
-    Opening,
-    Transfer,
+#[derive(Clone, Copy)]
+enum FocusRequest {
+    Opening(Id),
+    Transfer(Id),
+}
+
+impl FocusRequest {
+    fn origin(self) -> Id {
+        match self {
+            Self::Opening(id) | Self::Transfer(id) => id,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FocusPass {
+    previous: Id,
+    survived: bool,
+    target: Option<Id>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct PanelRequest {
-    keyboard_origin: Option<PromptContext>,
+    keyboard_origin: Option<(PromptContext, Id)>,
 }
 
 /// The product-account context an in-place prompt belongs to. Model authentication is a separate
@@ -244,7 +258,8 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     });
     crate::scenario::publish_handle("titlebar:account", slot.center());
     crate::scenario::publish_rect("titlebar:account", slot);
-    let capturing = crate::issue_report::pending(app) || !app.pending_shots.is_empty();
+    let report_capture = crate::issue_report::pending(app);
+    let capturing = report_capture || !app.pending_shots.is_empty();
     let response = if capturing { response } else { response.backing_on_hover_text(account_label(&state)) };
     // The panel hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
@@ -260,28 +275,36 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         .toggle_popup(&response)
         .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
         .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK);
-    let popup = if capturing || escape && was_open {
+    let popup = if report_capture || escape && was_open {
         popup.open_memory(Some(egui::SetOpenCommand::Bool(false)))
     } else if let Some(requested) = requested {
-        if let Some(origin) = requested.keyboard_origin {
+        if let Some((origin, opener)) = requested.keyboard_origin {
             ui.data_mut(|data| {
                 data.insert_temp(Id::new(PANEL_ORIGIN), origin);
-                data.insert_temp(enter_focus, PanelFocus::Opening);
+                data.insert_temp(enter_focus, FocusRequest::Opening(opener));
             });
         }
         popup.open_memory(Some(egui::SetOpenCommand::Bool(true)))
     } else {
         if !was_open && response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
-            ui.data_mut(|data| data.insert_temp(enter_focus, PanelFocus::Opening));
+            ui.data_mut(|data| data.insert_temp(enter_focus, FocusRequest::Opening(response.id)));
         }
         popup
     };
     popup.show(|ui| {
-        // The first pass sizes the popup with disabled widgets; transfer focus when it is usable.
-        let focus = panel_focus(app, ui);
-        crate::ui_kit::scope(ui, |ui| account_panel(app, ui, focus))
+        let request = panel_focus_request(app, ui);
+        if let Some(request) = request {
+            ui.data_mut(|data| {
+                data.insert_temp(Id::new(PANEL_FOCUS_PASS), FocusPass { previous: request.origin(), survived: false, target: None });
+            });
+        }
+        crate::ui_kit::scope(ui, |ui| account_panel(app, ui, request));
+        if let Some(request) = request {
+            finish_panel_focus(ui, request);
+        }
     });
     if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
+        app.refuse_account_control_captures();
         if !was_open {
             ui.data_mut(|data| data.insert_temp(reported, true));
             app.account.request(Action::PanelOpened);
@@ -291,8 +314,8 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     app.account.confirmation_frame = ConfirmationFrame::NotShown;
     let origin = ui.data_mut(|data| {
         data.remove_temp::<bool>(reported);
-        data.remove_temp::<PanelFocus>(enter_focus);
-        data.remove_temp::<(SignInState, bool)>(Id::new(PANEL_SIGN_IN_STATE));
+        data.remove::<FocusRequest>(enter_focus);
+        data.remove_temp::<(SignInState, bool, bool)>(Id::new(PANEL_SIGN_IN_STATE));
         data.remove_temp::<PromptContext>(Id::new(PANEL_ORIGIN))
     });
     // Pointer dismissal leaves focus on the clicked control. Escape returns to the contextual
@@ -306,30 +329,60 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     }
 }
 
-fn panel_focus(app: &SolveApp, ui: &Ui) -> PanelFocus {
+fn panel_focus_request(app: &SolveApp, ui: &Ui) -> Option<FocusRequest> {
+    // The first popup pass sizes disabled widgets; wait for a usable panel.
     if ui.is_sizing_pass() {
-        return PanelFocus::None;
+        return None;
     }
     let view = app.account.view();
-    let state = (view.sign_in_state, view.signed_in);
-    let focused = ui.memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id));
-    let inside = focused.as_ref().is_some_and(|response| response.layer_id == ui.layer_id());
-    ui.data_mut(|data| {
+    let state = (view.sign_in_state, view.signed_in, starts_sign_in(app.account.pending_action()));
+    let focused = ui.memory(|memory| memory.focused());
+    let inside = focused.and_then(|id| ui.ctx().read_response(id)).is_some_and(|response| response.layer_id == ui.layer_id());
+    let (request, changed) = ui.data_mut(|data| {
         let state_id = Id::new(PANEL_SIGN_IN_STATE);
-        let previous = data.get_temp::<(SignInState, bool)>(state_id);
+        let previous = data.get_temp::<(SignInState, bool, bool)>(state_id);
         data.insert_temp(state_id, state);
         let entry = Id::new(ENTER_FOCUS);
-        if inside && previous.is_some_and(|previous| previous != state) {
-            data.insert_temp(entry, PanelFocus::Transfer);
-        }
-        let focus = data.get_temp::<PanelFocus>(entry).unwrap_or_default();
-        if focus == PanelFocus::Transfer && focused.is_some() && !inside {
-            data.remove_temp::<PanelFocus>(entry);
-            PanelFocus::None
-        } else {
-            focus
-        }
-    })
+        let request = data.get_temp::<FocusRequest>(entry);
+        data.remove::<FocusRequest>(entry);
+        (request, previous.is_some_and(|previous| previous != state))
+    });
+    if inside && changed && let Some(id) = focused {
+        return Some(FocusRequest::Transfer(id));
+    }
+    request.filter(|request| focused.is_none_or(|id| id == request.origin()))
+}
+
+fn finish_panel_focus(ui: &Ui, request: FocusRequest) {
+    let pass = ui.data_mut(|data| {
+        let id = Id::new(PANEL_FOCUS_PASS);
+        let pass = data.get_temp::<FocusPass>(id);
+        data.remove::<FocusPass>(id);
+        pass
+    });
+    let Some(pass) = pass else { return };
+    if matches!(request, FocusRequest::Transfer(_)) && pass.survived {
+        return;
+    }
+    if let Some(target) = pass.target {
+        ui.memory_mut(|memory| {
+            if memory.focused().is_none_or(|id| id == request.origin()) {
+                memory.request_focus(target);
+            }
+        });
+    } else {
+        ui.data_mut(|data| {
+            let entry = Id::new(ENTER_FOCUS);
+            if data.get_temp::<FocusRequest>(entry).is_none() {
+                data.insert_temp(entry, request);
+            }
+        });
+    }
+}
+
+pub(crate) fn account_panel_open(ctx: &egui::Context) -> bool {
+    ctx.read_response(Id::new(ACCOUNT_BUTTON))
+        .is_some_and(|response| egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(&response)))
 }
 
 /// Close the sensitive account popup before an issue-report screenshot is queued.
@@ -351,7 +404,7 @@ const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 /// shows the provider code for comparison, the page address and copy fallback behind its
 /// disclosure, and the trusted browser action; every state follows the approved account-entry
 /// design.
-fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: PanelFocus) -> bool {
+fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
     let confirmation = app.account.signed_in_confirmation();
@@ -364,7 +417,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: PanelFocus) -> bool {
     ui.set_width((ACCOUNT_PANEL_WIDTH - t.space_16 * 2.0).max(t.space_24 * 4.0));
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let mut action = false;
-    let focus_on_open = focus != PanelFocus::None;
+    let focus_on_open = focus.is_some();
     let title = app.tr("account.panel_title").to_string();
     text(ui, &title, Text::Heading("account_panel_title"));
     if upgrade_required {
@@ -407,7 +460,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: PanelFocus) -> bool {
 
 /// Signed out: why an account matters and the one primary browser sign-in action. Starting,
 /// waiting, expired and failed attempts share the code, browser and retry controls below.
-fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus: PanelFocus) -> bool {
+fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus: Option<FocusRequest>) -> bool {
     let t = Tokens::get();
     ui.add_space(t.space_16);
     if view.sign_in_state == SignInState::Idle && !starts_sign_in(pending) {
@@ -416,7 +469,7 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
         let label = app.tr("account.sign_in_with_browser").to_string();
         let response = button(ui, label, Button::Primary);
         publish("account:sign_in", &response);
-        focus_on_entry(&response, focus != PanelFocus::None);
+        focus_on_entry(&response, focus.is_some());
         if response.clicked() {
             preserve_sign_in_focus(&response);
             start_panel_sign_in(app, ui.ctx(), app.trusted_press(&response), false);
@@ -807,7 +860,8 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
         ui.data_mut(|data| data.remove_temp::<(u64, PromptContext)>(restore));
     }
     if response.clicked() {
-        let keyboard_origin = (!response.clicked_by(egui::PointerButton::Primary)).then_some(context);
+        app.refuse_account_control_captures();
+        let keyboard_origin = (!response.clicked_by(egui::PointerButton::Primary)).then_some((context, response.id));
         ui.data_mut(|data| data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin }));
         ui.ctx().request_repaint();
         if start {
@@ -828,7 +882,7 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
 /// prompts only lead here. The browser action is requested only on the platform gesture that
 /// activated this button; an app-injected press, a mixed gesture, or a replayed synthetic key
 /// cannot launch it.
-fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: PanelFocus) -> bool {
+fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: Option<FocusRequest>) -> bool {
     let t = Tokens::get();
     let prompt = view.sign_in_prompt.as_ref();
     let prompt_id = prompt.map(|code| {
@@ -875,7 +929,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                     let label = if view.sign_in_browser_opened { "account.open_page_again" } else { "account.sign_in_browser" };
                     let response = ui.add_enabled_ui(!expired, |ui| button(ui, app.tr(label), Button::Normal)).inner;
                     publish("account:sign_in_browser", &response);
-                    focus_on_entry(&response, focus == PanelFocus::Opening);
+                    focus_on_entry(&response, matches!(focus, Some(FocusRequest::Opening(_))));
                     if app.trusted_press(&response).is_some() && !expired {
                         action = Some(Action::OpenSignInBrowser);
                     }
@@ -889,7 +943,7 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
                     })
                     .inner;
                 publish("account:sign_in_cancel", &response);
-                focus_on_entry(&response, focus == PanelFocus::Transfer || focus == PanelFocus::Opening && (prompt.is_none() || expired));
+                focus_on_entry(&response, matches!(focus, Some(FocusRequest::Transfer(_))) || focus.is_some() && (prompt.is_none() || expired));
                 if response.clicked() { Some(Action::CancelSignIn) } else { action }
             })
             .inner
@@ -1066,7 +1120,7 @@ fn device_code_expired(code: &super::DeviceCode) -> bool {
     code.expires_at.0 <= unix_now()
 }
 
-fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: PanelFocus) -> bool {
+fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: Option<FocusRequest>) -> bool {
     let pending = app.account.pending_action();
     let t = Tokens::get();
     let step = match view.sign_in_state {
@@ -1125,7 +1179,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: 
     }
     let response = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr(label), Button::Primary)).inner;
     publish("account:sign_in", &response);
-    focus_on_entry(&response, focus != PanelFocus::None);
+    focus_on_entry(&response, focus.is_some());
     if response.clicked() {
         preserve_sign_in_focus(&response);
         start_panel_sign_in(app, ui.ctx(), app.trusted_press(&response), retry);
@@ -1191,22 +1245,35 @@ fn wrap_panel_rtl<'a>(ui: &Ui, reading: &'a str, font_size: f32, inset: f32) -> 
 }
 
 fn focus_on_entry(response: &egui::Response, focus_on_open: bool) -> bool {
-    if focus_on_open && response.enabled() {
-        response.request_focus();
-        response.ctx.data_mut(|data| data.remove_temp::<PanelFocus>(Id::new(ENTER_FOCUS)));
-        return true;
+    if !focus_on_open || !response.enabled() {
+        return false;
     }
-    false
+    response.ctx.data_mut(|data| {
+        let id = Id::new(PANEL_FOCUS_PASS);
+        if let Some(mut pass) = data.get_temp::<FocusPass>(id) {
+            pass.target.get_or_insert(response.id);
+            data.insert_temp(id, pass);
+        }
+    });
+    true
 }
 
-/// Keep a focused sign-in button's hand-off through a paint that still has only the queued start.
+/// The focused button may disappear in the queued-start view before the host exposes Cancel.
 fn preserve_sign_in_focus(response: &egui::Response) {
     if response.has_focus() {
-        response.ctx.data_mut(|data| data.insert_temp(Id::new(ENTER_FOCUS), PanelFocus::Transfer));
+        response.ctx.data_mut(|data| data.insert_temp(Id::new(ENTER_FOCUS), FocusRequest::Transfer(response.id)));
     }
 }
 
 fn publish(name: &str, response: &egui::Response) {
+    response.ctx.data_mut(|data| {
+        let id = Id::new(PANEL_FOCUS_PASS);
+        // A disabled replacement (for example, Retry while its action is queued) cannot keep focus.
+        if let Some(mut pass) = data.get_temp::<FocusPass>(id) && pass.previous == response.id && response.enabled() {
+            pass.survived = true;
+            data.insert_temp(id, pass);
+        }
+    });
     crate::scenario::publish_handle(name, response.rect.center());
     crate::scenario::publish_rect(name, response.rect);
 }

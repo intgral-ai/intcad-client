@@ -1074,22 +1074,98 @@ fn issue_report_capture_closes_the_account_panel() {
 }
 
 #[test]
-fn control_screenshot_closes_the_account_panel_while_the_frame_is_pending() {
+fn control_screenshot_is_refused_while_the_account_panel_is_open() {
     let (mut h, _, _) = harness(waiting_view(true), 800.0);
-    let (send, recv) = std::sync::mpsc::channel();
-    let app = std::mem::replace(&mut h.app, solidcraft_ui_egui::SolveApp::new(Default::default(), Default::default()));
-    h.app = app.with_control(recv);
+    let send = install_control(&mut h);
     open_panel(&mut h);
     click(&mut h, "account:sign_in_browser:manual");
     assert!(painted(&h, "https://intcad.example/device"));
     let (request, reply) = solidcraft_ui_egui::control::ControlRequest::trusted_control("ui.screenshot", json!({}));
     send.send(request).unwrap();
     h.frame();
-    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "the real frame is pending");
-    assert!(!egui::Popup::is_id_open(&h.ctx, egui::Id::new("titlebar:account").with("popup")));
-    assert!(!painted(&h, "ABCD-1234") && !painted(&h, "https://intcad.example/device"));
-    click(&mut h, "titlebar:account");
-    assert!(scenario::handles("account:").is_empty(), "the account stays closed while a capture is pending");
+    assert_account_capture_refusal(&reply.try_recv().expect("an open account panel refuses the capture immediately"));
+    assert!(painted(&h, "ABCD-1234") && painted(&h, "https://intcad.example/device"));
+}
+
+fn install_control(h: &mut Harness) -> std::sync::mpsc::Sender<solidcraft_ui_egui::control::ControlRequest> {
+    let (send, recv) = std::sync::mpsc::channel();
+    let app = std::mem::replace(&mut h.app, solidcraft_ui_egui::SolveApp::new(Default::default(), Default::default()));
+    h.app = app.with_control(recv);
+    send
+}
+
+fn assert_account_capture_refusal(reply: &serde_json::Value) {
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("account panel is in use")));
+    assert!(reply.get("result").is_none(), "the control client did not receive a capture");
+}
+
+fn screenshot_frame(token: u64) -> egui::Event {
+    egui::Event::Screenshot {
+        viewport_id: egui::ViewportId::ROOT,
+        user_data: egui::UserData::new(token),
+        image: Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)),
+    }
+}
+
+#[test]
+fn control_screenshot_still_saves_when_the_account_panel_is_closed() {
+    let (mut h, _, _) = harness(AccountView::signed_out(), 800.0);
+    let send = install_control(&mut h);
+    let path = h.dir.join("control-capture.png");
+    let (request, reply) = solidcraft_ui_egui::control::ControlRequest::trusted_control("ui.screenshot", json!({"path": path}));
+    send.send(request).unwrap();
+    h.frame();
+    h.frame_with(vec![screenshot_frame(1)]);
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    assert!(path.is_file());
+}
+
+#[test]
+fn local_account_opens_cancel_overlapping_control_captures_and_discard_frames() {
+    for origin in ["titlebar:account", "agent_chat:show_sign_in", "review:sign_in"] {
+        let waiting = origin != "review:sign_in";
+        let view = if waiting { waiting_view(true) } else { AccountView::signed_out() };
+        let (mut h, _, calls) = harness(view, 1400.0);
+        match origin {
+            "agent_chat:show_sign_in" => open_chat(&mut h),
+            "review:sign_in" => open_review(&mut h),
+            _ => tick(&mut h, 3),
+        }
+        let send = install_control(&mut h);
+        let path = h.dir.join("cancelled-account-capture.png");
+        let queue = |params| {
+            let (request, reply) = solidcraft_ui_egui::control::ControlRequest::trusted_control("ui.screenshot", params);
+            send.send(request).unwrap();
+            reply
+        };
+        let first = queue(json!({"path": path}));
+        let second = queue(json!({}));
+        h.frame();
+        for reply in [&first, &second] {
+            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "both captures are pending");
+        }
+        let pos = scenario::handle_at(origin).expect("the local entry button is shown");
+        let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with(vec![egui::Event::PointerMoved(pos), pointer(true)]);
+        // A frame may arrive in the same pass as the local click, or after cancellation.
+        h.frame_with(vec![pointer(false), screenshot_frame(1)]);
+        h.frame_with(vec![screenshot_frame(2)]);
+        tick(&mut h, 3);
+        h.frames(2);
+        for reply in [&first, &second] {
+            assert_account_capture_refusal(&reply.try_recv().expect("the local open refused the pending capture"));
+            assert!(reply.try_recv().is_err(), "a cancelled capture cannot send another reply");
+        }
+        assert!(!path.exists(), "an already-issued window frame was not saved");
+        assert!(scenario::handle_at("account:sign_in_cancel").is_some(), "{origin} opens the usable panel");
+        if waiting {
+            assert!(painted(&h, "ABCD-1234") && scenario::handle_at("account:sign_in_browser").is_some());
+        }
+        click(&mut h, "account:sign_in_cancel");
+        tick(&mut h, 2);
+        assert!(calls.lock().unwrap().contains(&"cancel_sign_in"));
+    }
 }
 
 #[test]
@@ -1201,7 +1277,8 @@ fn titlebar_keyboard_sign_in_keeps_focus_in_the_panel_as_states_change() {
     let assert_focus = |h: &Harness, handle| {
         let rect = scenario::rect_of(handle).expect("the panel offers the expected control");
         let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
-        assert!(focused.is_some_and(|response| response.rect == rect), "focus is on {handle}");
+        let focused = focused.map(|response| (response.id, response.rect));
+        assert_eq!(focused.map(|(_, rect)| rect), Some(rect), "focus is on {handle} in {:?}: {focused:?}", h.app.account.view().sign_in_state);
     };
     assert_focus(&h, "account:sign_in");
     for end in [SignInState::Failed, SignInState::Waiting] {
@@ -1229,6 +1306,57 @@ fn account_state_changes_do_not_take_focus_from_the_titlebar() {
     h.ctx.memory_mut(|memory| memory.request_focus(titlebar));
     set_view(&mut h, &view, |view| *view = AccountView { sign_in_state: SignInState::Failed, ..AccountView::signed_out() });
     assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(titlebar));
+}
+
+#[test]
+fn account_recovery_transition_keeps_focus_on_the_surviving_sign_out_button() {
+    let view = AccountView { sign_in_state: SignInState::Recovering, ..AccountView::signed_out() };
+    let (mut h, view, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    let sign_out = focus_button(&mut h, scenario::rect_of("account:sign_out").unwrap());
+    set_view(&mut h, &view, |view| view.sign_in_state = SignInState::PendingVerification);
+    h.frames(2);
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(sign_out), "Sign out survives the recovery-state change");
+}
+
+#[test]
+fn opening_a_panel_without_controls_does_not_take_focus_back_later() {
+    let view = AccountView { sign_out_pending: true, ..AccountView::unavailable() };
+    let (mut h, view, _) = harness(view, 1400.0);
+    open_review(&mut h);
+    h.ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("titlebar:account")));
+    h.call("ui.key", json!({"key": "Enter"}));
+    tick(&mut h, 2);
+    assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::new("titlebar:account").with("popup")));
+    assert!(scenario::handles("account:").is_empty(), "the cleanup view has no available control yet");
+    let outside = focus_button(&mut h, scenario::rect_of("review:run").unwrap());
+    set_view(&mut h, &view, |view| *view = AccountView::signed_out());
+    h.frames(2);
+    assert!(scenario::handle_at("account:sign_in").is_some());
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(outside), "the deferred opening can no longer steal focus");
+}
+
+#[test]
+fn focused_primary_retry_button_paints_a_distinct_focus_ring() {
+    let view = AccountView { sign_in_state: SignInState::Failed, ..AccountView::signed_out() };
+    let (mut h, _, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    let retry = scenario::rect_of("account:sign_in").unwrap();
+    let has_ring = |h: &Harness| {
+        let t = Tokens::get();
+        h.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => {
+                rect.rect.contains_rect(retry.expand(1.0)) && retry.expand(t.space_8).contains_rect(rect.rect)
+                    && rect.stroke.width > 0.0 && rect.stroke.color != t.form_primary_fill && rect.stroke.color != t.dialog_body
+                    && rect.fill == egui::Color32::TRANSPARENT
+            }
+            _ => false,
+        })
+    };
+    assert!(!has_ring(&h), "an unfocused primary button has no focus ring");
+    focus_button(&mut h, retry);
+    h.frames(2);
+    assert!(has_ring(&h), "a focused primary button has a visible stroke outside its fill");
 }
 
 #[test]

@@ -17,7 +17,7 @@ use web_time::Instant;
 pub use panel::{PromptContext, show_product_prompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::has_product_prompt;
-pub(crate) use panel::{account_button, account_button_width, close_account_panel, take_prompt_focus_return};
+pub(crate) use panel::{account_button, account_button_width, account_panel_open, close_account_panel, take_prompt_focus_return};
 // The Assistant page, on desktop only, says a refusal when it shows it (#122).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::refusal_id;
