@@ -107,10 +107,8 @@ pub fn tick(app: &mut SolveApp) {
             state.deferred_since = None;
             state.deferred_root = Some(root.clone());
         }
-        // Only a due scan or an unfinished journal can need recovery. A normal save on the
-        // already-scanned checkout must not show a wait at all.
-        let pending = WorkItems::open(&root).map(|store| journal_exists(store.git())).unwrap_or(false);
-        if state.scanned.as_deref() == Some(key.as_str()) && !pending && !state.force_recovery {
+        // A normal save on the already-scanned checkout must not show a wait at all.
+        if state.scanned.as_deref() == Some(key.as_str()) && !state.force_recovery {
             state.wait = None;
             return;
         }
