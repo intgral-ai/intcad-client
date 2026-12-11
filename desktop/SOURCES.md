@@ -129,6 +129,11 @@ Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
 the Work Items page still reads them through the reading-order lookup with the
 English fallback.
 
+`SOURCES.tsv` records the current working SHA-256 of every imported path the
+Work Items change modifies, including the Tickets host, save and document paths,
+the project crate's Tickets store and commands, the MCP write-hold guard and its
+test, and the rebuilt Assistant page bundle and inventory.
+
 ## Per-path allowlist and deliberate exclusions
 
 `SOURCES.tsv` records, for every imported path, the frozen source SHA-256, the working
