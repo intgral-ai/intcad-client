@@ -1122,6 +1122,76 @@ fn control_screenshot_still_saves_when_the_account_panel_is_closed() {
 }
 
 #[test]
+fn synthetic_open_cannot_interrupt_a_pending_control_capture() {
+    for origin in [
+        "titlebar:account",
+        "agent_chat:sign_in",
+        "review:sign_in",
+        "agent_chat:show_sign_in",
+        "review:show_sign_in",
+        "agent_chat:account",
+        "review:show_account",
+    ] {
+        let mut view = if origin == "titlebar:account" || origin.ends_with(":show_sign_in") {
+            waiting_view(true)
+        } else {
+            AccountView::signed_out()
+        };
+        if matches!(origin, "agent_chat:account" | "review:show_account") {
+            view.signed_in = true;
+            view.sign_in_visible = false;
+            view.tool_blocked = Some(RefusalCode::VersionUnsupported);
+        }
+        let (mut h, _, calls) = harness(view, 1400.0);
+        if origin.starts_with("agent_chat:") {
+            open_chat(&mut h);
+        } else if origin.starts_with("review:") {
+            open_review(&mut h);
+        } else {
+            tick(&mut h, 3);
+        }
+        let send = install_control(&mut h);
+        let path = h.dir.join("synthetic-open-capture.png");
+        let (request, reply) = solidcraft_ui_egui::control::ControlRequest::trusted_control("ui.screenshot", json!({"path": path}));
+        send.send(request).unwrap();
+        h.frame();
+        click(&mut h, origin);
+        tick(&mut h, 2);
+        h.frames(2);
+        assert!(scenario::handles("account:").is_empty(), "{origin}: synthetic open cannot show the account panel during a capture");
+        assert!(!painted(&h, "ABCD-1234"));
+        assert!(calls.lock().unwrap().is_empty(), "{origin}: the ignored activation must not queue a sign-in or panel-open action");
+        assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "{origin}: the pending capture was not refused");
+        h.frame_with(vec![screenshot_frame(1)]);
+        assert_eq!(reply.try_recv().unwrap()["ok"], true);
+        assert!(path.is_file());
+    }
+}
+
+#[test]
+fn capture_accepted_before_a_deferred_synthetic_open_can_still_finish() {
+    use solidcraft_ui_egui::control::{ControlRequest, Outcome, handle};
+
+    let (mut h, _, _) = harness(waiting_view(true), 1400.0);
+    open_chat(&mut h);
+    let send = install_control(&mut h);
+    let pos = scenario::handle_at("agent_chat:show_sign_in").unwrap();
+    let (mut click, _) = ControlRequest::trusted_gui("ui.click", json!({"x": pos.x, "y": pos.y}));
+    assert!(matches!(handle(&mut h.app, &h.ctx, &mut click), Outcome::Done(value) if value["ok"] == true));
+    h.frames(3); // Consume the synthetic move, press and release; Chat opens the panel on the next paint.
+    assert!(scenario::handles("account:").is_empty());
+
+    let path = h.dir.join("capture-before-deferred-open.png");
+    let (request, reply) = ControlRequest::trusted_control("ui.screenshot", json!({"path": path}));
+    send.send(request).unwrap();
+    h.frame();
+    assert!(scenario::handles("account:").is_empty(), "the deferred synthetic request cannot paint over the newly pending capture");
+    h.frame_with(vec![screenshot_frame(1)]);
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    assert!(path.is_file());
+}
+
+#[test]
 fn local_account_opens_cancel_overlapping_control_captures_and_discard_frames() {
     for origin in ["titlebar:account", "agent_chat:show_sign_in", "review:sign_in"] {
         let waiting = origin != "review:sign_in";
@@ -1342,21 +1412,91 @@ fn focused_primary_retry_button_paints_a_distinct_focus_ring() {
     let (mut h, _, _) = harness(view, 800.0);
     open_panel(&mut h);
     let retry = scenario::rect_of("account:sign_in").unwrap();
-    let has_ring = |h: &Harness| {
-        let t = Tokens::get();
-        h.shapes.iter().any(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) => {
-                rect.rect.contains_rect(retry.expand(1.0)) && retry.expand(t.space_8).contains_rect(rect.rect)
-                    && rect.stroke.width > 0.0 && rect.stroke.color != t.form_primary_fill && rect.stroke.color != t.dialog_body
-                    && rect.fill == egui::Color32::TRANSPARENT
-            }
-            _ => false,
-        })
-    };
-    assert!(!has_ring(&h), "an unfocused primary button has no focus ring");
+    assert!(primary_focus_ring(&h.shapes, retry).is_none(), "an unfocused primary button has no focus ring");
     focus_button(&mut h, retry);
     h.frames(2);
-    assert!(has_ring(&h), "a focused primary button has a visible stroke outside its fill");
+    let ring = primary_focus_ring(&h.shapes, retry).expect("a focused primary button has a visible stroke outside its fill");
+    assert_ne!(ring, Tokens::get().dialog_body);
+}
+
+fn primary_focus_ring(shapes: &[egui::epaint::ClippedShape], button: egui::Rect) -> Option<egui::Color32> {
+    shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Rect(rect)
+            if rect.rect.contains_rect(button.expand(1.0))
+                && button.expand(Tokens::get().space_8).contains_rect(rect.rect)
+                && rect.stroke.width > 0.0
+                && rect.fill == egui::Color32::TRANSPARENT =>
+        {
+            Some(rect.stroke.color)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn primary_focus_ring_has_three_to_one_surface_contrast_in_every_bundled_theme() {
+    use solidcraft_ui_egui::{theme, theme_files, ui_kit};
+
+    let luminance = |color: egui::Color32| {
+        let rgba = egui::Rgba::from(color);
+        0.2126 * rgba.r() + 0.7152 * rgba.g() + 0.0722 * rgba.b()
+    };
+    let palettes = theme_files::builtin();
+    assert!(!palettes.is_empty());
+    let base = [("Light", false, None), ("Dark", true, None)];
+    let bundled = palettes.iter().map(|palette| {
+        let dark = palette.base.is_dark();
+        (palette.name.as_str(), dark, Some(theme::Custom { dark, tokens: theme_files::resolve(palette) }))
+    });
+    for (palette, dark, custom) in base.into_iter().chain(bundled) {
+        // Draw the actual shared widget with the settled palette, without window theme fades.
+        let ctx = egui::Context::default();
+        theme::set_dark(dark);
+        theme::set_custom(custom);
+        theme::apply(&ctx);
+        let mut rect = egui::Rect::NOTHING;
+        let mut draw = |ui: &mut egui::Ui| {
+            let button = ui_kit::button(ui, "Primary", ui_kit::Button::Primary);
+            button.request_focus();
+            rect = button.rect;
+        };
+        let mut first = ctx.run_ui(egui::RawInput { focused: true, ..Default::default() }, &mut draw);
+        first.textures_delta.clear();
+        let mut output = ctx.run_ui(egui::RawInput { focused: true, ..Default::default() }, &mut draw);
+        output.textures_delta.clear();
+        let ring = primary_focus_ring(&output.shapes, rect).unwrap_or_else(|| panic!("{palette} has a focused primary stroke"));
+        let t = Tokens::get();
+        // Surface::Toast uses the panel fill.
+        for (name, surface) in [("dialog body", t.dialog_body), ("dialog footer", t.dialog_footer), ("panel", t.panel), ("toast", t.panel)] {
+            let (ink, surround) = (luminance(ring), luminance(surface));
+            let ratio = (ink.max(surround) + 0.05) / (ink.min(surround) + 0.05);
+            assert!(ratio >= 3.0, "{palette}: ring contrast on {name} is {ratio:.2}:1");
+        }
+    }
+}
+
+#[test]
+fn handing_focus_to_retry_requests_a_repaint_without_another_input() {
+    let view = AccountView { sign_in_state: SignInState::Starting, ..AccountView::signed_out() };
+    let (mut h, view, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    focus_button(&mut h, scenario::rect_of("account:sign_in_cancel").unwrap());
+    h.frames(3);
+
+    view.lock().unwrap().sign_in_state = SignInState::Failed;
+    h.app.account.process_actions();
+    h.frame();
+    let retry = scenario::rect_of("account:sign_in").expect("Retry replaced Cancel");
+    let focused = h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
+    // The panel selects focus after laying out the button, so it needs one more paint.
+    assert!(focused.is_some());
+    assert!(h.ctx.has_requested_repaint(), "the focus hand-off schedules another frame");
+    h.frame();
+    assert!(
+        h.ctx.repaint_causes().iter().any(|cause| std::path::Path::new(cause.file).ends_with("account/panel.rs")),
+        "the focus hand-off itself requests the repaint"
+    );
+    assert!(primary_focus_ring(&h.shapes, retry).is_some(), "the next frame draws the Retry focus ring without input");
 }
 
 #[test]

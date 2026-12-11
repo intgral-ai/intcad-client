@@ -45,6 +45,7 @@ struct FocusPass {
 #[derive(Clone, Copy, Default)]
 struct PanelRequest {
     keyboard_origin: Option<(PromptContext, Id)>,
+    trusted: bool,
 }
 
 /// The product-account context an in-place prompt belongs to. Model authentication is a separate
@@ -259,7 +260,8 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     crate::scenario::publish_handle("titlebar:account", slot.center());
     crate::scenario::publish_rect("titlebar:account", slot);
     let report_capture = crate::issue_report::pending(app);
-    let capturing = report_capture || !app.pending_shots.is_empty();
+    let control_capture = !app.pending_shots.is_empty();
+    let capturing = report_capture || control_capture;
     let response = if capturing { response } else { response.backing_on_hover_text(account_label(&state)) };
     // The panel hosts the shared challenge's copy feedback and manual disclosure. Clicking inside
     // must not dismiss it, or those secondary controls would close the surface they act on.
@@ -268,14 +270,26 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     let was_open = ui.ctx().data(|data| data.get_temp::<bool>(reported).unwrap_or(false));
     // A feature prompt asked for the panel in the same press that started sign-in. The popup is
     // opened through its remembered state, so it opens without a second press on the button.
-    let requested = ui.data_mut(|data| data.remove_temp::<PanelRequest>(Id::new(PANEL_REQUEST)));
+    let requested = ui
+        .data_mut(|data| data.remove_temp::<PanelRequest>(Id::new(PANEL_REQUEST)))
+        .filter(|request| !control_capture || request.trusted);
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let closed_by_button = response.clicked() && was_open;
+    let popup_id = egui::Popup::default_response_id(&response);
+    let titlebar_open = response.clicked()
+        && !egui::Popup::is_id_open(ui.ctx(), popup_id)
+        && (!control_capture || app.trusted_press(&response).is_some());
+    let blocked_by_control_capture = control_capture && requested.is_none() && !titlebar_open;
+    let suppressed = report_capture || escape && was_open || blocked_by_control_capture;
+    // Only a trusted activation can take priority over an accepted control capture.
+    if !suppressed && control_capture {
+        app.refuse_account_control_captures();
+    }
     let popup = Container::new(ui.ctx(), Surface::Popup)
         .toggle_popup(&response)
         .frame(Menu::frame().inner_margin(egui::Margin::symmetric(t.space_16 as i8, t.space_16 as i8)))
         .close_behavior(crate::ui_kit::KEEP_OPEN_ON_CLICK);
-    let popup = if report_capture || escape && was_open {
+    let popup = if suppressed {
         popup.open_memory(Some(egui::SetOpenCommand::Bool(false)))
     } else if let Some(requested) = requested {
         if let Some((origin, opener)) = requested.keyboard_origin {
@@ -286,7 +300,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
         }
         popup.open_memory(Some(egui::SetOpenCommand::Bool(true)))
     } else {
-        if !was_open && response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
+        if titlebar_open && !response.clicked_by(egui::PointerButton::Primary) {
             ui.data_mut(|data| data.insert_temp(enter_focus, FocusRequest::Opening(response.id)));
         }
         popup
@@ -303,8 +317,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
             finish_panel_focus(ui, request);
         }
     });
-    if egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
-        app.refuse_account_control_captures();
+    if egui::Popup::is_id_open(ui.ctx(), popup_id) {
         if !was_open {
             ui.data_mut(|data| data.insert_temp(reported, true));
             app.account.request(Action::PanelOpened);
@@ -322,6 +335,7 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     // keyboard entry if it still exists, or to the title bar.
     if closed_by_button || (escape && was_open) {
         response.request_focus();
+        ui.ctx().request_repaint();
     }
     if escape && was_open && let Some(origin) = origin {
         let pass = ui.ctx().cumulative_pass_nr();
@@ -365,11 +379,19 @@ fn finish_panel_focus(ui: &Ui, request: FocusRequest) {
         return;
     }
     if let Some(target) = pass.target {
-        ui.memory_mut(|memory| {
-            if memory.focused().is_none_or(|id| id == request.origin()) {
+        let moved = ui.memory_mut(|memory| {
+            let focused = memory.focused();
+            if focused != Some(target) && focused.is_none_or(|id| id == request.origin()) {
                 memory.request_focus(target);
+                true
+            } else {
+                false
             }
         });
+        if moved {
+            // The new control was drawn before the focus move. Paint its focus ring next.
+            ui.ctx().request_repaint();
+        }
     } else {
         ui.data_mut(|data| {
             let entry = Id::new(ENTER_FOCUS);
@@ -857,16 +879,21 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
     let pass = ui.ctx().cumulative_pass_nr();
     if ui.data(|data| data.get_temp::<(u64, PromptContext)>(restore)) == Some((pass, context)) {
         response.request_focus();
+        ui.ctx().request_repaint();
         ui.data_mut(|data| data.remove_temp::<(u64, PromptContext)>(restore));
     }
     if response.clicked() {
+        let pressed_at = app.trusted_press(&response);
+        if !app.pending_shots.is_empty() && pressed_at.is_none() {
+            return true;
+        }
         app.refuse_account_control_captures();
         let keyboard_origin = (!response.clicked_by(egui::PointerButton::Primary)).then_some((context, response.id));
-        ui.data_mut(|data| data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin }));
+        ui.data_mut(|data| data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin, trusted: pressed_at.is_some() }));
         ui.ctx().request_repaint();
         if start {
             start_prompt_sign_in(ui.ctx(), context);
-            app.account.request(match app.trusted_press(&response) {
+            app.account.request(match pressed_at {
                 Some(pressed_at) => Action::SignInWithBrowser { pressed_at },
                 None => Action::SignIn,
             });
@@ -1104,6 +1131,7 @@ pub(crate) fn take_prompt_focus_return(app: &SolveApp, ctx: &egui::Context, cont
     let view = app.account.view();
     if view.signed_in {
         ctx.data_mut(|data| data.remove_temp::<PromptContext>(started));
+        ctx.request_repaint();
         return true;
     }
     if !view.sign_in_state.pending() && !starts_sign_in(app.account.pending_action()) {

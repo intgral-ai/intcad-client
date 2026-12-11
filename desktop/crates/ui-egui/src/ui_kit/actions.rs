@@ -124,9 +124,11 @@ fn paint_primary_focus(ui: &Ui, response: &Response) {
         return;
     }
     let t = Tokens::get();
-    let fill = button_appearance(ui, Some(response), ButtonTone::Primary).fill;
-    let contrast = |ink| crate::theme::contrast_ratio(ink, fill).min(crate::theme::contrast_ratio(ink, t.dialog_body));
-    let ink = [t.form_ink, t.on_accent, t.form_primary, t.tab_on_fill_dark].into_iter().fold(t.form_ink, |best, ink| {
+    // The gap separates the ring from the button fill. Maximize its least contrast against
+    // the surrounding surfaces instead; toasts also use the panel fill.
+    let surfaces = [t.dialog_body, t.dialog_footer, t.panel];
+    let contrast = |ink| surfaces.into_iter().map(|surface| crate::theme::contrast_ratio(ink, surface)).fold(f64::INFINITY, f64::min);
+    let ink = [t.text, t.on_accent, t.form_primary, t.tab_on_fill_dark].into_iter().fold(t.form_ink, |best, ink| {
         if contrast(ink) > contrast(best) { ink } else { best }
     });
     ui.painter().rect_stroke(
