@@ -356,6 +356,11 @@ fn complete(state: &mut super::State, worker: Worker) {
         },
         Completion::DeliveryConfirm(completion) => {
             let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
+            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                && !paths.is_empty()
+            {
+                state.reload_paths = Some(paths.clone());
+            }
             if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
                 && let Some(root) = &state.work_items_goal.checkout
             {

@@ -182,6 +182,8 @@ pub struct State {
     pub error: Option<String>,
     /// Why the last version-history setup attempt failed, kept beside the setup banner.
     work_items_setup_error: Option<String>,
+    /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
+    reload_paths: Option<Vec<String>>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -1388,7 +1390,36 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
+/// Reload open designs whose files a checked-out delivery installed. A design that the
+/// delivery removed is closed; a renamed design keeps its new file for the Files panel.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(root) = root(app) else { return };
+    let open: Vec<String> = crate::documents::open_sessions(app)
+        .into_iter()
+        .filter_map(|session| session.path.clone())
+        .collect();
+    for path in open {
+        let Ok(relative) = std::path::Path::new(&path).strip_prefix(&root) else { continue };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if !paths.iter().any(|changed| changed == &relative) {
+            continue;
+        }
+        if std::path::Path::new(&path).is_file() {
+            crate::file_tree::reload_now(app, &path);
+        } else {
+            crate::documents::close_paths(app, std::slice::from_ref(&path));
+        }
+    }
+}
+
 pub fn tick(app: &mut SolveApp) {
+    if let Some(paths) = app.tickets.reload_paths.take() {
+        reload_after_delivery(app, &paths);
+    }
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
         return; // Do not run legacy automation for the read-only Work Items view.
@@ -1840,6 +1871,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 } else {
                     app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
                 }
+            }
+            if result.is_ok() && !opening
+                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+            {
+                app.tickets.reload_paths = Some(paths);
             }
             result
         }
@@ -2559,6 +2595,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsPublishScope", "ui.work_items_publish_scope"),
         ("workItemsCloseComparison", "ui.work_items_close_comparison"),
         ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+        ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
         ("workItemsDeliverySource", "ui.work_items_delivery_source"),
         ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
         ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
@@ -2679,6 +2717,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
         ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
         ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
+        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
         ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
         ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
         ("workItemsChangeVersion", "ui.work_items_change_version"),

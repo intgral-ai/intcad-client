@@ -114,6 +114,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
             <p className="break-all font-mono text-xs">{view.delivery.receipt}</p>
           </div> : <>
             <p className="text-xs text-muted-foreground">{words.workItemsDeliveryScope}</p>
+            {checkout?.branch === view.targetRef && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
             {view.deliveryBlocked
               ? <p role="status" className="text-xs">{words.workItemsDeliveryBlocked}</p>
               : candidate.models && <Button size="sm" variant="primary" disabled={!canChoose || !!thirdEditor}

@@ -517,7 +517,8 @@ export type TicketStringKey =
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
   | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
   | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
-  | 'workItemsDeliveryTarget' | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
+  | 'workItemsDeliveryTarget' | 'workItemsDeliveryOpenInWindow' | 'workItemsDeliveryWindowUpdate'
+  | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
@@ -551,7 +552,7 @@ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Clo
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
   | 'Path' | 'PathTooLong' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Ready' | 'Preparing'
   | 'Recorded' | 'Commit' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
-  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
+  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource' | 'WindowUpdate'}`;
 
 type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
   | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
@@ -832,7 +833,7 @@ export interface WorkItemsSnapshot {
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
-    deliveryTargets?: { reference: string; tip: string }[];
+    deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
     error: string | null;
   } | null;

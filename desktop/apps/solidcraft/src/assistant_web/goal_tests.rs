@@ -1373,8 +1373,8 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
     assert_eq!(main, release, "both local destinations name the same checked-in design");
     let state = goal.state();
     assert_eq!(state["workItems"]["detail"]["deliveryTargets"], json!([
-        {"reference": "refs/heads/main", "tip": main},
-        {"reference": "refs/heads/release", "tip": release},
+        {"reference": "refs/heads/main", "tip": main, "open": true},
+        {"reference": "refs/heads/release", "tip": release, "open": false},
     ]));
     goal.post(json!({
         "type": "ticket_work_items_delivery_open",
@@ -1389,6 +1389,53 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
     assert_eq!(comparison["targetRef"], "refs/heads/release");
     assert_eq!(comparison["targetTip"], release);
     assert_eq!(comparison["formalDelivery"], true);
+}
+
+#[test]
+fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    std::sync::Arc::make_mut(&mut changed.doc).name = "Box".into();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({
+        "type": "ticket_work_items_delivery_open", "context": context,
+        "target": "refs/heads/main", "targetTip": main,
+    })).unwrap();
+    let state = goal.state();
+    let comparison = state["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({
+        "type": "ticket_work_items_compare_prepare", "context": context, "comparison": comparison,
+    })).unwrap();
+    let state = goal.state();
+    let candidate = state["workItems"]["comparison"]["candidate"]["tree"].as_str()
+        .unwrap_or_else(|| panic!("the checked-out delivery candidate is ready: {state}")).to_string();
+    goal.send(json!({
+        "type": "ticket_work_items_delivery_confirm", "context": context, "comparison": comparison,
+        "targetTip": main, "tree": candidate,
+    })).unwrap();
+
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the delivered design did not reload");
+        std::thread::yield_now();
+    }
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), delivered);
+    assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), goal.git.resolve("HEAD").unwrap());
+    assert!(goal.git.status().unwrap().is_empty());
 }
 
 #[test]
