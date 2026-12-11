@@ -327,6 +327,8 @@ impl Integration {
             preserve: false,
         };
         let admin = owned_worktree(&integration.git, &integration.worktree)?;
+        #[cfg(test)]
+        tests::plant_admin_symlink(&admin)?;
         let registration = format::new_id();
         write_owned_file(&integration.git, &admin, "intcad-integration-owner", registration.as_bytes(), false)?;
         integration.registration = Some(registration);
@@ -851,8 +853,15 @@ pub(super) fn write_owned_file(
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        if !replace {
+            // Create-only publish: a target that appears after the precheck makes `hard_link`
+            // fail with AlreadyExists instead of being overwritten.
+            std::fs::hard_link(&temporary, &target)?;
+            std::fs::remove_file(&temporary)?;
+            return Ok(());
+        }
         #[cfg(windows)]
-        if replace {
+        {
             // std::fs::rename does not replace an existing file on Windows.
             match std::fs::remove_file(&target) {
                 Ok(()) => {}
@@ -1039,6 +1048,72 @@ fn comparison_attributes(git: &Git, admin: &Path) -> Result<String, IntegrationE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn plant_admin_symlink(admin: &Path) -> Result<(), IntegrationError> {
+        let Some(outside) = std::env::var_os("INTCAD_TEST_ADMIN_OUTSIDE") else {
+            return Ok(());
+        };
+        let name = std::env::var("INTCAD_TEST_ADMIN_NAME").unwrap_or_else(|_| "intcad-integration-owner".into());
+        let target = admin.join(name);
+        let _ = std::fs::remove_file(&target);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(PathBuf::from(outside), target)
+            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        #[cfg(not(unix))]
+        let _ = (outside, target);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn conflicting_repo(label: &str) -> (PathBuf, Git) {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("first.txt"), b"base\n").unwrap();
+        git.text(&["add", "--", "first.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        git.text(&["switch", "-q", "-c", "incoming"]).unwrap();
+        std::fs::write(root.join("first.txt"), b"incoming\n").unwrap();
+        git.text(&["commit", "-qam", "incoming"]).unwrap();
+        git.text(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(root.join("first.txt"), b"current\n").unwrap();
+        git.text(&["commit", "-qam", "current"]).unwrap();
+        let _ = label;
+        (root, git)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn integration_start_refuses_a_symlink_at_the_owner_marker() {
+        let (root, _git) = conflicting_repo("integration-owner-symlink");
+        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside").keep();
+        std::fs::create_dir_all(&outside).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::integrate::tests::integration_start_symlink_child"])
+            .env("INTCAD_TEST_ADMIN_OUTSIDE", &outside)
+            .env("INTCAD_TEST_ADMIN_NAME", "intcad-integration-owner")
+            .env("INTCAD_TEST_INTEGRATION_ROOT", &root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by integration_start_refuses_a_symlink_at_the_owner_marker"]
+    fn integration_start_symlink_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_INTEGRATION_ROOT").unwrap());
+        if Integration::start(&root, "incoming", "main").is_ok() {
+            panic!("a symlinked owner marker must refuse integration start");
+        }
+    }
 
     #[cfg(unix)]
     #[test]

@@ -15,6 +15,13 @@
 //!    crafted record cannot cause a write outside (1). Reads of private state may follow Git's
 //!    own layout like Git itself does (alternates, gitdir files); that is out of scope.
 //! 4. Concurrent external Git commands during cleanup are out of scope.
+//!
+//! This model covers static content placed in `.git` or the worktree by someone else. A
+//! concurrently running malicious process with the user's privileges (for example swapping a
+//! parent directory between a check and its use) is out of scope. The legacy Tickets store
+//! (`project/tickets.rs`) and project creation into a freshly created folder (`project/mod.rs`)
+//! are outside the Work Items model. Delivery-undo scratch files live in the system temp
+//! directory by design.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1429,34 +1436,45 @@ fn same_file_as(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Read a regular file inside a work-tree root through the contained no-follow reader.
+///
+/// Used for every work-tree read whose bytes can enter a commit. The path must resolve inside
+/// `root`, the opened handle must be the same regular file, and `max` (when given) is enforced
+/// while reading, not only from metadata.
+pub(super) fn read_contained_worktree_file(
+    root: &Path, path: &Path, max: Option<u64>,
+) -> Result<Vec<u8>, ActionError> {
+    let name = path.display().to_string();
+    let file = match open_regular_no_follow(path, max) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ActionError::Io(format!("`{name}` does not exist")));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{name}` is not a regular file inside the project; links, folders and special files are never read ({error})"
+            )));
+        }
+        Err(error) => {
+            return Err(ActionError::Io(format!("could not open `{name}`: {error}")));
+        }
+    };
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| ActionError::Io(format!("could not resolve `{name}`: {error}")))?;
+    if !canonical.starts_with(root) || !same_file_as(&file, &canonical).unwrap_or(false) {
+        return Err(ActionError::UnsafeFile(format!(
+            "`{name}` resolves outside the project or changed while it was opened; it is never read"
+        )));
+    }
+    read_opened(file, &name, max)
+}
+
 /// Read a work-tree path only when it is a regular file inside the repository, without following
 /// a link and without blocking on a special file. The handle is checked against the path and
 /// read directly, so a file swapped in after the check is never read.
 fn read_regular_worktree_file(git: &Git, path: &str) -> Result<Vec<u8>, ActionError> {
-    let candidate = git.root().join(path);
     let limit = solidcraft_io::limits::Kind::Design.limit();
-    let file = match open_regular_no_follow(&candidate, Some(limit)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ActionError::Io(format!("`{path}` does not exist")));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            return Err(ActionError::UnsafeFile(format!(
-                "`{path}` is not a regular file inside the project; links, folders and special files are never recorded ({error})"
-            )));
-        }
-        Err(error) => {
-            return Err(ActionError::Io(format!("could not open `{path}`: {error}")));
-        }
-    };
-    let canonical = std::fs::canonicalize(&candidate)
-        .map_err(|error| ActionError::Io(format!("could not resolve `{path}`: {error}")))?;
-    if !canonical.starts_with(git.root()) || !same_file_as(&file, &canonical).unwrap_or(false) {
-        return Err(ActionError::UnsafeFile(format!(
-            "`{path}` resolves outside the project or changed while it was opened; it is never recorded"
-        )));
-    }
-    read_opened(file, path, Some(limit))
+    read_contained_worktree_file(git.root(), &git.root().join(path), Some(limit))
 }
 
 /// Read a work-tree path for recovery: `None` when it is absent, an error when it is not a
@@ -3292,34 +3310,53 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
             }
         }
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    // Refuse a destination that is not a regular file before creating anything. A hard-linked
+    // regular file is allowed: the temp+rename below replaces its directory entry without
+    // touching the other inode.
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{}` is a symlink or reparse point; refusing to replace it",
+                path.display()
+            )));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(ActionError::UnsafeFile(format!(
+                "`{}` is not a regular file; refusing to replace it",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(ActionError::Io(format!(
+                "could not inspect `{}`: {error}",
+                path.display()
+            )));
+        }
     }
+    let name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("write"));
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".tmp-{}", format::new_id()));
+    let temporary = path.with_file_name(temporary_name);
+    write_new_synced(&temporary, bytes)?;
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
+    if path.exists() {
+        // std::fs::rename does not replace an existing file on Windows.
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(ActionError::Io(format!("could not replace `{}`: {error}", path.display())));
+        }
     }
-    let mut file = options.open(path).map_err(|error| {
-        ActionError::Io(format!("could not write `{}`: {error}", path.display()))
-    })?;
-    if metadata_is_reparse(&file.metadata().map_err(|error| {
-        ActionError::Io(format!("could not inspect `{}`: {error}", path.display()))
-    })?) {
-        return Err(ActionError::UnsafeFile(format!(
-            "`{}` is a reparse point; refusing to write through it",
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ActionError::Io(format!(
+            "could not replace `{}` atomically: {error}",
             path.display()
         )));
     }
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| {
-            ActionError::Io(format!("could not flush `{}`: {error}", path.display()))
-        })?;
+    sync_archive_parents(path, path.parent().unwrap_or(path))?;
     Ok(())
 }
 
@@ -5538,6 +5575,41 @@ mod tests {
             assert!(recover(&git).unwrap().is_empty(), "the journal was retired");
             std::fs::remove_dir_all(parent).unwrap();
         }
+    }
+
+    #[test]
+    fn write_worktree_file_replaces_a_hard_link_without_changing_the_other_name() {
+        let (parent, root, _) = scratch_project("write-hardlink");
+        let outside = parent.join("outside.txt");
+        std::fs::write(&outside, b"outside bytes\n").unwrap();
+        let destination = root.join("replaced.txt");
+        std::fs::hard_link(&outside, &destination).unwrap();
+
+        write_worktree_file(&root, "replaced.txt", b"new worktree bytes\n").unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside bytes\n", "the other hard link keeps its inode/content");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new worktree bytes\n");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_worktree_file_refuses_a_fifo_destination_without_blocking() {
+        let (parent, root, _) = scratch_project("write-fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(root.join("pipe.txt"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success());
+        let root_in_thread = root.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(write_worktree_file(&root_in_thread, "pipe.txt", b"never"));
+        });
+        let outcome = receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a FIFO destination must be refused without blocking");
+        assert!(outcome.is_err(), "{outcome:?}");
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
