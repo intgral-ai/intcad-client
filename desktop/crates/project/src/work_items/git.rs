@@ -176,6 +176,16 @@ impl Git {
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
     }
+
+    /// The repository's shared Git directory. Linked worktrees have their own `git_dir` for the
+    /// index and HEAD but share this one; the writer lock lives here so two worktrees cannot
+    /// write at once. Journals and other per-worktree state stay under [`Git::private`].
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        let text = self.text(&["rev-parse", "--git-common-dir"])?;
+        let path = Path::new(text.trim());
+        let path = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
+        canonical(&path)
+    }
     /// The installed Git version.
     pub fn version(&self) -> Version {
         self.version
@@ -1023,9 +1033,14 @@ impl Git {
     }
 
     /// Add a normal checkout on a local branch, for a person to edit. No `--force`.
+    ///
+    /// `core.fsmonitor=false` for this command: a monitor configured in the repository must not
+    /// run inside the window's Git. Clean/smudge filters are deliberately kept, so a Git LFS
+    /// project's design files are checked out as the project expects.
     pub(super) fn worktree_add_branch(&self, path: &Path, branch: &str) -> Result<(), GitError> {
         let args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
+            "-c".into(), "core.fsmonitor=false".into(),
             "worktree".into(),
             "add".into(),
             "--quiet".into(),
@@ -1039,11 +1054,12 @@ impl Git {
         Ok(())
     }
 
-    /// Delete one ref only if it still points at `old`; used to undo a just-created ref.
+    /// Delete one ref only if it still points at `old`; used to undo a just-created ref. The
+    /// symbolic form is what is deleted: `--no-deref` never follows an alias to another branch.
     pub(super) fn delete_ref_expected(&self, name: &str, old: &str) -> Result<(), GitError> {
         self.text(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(), OsStr::new("update-ref"),
-            OsStr::new("-d"), OsStr::new(name), OsStr::new(old),
+            OsStr::new("--no-deref"), OsStr::new("-d"), OsStr::new(name), OsStr::new(old),
         ])?;
         Ok(())
     }
@@ -1055,6 +1071,7 @@ impl Git {
     fn worktree_add_with_checkout(&self, path: &Path, revision: &str, checkout: bool) -> Result<(), GitError> {
         let mut args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
+            "-c".into(), "core.fsmonitor=false".into(),
             "worktree".into(),
             "add".into(),
             "--detach".into(),
@@ -1262,7 +1279,7 @@ fn test_global_config() -> Option<&'static Path> {
         .as_deref()
 }
 
-fn ensure_private_directory(path: &Path) -> Result<(), GitError> {
+pub(crate) fn ensure_private_directory(path: &Path) -> Result<(), GitError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(GitError::Repository(format!(
             "the Work Items state path `{}` is a symlink; refusing to write through it",
@@ -1327,6 +1344,18 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_symbolic_ref_never_deletes_its_target() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let main = git.resolve("HEAD").unwrap();
+        git.text(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]).unwrap();
+        git.delete_ref_expected("refs/heads/alias", &main).unwrap();
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), main, "the symbolic ref's target stays");
+        assert!(git.ref_target("refs/heads/alias").unwrap().is_none(), "the symbolic ref itself was removed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     #[cfg(any(unix, windows))]

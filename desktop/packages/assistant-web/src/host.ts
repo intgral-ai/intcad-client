@@ -543,7 +543,7 @@ type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'E
 type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By'}`;
 
 type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
-  | 'Folder' | 'FolderHint' | 'Create' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
+  | 'Folder' | 'FolderHint' | 'Create' | 'Check' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
 
 type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
@@ -895,7 +895,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
-  | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; directory?: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
   | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request: string; page: string }
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
@@ -929,6 +929,7 @@ export interface TicketsState {
   workItemsContributionPage?: string | null;
   workItemsContributionPlan?: WorkItemsContributionPlanReply | null;
   workItemsContribution?: WorkItemsContributionReply | null;
+  workItemsContributionOpenError?: string | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsSnapshot?: DeliveredViewReply | null;

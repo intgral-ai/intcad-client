@@ -1237,7 +1237,7 @@ fn declared_ticket_keys(host: &str) -> std::collections::BTreeSet<String> {
     }
     // Template-literal members: `workItemsResult${'Heading' | 'Close' | ...}`.
     for prefix in ["WorkItemsSnapshotString", "WorkItemsDeliveryChangeString", "WorkItemsResultString", "WorkItemsGoalString",
-        "WorkItemsCopyString", "WorkItemsContributionString"] {
+        "WorkItemsCopyString", "WorkItemsContributionString", "WorkItemsContributionFormString"] {
         let marker = format!("type {prefix} = `");
         let start = host.find(&marker).unwrap_or_else(|| panic!("missing {prefix}"));
         let template = &host[start + marker.len()..];

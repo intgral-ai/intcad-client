@@ -145,14 +145,81 @@ impl Contribution {
     }
 
     fn plan(&mut self, label: &str, request: &str) -> (String, String, String) {
+        self.plan_in(label, request, None)
+    }
+
+    fn plan_in(&mut self, label: &str, request: &str, directory: Option<&std::path::Path>) -> (String, String, String) {
         let (context, page, tip) = self.page();
-        self.post(json!({
+        let mut payload = json!({
             "type": "ticket_work_items_contribution_plan", "page": page, "context": context,
             "item": self.item, "label": label, "request": request,
-        }));
+        });
+        if let Some(directory) = directory {
+            payload["directory"] = json!(directory.to_string_lossy());
+        }
+        self.post(payload);
         self.settle();
         (context, page, tip)
     }
+}
+
+#[test]
+fn contribution_plan_carries_the_edited_label_and_folder() {
+    let mut host = Contribution::new(true);
+    let custom = host.root.parent().unwrap().join(format!("intcad-contribution-custom-{}", format::new_id()));
+    std::fs::create_dir(&custom).unwrap();
+    let (_context, _page, _tip) = host.plan_in("Bob", "plan-custom", Some(&custom));
+    let state = host.state();
+    let plan = &state["workItemsContributionPlan"];
+    assert_eq!(plan["status"], "ready", "{state}");
+    assert_eq!(plan["plan"]["label"], "Bob");
+    assert_eq!(plan["plan"]["directory"].as_str().unwrap(), std::fs::canonicalize(&custom).unwrap().to_string_lossy(),
+        "the plan uses the folder the page showed, not a new default");
+    let _ = std::fs::remove_dir_all(&custom);
+}
+
+#[test]
+fn contribution_busy_reply_reaches_the_page() {
+    let mut host = Contribution::new(true);
+    let (context, page, _tip) = host.page();
+    // Start a plan and do not reap its worker; a second request arrives while it runs.
+    host.post(json!({
+        "type": "ticket_work_items_contribution_plan", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "request": "plan-busy-first",
+    }));
+    // A second request arrives before the first worker is reaped: the page is told why instead
+    // of waiting forever for a plan that was never started.
+    host.post(json!({
+        "type": "ticket_work_items_contribution_plan", "page": page, "context": context,
+        "item": host.item, "label": "Bob", "request": "plan-busy-second",
+    }));
+    let state = host.state();
+    assert_eq!(state["workItemsContributionPlan"]["request"], "plan-busy-second", "{state}");
+    assert_eq!(state["workItemsContributionPlan"]["status"], "refused", "{state}");
+    assert!(state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("running")
+        || state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("already"), "{state}");
+}
+
+#[test]
+fn contribution_open_refusal_reaches_the_page() {
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-open-error");
+    let plan = host.state()["workItemsContributionPlan"]["plan"].clone();
+    let directory = plan["directory"].as_str().unwrap().to_string();
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-open-error",
+    }));
+    host.settle();
+    host.worktrees.push(PathBuf::from(&directory));
+    assert_eq!(host.state()["workItemsContribution"]["status"], "started");
+    host.app.services.launch_contribution = Some(Box::new(|_| Err("no display is available".into())));
+    host.post(json!({
+        "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+        "item": host.item, "request": "start-open-error",
+    }));
+    let state = host.state();
+    assert_eq!(state["workItemsContributionOpenError"], "no display is available", "{state}");
 }
 
 #[test]
@@ -209,6 +276,15 @@ fn contribution_plan_start_open_use_the_exact_page_payloads() {
     assert_eq!(launch.args, vec![design]);
     assert_eq!(launch.current_dir, PathBuf::from(&directory));
     assert!(!launch.args.iter().any(|arg| arg == "--work-item-editor"), "normal desktop mode only");
+    let command = launch.spawn_command();
+    let removed: std::collections::BTreeSet<String> = command.get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(key, _)| key.to_string_lossy().into_owned())
+        .collect();
+    for key in ["CONTROL_PORT", "SOLIDCRAFT_CONTROL_PORT", "SOLIDCRAFT_CONTROL_DIR", "SOLIDCRAFT_CONTROL_TOKEN",
+        "SOLIDCRAFT_SETTINGS_DIR", "SOLIDCRAFT_RECOVERY_DIR"] {
+        assert!(removed.contains(key), "the spawned window drops {key}: {removed:?}");
+    }
 }
 
 #[test]
@@ -281,6 +357,34 @@ fn contribution_identity_refusal_is_structured() {
     assert_eq!(started["status"], "refused", "{started}");
     assert_eq!(started["identity"], true, "the page gets a typed identity refusal: {started}");
     assert!(host.git.refs(&["refs/heads/work"]).unwrap().is_empty(), "a refused start writes no branch");
+}
+
+#[test]
+fn contribution_start_result_survives_hiding_the_page() {
+    let mut host = Contribution::new(true);
+    let (context, page, tip) = host.plan("Alice", "plan-hide");
+    let plan = host.state()["workItemsContributionPlan"]["plan"].clone();
+    let directory = plan["directory"].as_str().unwrap().to_string();
+    host.post(json!({
+        "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+        "item": host.item, "label": "Alice", "directory": directory, "tip": tip, "request": "start-hide",
+    }));
+    // Hide Tickets before the worker has been reaped. The worker must not be detached; its
+    // started result stays available for the re-shown page.
+    host.web.shown = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ui::tickets::contribution_completion_ready(&host.app) {
+        assert!(Instant::now() < deadline, "the contribution worker did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ui::tickets::poll_background(&mut host.app, &host.ctx);
+    host.web.shown = true;
+    host.web.logic(&mut host.app, &host.ctx);
+    host.web.finish_goal_frame(&mut host.app, &host.ctx);
+    host.worktrees.push(PathBuf::from(&directory));
+    let state = host.state();
+    assert_eq!(state["workItemsContribution"]["status"], "started", "the hidden completion is kept: {state}");
+    assert_eq!(state["workItemsContribution"]["request"], "start-hide");
 }
 
 #[test]

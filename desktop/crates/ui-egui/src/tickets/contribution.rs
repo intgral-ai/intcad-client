@@ -33,6 +33,8 @@ pub(super) struct State {
     accepted: BTreeSet<String>,
     plan: Option<PlanReply>,
     started: Option<StartReply>,
+    /// Why the last Open request could not launch the window; the page shows it beside the form.
+    open_error: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,6 +114,10 @@ impl State {
     pub(super) fn started(&self) -> Option<&StartReply> {
         self.started.as_ref()
     }
+
+    pub(super) fn open_error(&self) -> Option<&String> {
+        self.open_error.as_ref()
+    }
 }
 
 pub(super) fn visible(app: &SolveApp) -> bool {
@@ -127,10 +133,14 @@ pub(super) fn invalidate(state: &mut super::State) {
     let context = state.work_items.context();
     state.work_items.cancel_contribution(&context);
     let contribution = &mut state.work_items_contribution;
-    contribution.worker = None;
+    // A running worker is not detached: it stays busy until it finishes, but its completion
+    // belongs to the revoked page/account and is discarded by the epoch check.
+    if contribution.worker.is_some() {
+        contribution.epoch = contribution.epoch.checked_add(1).expect("Tickets page generations exhausted");
+    }
     contribution.plan = None;
     contribution.started = None;
-    contribution.epoch = contribution.epoch.checked_add(1).expect("Tickets page generations exhausted");
+    contribution.open_error = None;
     contribution.accepted.clear();
 }
 
@@ -140,10 +150,9 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
 }
 
 pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
-    let was = std::mem::replace(&mut app.tickets.work_items_contribution.visible, shown);
-    if was && !shown {
-        invalidate(&mut app.tickets);
-    }
+    // Hiding is not revocation: a plan or a running start keeps its result so Open is available
+    // after re-show. An account or checkout change (observe/account_changed) revokes it.
+    app.tickets.work_items_contribution.visible = shown;
 }
 
 pub(super) fn account_changed(state: &mut super::State) {
@@ -155,9 +164,13 @@ pub(super) fn quit_intent(state: &mut super::State) {
 }
 
 pub(super) fn after_refresh(state: &mut super::State) {
-    // A plan names the task tip the person saw. Refresh revokes it; a started result keeps its
-    // exact branch and design until the checkout changes.
+    // A plan names the task tip the person saw. Refresh revokes it — including a request the
+    // page still waits on — while a started result keeps its exact branch and design until the
+    // checkout changes.
+    let context = state.work_items.context();
+    state.work_items.cancel_contribution_plan(&context);
     state.work_items_contribution.plan = None;
+    state.work_items_contribution.open_error = None;
 }
 
 pub(super) fn observe(app: &mut SolveApp) {
@@ -193,9 +206,6 @@ fn live_host(state: &super::State) -> tickets::Host {
 
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
-    if !shown && app.tickets.work_items_contribution.busy() {
-        invalidate(&mut app.tickets);
-    }
     if shown || app.tickets.work_items_contribution.busy() {
         observe(app);
     }
@@ -205,25 +215,40 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         ctx.request_repaint_after(Duration::from_millis(50));
         return;
     }
-    if shown && !frame_settled {
+    if !shown {
+        // `poll_hidden` takes the finished worker while the page is hidden, keeping a started
+        // result for the re-shown page instead of detaching the thread here.
+        return;
+    }
+    if !frame_settled {
         ctx.request_repaint();
         return;
     }
     let worker = contribution.worker.take().expect("observed contribution worker");
-    if shown {
-        complete(&mut app.tickets, worker);
-    } else {
-        app.tickets.work_items.cancel_contribution(&worker.request.context);
-    }
+    complete(&mut app.tickets, worker);
     ctx.request_repaint();
 }
 
-/// Reap a finished worker when Tickets is hidden, without importing its result.
+/// Reap a finished worker when Tickets is hidden, without detaching it early: a plan or start
+/// completion is imported while its page generation and checkout are still current, so a
+/// started copy's Open button is there when the page is shown again. A revoked result is dropped.
 pub(super) fn poll_hidden(app: &mut SolveApp) {
-    let contribution = &mut app.tickets.work_items_contribution;
-    if contribution.worker.as_ref().is_some_and(|worker| worker.thread.is_finished()) {
-        invalidate(&mut app.tickets);
+    let (worker, current) = {
+        let contribution = &mut app.tickets.work_items_contribution;
+        let Some(worker) = &contribution.worker else { return };
+        if !worker.thread.is_finished() {
+            return;
+        }
+        let current = contribution.ready && contribution.epoch == worker.epoch;
+        (contribution.worker.take().expect("observed contribution worker"), current)
+    };
+    let context = worker.request.context.clone();
+    if current {
+        complete(&mut app.tickets, worker);
+    } else {
+        app.tickets.work_items.cancel_contribution(&context);
     }
+    app.tickets.work_items_contribution.open_error = None;
 }
 
 fn complete(state: &mut super::State, worker: Worker) {
@@ -343,28 +368,35 @@ pub(super) fn receive(
     if request.is_empty() || request.len() > 128 || intcad_project::work_items::format::safe_id(request).is_err() {
         return Err("invalid contribution request ID".into());
     }
-    let accepted = &mut app.tickets.work_items_contribution.accepted;
     if operation != Operation::Open {
-        if accepted.contains(request) {
+        if app.tickets.work_items_contribution.accepted.contains(request) {
             return Ok(());
         }
-        if accepted.len() == MAX_REQUESTS_PER_GENERATION {
-            return Err("Tickets contribution request limit reached; close and reopen Tickets".into());
-        }
-        accepted.insert(request.to_string());
-    }
-    if operation != Operation::Open {
-        if app.tickets.work_items_contribution.busy() || app.tickets.work_items_goal.busy()
+        // Refuse before recording a request: a refused request must not occupy the page's
+        // accepted set (a retry with the same ID has to reach the page again).
+        let busy = app.tickets.work_items_contribution.busy() || app.tickets.work_items_goal.busy()
             || app.tickets.work_items_snapshot.busy() || app.tickets.third_editor.is_some()
-            || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_history.is_some()
-        {
-            return Err("another Tickets operation is running".into());
+            || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_history.is_some();
+        if busy {
+            let error = "another Tickets operation is running".to_string();
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            return Err(error);
         }
+        if app.tickets.work_items_contribution.accepted.len() == MAX_REQUESTS_PER_GENERATION {
+            let error = "Tickets contribution request limit reached; close and reopen Tickets".to_string();
+            refuse_reply(&mut app.tickets.work_items_contribution, operation, request, item, &error);
+            return Err(error);
+        }
+        app.tickets.work_items_contribution.accepted.insert(request.to_string());
     }
+    app.tickets.work_items_contribution.open_error = None;
     let host = live_host(&app.tickets);
     match operation {
         Operation::Plan => {
-            let job = match app.tickets.work_items.begin_contribution_plan(&host, &context, &item, field("label"), request) {
+            let directory = action.get("directory").and_then(Value::as_str);
+            let job = match app.tickets.work_items.begin_contribution_plan(
+                &host, &context, &item, field("label"), directory, request,
+            ) {
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
@@ -406,14 +438,33 @@ pub(super) fn receive(
             Ok(())
         }
         Operation::Open => {
-            let started = app.tickets.work_items
-                .contribution_design(&context, &item, request)
-                .map_err(|error| error.to_string())?;
-            let launch = super::ContributionLaunch::from_environment(&started.design, &started.directory)?;
-            match &app.services.launch_contribution {
-                Some(open) => open(&launch),
-                None => launch.spawn(),
+            let result = (|| -> Result<(), String> {
+                let started = app.tickets.work_items
+                    .contribution_design(&context, &item, request)
+                    .map_err(|error| error.to_string())?;
+                let launch = super::ContributionLaunch::from_environment(&started.design, &started.directory)?;
+                match &app.services.launch_contribution {
+                    Some(open) => open(&launch),
+                    None => launch.spawn(),
+                }
+            })();
+            if let Err(error) = &result {
+                app.tickets.work_items_contribution.open_error = Some(error.clone());
             }
+            result
         }
+    }
+}
+
+/// A busy or over-limit request still gets a page reply, so the form cannot wait forever.
+fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, error: &str) {
+    match operation {
+        Operation::Plan => state.plan = Some(PlanReply::Refused {
+            request: request.into(), item: item.into(), error: error.into(), identity: false,
+        }),
+        Operation::Start => state.started = Some(StartReply::Refused {
+            request: request.into(), item: item.into(), error: error.into(), identity: false,
+        }),
+        Operation::Open => {}
     }
 }

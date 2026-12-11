@@ -46,7 +46,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 
 export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
-  contributionPage, contributionPlan, contribution, record, unrecorded }: {
+  contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded }: {
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
   historyBusy: boolean;
   answers: TicketsState['answered'];
@@ -56,6 +56,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   contributionPage?: TicketsState['workItemsContributionPage'];
   contributionPlan?: WorkItemsContributionPlanReply | null;
   contribution?: WorkItemsContributionReply | null;
+  contributionOpenError?: string | null;
   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
@@ -184,17 +185,26 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
     setContributionLabelEdited(false);
     setContributionFolderEdited(false);
   }, [detailId]);
+  const planContribution = (label: string, folder: string) => {
+    if (!canComment || !detailId || !tip || !contributionPage || commentBlocksDefinition) return;
+    const request = `contribution-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setContributionPlanRequest(request);
+    post({ type: 'ticket_work_items_contribution_plan', context, item: detailId, label, directory: folder,
+      request, page: contributionPage });
+  };
   const openContributionForm = () => {
     if (!canComment || !detail || !detailId || !tip || !contributionPage || commentBlocksDefinition) return;
-    const request = `contribution-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setContributionOpen(true);
     setContributionLabel('');
     setContributionFolder('');
     setContributionLabelEdited(false);
     setContributionFolderEdited(false);
     setContributionStartRequest(null);
-    setContributionPlanRequest(request);
-    post({ type: 'ticket_work_items_contribution_plan', context, item: detailId, label: '', request, page: contributionPage });
+    planContribution('', '');
+  };
+  const checkContributionFolder = () => {
+    if (!contributionLabel.trim() || !contributionFolder.trim() || started?.status === 'pending') return;
+    planContribution(contributionLabel, contributionFolder);
   };
   const createContribution = () => {
     if (!canComment || !detailId || !tip || !contributionPage || !plan || plan.status !== 'ready'
@@ -233,6 +243,8 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   const refresh = () => {
     if (reply?.status === 'stale') setRefreshing(true);
     else if (reply?.status !== 'uncertain') setSubmitted(null);
+    // A refresh revokes the pending plan; the page must stop waiting for its reply.
+    setContributionPlanRequest(null);
     post({ type: 'ticket_work_items_refresh', context });
   };
   const submit = () => {
@@ -480,11 +492,17 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                       || !contributionLabel.trim() || !contributionFolder.trim()}>
                     {words.workItemsContributionCreate}
                   </Button>
+                  <Button type="button" size="sm" variant="ghost" data-work-items-contribution-check
+                    disabled={contributionBusy || !contributionLabel.trim() || !contributionFolder.trim()}
+                    onClick={checkContributionFolder}>
+                    {words.workItemsContributionCheck}
+                  </Button>
                   <Button type="button" size="sm" variant="ghost" disabled={started?.status === 'pending'}
                     onClick={() => setContributionOpen(false)}>{words.workItemsContributionCancel}</Button>
                 </div>
               </form>
             )}
+            {contributionOpenError && <Notice variant="destructive"><Notice.Message>{contributionOpenError}</Notice.Message></Notice>}
             {started?.status === 'pending' && <p role="status" className="text-sm">{words.workItemsContributionStarting}</p>}
             {started?.status === 'started' && (
               <div role="status" data-work-items-contribution-result className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2">

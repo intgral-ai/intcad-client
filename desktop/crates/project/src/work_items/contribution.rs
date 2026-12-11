@@ -109,13 +109,16 @@ pub struct ContributionStarted {
     pub design: PathBuf,
 }
 
-/// One plan request, correlated by the native page.
+/// One plan request, correlated by the native page. `directory` is the folder the person edited
+/// (or `None` for the proposed default); the plan validates exactly what they see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ContributionPlanRequest {
     pub request: String,
     pub context: String,
     pub item: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
 }
 
 /// One start request, correlated by the native page.
@@ -151,15 +154,13 @@ impl ContributionPlanJob {
     }
 
     pub fn run(self) -> ContributionPlanCompletion {
-        let result = plan_contribution(&self.git, &self.request.item, &self.request.label, None);
+        let result = plan_contribution(
+            &self.git,
+            &self.request.item,
+            &self.request.label,
+            self.request.directory.as_deref(),
+        );
         ContributionPlanCompletion { request: self.request, result }
-    }
-
-    pub fn unavailable(self) -> ContributionPlanCompletion {
-        ContributionPlanCompletion {
-            request: self.request,
-            result: Err(refused("the contribution plan worker is unavailable")),
-        }
     }
 }
 
@@ -203,13 +204,6 @@ impl ContributionStartJob {
             start_contribution(&self.git, &plan)
         })();
         ContributionStartCompletion { request: self.request, result }
-    }
-
-    pub fn unavailable(self) -> ContributionStartCompletion {
-        ContributionStartCompletion {
-            request: self.request,
-            result: Err(refused("the contribution worker is unavailable")),
-        }
     }
 }
 
@@ -348,23 +342,27 @@ fn start_contribution_with(
         .reference
         .strip_prefix("refs/heads/")
         .ok_or_else(|| refused("the contribution branch is not a local branch"))?;
-    if let Err(error) = add_worktree(git, &directory, branch) {
-        let mut cleanup = String::new();
-        match git.ref_target(&plan.reference) {
-            Ok(Some(tip)) if tip == commit => {
-                if let Err(remove) = git.delete_ref_expected(&plan.reference, &commit) {
-                    cleanup.push_str(&format!("; the new branch could not be removed: {remove}"));
-                }
-            }
-            Ok(_) => cleanup.push_str("; the new branch moved and was not removed"),
-            Err(remove) => cleanup.push_str(&format!("; the new branch could not be checked: {remove}")),
+    let design_path = directory.join(&design);
+    let checkout_check = || -> Result<(), String> {
+        let root = std::fs::symlink_metadata(&directory).map_err(|error| {
+            format!("the contribution checkout `{}` cannot be inspected: {error}", directory.display())
+        })?;
+        if !root.is_dir() || root.file_type().is_symlink() {
+            return Err(format!("the contribution checkout `{}` is not a real folder", directory.display()));
         }
-        if !existed && std::fs::remove_dir(&directory).is_err() {
-            cleanup.push_str(&format!(
-                "; the empty folder `{}` was left in place",
-                directory.display()
-            ));
+        let design = std::fs::symlink_metadata(&design_path).map_err(|error| {
+            format!("the contribution checkout has no design `{}`: {error}", design_path.display())
+        })?;
+        if !design.is_file() || design.file_type().is_symlink() {
+            return Err(format!("the contribution design `{}` is not a regular file", design_path.display()));
         }
+        Ok(())
+    };
+    let added = add_worktree(git, &directory, branch)
+        .map_err(|error| error.to_string())
+        .and_then(|()| checkout_check());
+    if let Err(error) = added {
+        let cleanup = rollback_contribution(git, &plan.reference, &commit, &directory, existed);
         return Err(ContributionError::Git(GitError::Repository(format!(
             "could not add the contribution worktree: {error}{cleanup}"
         ))));
@@ -375,6 +373,51 @@ fn start_contribution_with(
         directory: directory.clone(),
         design: directory.join(design),
     })
+}
+
+/// Undo a partly started contribution without touching anything that was not this call's: remove
+/// the worktree Git registered (if any), delete only the exact ref this call created, and remove
+/// the folder only when it was absent before the call. Cleanup failures are reported, never
+/// hidden, and never escalate to a recursive delete of someone else's files.
+fn rollback_contribution(
+    git: &Git,
+    reference: &str,
+    commit: &str,
+    directory: &Path,
+    existed: bool,
+) -> String {
+    let mut cleanup = String::new();
+    if std::fs::symlink_metadata(directory).is_ok()
+        && let Err(error) = git.worktree_remove(directory)
+    {
+        cleanup.push_str(&format!("; the contribution checkout could not be removed: {error}"));
+    }
+    match git.ref_target(reference) {
+        Ok(Some(tip)) if tip == commit => {
+            if let Err(error) = git.delete_ref_expected(reference, commit) {
+                cleanup.push_str(&format!("; the new branch could not be removed: {error}"));
+            }
+        }
+        Ok(_) => cleanup.push_str("; the new branch moved and was not removed"),
+        Err(error) => cleanup.push_str(&format!("; the new branch could not be checked: {error}")),
+    }
+    if !existed {
+        match std::fs::symlink_metadata(directory) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if let Err(error) = std::fs::remove_file(directory) {
+                    cleanup.push_str(&format!("; the link `{}` was left in place: {error}", directory.display()));
+                }
+            }
+            Ok(meta) if meta.is_dir() => {
+                if let Err(error) = std::fs::remove_dir(directory) {
+                    cleanup.push_str(&format!("; the empty folder `{}` was left in place: {error}", directory.display()));
+                }
+            }
+            Ok(_) => cleanup.push_str(&format!("; `{}` was left in place", directory.display())),
+            Err(_) => {}
+        }
+    }
+    cleanup
 }
 
 /// One trimmed line of at most 64 characters; no control characters.
@@ -483,14 +526,49 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
         }
     };
     for root in worktree_roots(git)? {
-        if candidate.starts_with(&root) {
+        if path_within(&candidate, &root) {
             return Err(refused(format!(
                 "the contribution folder may not be inside the project repository or a Git worktree (`{}`)",
                 root.display()
             )));
         }
     }
-    Ok((candidate, existed))
+    Ok((without_verbatim(candidate), existed))
+}
+
+/// Windows canonical paths carry a `\\?\` prefix; the page and Git's command line take the
+/// ordinary path, so strip it only after containment checks used the canonical form.
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+/// Whether `candidate` is `root` or below it. Windows paths are case-insensitive, so a
+/// differently-cased spelling of the repository folder is still inside it.
+fn path_within(candidate: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let normalize = |path: &Path| {
+            path.to_string_lossy().replace('/', "\\").to_lowercase()
+        };
+        let candidate = normalize(candidate);
+        let root = normalize(root);
+        candidate == root
+            || candidate.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\'))
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
 }
 
 fn parent_is_writable(metadata: &std::fs::Metadata) -> bool {
@@ -510,10 +588,10 @@ fn worktree_roots(git: &Git) -> Result<Vec<PathBuf>, ContributionError> {
     for line in git.text(&["worktree", "list", "--porcelain"])?.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
             let path = PathBuf::from(path);
-            roots.push(std::fs::canonicalize(&path).unwrap_or(path));
+            roots.push(without_verbatim(std::fs::canonicalize(&path).unwrap_or(path)));
         }
     }
-    roots.push(git.root().to_path_buf());
+    roots.push(without_verbatim(git.root().to_path_buf()));
     roots.sort();
     roots.dedup();
     Ok(roots)
@@ -807,6 +885,8 @@ mod tests {
             .env("INTCAD_TEST_CONTRIBUTION_LABEL", "Alice")
             .env("INTCAD_TEST_CONTRIBUTION_OUTCOME", &outcome)
             .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_AUTHOR_NAME")
             .env_remove("GIT_AUTHOR_EMAIL")
@@ -841,6 +921,60 @@ mod tests {
             Err(error) => json!({"status": "refused", "error": error.to_string()}),
         };
         std::fs::write(outcome, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn worktree_added_without_the_design_is_rolled_back() {
+        let fixture = Fixture::new();
+        let directory = fixture.root.parent().unwrap().join(format!("missing-design-{}", format::new_id()));
+        let plan = fixture.plan("Alice", Some(&directory));
+        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+            // The add "succeeds" but the checkout has no design file.
+            std::fs::create_dir_all(directory).map_err(|error| GitError::Repository(error.to_string()))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("design") || error.to_string().contains("checkout"), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
+        assert!(!directory.exists(), "the folder this call created was removed");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_whose_root_became_a_symlink_is_rolled_back() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let directory = fixture.root.parent().unwrap().join(format!("symlink-root-{}", format::new_id()));
+        let target = fixture.root.parent().unwrap().join(format!("symlink-target-{}", format::new_id()));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("Bracket.sc"), b"").unwrap();
+        let plan = fixture.plan("Alice", Some(&directory));
+        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+            symlink(&target, directory).map_err(|error| GitError::Repository(error.to_string()))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("folder") || error.to_string().contains("checkout"), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
+        assert!(std::fs::symlink_metadata(&directory).is_err(), "the symlink this call made was removed");
+        assert!(target.join("Bracket.sc").is_file(), "the link target is never touched");
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_add_removes_the_directory_this_call_created() {
+        let fixture = Fixture::new();
+        let directory = fixture.root.parent().unwrap().join(format!("created-then-failed-{}", format::new_id()));
+        let plan = fixture.plan("Alice", Some(&directory));
+        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+            std::fs::create_dir_all(directory).unwrap();
+            Err(GitError::Repository("synthetic worktree failure".into()))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+        assert!(!directory.exists(), "a directory this call created is removed after the failure");
+        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 
     #[test]

@@ -897,13 +897,15 @@ impl Panel {
     }
 
     /// Native signed-in Tickets only. Propose a contribution copy for the selected item. Nothing
-    /// is written; the worker reads Git and the filesystem.
+    /// is written; the worker reads Git and the filesystem. `directory` is the folder the page
+    /// typed (or empty/`None` for the proposed default), and the plan validates exactly that.
     pub fn begin_contribution_plan(
         &mut self,
         host: &Host,
         context: &str,
         item: &str,
         label: &str,
+        directory: Option<&str>,
         request: &str,
     ) -> Result<ContributionPlanJob, String> {
         contribution_actor(host)?;
@@ -920,12 +922,14 @@ impl Panel {
             return Err("a contribution is already being planned or started".into());
         }
         let label = contribution_default_label(host, label)?;
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+        let directory = directory.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone().exact_local_objects();
         let request = ContributionPlanRequest {
             request: request.into(),
             context: context.into(),
             item: item.into(),
             label,
+            directory,
         };
         self.pending_contribution_plan = Some(request.clone());
         Ok(ContributionPlanJob::new(git, request))
@@ -1040,6 +1044,16 @@ impl Panel {
             started.context == context && started.item == item && started.request == request
         }).map(|started| started.started.clone())
             .ok_or_else(|| "the contribution result is no longer current; start again".into())
+    }
+
+    /// A refresh revokes a pending plan but keeps a started result: its exact branch and design
+    /// stay openable until the checkout changes.
+    pub fn cancel_contribution_plan(&mut self, context: &str) -> bool {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+            return false;
+        }
+        self.pending_contribution_plan = None;
+        true
     }
 
     /// Drop a pending or displayed contribution result when its checkout or page is revoked.

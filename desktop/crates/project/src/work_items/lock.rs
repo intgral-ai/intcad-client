@@ -117,7 +117,7 @@ impl Lock {
     }
 
     fn acquire_inner(git: &Git, recover: bool) -> Result<Self, LockError> {
-        let dir = git.private("lock").map_err(|error| LockError::Io {
+        let dir = lock_directory(git).map_err(|error| LockError::Io {
             path: PathBuf::new(),
             message: error.to_string(),
         })?;
@@ -270,6 +270,17 @@ impl Lock {
     }
 }
 
+/// The writer lock's directory under the repository's shared Git directory, so all linked
+/// worktrees of one repository serialize their writes. Every component is checked; a symlink or
+/// non-directory is refused instead of followed.
+fn lock_directory(git: &Git) -> Result<PathBuf, GitError> {
+    let mut path = git.common_dir()?.join("intcad-work-items");
+    super::git::ensure_private_directory(&path)?;
+    path.push("lock");
+    super::git::ensure_private_directory(&path)?;
+    Ok(path)
+}
+
 fn busy(path: &Path) -> LockError {
     let pid = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         read_owner_bytes(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
@@ -306,6 +317,24 @@ pub fn owner_is_alive(pid: u32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_worktree_waits_for_the_shared_writer_lock() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let copy = root.parent().unwrap().join(format!("intcad-lock-worktree-{}", super::super::format::new_id()));
+        let text = copy.to_string_lossy().into_owned();
+        git.text(&["worktree", "add", "--detach", "--quiet", &text, "HEAD"]).unwrap();
+        let copy_git = Git::open(&copy).unwrap();
+        let first = Lock::acquire(&git).unwrap();
+        let second = Lock::acquire(&copy_git).unwrap_err();
+        assert!(matches!(second, LockError::Busy { .. }), "a linked worktree shares the repository's writer lock: {second}");
+        drop(first);
+        drop(Lock::acquire(&copy_git).unwrap());
+        let _ = git.text(&["worktree", "remove", "--force", &text]);
+        let _ = std::fs::remove_dir_all(&copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_second_acquire_is_busy_until_the_first_drops() {

@@ -49,29 +49,70 @@ impl ContributionLaunch {
     pub fn from_environment(design: &Path, directory: &Path) -> Result<Self, String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("could not find the desktop executable: {error}"))?;
-        let design = design.to_str()
+        // Windows may hand the app a verbatim `\\?\` path; a child process and the page show the
+        // ordinary spelling. The check above used the canonical path for containment.
+        let design = native_display_path(design);
+        let design = design
+            .to_str()
             .ok_or("the contribution design path is not UTF-8")?
             .to_string();
-        Ok(Self { program, args: vec![design], current_dir: directory.to_path_buf() })
+        Ok(Self { program, args: vec![design], current_dir: native_display_path(directory) })
     }
 
-    /// Start the copy in its own process group and do not wait for it.
-    pub fn spawn(&self) -> Result<(), String> {
+    /// The command that opens the copy: the desktop binary with the design path only, in its own
+    /// process group, with every control-port and storage override removed. A spawned window is
+    /// a normal desktop, not a second endpoint for this window's control channel or profile.
+    pub fn spawn_command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
         command.args(&self.args)
             .current_dir(&self.current_dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::null())
+            .env_remove("CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_DIR")
+            .env_remove("SOLIDCRAFT_CONTROL_TOKEN")
+            .env_remove("SOLIDCRAFT_SETTINGS_DIR")
+            .env_remove("SOLIDCRAFT_RECOVERY_DIR");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        command.spawn()
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        }
+        command
+    }
+
+    /// Start the copy in its own process group and do not wait for it.
+    pub fn spawn(&self) -> Result<(), String> {
+        self.spawn_command()
+            .spawn()
             .map(|_| ())
             .map_err(|error| format!("could not open the contribution in a new window: {error}"))
     }
+}
+
+/// The Windows canonical path without its `\\?\` (or `\\?\UNC\`) prefix; unchanged elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_display_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1403,6 +1444,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsContributionPage": contribution.page(),
             "workItemsContributionPlan": contribution.plan(),
             "workItemsContribution": contribution.started(),
+            "workItemsContributionOpenError": contribution.open_error(),
             "workItemsDeliveryChange": goal.reply(true),
             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
             "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
@@ -2400,6 +2442,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsContributionFolder", "ui.work_items_contribution_folder"),
         ("workItemsContributionFolderHint", "ui.work_items_contribution_folder_hint"),
         ("workItemsContributionCreate", "ui.work_items_contribution_create"),
+        ("workItemsContributionCheck", "ui.work_items_contribution_check"),
         ("workItemsContributionCancel", "ui.work_items_contribution_cancel"),
         ("workItemsContributionPlanning", "ui.work_items_contribution_planning"),
         ("workItemsContributionStarting", "ui.work_items_contribution_starting"),
