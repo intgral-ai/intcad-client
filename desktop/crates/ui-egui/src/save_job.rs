@@ -61,7 +61,9 @@ pub(crate) fn save_in_progress_within(app: &SolveApp, root: &Path) -> bool {
 pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
     let (send, done) = std::sync::mpsc::channel();
     std::mem::forget(send);
-    let path = app.session.path.clone();
+    let path = crate::documents::open_sessions(app).into_iter()
+        .find(|session| session.uid == session_uid)
+        .and_then(|session| session.path.clone());
     app.saving = Some(Saving { command: "file.save", session_uid, path, done });
 }
 
