@@ -88,9 +88,20 @@ stays held. They are defined by the Client-authored pending overlay
 `535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
 catalogs, written the same way from the page and host source.
 
+## Assistant messages (#123)
+
+The Assistant (its page, panel, agents, connections, runtime, AI errors, next-step
+suggestions and preferences) requests 261 `ui.agent_chat_*`, `ui.mastra_*`,
+`ui.host_*`, `ui.next_step_*` and `ai.prefs.*` message ids that no restored catalog
+defined; the held overlays stay held. They are defined by the Client-authored pending
+overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
+`ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce`) in the same six
+catalogs, written the same way from the UI and page source, and not yet reviewed by
+native speakers.
+
 The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
 surfaces request an id that one of those six merged catalogs does not define,
-or when a translation drops a value its English text or the Tickets page fills in.
+or when a translation drops a value its English text or a page fills in.
 
 ## Work Items messages (#101)
 
@@ -100,9 +111,11 @@ defined by the Client-authored pending overlays
 `assets/locales/pending/work-items-{definition,goal,history,read-only,shell,snapshot}.json`
 in `en` and `zh`, written with an AI coding agent from the page and host source
 and not yet reviewed by native speakers. Other locales fall back to English.
-The `locale_ids.rs` guard covers `account.*`, `rail.*` and `ui.tickets_*`, so it
-does not require `ui.work_items_*` in the complete catalogs; the Work Items page
-still reads them through the reading-order lookup with the English fallback.
+The `locale_ids.rs` guard covers `account.*`, `rail.*`, `ui.tickets_*` and the
+Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
+`ai.prefs.*`, so it does not require `ui.work_items_*` in the complete catalogs;
+the Work Items page still reads them through the reading-order lookup with the
+English fallback.
 
 ## Per-path allowlist and deliberate exclusions
 
