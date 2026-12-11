@@ -57,6 +57,12 @@ impl AccountPort for ScriptPort {
         Ok(())
     }
 
+    fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
+        self.record("sign_in_with_browser");
+        self.view.lock().unwrap().sign_in_state = SignInState::Starting;
+        Ok(())
+    }
+
     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
         self.record("cancel_sign_in");
         let mut view = self.view.lock().unwrap();
@@ -77,6 +83,11 @@ impl AccountPort for ScriptPort {
 
     fn switch_account(&mut self) -> Result<(), Refusal> {
         self.record("switch_account");
+        Ok(())
+    }
+
+    fn switch_account_with_browser(&mut self) -> Result<(), Refusal> {
+        self.record("switch_account_with_browser");
         Ok(())
     }
 
@@ -360,6 +371,45 @@ fn signed_out_panel_has_one_primary_action() {
     assert!(h.widget("Sign in with browser").is_some(), "the panel names the browser action");
     assert!(scenario::handle_at("account:sign_out").is_none(), "the signed-out panel offers no sign-out");
     assert!(scenario::handle_at("account:switch_account").is_none(), "the signed-out panel offers no account switch");
+}
+
+#[test]
+fn synthetic_sign_in_press_never_opens_the_browser() {
+    // The harness sends synthetic input, so every scenario click is untrusted. A trusted
+    // platform gesture is the only thing the UI may turn into `SignInWithBrowser`.
+    for state in [SignInState::Idle, SignInState::Failed] {
+        let mut view = AccountView::signed_out();
+        view.sign_in_state = state;
+        let (mut h, _view, calls) = harness(view, 800.0);
+        open_panel(&mut h);
+        click(&mut h, "account:sign_in");
+        tick(&mut h, 1);
+        let recorded = calls.lock().unwrap().clone();
+        assert!(recorded.contains(&"sign_in"), "{state:?} starts the attempt on a plain press: {recorded:?}");
+        assert!(
+            !recorded.contains(&"sign_in_with_browser"),
+            "{state:?} let a synthetic press ask the host to open the browser: {recorded:?}"
+        );
+    }
+}
+
+#[test]
+fn synthetic_switch_account_press_never_carries_the_browser_intent() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(128);
+    view.tool_blocked = None;
+    let (mut h, _view, calls) = harness(view, 800.0);
+    open_panel(&mut h);
+    click(&mut h, "account:switch_account");
+    tick(&mut h, 1);
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded.contains(&"switch_account"), "a synthetic press still switches: {recorded:?}");
+    assert!(
+        !recorded.contains(&"switch_account_with_browser"),
+        "a synthetic switch press must not carry a browser intent: {recorded:?}"
+    );
 }
 
 #[test]
@@ -774,6 +824,35 @@ fn waiting_asks_to_enter_the_code_otherwise() {
 }
 
 #[test]
+fn waiting_browser_action_reads_open_page_again_after_an_open() {
+    let (mut h, view, _calls) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    assert!(h.widget("Open sign-in page").is_some(), "a page that has not opened yet says Open sign-in page");
+    assert!(h.widget("Open page again").is_none());
+    assert!(scenario::handle_at("account:sign_in_browser").is_some(), "the stable browser handle is kept");
+
+    set_view(&mut h, &view, |view| view.sign_in_browser_opened = true);
+    assert!(h.widget("Open page again").is_some(), "an opened attempt offers Open page again");
+    assert!(h.widget("Open sign-in page").is_none());
+    assert!(scenario::handle_at("account:sign_in_browser").is_some(), "the stable browser handle stays");
+}
+
+#[test]
+fn a_switch_attempt_asks_to_sign_out_on_the_page_first() {
+    let hint = "If the page signs you in as the same account, sign out on that page first.";
+    let mut view = waiting_view(true);
+    view.switch_account_pending = true;
+    let (mut h, _, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, hint), "a switch attempt warns about the browser's provider session");
+
+    let (mut h, _, _) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    assert!(!painted(&h, hint), "a plain attempt shows no switch hint");
+}
+
+
+#[test]
 fn recovering_controls_keep_a_group_gap() {
     let mut view = AccountView::signed_out();
     view.sign_in_visible = false;
@@ -969,7 +1048,12 @@ fn prompt_sign_in_opens_the_panel() {
     open_review(&mut h);
     click(&mut h, "review:sign_in");
     tick(&mut h, 3);
-    assert!(calls.lock().unwrap().contains(&"sign_in"), "Sign in starts the attempt: {:?}", calls.lock().unwrap());
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded.contains(&"sign_in"), "Sign in starts the attempt: {recorded:?}");
+    assert!(
+        !recorded.contains(&"sign_in_with_browser"),
+        "a synthetic prompt press never asks the host to open the browser: {recorded:?}"
+    );
     assert!(
         scenario::handle_at("account:sign_in").is_some() || scenario::handle_at("account:sign_in_browser").is_some(),
         "the same press opens the account panel"

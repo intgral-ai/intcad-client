@@ -70,6 +70,11 @@ const ACCOUNT_ICON: f32 = 20.0;
 const ACCOUNT_GAP: f32 = 6.0;
 const ACCOUNT_PADDING: f32 = 8.0;
 
+/// Whether a queued action starts an explicit device sign-in.
+fn starts_sign_in(action: Option<Action>) -> bool {
+    matches!(action, Some(Action::SignIn | Action::SignInWithBrowser))
+}
+
 /// The state the permanent account entry is in, or `None` when this build offers no entry (no
 /// installed port, or no sign-in action to offer).
 fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
@@ -94,7 +99,8 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
         return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available, stale: view.credits_stale });
     }
     if matches!(view.sign_in_state, SignInState::Starting | SignInState::Waiting | SignInState::Expired | SignInState::Failed)
-        || matches!(app.account.pending_action(), Some(Action::SignIn | Action::OpenSignInBrowser))
+        || starts_sign_in(app.account.pending_action())
+        || app.account.pending_action() == Some(Action::OpenSignInBrowser)
     {
         return Some(AccountButton::SigningIn);
     }
@@ -339,7 +345,7 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
 fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     ui.add_space(t.space_16);
-    if view.sign_in_state == SignInState::Idle && pending != Some(Action::SignIn) {
+    if view.sign_in_state == SignInState::Idle && !starts_sign_in(pending) {
         let why = app.tr("account.panel_signed_out").to_string();
         text(ui, &why, Text::Hint("account_panel_signed_out"));
         ui.add_space(t.space_24);
@@ -348,7 +354,7 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
         publish("account:sign_in", &response);
         focus_on_entry(&response, focus_on_open);
         if response.clicked() {
-            start_panel_sign_in(app, ui.ctx());
+            start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response));
             return true;
         }
         return false;
@@ -421,7 +427,11 @@ fn signed_in_panel(
         let switch = button(ui, app.tr("account.switch_account"), options);
         publish("account:switch_account", &switch);
         if switch.clicked() {
-            app.account.request(Action::SwitchAccount);
+            app.account.request(if app.trusted_click(&switch) {
+                Action::SwitchAccountWithBrowser
+            } else {
+                Action::SwitchAccount
+            });
             action = true;
         }
         ui.add_space(t.space_8);
@@ -630,7 +640,7 @@ fn product_prompt(app: &SolveApp) -> Option<ProductPrompt> {
         Some(ProductPrompt::Upgrade)
     } else if !view.product_sign_in_required() {
         None
-    } else if view.sign_in_state.pending() || app.account.pending_action() == Some(Action::SignIn) {
+    } else if view.sign_in_state.pending() || starts_sign_in(app.account.pending_action()) {
         Some(ProductPrompt::Pending)
     } else {
         Some(ProductPrompt::SignIn)
@@ -652,11 +662,11 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
         Some(ProductPrompt::SignIn) => (context.message(), "account.prompt_sign_in", context.handle(), true),
         None => return false,
     };
-    if prompt_line(app, ui, message, action, handle) {
+    if let Some(trusted) = prompt_line(app, ui, message, action, handle) {
         request_account_panel(ui.ctx());
         if start {
             start_prompt_sign_in(ui.ctx(), context);
-            app.account.request(Action::SignIn);
+            app.account.request(if trusted { Action::SignInWithBrowser } else { Action::SignIn });
         }
     }
     true
@@ -699,7 +709,8 @@ fn waiting_sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView,
             ui.horizontal_wrapped(|ui| {
                 let mut action = None;
                 if let Some(code) = prompt {
-                    let response = button(ui, app.tr("account.sign_in_browser"), Button::Primary);
+                    let label = if view.sign_in_browser_opened { "account.open_page_again" } else { "account.sign_in_browser" };
+                    let response = button(ui, app.tr(label), Button::Normal);
                     publish("account:sign_in_browser", &response);
                     focus_on_entry(&response, focus_on_open);
                     if app.trusted_click(&response) && !device_code_expired(code) {
@@ -766,7 +777,8 @@ pub(super) fn manual_address(uri: &str) -> Option<&str> {
 
 /// The prompt's single row: a lock mark, the context message from the catalogs, and the one
 /// action at the row's reading end. The decorative mark yields space to the message and action.
-fn prompt_line(app: &SolveApp, ui: &mut Ui, message_id: &str, action_id: &str, handle: &str) -> bool {
+/// Returns whether the press was a trusted platform activation when the row was clicked.
+fn prompt_line(app: &SolveApp, ui: &mut Ui, message_id: &str, action_id: &str, handle: &str) -> Option<bool> {
     let t = Tokens::get();
     let rtl = crate::i18n::right_to_left(crate::i18n::language());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.control_height), Sense::hover());
@@ -804,7 +816,7 @@ fn prompt_line(app: &SolveApp, ui: &mut Ui, message_id: &str, action_id: &str, h
         label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), crate::i18n::tr_reading(message_id)));
         label.backing_on_hover_text(message);
     }
-    response.clicked()
+    response.clicked().then(|| app.trusted_click(&response))
 }
 
 /// Ask the permanent account button to open its panel on the next frame. Feature prompts use it
@@ -820,10 +832,10 @@ fn start_prompt_sign_in(ctx: &egui::Context, context: PromptContext) {
     ctx.data_mut(|data| data.insert_temp(Id::new("account_prompt_started"), context));
 }
 
-fn start_panel_sign_in(app: &mut SolveApp, ctx: &egui::Context) {
+fn start_panel_sign_in(app: &mut SolveApp, ctx: &egui::Context, trusted: bool) {
     // A new attempt from the account panel has no feature that should reclaim focus.
     ctx.data_mut(|data| data.remove_temp::<PromptContext>(Id::new("account_prompt_started")));
-    app.account.request(Action::SignIn);
+    app.account.request(if trusted { Action::SignInWithBrowser } else { Action::SignIn });
 }
 
 /// Whether the sign-in this prompt started has just completed, once. The Chat and Review panels
@@ -839,7 +851,7 @@ pub(crate) fn take_prompt_focus_return(app: &SolveApp, ctx: &egui::Context, cont
         ctx.data_mut(|data| data.remove_temp::<PromptContext>(started));
         return true;
     }
-    if !view.sign_in_state.pending() && app.account.pending_action() != Some(Action::SignIn) {
+    if !view.sign_in_state.pending() && !starts_sign_in(app.account.pending_action()) {
         ctx.data_mut(|data| data.remove_temp::<PromptContext>(started));
     }
     false
@@ -871,6 +883,9 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
                 "account.sign_in_enter"
             };
             FileView::detail(ui, app.tr(message));
+            if view.switch_account_pending {
+                FileView::detail(ui, app.tr("account.switch_same_account_hint"));
+            }
             return waiting_sign_in_controls(app, ui, view, focus_on_open);
         }
         SignInState::Waiting | SignInState::Expired | SignInState::Failed => {
@@ -883,7 +898,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
             described = true;
             "account.sign_in_retry"
         }
-        SignInState::Idle if pending == Some(Action::SignIn) => "account.signing_in",
+        SignInState::Idle if starts_sign_in(pending) => "account.signing_in",
         SignInState::Idle => "account.sign_in",
     };
     if described {
@@ -893,7 +908,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus_o
     publish("account:sign_in", &response);
     focus_on_entry(&response, focus_on_open);
     if response.clicked() {
-        start_panel_sign_in(app, ui.ctx());
+        start_panel_sign_in(app, ui.ctx(), app.trusted_click(&response));
     }
     response.clicked()
 }

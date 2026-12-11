@@ -392,6 +392,8 @@ fn a_waiting_device_sign_in_has_translated_instructions() {
             "account.use_another_device",
             "account.page_address",
             "account.sign_in_browser",
+            "account.open_page_again",
+            "account.switch_same_account_hint",
             "account.copy_device_code",
             "account.device_code_copied",
             "account.sign_in_cancel",

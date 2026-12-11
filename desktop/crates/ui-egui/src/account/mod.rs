@@ -32,12 +32,20 @@ pub struct Timestamp(pub u64);
 pub enum Action {
     RefreshStatus,
     SignIn,
+    /// Start a sign-in and remember one browser intent for this attempt. Only a trusted platform
+    /// activation may ask for this; a scenario or synthetic press starts a plain [`Action::SignIn`].
+    SignInWithBrowser,
     /// Open the system browser at the verification address the provider just returned. Only a
     /// fresh explicit click may do this; a pending login never launches a browser by itself.
     OpenSignInBrowser,
     CancelSignIn,
     SignOut,
+    /// Revoke the signed-in account and start a new sign-in in the same press, without carrying a
+    /// browser intent. Used for a press that is not a trusted platform activation.
     SwitchAccount,
+    /// Revoke the signed-in account and start a new sign-in that may open its verified page when
+    /// the code arrives. Only a trusted platform activation may ask for this.
+    SwitchAccountWithBrowser,
     /// The account panel became visible; the host may refresh a stale credit snapshot.
     PanelOpened,
     /// The person explicitly asked for fresh credits.
@@ -136,6 +144,15 @@ pub struct AccountView {
     pub sign_in_state: SignInState,
     /// The provider's code and verification address while a login waits for the person.
     pub sign_in_prompt: Option<DeviceCode>,
+    /// The browser was opened for this attempt, automatically or by the person. The waiting
+    /// panel then offers **Open page again** instead of **Open sign-in page**.
+    pub sign_in_browser_opened: bool,
+    /// This attempt started from **Switch account** and has not finished yet. The waiting panel
+    /// then says to sign out on the page if it returns the same account.
+    pub switch_account_pending: bool,
+    /// The completed attempt returned the account that was just revoked. Task 14 renders
+    /// **Still signed in as …** from this flag.
+    pub same_account_returned: bool,
     /// The stable reason a sign-in failed, if it did.
     pub sign_in_error: Option<RefusalCode>,
     /// A sign-out's durable marker/delete is still running; authority is already gone in process.
@@ -179,6 +196,9 @@ impl std::fmt::Debug for AccountView {
             .field("sign_in_visible", &self.sign_in_visible)
             .field("sign_in_state", &self.sign_in_state)
             .field("sign_in_prompt", &self.sign_in_prompt)
+            .field("sign_in_browser_opened", &self.sign_in_browser_opened)
+            .field("switch_account_pending", &self.switch_account_pending)
+            .field("same_account_returned", &self.same_account_returned)
             .field("sign_in_error", &self.sign_in_error)
             .field("sign_out_pending", &self.sign_out_pending)
             .field("sign_out_recovery", &self.sign_out_recovery)
@@ -206,6 +226,9 @@ impl AccountView {
             sign_in_visible: true,
             sign_in_state: SignInState::Idle,
             sign_in_prompt: None,
+            sign_in_browser_opened: false,
+            switch_account_pending: false,
+            same_account_returned: false,
             sign_in_error: None,
             sign_out_pending: false,
             sign_out_recovery: false,
@@ -231,6 +254,9 @@ impl AccountView {
             sign_in_visible: false,
             sign_in_state: SignInState::Idle,
             sign_in_prompt: None,
+            sign_in_browser_opened: false,
+            switch_account_pending: false,
+            same_account_returned: false,
             sign_in_error: None,
             sign_out_pending: false,
             sign_out_recovery: false,
@@ -297,6 +323,12 @@ pub trait AccountPort: Send + Sync {
     fn view(&self) -> AccountView;
     fn refresh_status(&mut self) -> Result<AccountView, Refusal>;
     fn sign_in(&mut self) -> Result<(), Refusal>;
+    /// Start a sign-in and open its verified page once the provider code arrives. The caller has
+    /// checked that the press was a trusted platform activation. Default: no browser of its own,
+    /// so a port without one behaves like [`AccountPort::sign_in`].
+    fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
+        self.sign_in()
+    }
     /// Open the browser at the current provider-issued verification address. Default: no browser.
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
         Err(Refusal::new(RefusalCode::AuthRequired, "no sign-in is waiting for a browser"))
@@ -312,6 +344,11 @@ pub trait AccountPort: Send + Sync {
     }
     fn sign_out(&mut self) -> Result<(), Refusal>;
     fn switch_account(&mut self) -> Result<(), Refusal>;
+    /// Revoke and start the switch sign-in with one browser intent. The caller has checked that
+    /// the press was a trusted platform activation. Default: no browser intent.
+    fn switch_account_with_browser(&mut self) -> Result<(), Refusal> {
+        self.switch_account()
+    }
     fn delete_account_guide(&self) -> DeleteAccountGuide;
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal>;
     fn own_model_view(&self) -> Option<OwnModelView>;
@@ -522,6 +559,10 @@ impl State {
                     let result = port.sign_in();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
+                Action::SignInWithBrowser => {
+                    let result = port.sign_in_with_browser();
+                    apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
+                }
                 Action::OpenSignInBrowser => {
                     let result = port.open_sign_in_browser();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
@@ -536,6 +577,10 @@ impl State {
                 }
                 Action::SwitchAccount => {
                     let result = port.switch_account();
+                    apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
+                }
+                Action::SwitchAccountWithBrowser => {
+                    let result = port.switch_account_with_browser();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
                 Action::PanelOpened => {
