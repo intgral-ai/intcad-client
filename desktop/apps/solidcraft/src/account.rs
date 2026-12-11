@@ -454,6 +454,17 @@ enum LoginPhase {
     Failed(RefusalCode),
 }
 
+enum LoginStartError {
+    Busy(Refusal),
+    Refused(Refusal),
+}
+
+impl From<Refusal> for LoginStartError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
 struct LoginStatus {
     attempt: u64,
     phase: LoginPhase,
@@ -2149,10 +2160,6 @@ impl DesktopAccountPort {
     /// worker. The worker's result is applied only for its own generation, so a late result from
     /// an older switch can never clear a newer cleanup state.
     fn revoke(&mut self, event: LifecycleEvent) -> Result<(), Refusal> {
-        self.identity_expired = false;
-        // The display email and the credit history go with the session, whichever path this
-        // revoke takes, including a refusal to start durable cleanup.
-        self.clear_credits();
         if !self.secure_store || (self.runtime.config.is_some() && self.runtime.identity.is_none()) {
             return Err(account_unavailable("no secure credential store is available"));
         }
@@ -2175,6 +2182,8 @@ impl DesktopAccountPort {
             Ok(status) => status,
             Err(TryLockError::WouldBlock) => return Err(account_unavailable("the account cleanup state is busy")),
             Err(TryLockError::Poisoned(_)) => {
+                self.identity_expired = false;
+                self.clear_credits();
                 self.runtime.credentials.revoke_in_process();
                 self.runtime.clear_account_service();
                 self.cancel_restart();
@@ -2198,6 +2207,8 @@ impl DesktopAccountPort {
         // Authority is revoked in this process now. The durable tombstone and delete run on one
         // worker; this action does not claim durable completion until that worker confirms its
         // own generation. No keyring write or delete happens on the window thread.
+        self.identity_expired = false;
+        self.clear_credits();
         self.runtime.credentials.revoke_in_process();
         self.runtime.clear_account_service();
         self.authority_handed_off = None;
@@ -2553,7 +2564,14 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn sign_in(&mut self) -> Result<(), Refusal> {
-        self.start_sign_in().inspect_err(|_| self.refuse_sign_in())
+        match self.start_sign_in() {
+            Ok(()) => Ok(()),
+            Err(LoginStartError::Busy(refusal)) => Err(refusal),
+            Err(LoginStartError::Refused(refusal)) => {
+                self.refuse_sign_in();
+                Err(refusal)
+            }
+        }
     }
 
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
@@ -2663,56 +2681,65 @@ impl AccountPort for DesktopAccountPort {
 }
 
 impl DesktopAccountPort {
-    fn start_sign_in(&mut self) -> Result<(), Refusal> {
+    fn start_sign_in(&mut self) -> Result<(), LoginStartError> {
         if self.logout != StartupLogout::Clear {
-            return Err(account_unavailable("previous sign-out must be confirmed before signing in"));
+            return Err(account_unavailable("previous sign-out must be confirmed before signing in").into());
         }
         if self.restart_waiting() {
-            return Err(account_unavailable("the previous session is still being checked or settled"));
+            return Err(account_unavailable("the previous session is still being checked or settled").into());
         }
         if self.login_pending() {
-            return Err(account_unavailable("a sign-in is already in progress"));
+            return Err(account_unavailable("a sign-in is already in progress").into());
         }
         if self.view().signed_in {
             // Lifecycle rule: a new provider login never replaces an active account implicitly.
-            return Err(account_unavailable("sign out or switch account before signing in again"));
+            return Err(account_unavailable("sign out or switch account before signing in again").into());
         }
         if !self.secure_store {
-            return Err(account_unavailable("no secure credential store is available"));
+            return Err(account_unavailable("no secure credential store is available").into());
         }
-        if let Ok(mut status) = self.cleanup.try_lock() {
-            if status.pending.is_some() {
-                return Err(account_unavailable("the sign-out cleanup is still running"));
+        let cleanup = Arc::clone(&self.cleanup);
+        let mut cleanup = cleanup.try_lock().map_err(|error| {
+            let refusal = account_unavailable("the account cleanup state is unavailable");
+            match error {
+                TryLockError::WouldBlock => LoginStartError::Busy(refusal),
+                TryLockError::Poisoned(_) => LoginStartError::Refused(refusal),
             }
-            if let Some(error) = &status.error {
-                return Err(error.clone());
-            }
-            // A new attempt supersedes an unadopted cleanup confirmation, so the later poll can
-            // never overwrite the signed-in view with the previous sign-out.
-            status.completed = false;
-        } else {
-            return Err(account_unavailable("the account cleanup state is unavailable"));
+        })?;
+        if cleanup.pending.is_some() {
+            return Err(account_unavailable("the sign-out cleanup is still running").into());
+        }
+        if let Some(error) = &cleanup.error {
+            return Err(error.clone().into());
         }
         if self.runtime.credentials.is_revoked() {
-            return Err(account_unavailable("the account authority is revoked"));
+            return Err(account_unavailable("the account authority is revoked").into());
         }
         let config = self.runtime.config.clone().ok_or_else(|| account_unavailable("no configured product-session verification origin"))?;
         let identity = self.runtime.identity.clone().ok_or_else(|| account_unavailable("no durable identity lifecycle is configured"))?;
+        let login = Arc::clone(&self.login_status);
+        let mut login = login.try_lock().map_err(|error| {
+            let refusal = account_unavailable("the sign-in state is unavailable");
+            match error {
+                TryLockError::WouldBlock => LoginStartError::Busy(refusal),
+                TryLockError::Poisoned(_) => LoginStartError::Refused(refusal),
+            }
+        })?;
         if self.retired_login_workers() >= MAX_LOGIN_WORKERS {
-            return Err(account_unavailable("previous sign-in workers are still finishing"));
+            return Err(account_unavailable("previous sign-in workers are still finishing").into());
         }
 
+        // A new attempt supersedes an unadopted cleanup confirmation and any restart check.
+        // Commit those changes only after both status guards have been acquired.
+        cleanup.completed = false;
         self.cancel_restart();
         self.identity_binding = None;
         self.login_attempt = self.login_attempt.wrapping_add(1);
         let attempt = self.login_attempt;
-        match self.login_status.try_lock() {
-            Ok(mut status) => {
-                *status = LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() };
-            }
-            Err(_) => return Err(account_unavailable("the sign-in state is unavailable")),
-        }
+        *login = LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() };
         self.view = AccountView { sign_in_state: SignInState::Starting, ..AccountView::signed_out() };
+        drop(login);
+        drop(cleanup);
 
         let task = LoginTask {
             attempt,
@@ -2734,7 +2761,7 @@ impl DesktopAccountPort {
                 // A failed spawn is not a pending login and must not leave the menu in Starting.
                 self.invalidate_login(None);
                 self.view = AccountView::signed_out();
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -4601,6 +4628,90 @@ mod tests {
         port.switch_account().unwrap();
         assert!(port.view().account_email.is_none());
         assert_eq!(port.view().available, None);
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_busy_sign_out_preserves_the_session_until_retry() {
+        assert_busy_revoke_preserves_session(DesktopAccountPort::sign_out, LifecycleEvent::SignedOut);
+    }
+
+    #[test]
+    fn review_busy_switch_account_preserves_the_session_until_retry() {
+        assert_busy_revoke_preserves_session(DesktopAccountPort::switch_account, LifecycleEvent::AccountSwitched);
+    }
+
+    fn assert_busy_revoke_preserves_session(action: fn(&mut DesktopAccountPort) -> Result<(), Refusal>, event: LifecycleEvent) {
+        let mut runtime = verified_restart_runtime_with_email(active_session(), "first@example.com");
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        runtime.restart_transport = Some(Arc::new(move || Box::new(product.clone())));
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the first login's balance", || {
+            let _ = port.poll();
+            port.view().available == Some(10)
+        });
+
+        let before = port.view();
+        assert!(before.account_email.is_some());
+        let generation = port.runtime.credentials.authority_generation();
+        let cleanup = Arc::clone(&port.cleanup);
+        let login = Arc::clone(&port.login_status);
+        let persist_gate = Arc::clone(&port.persist_gate);
+        {
+            let _held = cleanup.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "cleanup contention must leave the signed-in view intact");
+        }
+        {
+            let _held = login.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "login-status contention must leave the signed-in view intact");
+        }
+        {
+            let _held = persist_gate.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "promotion contention must leave the signed-in view intact");
+        }
+        assert_eq!(port.runtime.credentials.authority_generation(), generation);
+        assert!(port.take_lifecycle_event().is_none());
+        assert!(port.take_commit_authority().is_some());
+
+        action(&mut port).unwrap();
+        assert_eq!(port.take_lifecycle_event(), Some(event));
+        assert_ne!(port.runtime.credentials.authority_generation(), generation);
+        assert!(port.view().account_email.is_none());
+        assert_eq!(port.view().available, None);
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_busy_sign_in_preserves_the_recovery_binding_for_retry() {
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001"), ok_status("acct_desktop_0001")]);
+        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
+        // Make adoption fail locally without putting Server status reads in a retry cooldown.
+        let clock = runtime.clock.take();
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.poll().unwrap().sign_in_state.recovering());
+        port.runtime.clock = clock;
+        let before = port.view();
+        let attempt = port.login_attempt;
+
+        let login = Arc::clone(&port.login_status);
+        {
+            let _held = login.lock().unwrap();
+            assert_eq!(port.sign_in().unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before);
+        }
+        assert_eq!(port.login_attempt, attempt);
+        assert!(port.take_lifecycle_event().is_none(), "a busy sign-in must not retire the session");
+
+        port.refresh_status().unwrap();
+        wait_for_restart(&port);
+        assert_eq!(status_reads(&product), 2, "the original binding can still be checked");
+        assert!(port.poll().unwrap().signed_in);
         port.shutdown();
     }
 
