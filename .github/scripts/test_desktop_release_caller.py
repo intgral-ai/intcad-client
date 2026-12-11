@@ -27,6 +27,7 @@ SHARED_GROUP = "int1501-protected-desktop-build"
 BUILDERS = ("build", "windows", "macos")
 LANES = {"build": ("linux_x64", "LINUX"), "windows": ("windows_x64", "WINDOWS"),
          "macos": ("macos_arm64", "MACOS")}
+PLATFORMS = {"linux_x64": "linux-x64", "windows_x64": "windows-x64", "macos_arm64": "macos-arm64"}
 INVALID_FACT = {
     "event_name": "push",
     "workflow_ref": BUILD_REF,
@@ -397,6 +398,18 @@ class ProtectedBuildGateTests(unittest.TestCase):
             self.assertIn("permissions:\n      contents: read\n", self.jobs[builder])
             for forbidden in ("id-token:", "AWS_", "secrets.", "desktop_build_cache.py save", "desktop_build_cache.py restore"):
                 self.assertNotIn(forbidden, self.jobs[builder])
+
+    def test_cache_helper_jobs_run_on_linux(self):
+        for suffix, platform in PLATFORMS.items():
+            for op in ("restore", "save"):
+                job = self.jobs[f"cache_{op}_{suffix}"]
+                with self.subTest(job=f"cache_{op}_{suffix}"):
+                    self.assertIn("    runs-on: ubuntu-22.04\n", job)
+                    self.assertNotRegex(job, r"runs-on: (windows|macos)")
+                    self.assertIn(
+                        f"run: python3 -B control/.github/scripts/desktop_build_cache.py {op} --platform {platform}\n",
+                        job)
+                    self.assertNotIn("python -B", job)
 
     def test_only_verified_handoffs_reach_helpers(self):
         for builder, (suffix, switch) in LANES.items():
