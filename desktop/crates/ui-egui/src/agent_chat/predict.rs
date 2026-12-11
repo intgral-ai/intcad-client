@@ -98,7 +98,7 @@ enum Link {
     Used,
     /// It could not run (it ended, or needs a sign-in) at input time `at`; tried again after a
     /// wait that doubles with each failure in a row.
-    Failed { why: String, sign_in: bool, at: f64 },
+    Failed { why: crate::i18n::Phrase, sign_in: bool, at: f64 },
 }
 
 impl Link {
@@ -1055,7 +1055,7 @@ fn start_session(app: &mut SolveApp, ctx: &egui::Context, now: f64) {
         }
         Err(e) => {
             log::warn!("next-step suggestions could not start the agent: {e}");
-            fail(p, now, e, false);
+            fail(p, now, crate::i18n::Phrase::theirs(e), false);
         }
     }
 }
@@ -1095,7 +1095,7 @@ fn follow_setup(app: &mut SolveApp, now: f64) {
             backend.shutdown(false);
         }
         p.setup_wait = None;
-        fail(p, now, "prediction setup timed out".into(), false);
+        fail(p, now, crate::i18n::Phrase::theirs("prediction setup timed out"), false);
         return;
     }
     if matches!(p.link, Link::Failed { .. }) || (current && !p.renew && p.setups_seen == setups && p.changes_seen == changes) {
@@ -1425,12 +1425,12 @@ fn poll(app: &mut SolveApp, ctx: &egui::Context, now: f64, key: &Key, selection:
                         p.opened = true;
                         p.open_next();
                     } else {
-                        fail(p, now, tr("ui.next_step_sign_in").to_string(), true);
+                        fail(p, now, crate::i18n::Phrase::id("ui.next_step_sign_in"), true);
                     }
                 }
             }
             Event::ConnectionsFailed { what: super::connections::What::Setup, .. } if p.builtin => {
-                fail(p, now, "prediction setup refused".into(), false);
+                fail(p, now, crate::i18n::Phrase::theirs("prediction setup refused"), false);
             }
             // A fresh session's configuration: set what it needs before its question. While a
             // setting is out, the agent's own news of it (`config_option_update`) is only read:
@@ -1489,13 +1489,13 @@ fn poll(app: &mut SolveApp, ctx: &egui::Context, now: f64, key: &Key, selection:
                 }
                 ended = Some(reason);
             }
-            Event::AuthRequired { .. } => fail(p, now, tr("ui.next_step_sign_in").to_string(), true),
+            Event::AuthRequired { .. } => fail(p, now, crate::i18n::Phrase::id("ui.next_step_sign_in"), true),
             Event::Exited { tail } => {
                 p.backend = None;
-                fail(p, now, tail.last().map_or_else(|| "the agent ended".into(), crate::i18n::Phrase::words), false);
+                fail(p, now, tail.last().cloned().unwrap_or_else(|| crate::i18n::Phrase::theirs("the agent ended")), false);
             }
             // A session it could not open (a sign-in it needs is `AuthRequired`).
-            Event::Error(e) if p.link == Link::Starting => fail(p, now, e.words(), false),
+            Event::Error(e) if p.link == Link::Starting => fail(p, now, e, false),
             Event::Error(e) => log::warn!("next-step suggestions: {}", e.words()),
             _ => {}
         }
@@ -1530,8 +1530,8 @@ fn poll(app: &mut SolveApp, ctx: &egui::Context, now: f64, key: &Key, selection:
     }
 }
 
-fn fail(p: &mut Predictor, now: f64, why: String, sign_in: bool) {
-    log::warn!("next-step suggestions paused: {why}");
+fn fail(p: &mut Predictor, now: f64, why: crate::i18n::Phrase, sign_in: bool) {
+    log::warn!("next-step suggestions paused: {}", why.words());
     p.setup_wait = None;
     if let Some(ask) = p.ask.take() {
         let ms = elapsed_ms(ask.started, now);
@@ -2010,7 +2010,7 @@ pub fn status(app: &SolveApp) -> Value {
         }
     };
     let failed = match &p.link {
-        Link::Failed { why, .. } => Some(why.clone()),
+        Link::Failed { why, .. } => Some(why.words()),
         _ => None,
     };
     let done: Vec<&Logged> = p.log.iter().filter(|l| l.ms.is_some()).collect();

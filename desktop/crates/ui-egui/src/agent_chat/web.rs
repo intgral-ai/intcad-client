@@ -355,12 +355,12 @@ pub fn state(app: &mut SolveApp) -> String {
                 if *document_id != stamp.document_id || *revision != stamp.revision {
                     warnings.push(tr("ui.agent_chat_skill_binding_stale"));
                 }
-                json!({"kind": "skill", "line": line, "warnings": warnings, "terminal": terminal, "revalidate": terminal.is_some() && chat.task.is_some()})
+                json!({"kind": "skill", "line": line, "warnings": warnings, "terminal": terminal.as_ref().map(Phrase::words), "revalidate": terminal.is_some() && chat.task.is_some()})
             }
             Item::Permission { title, options, answer, .. } => json!({
                 "kind": "permission", "index": index,
                 "heading": trf("ui.agent_chat_permission", &[("title", title)]),
-                "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", option)])),
+                "answered": answer.as_ref().map(|option| trf("ui.agent_chat_answered", &[("option", &option.words())])),
                 "options": options.iter().map(|option| json!({"id": option.id, "name": option.name, "kind": option.kind})).collect::<Vec<_>>(),
             }),
             Item::Approval { id, title, answer, .. } => json!({"kind": "approval", "id": id, "title": title, "answer": answer}),

@@ -1566,7 +1566,8 @@ fn validation_state_label(state: &str) -> String {
         "unknown" => "ui.mastra_validation_state_unknown",
         _ => return state.to_owned(),
     };
-    crate::i18n::tr(key).to_string()
+    // Put in the validation card's title, which is in reading order.
+    crate::i18n::tr_reading(key).to_string()
 }
 
 fn terminal_reason(state: TurnTerminal) -> String {

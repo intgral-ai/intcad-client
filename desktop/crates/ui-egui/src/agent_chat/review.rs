@@ -43,6 +43,8 @@ use crate::{ControlRequest, SolveApp};
 
 /// Steps a card names one by one; the rest are counted.
 const MAX_WORDS: usize = 12;
+/// The newest steps the running card names; it counts the others.
+pub(crate) const RECENT: usize = 12;
 /// Bodies a card names in each list; the rest are counted.
 pub const MAX_BODIES: usize = 8;
 /// Chord tolerance of the volumes a card shows (mm). Shown only, never decided on.
@@ -60,10 +62,9 @@ pub(crate) struct Copy {
     start: DocumentStamp,
     /// The open design when the turn began (what Accept's undo step goes back to).
     start_doc: Arc<Document>,
-    /// The commands that changed the copy, in order, as Accept replays them.
-    steps: Vec<(String, Value)>,
-    /// Each step and its reply, for the card to put in words where it is shown.
-    words: Vec<Step>,
+    /// The commands that changed the copy, in order, with their replies: Accept replays them, and
+    /// the cards put them in words where they are shown.
+    steps: Vec<Step>,
     /// The copy's placed model, kept until the next step changes it.
     after: Option<Arc<ModelState>>,
     /// Counts the copy's changes, so the overlay knows when to draw it again.
@@ -147,8 +148,11 @@ pub(crate) struct Preview {
     queued: VecDeque<ControlRequest>,
     /// What the overlay draws while the copy is away: its placed model, for its change count.
     shown: Option<(u64, Arc<ModelState>)>,
-    /// The copy's steps so far, in words (for the running card, also while the copy is away).
-    pub(crate) words: Vec<Step>,
+    /// The copy's first steps, as many as the card names ([`MAX_WORDS`]).
+    pub(crate) first: Vec<Step>,
+    /// The copy's newest steps, as many as the running card names ([`RECENT`]), also while the copy
+    /// is away.
+    pub(crate) last: Vec<Step>,
     /// How many steps Accept would replay.
     pub(crate) steps: usize,
     /// Time spent computing on the copy (ms).
@@ -213,16 +217,7 @@ impl Copy {
     /// A copy of the open design for the turn about to start.
     pub(crate) fn of(session: &mut Session) -> Copy {
         let start = session.document_stamp();
-        Copy {
-            session: session.scratch(),
-            start,
-            start_doc: session.doc.clone(),
-            steps: Vec::new(),
-            words: Vec::new(),
-            after: None,
-            changes: 0,
-            busy_ms: 0.0,
-        }
+        Copy { session: session.scratch(), start, start_doc: session.doc.clone(), steps: Vec::new(), after: None, changes: 0, busy_ms: 0.0 }
     }
 
     /// The copy's placed model, worked out once per change.
@@ -234,8 +229,7 @@ impl Copy {
     }
 
     fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
-        self.steps.push((id.to_string(), params.clone()));
-        self.words.push(Step::new(id, params.clone(), result.cloned()));
+        self.steps.push(Step::new(id, params.clone(), result.cloned()));
         self.after = None;
         self.changes += 1;
     }
@@ -278,7 +272,6 @@ impl Copy {
         }
         s.revision = saved.revision;
         self.steps.truncate(saved.steps);
-        self.words.truncate(saved.steps);
         self.after = None;
         self.changes = saved.changes;
     }
@@ -305,7 +298,8 @@ impl Preview {
     /// Copy what the window shows of the copy (words, counts, the overlay's model).
     fn mirror(&mut self) {
         let Slot::Here(copy) = &mut self.slot else { return };
-        self.words = copy.words.clone();
+        self.first = copy.steps.iter().take(MAX_WORDS).cloned().collect();
+        self.last = copy.steps[copy.steps.len().saturating_sub(RECENT)..].to_vec();
         self.steps = copy.steps.len();
         self.busy_ms = copy.busy_ms;
         // Worked out with the copy, on its worker. Not there (the copy went back to before a
@@ -678,8 +672,8 @@ fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stoppe
             preview.mirror();
             preview.phase = Phase::Review;
             let id = preview.id;
-            let steps: Vec<Step> = preview.words.iter().take(MAX_WORDS).cloned().collect();
-            let more = preview.words.len().saturating_sub(steps.len());
+            let steps = preview.first.clone();
+            let more = preview.steps.saturating_sub(steps.len());
             app.agent_chat.push(Item::Review(Card { id, steps, more, made, changed, removed, outcome: Outcome::Waiting }));
             return;
         }
@@ -795,7 +789,8 @@ pub(crate) fn begin(app: &mut SolveApp) {
         wait: app.apply_off_thread,
         queued: VecDeque::new(),
         shown: None,
-        words: Vec::new(),
+        first: Vec::new(),
+        last: Vec::new(),
         steps: 0,
         busy_ms: 0.0,
         end_due: false,
@@ -865,10 +860,10 @@ pub(crate) fn running(chat: &super::AgentChat) -> bool {
 
 /// The running card: the steps so far and what computes now. `None`: no turn runs on a copy, or
 /// it has not changed it yet.
-pub(crate) fn progress(chat: &super::AgentChat) -> Option<(Vec<Step>, Option<(f64, String)>)> {
+pub(crate) fn progress(chat: &super::AgentChat) -> Option<(Vec<Step>, usize, Option<(f64, String)>)> {
     let preview = chat.preview.as_ref().filter(|p| p.phase != Phase::Review)?;
     let computing = computing(chat);
-    (preview.steps > 0 || computing.is_some()).then(|| (preview.words.clone(), computing))
+    (preview.steps > 0 || computing.is_some()).then(|| (preview.last.clone(), preview.steps, computing))
 }
 
 fn set_outcome(chat: &mut super::AgentChat, id: u64, outcome: Outcome) {
@@ -893,7 +888,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
         super::preview_not_committed(app, id);
         return Err(why);
     }
-    let steps = copy.steps.clone();
+    let steps: Vec<(String, Value)> = copy.steps.iter().map(|step| (step.id.clone(), step.params.clone())).collect();
     let start_doc = copy.start_doc.clone();
     let start_undo = app.session.undo.len();
     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {

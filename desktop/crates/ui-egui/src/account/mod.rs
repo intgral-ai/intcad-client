@@ -14,7 +14,10 @@ pub(crate) mod tests;
 use intcad_entitlement::{AccountService, AuthenticatedHostScope, MonotonicClock, Refusal, RefusalCode};
 
 pub use panel::{PromptContext, show_inline_sign_in, show_product_prompt, show_summary, status_chip};
-pub(crate) use panel::{compact_menu_entry, refusal_id, status_chip_width};
+pub(crate) use panel::{compact_menu_entry, status_chip_width};
+// The Assistant page, on desktop only, says a refusal when it shows it (#122).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use panel::refusal_id;
 
 /// A point in time for a device-code login, in seconds since the Unix epoch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

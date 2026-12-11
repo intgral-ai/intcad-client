@@ -319,14 +319,16 @@ pub enum Item {
         model: String,
         selection: usize,
         support: skill::SkillSupport,
-        terminal: Option<String>,
+        /// The turn's end as the host says it, worded where it is shown (#122).
+        terminal: Option<Phrase>,
     },
-    /// The agent asks before running something of its own (its options, its words).
+    /// The agent asks before running something of its own (its options, its words). `answer`:
+    /// the option's name, or the app's "Cancelled", worded where it is shown (#122).
     Permission {
         key: u64,
         title: String,
         options: Vec<PermissionOption>,
-        answer: Option<String>,
+        answer: Option<Phrase>,
     },
     /// A request of the agent's that SolidCraft holds for the user (files, replacing the design,
     /// or any change while the mode is "ask"); `tool`: what "Always allow" remembers.
@@ -929,7 +931,7 @@ impl AgentChat {
                 *a = Some(false);
             }
             if let Item::Permission { answer: a @ None, .. } = i {
-                *a = Some(tr("ui.agent_chat_cancel").to_string());
+                *a = Some(Phrase::id("ui.agent_chat_cancel"));
             }
         }
     }
@@ -940,8 +942,9 @@ impl AgentChat {
         if answer.is_some() {
             return;
         }
-        let label =
-            option.and_then(|o| options.iter().find(|x| x.id == o)).map_or_else(|| tr("ui.agent_chat_cancel").to_string(), |o| o.name.clone());
+        let label = option
+            .and_then(|o| options.iter().find(|x| x.id == o))
+            .map_or_else(|| Phrase::id("ui.agent_chat_cancel"), |o| Phrase::theirs(o.name.as_str()));
         *answer = Some(label);
         let key = *key;
         if let Some(b) = self.backend.as_mut() {
@@ -953,10 +956,10 @@ impl AgentChat {
     /// message cannot replace it with a claim of success.
     fn finish_skill_turn(&mut self, reason: &str) {
         let terminal = match reason {
-            "" => tr("ui.agent_chat_skill_done").to_string(),
-            "cancelled" => tr("ui.agent_chat_skill_cancelled").to_string(),
-            "error" => tr("ui.agent_chat_skill_error").to_string(),
-            other => other.to_string(),
+            "" => Phrase::id("ui.agent_chat_skill_done"),
+            "cancelled" => Phrase::id("ui.agent_chat_skill_cancelled"),
+            "error" => Phrase::id("ui.agent_chat_skill_error"),
+            other => Phrase::theirs(other),
         };
         if let Some(Item::Skill { terminal: open, .. }) = self.items.iter_mut().rev().find(|item| matches!(item, Item::Skill { terminal: None, .. }))
         {
@@ -1900,9 +1903,10 @@ pub(crate) fn dfm_state() -> DfmState {
     DfmState { running: false }
 }
 
-/// Install a scripted agent that is ready to take a message (other areas' tests).
-#[cfg(test)]
-pub(crate) fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
+/// Install a scripted agent that is ready to take a message (other areas' tests, and the
+/// integration tests that check what a message to the agent says).
+#[doc(hidden)]
+pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.backend = Some(backend);
     app.agent_chat.state = Some(State::Ready);
 }
@@ -2740,7 +2744,7 @@ fn interrupt(app: &mut SolveApp) {
     }
     for i in &mut app.agent_chat.items {
         if let Item::Permission { answer: a @ None, .. } = i {
-            *a = Some(tr("ui.agent_chat_cancel").to_string());
+            *a = Some(Phrase::id("ui.agent_chat_cancel"));
         }
     }
 }
@@ -3922,10 +3926,10 @@ pub fn status(app: &SolveApp) -> Value {
             }
             Item::Plan(p) => json!({"plan": p}),
             Item::Skill { title, version, document_id, revision, model, selection, support, terminal } => {
-                json!({"skill": title, "version": version, "documentId": document_id, "revision": revision, "model": model, "selection": selection, "support": format!("{support:?}"), "terminal": terminal})
+                json!({"skill": title, "version": version, "documentId": document_id, "revision": revision, "model": model, "selection": selection, "support": format!("{support:?}"), "terminal": terminal.as_ref().map(Phrase::words)})
             }
             Item::Permission { title, options, answer, .. } => {
-                json!({"permission": title, "index": index, "options": options.iter().map(|o| json!({"id": o.id, "name": o.name, "kind": o.kind})).collect::<Vec<_>>(), "answer": answer})
+                json!({"permission": title, "index": index, "options": options.iter().map(|o| json!({"id": o.id, "name": o.name, "kind": o.kind})).collect::<Vec<_>>(), "answer": answer.as_ref().map(Phrase::words)})
             }
             Item::Approval { id, title, answer, .. } => json!({"approval": title, "id": id, "answer": answer}),
             Item::Changes { steps, undone, .. } => json!({"changes": steps, "undone": undone}),

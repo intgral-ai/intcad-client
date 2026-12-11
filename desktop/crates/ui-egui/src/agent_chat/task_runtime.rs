@@ -16,6 +16,8 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
+use crate::i18n::Phrase;
+
 use solidcraft_agent_task as task;
 use solidcraft_agent_task_engine::{LiveTask, Revalidation, l_bracket_profile};
 
@@ -174,15 +176,14 @@ pub fn cancel(app: &mut SolveApp, reason: &str) {
     }
 }
 
-/// Only the desktop's Assistant page shows the terminal line, never egui: it is worded in
-/// reading order (#122).
-fn latest_skill_terminal(app: &mut SolveApp, text: String) {
+/// The task's line under the skill turn, worded where it is shown (#122).
+fn latest_skill_terminal(app: &mut SolveApp, text: Phrase) {
     if let Some(super::Item::Skill { terminal, .. }) = app.agent_chat.items.iter_mut().rev().find(|item| matches!(item, super::Item::Skill { .. })) {
         *terminal = Some(text);
     }
 }
 
-fn terminal_label(terminal: task::TaskTerminal) -> String {
+fn terminal_label(terminal: task::TaskTerminal) -> Phrase {
     let key = match terminal {
         task::TaskTerminal::ValidatedSuccess => "ui.agent_chat_task_validated",
         task::TaskTerminal::QualityFailed => "ui.agent_chat_task_quality_failed",
@@ -192,10 +193,10 @@ fn terminal_label(terminal: task::TaskTerminal) -> String {
         task::TaskTerminal::Error => "ui.agent_chat_task_error",
         task::TaskTerminal::Unknown => "ui.agent_chat_task_unknown",
     };
-    crate::i18n::tr_reading(key).to_string()
+    Phrase::id(key)
 }
 
-fn result_identity(result: &task::TaskResult) -> String {
+fn result_identity(result: &task::TaskResult) -> Phrase {
     let snapshot = result
         .artifacts
         .iter()
@@ -204,12 +205,18 @@ fn result_identity(result: &task::TaskResult) -> String {
     let report = result.artifacts.iter().find(|artifact| artifact.kind == "validation_report");
     let snapshot = snapshot.map(|artifact| artifact.id.as_str()).unwrap_or("-");
     let report = report.map(|artifact| artifact.id.as_str()).unwrap_or("-");
-    crate::i18n::format_reading("ui.agent_chat_task_identity", &[("snapshot", snapshot), ("report", report)])
+    Phrase::format("ui.agent_chat_task_identity", &[("snapshot", snapshot), ("report", report)])
 }
 
 fn show_terminal(app: &mut SolveApp, result: &task::TaskResult) {
     let frozen = app.agent_chat.task.as_ref().map(Runtime::frozen_label).unwrap_or_default();
-    let text = format!("{frozen} · {} · {}", terminal_label(result.terminal), result_identity(result));
+    let text = Phrase::joined([
+        Phrase::theirs(frozen),
+        Phrase::theirs(" · "),
+        terminal_label(result.terminal),
+        Phrase::theirs(" · "),
+        result_identity(result),
+    ]);
     latest_skill_terminal(app, text);
 }
 
@@ -282,7 +289,7 @@ pub fn on_turn_end(app: &mut SolveApp) {
                 show_terminal(app, &result);
                 return;
             }
-            let text = crate::i18n::format_reading("ui.agent_chat_task_repair", &[("round", &round.unwrap_or(0).to_string())]);
+            let text = Phrase::format("ui.agent_chat_task_repair", &[("round", &round.unwrap_or(0).to_string())]);
             latest_skill_terminal(app, text);
             send_repair(app, repair_prompt(prompt, round.unwrap_or(0)));
         }
@@ -309,11 +316,9 @@ pub fn revalidate(app: &mut SolveApp) -> Result<Value, String> {
         "snapshot": {"id": snapshot.id, "digest": snapshot.digest, "purpose": snapshot.purpose},
         "report": {"runId": report.run_id, "passed": report.passed, "profile": report.profile, "checks": report.checks},
     });
-    let label =
-        if passed { crate::i18n::tr_reading("ui.agent_chat_task_validated") } else { crate::i18n::tr_reading("ui.agent_chat_task_quality_failed") };
-    let identity =
-        crate::i18n::format_reading("ui.agent_chat_task_identity", &[("snapshot", snapshot.id.as_str()), ("report", report.run_id.as_str())]);
-    latest_skill_terminal(app, format!("{label} · {identity}"));
+    let label = Phrase::id(if passed { "ui.agent_chat_task_validated" } else { "ui.agent_chat_task_quality_failed" });
+    let identity = Phrase::format("ui.agent_chat_task_identity", &[("snapshot", snapshot.id.as_str()), ("report", report.run_id.as_str())]);
+    latest_skill_terminal(app, Phrase::joined([label, Phrase::theirs(" · "), identity]));
     Ok(value)
 }
 

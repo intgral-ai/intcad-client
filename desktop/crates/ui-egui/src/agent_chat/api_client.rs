@@ -3303,7 +3303,7 @@ mod tests {
         }
         assert!(!request_error(format!("URL/header/body {KEY_A}"), Duration::ZERO, 60).contains(KEY_A));
         assert!(!request_error("timeout: global secret".into(), Duration::ZERO, 60).contains("secret"));
-        assert_ne!(request_error("timeout: global secret".into(), Duration::ZERO, 60), timed_out(60));
+        assert_ne!(request_error("timeout: global secret".into(), Duration::ZERO, 60), timed_out(60).words());
         let mut deps = primitive_deps(Arc::new(|_| panic!("keychain failure must not dispatch")));
         let secrets = Arc::new(CurrentSecrets::new());
         *secrets.value.lock().unwrap() = Err(format!("keychain {KEY_A} Bearer {KEY_B}"));

@@ -207,3 +207,81 @@ fn the_assistant_page_names_commands_in_reading_order() {
         assert_eq!(review["steps"][0].as_str(), Some(label.as_str()), "{locale}: the review card's step");
     }
 }
+
+/// An agent that keeps what it is asked, to check what a message to the Assistant says.
+struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl solidcraft_ui_egui::agent_chat::backend::ChatBackend for Recorder {
+    fn poll(&mut self) -> Vec<solidcraft_ui_egui::agent_chat::backend::Event> {
+        Vec::new()
+    }
+    fn prompt(&mut self, parts: &[solidcraft_ui_egui::agent_chat::backend::PromptPart]) {
+        for part in parts {
+            if let solidcraft_ui_egui::agent_chat::backend::PromptPart::Text(text) = part {
+                self.0.lock().unwrap().push(text.clone());
+            }
+        }
+    }
+    fn cancel(&mut self) {}
+    fn new_session(&mut self) {}
+    fn answer_permission(&mut self, _key: u64, _option: Option<&str>) {}
+    fn authenticate(&mut self, _method: &str) {}
+    fn shutdown(&mut self, _wait: bool) {}
+}
+
+/// What the Tickets view's actions really send the Assistant is in reading order: "Hand all to the
+/// Assistant" and "Ask the Assistant to draft", from egui and from the page.
+#[test]
+fn the_tickets_actions_send_the_assistant_reading_order() {
+    for locale in ["he", "ar"] {
+        let catalog = catalog(locale);
+        for id in ["ui.tickets_run_all_message", "ui.tickets_ask_draft_message"] {
+            assert_ne!(Locale::for_language(locale).text(id), catalog[id], "{locale}: {id} reads the same in both orders");
+        }
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = app(locale);
+        solidcraft_ui_egui::agent_chat::install_test_backend(&mut app, Box::new(Recorder(asked.clone())));
+        let ctx = egui::Context::default();
+        {
+            // From egui, as the rail's button does.
+            let _language = solidcraft_ui_egui::i18n::scope(locale);
+            solidcraft_ui_egui::tickets::run_all(&mut app, &ctx);
+        }
+        let sent = asked.lock().unwrap().clone();
+        assert!(sent.iter().any(|text| text.contains(&catalog["ui.tickets_run_all_message"])), "{locale}: run all sent {sent:?}");
+        // From the page, once the first message is answered.
+        let mut app = self::app(locale);
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        solidcraft_ui_egui::agent_chat::install_test_backend(&mut app, Box::new(Recorder(asked.clone())));
+        solidcraft_ui_egui::tickets::receive(&mut app, &ctx, r#"{"type": "ticket_ask_draft"}"#).unwrap();
+        let sent = asked.lock().unwrap().clone();
+        assert!(sent.iter().any(|text| text.contains(&catalog["ui.tickets_ask_draft_message"])), "{locale}: ask draft sent {sent:?}");
+    }
+}
+
+/// A permission question the app cancels (the agent stopped, or Stop) says so where it is shown:
+/// on the page in reading order, and in the language in force then, not the one it was cancelled in.
+#[test]
+fn a_cancelled_permission_is_worded_when_shown() {
+    use solidcraft_ui_egui::agent_chat::Item;
+    let english: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/locales/en.json"))).unwrap();
+    let answered = |app: &mut SolveApp| -> Option<String> {
+        let state: Value = serde_json::from_str(&solidcraft_ui_egui::agent_chat::web::state(app)).unwrap();
+        let permission = state["items"].as_array().unwrap().iter().find(|item| item["kind"] == "permission").unwrap().clone();
+        permission["answered"].as_str().map(str::to_string)
+    };
+    for locale in ["he", "ar"] {
+        let catalog = catalog(locale);
+        let mut app = app(locale);
+        app.agent_chat.items.push(Item::Permission { key: 7, title: "rm -rf build".into(), options: Vec::new(), answer: None });
+        {
+            let _language = solidcraft_ui_egui::i18n::scope(locale);
+            solidcraft_ui_egui::agent_chat::cancel(&mut app);
+        }
+        let expected = catalog["ui.agent_chat_answered"].replace("{option}", &catalog["ui.agent_chat_cancel"]);
+        assert_eq!(answered(&mut app), Some(expected), "{locale}: in reading order");
+        app.preferences.language = "en".into();
+        let expected = english["ui.agent_chat_answered"].replace("{option}", &english["ui.agent_chat_cancel"]);
+        assert_eq!(answered(&mut app), Some(expected), "{locale}: shown again in English");
+    }
+}
