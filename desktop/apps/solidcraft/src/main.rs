@@ -226,6 +226,13 @@ impl eframe::App for App {
         if account::poll(&mut self.solve) {
             ctx.request_repaint();
         }
+        // The sign-in may have completed while the browser had focus. Ask for attention once.
+        if account::take_signed_in_event(&mut self.solve) {
+            ctx.request_repaint();
+            if ctx.input(|input| input.viewport().focused) == Some(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
         // Keep polling the cached restart result and pending login or cleanup at a bounded rate.
         if self.solve.account.startup_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
