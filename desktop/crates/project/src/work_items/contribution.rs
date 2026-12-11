@@ -574,19 +574,19 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
 /// Whether two paths name the same folder, resolving what exists and normalizing the Windows
 /// verbatim prefix and case. Used only to compare a candidate with Git's own worktree list.
 fn same_path(left: &Path, right: &Path) -> bool {
-    let normalize = |path: &Path| {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let path = without_verbatim(path);
-        #[cfg(windows)]
-        {
-            path.to_string_lossy().replace('/', "\\").to_lowercase()
-        }
-        #[cfg(not(windows))]
-        {
-            path.to_string_lossy().into_owned()
-        }
-    };
-    normalize(left) == normalize(right)
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let left = canonical(left);
+    let right = canonical(right);
+    #[cfg(windows)]
+    {
+        let left = left.to_string_lossy();
+        let right = right.to_string_lossy();
+        windows_path_within(&left, &right) && windows_path_within(&right, &left)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 /// Windows canonical paths carry a `\\?\` prefix; the page and Git's command line take the
@@ -594,15 +594,23 @@ fn same_path(left: &Path, right: &Path) -> bool {
 fn without_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let text = path.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
-        }
+        PathBuf::from(without_verbatim_text(&path.to_string_lossy()))
     }
-    path
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+/// The Windows path text without its `\\?\` (or `\\?\UNC\`) prefix; unchanged elsewhere.
+fn without_verbatim_text(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    text.to_string()
 }
 
 /// Whether `candidate` is `root` or below it. Windows paths are case-insensitive, so a
@@ -610,18 +618,22 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
 fn path_within(candidate: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
-        let normalize = |path: &Path| {
-            path.to_string_lossy().replace('/', "\\").to_lowercase()
-        };
-        let candidate = normalize(candidate);
-        let root = normalize(root);
-        candidate == root
-            || candidate.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\'))
+        windows_path_within(&candidate.to_string_lossy(), &root.to_string_lossy())
     }
     #[cfg(not(windows))]
     {
         candidate.starts_with(root)
     }
+}
+
+/// The Windows containment rule over strings, so it is testable on every platform. A Windows
+/// canonical path carries a `\\?\` prefix (or `\\?\UNC\` for a share) that an ordinary spelling
+/// does not; both sides are normalized the same way, and comparison ignores case.
+fn windows_path_within(candidate: &str, root: &str) -> bool {
+    let normalize = |text: &str| without_verbatim_text(text).replace('/', "\\").to_lowercase();
+    let candidate = normalize(candidate);
+    let root = normalize(root);
+    candidate == root || candidate.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\'))
 }
 
 fn parent_is_writable(metadata: &std::fs::Metadata) -> bool {
@@ -1144,6 +1156,35 @@ mod tests {
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
         fixture.cleanup(&first);
         std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn windows_containment_normalizes_verbatim_prefixes_and_case() {
+        assert!(windows_path_within(r"\\?\C:\Repo", r"C:\Repo"));
+        assert!(windows_path_within(r"\\?\C:\Repo\inside", r"C:\Repo"));
+        assert!(windows_path_within(r"\\?\C:\Repo\nested", r"C:\Repo"));
+        assert!(windows_path_within(r"c:\REPO\inside", r"C:\Repo"));
+        assert!(windows_path_within(r"C:\Repo\inside/file.sc", r"C:\Repo"));
+        assert!(windows_path_within(r"\\?\UNC\server\share\x", r"\\server\share"));
+        assert!(windows_path_within(r"\\server\share\x", r"\\?\UNC\server\share"));
+    }
+
+    #[test]
+    fn windows_containment_does_not_match_a_sibling_with_a_shared_prefix() {
+        assert!(!windows_path_within(r"C:\Repository", r"C:\Repo"));
+        assert!(!windows_path_within(r"C:\Repo2\inside", r"C:\Repo"));
+        assert!(!windows_path_within(r"\\?\C:\Repo\inside", r"C:\Other"));
+        assert!(!windows_path_within(r"\\server\share2\x", r"\\server\share"));
+        assert!(!windows_path_within(r"\\?\UNC\server\share2\x", r"\\server\share"));
+        assert!(!windows_path_within(r"D:\Repo", r"C:\Repo"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_within_compares_paths_on_windows() {
+        assert!(path_within(Path::new(r"\\?\C:\Repo\inside"), Path::new(r"C:\Repo")));
+        assert!(path_within(Path::new(r"C:\REPO\inside"), Path::new(r"c:\repo")));
+        assert!(!path_within(Path::new(r"C:\Repository"), Path::new(r"C:\Repo")));
     }
 
     #[test]
