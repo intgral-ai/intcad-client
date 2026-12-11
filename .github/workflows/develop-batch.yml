@@ -19,8 +19,9 @@ jobs:
       github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-22.04
     # Mergify's client-develop queue gives the batch 30 minutes (checks_timeout in .mergify.yml on
-    # main) and does not retry, so the job stops first. The locked check takes about seven
-    # minutes; the guard's test build, a full code generation pass, about as long again.
+    # main), runner wait included, and does not retry: the job's own 28 leave the rest for the
+    # wait. The locked check takes about seven minutes; the guard's test build, a full code
+    # generation pass, about as long again.
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

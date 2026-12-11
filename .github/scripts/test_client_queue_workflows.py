@@ -30,6 +30,12 @@ class ClientQueueWorkflowTests(unittest.TestCase):
             r"          persist-credentials: false$",
         )
 
+    def job(self, workflow: str, name: str) -> str:
+        """The lines of one job, up to the next job key."""
+        start = workflow.index(f"\n  {name}:\n") + 1
+        end = re.search(r"(?m)^  \S", workflow[start + 1:])
+        return workflow[start:start + 1 + end.start()] if end else workflow[start:]
+
     def test_l1_covers_develop_and_three_component_release_fix_prs(self) -> None:
         workflow = self.workflow("change-l1.yml")
         self.assertIn(
@@ -92,7 +98,7 @@ class ClientQueueWorkflowTests(unittest.TestCase):
     def test_batch_runs_the_message_id_guard_after_the_check(self) -> None:
         """A raw message id in the account UI, the right rail or the Tickets view fails the batch."""
         workflow = self.workflow("develop-batch.yml")
-        batch = workflow[workflow.index("\n  batch:\n"):]
+        batch = self.job(workflow, "batch")
         check = re.search(
             r"(?m)^        run: cargo check --locked --target x86_64-unknown-linux-gnu "
             r"-p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli$",
@@ -114,11 +120,11 @@ class ClientQueueWorkflowTests(unittest.TestCase):
     def test_batch_stops_before_the_queue_gives_up(self) -> None:
         """Mergify's client-develop checks_timeout (.mergify.yml on main) is 30 minutes, no retry."""
         workflow = self.workflow("develop-batch.yml")
-        batch = workflow[workflow.index("\n  batch:\n"):]
+        batch = self.job(workflow, "batch")
         minutes = re.findall(r"(?m)^    timeout-minutes: (\d+)$", batch)
         self.assertEqual(len(minutes), 1)
         self.assertGreaterEqual(int(minutes[0]), 25, "the check and the guard need the time")
-        self.assertLessEqual(int(minutes[0]), 30, "the job must stop before the queue's 30 minutes")
+        self.assertLess(int(minutes[0]), 30, "the job must stop before the queue's 30 minutes")
 
 if __name__ == "__main__":
     unittest.main()
