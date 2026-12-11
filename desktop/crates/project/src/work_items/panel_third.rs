@@ -88,6 +88,8 @@ impl ThirdEdit {
         run(&["init", "-q", "-b", "main", "."]);
         run(&["config", "user.name", "IntCAD Test"]);
         run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "gc.auto", "0"]);
+        run(&["config", "maintenance.auto", "false"]);
         let git = Git::open(&root).unwrap();
         git.text(&["add", "--all"]).unwrap();
         git.text(&["commit", "-qm", "baseline"]).unwrap();

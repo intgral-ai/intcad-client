@@ -3482,6 +3482,8 @@ fn restrict_private_permissions(path: &Path) -> Result<(), ActionError> {
 
 /// The mode a new 100755 worktree file gets from what the umask allowed: owner read+execute
 /// always, and group/other execute only where that class can also read (never execute-only).
+/// Unix only: Windows has no execute bits, and its only caller is the Unix branch below.
+#[cfg(unix)]
 fn executable_mode(mode: u32) -> u32 {
     let mut mode = (mode & 0o777) | 0o500;
     if mode & 0o040 != 0 {

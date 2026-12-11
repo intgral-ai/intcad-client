@@ -82,6 +82,9 @@ fn project() -> (PathBuf, Session) {
     git(&["init", "-q", "-b", "main", "."]);
     git(&["config", "user.name", "IntCAD Test"]);
     git(&["config", "user.email", "test@example.invalid"]);
+    // Before the first commit, so no detached automatic maintenance races the fixture's removal.
+    git(&["config", "gc.auto", "0"]);
+    git(&["config", "maintenance.auto", "false"]);
     std::fs::write(path.join("Bracket.sc"), b"").unwrap();
     let made = project::attach(&path.join("Bracket.sc")).unwrap();
     git(&["add", "-A"]);
@@ -1123,10 +1126,8 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
         ..Default::default()
     };
     let git = intcad_project::work_items::Git::open(&path).unwrap();
-    // The preview must not change the object store. Do not let the fixture's
-    // own setup commit launch detached maintenance between the two snapshots.
-    git.text(&["config", "maintenance.auto", "false"]).unwrap();
-    git.text(&["config", "gc.auto", "0"]).unwrap();
+    // The preview must not change the object store. The fixture disables automatic
+    // maintenance before its first commit, so nothing writes objects between the snapshots.
     let call = |session: &mut Session, id, params| command::execute(session, &host, id, &params).unwrap();
     let legacy = tickets::create(&path, tickets::Draft {
         title: "Legacy bracket".into(), requirements: vec!["Hole clearance".into()],
@@ -3107,8 +3108,6 @@ fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
     assert_eq!(run(&mut panel), "incomplete");
     std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
     let path = Item::event_path(&item, "oversize");
-    git.text(&["config", "maintenance.auto", "false"]).unwrap();
-    git.text(&["config", "gc.auto", "0"]).unwrap();
     std::fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
     std::fs::write(root.join(&path), vec![b'x'; 1024 * 1024 + 1]).unwrap();
     git.text(&["add", "--", &path]).unwrap();

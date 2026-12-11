@@ -663,6 +663,8 @@ mod tests {
             .arg(&repo).output().unwrap();
         assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
         let git = Git::open(&repo).unwrap();
+        git.text(&["config", "gc.auto", "0"]).unwrap();
+        git.text(&["config", "maintenance.auto", "false"]).unwrap();
         git.text(&["-c", "user.name=Check Test", "-c", "user.email=check@example.invalid",
             "commit", "--allow-empty", "-qm", "sha256 candidate"]).unwrap();
         let full = git.resolve("HEAD").unwrap();
@@ -794,6 +796,7 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         };
         run(&["init", "-q", "-b", "main", "."]); run(&["config", "user.name", "T"]); run(&["config", "user.email", "t@e"]);
+        run(&["config", "gc.auto", "0"]); run(&["config", "maintenance.auto", "false"]);
         std::fs::write(temp.join("a.sc"), b"v1").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "one"]);
         let first = super::super::git::Git::open(&temp).unwrap().resolve("HEAD").unwrap();
         std::fs::write(temp.join("a.sc"), b"v2").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "two"]);

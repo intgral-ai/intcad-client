@@ -74,6 +74,8 @@ impl Project {
         let git = Git::open(&root).unwrap();
         git.text(&["config", "user.name", "Goal Test"]).unwrap();
         git.text(&["config", "user.email", "goal@example.invalid"]).unwrap();
+        git.text(&["config", "gc.auto", "0"]).unwrap();
+        git.text(&["config", "maintenance.auto", "false"]).unwrap();
         let live = root.join("Bracket.sc");
         std::fs::write(&live, design(1, false)).unwrap();
         intcad_project::project::attach(&live).unwrap();

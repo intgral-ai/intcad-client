@@ -860,6 +860,8 @@ mod tests {
         git(&["init", "-q", "-b", "main", "."]);
         git(&["config", "user.name", "IntCAD Test"]);
         git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "gc.auto", "0"]);
+        git(&["config", "maintenance.auto", "false"]);
         std::fs::write(root.join("README.md"), b"# Synthetic project\n").unwrap();
         git(&["add", "README.md"]);
         git(&["commit", "-q", "-m", "baseline"]);

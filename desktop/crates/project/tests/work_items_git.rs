@@ -34,6 +34,9 @@ impl Repo {
         repo.run(&["init", "-q", "-b", "main", "."]);
         repo.run(&["config", "user.name", "IntCAD Test"]);
         repo.run(&["config", "user.email", "test@example.invalid"]);
+        // Before the first commit, so no detached automatic maintenance races `Drop`'s removal.
+        repo.run(&["config", "gc.auto", "0"]);
+        repo.run(&["config", "maintenance.auto", "false"]);
         std::fs::write(repo.path.join("README.md"), b"# Synthetic project\n").unwrap();
         repo.run(&["add", "README.md"]);
         repo.run(&["commit", "-q", "-m", "baseline"]);

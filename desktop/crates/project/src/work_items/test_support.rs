@@ -65,6 +65,10 @@ pub fn scratch_repo() -> PathBuf {
     run(&["init", "-q", "-b", "main", "."]);
     run(&["config", "user.name", "IntCAD Test"]);
     run(&["config", "user.email", "test@example.invalid"]);
+    // A commit can otherwise start a detached `git maintenance run --auto`, which creates
+    // `.git/objects/maintenance.lock` after the commit returns and races scratch-folder removal.
+    run(&["config", "gc.auto", "0"]);
+    run(&["config", "maintenance.auto", "false"]);
     std::fs::write(path.join("README.md"), b"# Synthetic project\n").unwrap();
     run(&["add", "README.md"]);
     run(&["commit", "-q", "-m", "baseline"]);
