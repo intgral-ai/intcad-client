@@ -30,11 +30,10 @@ pub struct LockNotice {
 }
 
 /// What an interrupted checked-out publication left for the person to see.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoveryNotice {
-    Completed,
-    Undone,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryNotice {
+    pub completed: bool,
+    pub undone: bool,
 }
 
 /// The saved changes banner, read once per project open or panel refresh.
@@ -182,24 +181,24 @@ fn journal_exists(git: &Git) -> bool {
 /// Take up the typed recovery outcomes: list preserved directories, name a finished or restored
 /// checked-out publication, and return the files its owner must reload.
 pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Option<RecoveryNotice>, Vec<String>) {
-    let mut notice = None;
+    let mut notice = RecoveryNotice::default();
     let mut reload_paths = Vec::new();
     for outcome in outcomes {
         match outcome {
             // `Manual` is a typed outcome, never a directory name or message test.
             Recovery::Manual { directory, .. } => state.manual.push(directory.display().to_string()),
             Recovery::PublicationCompleted { paths, .. } => {
-                notice = Some(RecoveryNotice::Completed);
+                notice.completed = true;
                 reload_paths.extend(paths);
             }
             Recovery::PublicationRestored { paths, .. } => {
-                notice = Some(RecoveryNotice::Undone);
+                notice.undone = true;
                 reload_paths.extend(paths);
             }
             _ => {}
         }
     }
-    (notice, reload_paths)
+    ((notice.completed || notice.undone).then_some(notice), reload_paths)
 }
 
 fn clear(state: &mut State) {

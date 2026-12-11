@@ -1408,10 +1408,8 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            return Some(trf(
-                "ui.work_items_session_dirty",
-                &[("path", &relative.display().to_string())],
-            ));
+            let path = format!("\u{2068}{}\u{2069}", relative.display());
+            return Some(trf("ui.work_items_session_dirty", &[("path", &path)]));
         }
     }
     None

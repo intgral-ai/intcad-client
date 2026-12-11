@@ -586,8 +586,8 @@ export interface WorkItemsUnrecorded {
   error?: string | null;
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
   lock?: { pid: number | null; error: string | null } | null;
-  /** A checked-out publication an interrupted recovery finished or restored. */
-  recovered?: 'completed' | 'undone' | null;
+  /** Checked-out publications an interrupted recovery finished and/or restored. */
+  recovered?: { completed: boolean; undone: boolean } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }

@@ -1116,8 +1116,8 @@ impl Git {
     /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
     /// keeps the raw path; callers compare it with their own path.
     pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
-        // `-z` first arrived in Git 2.36. Older Git (the Work Items floor is 2.26) is asked
-        // without it, and its C-quoted paths are decoded here.
+        // `-z` first arrived in Git 2.36. Older Git is asked without it, and its C-quoted
+        // paths are decoded here.
         let nul = self.version >= Version(2, 36, 0);
         let text = self.text(if nul {
             &["worktree", "list", "--porcelain", "-z"][..]
@@ -1146,7 +1146,12 @@ fn parse_worktrees(text: &str, nul: bool) -> Vec<WorktreeEntry> {
             if let Some(entry) = current.take() {
                 entries.push(entry);
             }
-            let path = if nul { PathBuf::from(path) } else { PathBuf::from(decode_git_path(path)) };
+            let path = if nul {
+                PathBuf::from(path)
+            } else {
+                let Some(path) = decode_git_path(path) else { continue };
+                PathBuf::from(path)
+            };
             // A registered checkout is shown and removed through Git; keep the ordinary
             // spelling rather than the `\\?\` form a person's shell does not show.
             let path = crate::path::plain_path(&path).unwrap_or(path);
@@ -1166,9 +1171,9 @@ fn parse_worktrees(text: &str, nul: bool) -> Vec<WorktreeEntry> {
 /// A path from a non-`-z` `git worktree list --porcelain` record. Git C-quotes a path that
 /// contains a quote, a backslash, a control character or non-ASCII bytes; an unquoted path is
 /// literal. Decoding leaves the path as Git's bytes, not its display spelling.
-fn decode_git_path(text: &str) -> String {
+fn decode_git_path(text: &str) -> Option<String> {
     let Some(quoted) = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
-        return text.to_string();
+        return if text.starts_with('"') { None } else { Some(text.to_string()) };
     };
     let bytes = quoted.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1180,7 +1185,7 @@ fn decode_git_path(text: &str) -> String {
             continue;
         }
         i += 1;
-        let Some(&escaped) = bytes.get(i) else { return text.to_string() };
+        let Some(&escaped) = bytes.get(i) else { return None };
         i += 1;
         match escaped {
             b'\\' => out.push(b'\\'),
@@ -1204,13 +1209,13 @@ fn decode_git_path(text: &str) -> String {
                     i += 1;
                     digits += 1;
                 }
-                let Ok(byte) = u8::try_from(value) else { return text.to_string() };
+                let Ok(byte) = u8::try_from(value) else { return None };
                 out.push(byte);
             }
-            _ => return text.to_string(),
+            _ => return None,
         }
     }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+    String::from_utf8(out).ok()
 }
 
 /// One registered worktree, from [`Git::worktrees`].
@@ -1529,6 +1534,14 @@ mod tests {
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert_eq!(entries[0].path, PathBuf::from("/tmp/quoted-\"-back\\slash\nline-é"));
         assert_eq!(entries[0].branch.as_deref(), Some("refs/heads/main"));
+    }
+
+    #[test]
+    fn malformed_quoted_worktree_paths_are_skipped() {
+        for path in ["\"unterminated", "\"bad-\\q\"", "\"bad-\\377\""] {
+            let text = format!("worktree {path}\nHEAD abc\n\n");
+            assert!(parse_worktrees(&text, false).is_empty(), "{path}");
+        }
     }
 
     #[test]

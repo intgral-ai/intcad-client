@@ -1489,8 +1489,10 @@ fn tickets_removed_dirty_design_prompts_as_removed() {
     std::fs::remove_file(&path).unwrap();
     ui::tickets::test_reload_after_delivery(&mut goal.app, std::slice::from_ref(&path));
     assert_eq!(ui::tickets::test_reload_queue(&goal.app), vec![(path.clone(), true)]);
+    let tabs = ui::documents::open_sessions(&goal.app).len();
     ui::tickets::test_answer_reload(&mut goal.app, false);
     assert!(ui::tickets::test_reload_queue(&goal.app).is_empty());
+    assert_eq!(ui::documents::open_sessions(&goal.app).len(), tabs, "keeping the design keeps its tab");
     assert_eq!(goal.app.session.path.as_deref(), Some(path.as_str()));
     assert!(goal.app.session.is_dirty(), "keeping the design keeps its edits");
 }
@@ -1755,7 +1757,7 @@ fn tickets_formal_delivery_confirmation_guard_is_visible() {
         "type": "ticket_work_items_delivery_confirm", "context": context, "comparison": comparison,
         "targetTip": main, "tree": candidate,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
     assert!(state["workItems"]["comparisonError"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "{state}");
@@ -1773,10 +1775,10 @@ fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
         "type": "ticket_work_items_delivery_open", "context": context,
         "target": "refs/heads/main", "targetTip": main, "ask": 41,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
     assert!(state["workItems"]["comparisonError"].as_str()
-        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+        .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
         "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
 }
@@ -1789,12 +1791,12 @@ fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
     let mut preview = delivery_preview(&mut fixture, &history);
     preview["ask"] = 42.into();
     let error = fixture.send(preview).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = fixture.state();
     let reply = &state["workItemsDeliveryChange"];
     assert_eq!(reply["status"], "failed", "{state}");
     assert!(reply["error"].as_str()
-        .is_some_and(|error| error.contains("Save or discard your changes to Box.sc")), "{state}");
+        .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
         "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
 }
@@ -1830,7 +1832,7 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
         "type": "ticket_work_items_delivery_open", "context": context,
         "target": "refs/heads/main", "targetTip": main,
     })).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     assert!(goal.app.session.is_dirty());
     assert_eq!(goal.app.session.doc.features.len(), features);
 
@@ -1840,11 +1842,11 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
     let dirty_features = undo.app.session.doc.features.len();
     let preview = delivery_preview(&mut undo, &history);
     let error = undo.send(preview.clone()).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let mut restore = preview;
     restore["change"] = json!({"operation": "restore", "version": "delivery", "path": "Box.sc"});
     let error = undo.send(restore).unwrap_err();
-    assert!(error.contains("Save or discard your changes to Box.sc"), "{error}");
+    assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     assert!(undo.app.session.is_dirty());
     assert_eq!(undo.app.session.doc.features.len(), dirty_features);
 }
