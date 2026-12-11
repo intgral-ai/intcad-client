@@ -495,8 +495,17 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if root.exists() {
         return Err(ProjectError::TargetExists { path: root.display().to_string() });
     }
-    // Refuse before the folder exists: a project nested inside another repository would make
-    // Work Items ambiguous, and a refusal here leaves nothing on disk to clean up.
+    // Refuse before the folder exists: a project nested inside another IntCAD project or Git
+    // repository would make Work Items ambiguous, and a refusal here leaves nothing on disk.
+    if let Some(project) = Project::locate(parent) {
+        return Err(ProjectError::Invalid {
+            file: "project".into(),
+            message: format!(
+                "the project folder would be inside the IntCAD project at `{}`; choose a folder outside it",
+                project.display()
+            ),
+        });
+    }
     refuse_nested_repository(&root, false)?;
     let design = root.join(design_file_name(if design_name.trim().is_empty() { name } else { design_name }));
     fs::create_dir(&root).map_err(|error| ProjectError::io(&root, &error))?;
@@ -579,7 +588,14 @@ fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectEr
         Ok(output) => output,
         // No Git: the baseline step explains how to install it. Do not block project files.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Ok(()),
+        // Git exists but could not be started (permissions, a broken install): the root cannot be
+        // proven safe, so refuse with the actual error instead of pretending it is not nested.
+        Err(error) => {
+            return Err(ProjectError::Io {
+                path: directory.display().to_string(),
+                message: format!("could not inspect the Git repository: {error}"),
+            });
+        }
     };
     if !output.status.success() {
         return Ok(());

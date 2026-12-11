@@ -417,7 +417,7 @@ fn new_project_identity_existing_baseline_child() {
     assert!(!baseline.ready());
     baseline.name = "Bad\nName".into();
     baseline.email = "local@example.invalid".into();
-    assert!(baseline.ready());
+    assert!(!baseline.ready(), "control characters never enable OK");
     let error = baseline.confirm().unwrap_err();
     assert!(error.contains("control") || error.contains("line break"), "{error}");
     assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "no partial identity is written");
@@ -473,6 +473,11 @@ fn new_project_missing_git_child() {
     assert!(baseline.plan.is_none());
     assert!(baseline.error.as_deref().is_some_and(|error| error.contains("install Git")), "{:?}", baseline.error);
     assert!(!root.join(".git").exists());
+
+    // Without Git, an IntCAD project marker still makes the target root ambiguous.
+    let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
+    assert!(error.to_string().contains("IntCAD project") || error.to_string().contains("inside another project"), "{error}");
+    assert!(!root.join("Nested").exists(), "no nested project is written");
 }
 
 #[test]
@@ -517,6 +522,197 @@ fn new_project_repository_without_a_baseline_offers_setup_in_the_view() {
     enter_identity(baseline);
     baseline.confirm().unwrap();
     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn new_project_detached_head_does_not_offer_the_project_files_commit() {
+    let mut host = Host::new();
+    let repo = host.root.join("detached");
+    init_repository(&repo);
+    let prior = git_text(&repo, &["rev-parse", "HEAD"]);
+    let design = repo.join("Part.sc");
+    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+    assert!(git(&root, &["checkout", "--detach"]).status.success());
+
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    let plan = baseline.plan.as_ref().expect("the preview is available");
+    assert!(plan.create_baseline && plan.project_files_commit());
+    assert!(plan.target_ref.is_none(), "a detached HEAD has no branch the commit could advance");
+    assert!(!baseline.ready(), "OK is disabled until a branch is checked out");
+    let error = baseline.confirm().unwrap_err();
+    assert!(error.contains("branch"), "{error}");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), prior);
+    assert!(git_text(&root, &["status", "--porcelain", "--untracked-files=all"]).contains(".intcad/project.toml"));
+    assert!(!git_text(&root, &["ls-files"]).contains(".intcad/project.toml"));
+}
+
+#[test]
+fn new_project_create_inside_an_intcad_project_is_refused_without_writing() {
+    let mut host = Host::new();
+    let outer = host.project("Outer");
+    let error = ui::new_project::create_project(&mut host.app, "Inner", &outer.to_string_lossy()).unwrap_err();
+    assert!(error.contains("IntCAD project") || error.contains("inside another project"), "{error}");
+    assert!(!outer.join("Inner").exists());
+    assert!(!outer.join("Inner/.intcad").exists());
+    assert!(!outer.join("requirements.md.bak").exists());
+}
+
+#[test]
+fn new_project_project_files_commit_uses_the_current_non_default_branch() {
+    let mut host = Host::new();
+    let repo = host.root.join("feature");
+    init_repository(&repo);
+    let main_tip = git_text(&repo, &["rev-parse", "main"]);
+    assert!(git(&repo, &["checkout", "-q", "-b", "feature"]).status.success());
+    let design = repo.join("Part.sc");
+    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    assert_eq!(baseline.plan.as_ref().unwrap().target_ref.as_deref(), Some("refs/heads/feature"));
+    enter_identity(&mut baseline);
+    let applied = baseline.confirm().unwrap();
+    assert_eq!(git_text(&root, &["rev-parse", "feature"]), applied.commit);
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), main_tip, "main is not advanced");
+    assert_eq!(git_text(&root, &["symbolic-ref", "--short", "HEAD"]), "feature");
+}
+
+#[test]
+fn new_project_identity_mode_never_commits_project_files() {
+    let global = std::env::temp_dir().join(format!("intcad-identity-mode-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    let global = global.join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_identity_mode_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_IDENTITY_MODE_CHILD", "1")
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn new_project_identity_mode_child() {
+    if std::env::var_os("INTCAD_IDENTITY_MODE_CHILD").is_none() {
+        return;
+    }
+    let mut host = Host::new();
+    let repo = host.root.join("identity-mode");
+    init_repository(&repo);
+    let prior = git_text(&repo, &["rev-parse", "HEAD"]);
+    let design = repo.join("Part.sc");
+    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+    for key in ["user.name", "user.email"] {
+        assert!(git(&root, &["config", "--unset", key]).status.success());
+    }
+    ui::tickets::project_changed(&mut host.app);
+    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+    let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
+    assert!(baseline.needs_identity);
+    baseline.name = "Local Person".into();
+    baseline.email = "local@example.invalid".into();
+    assert!(baseline.ready());
+    let applied = baseline.confirm().unwrap();
+    assert!(applied.identity_saved, "identity-only mode reports an identity save");
+    assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), prior, "no project-files commit was made");
+    assert!(!git_text(&root, &["ls-files"]).contains(".intcad/project.toml"));
+}
+
+#[test]
+fn new_project_detached_identity_is_saved_without_a_branch_result() {
+    let global = std::env::temp_dir().join(format!("intcad-detached-identity-{}", std::process::id()));
+    std::fs::create_dir_all(&global).unwrap();
+    let global = global.join("gitconfig");
+    std::fs::write(&global, "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_detached_identity_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_DETACHED_IDENTITY_CHILD", "1")
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn new_project_detached_identity_child() {
+    if std::env::var_os("INTCAD_DETACHED_IDENTITY_CHILD").is_none() {
+        return;
+    }
+    let mut host = Host::new();
+    let repo = host.root.join("detached-identity");
+    init_repository(&repo);
+    let design = repo.join("Part.sc");
+    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+    assert!(git(&root, &["add", "--all"]).status.success());
+    assert!(git(&root, &["commit", "-qm", "project files"]).status.success());
+    for key in ["user.name", "user.email"] {
+        assert!(git(&root, &["config", "--unset", key]).status.success());
+    }
+    assert!(git(&root, &["checkout", "--detach"]).status.success());
+    let head = git_text(&root, &["rev-parse", "HEAD"]);
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    assert!(baseline.needs_identity);
+    assert!(!baseline.has_work(), "there is no baseline commit to make");
+    baseline.name = "Detached Person".into();
+    baseline.email = "detached@example.invalid".into();
+    assert!(baseline.ready());
+    let applied = baseline.confirm().expect("an identity save needs no branch");
+    assert!(applied.identity_saved);
+    assert!(applied.branch.is_empty() && applied.commit.is_empty());
+    assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Detached Person");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn new_project_broken_git_refuses_creation_instead_of_guessing() {
+    let fake = std::env::temp_dir().join(format!("intcad-broken-git-{}", std::process::id()));
+    std::fs::create_dir_all(fake.join("git")).unwrap();
+    let parent = std::env::temp_dir().join(format!("intcad-broken-git-root-{}", std::process::id()));
+    std::fs::create_dir_all(&parent).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_broken_git_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_BROKEN_GIT_CHILD", "1")
+        .env("INTCAD_BROKEN_GIT_PARENT", &parent)
+        .env("PATH", &fake)
+        .env("HOME", &fake)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+    let _ = std::fs::remove_dir_all(&fake);
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn new_project_broken_git_child() {
+    if std::env::var_os("INTCAD_BROKEN_GIT_CHILD").is_none() {
+        return;
+    }
+    let parent = PathBuf::from(std::env::var_os("INTCAD_BROKEN_GIT_PARENT").unwrap());
+    let error = intcad_project::project::create(&parent, "Broken", "Broken").unwrap_err();
+    assert!(error.to_string().contains("could not inspect the Git repository"), "{error}");
+    assert!(!parent.join("Broken").exists());
 }
 
 #[test]

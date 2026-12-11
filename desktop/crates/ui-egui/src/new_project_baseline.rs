@@ -17,6 +17,9 @@ use crate::{SolveApp, ui_kit};
 pub struct Applied {
     pub branch: String,
     pub commit: String,
+    /// The confirmation only wrote the repository-local Git identity; no branch or commit was
+    /// touched, so the window shows "Git name and email saved" instead of a version history.
+    pub identity_saved: bool,
 }
 
 /// The baseline preview for one project folder.
@@ -36,6 +39,9 @@ pub struct Baseline {
     pub applied: Option<Applied>,
     /// Why a confirmed baseline was not written; the preview stays for another try.
     pub confirm_error: Option<String>,
+    /// This form was opened as "Set Git name and email" and may never create a repository or
+    /// commit project files, even when the preview finds pending files.
+    pub identity_mode: bool,
 }
 
 impl Baseline {
@@ -51,8 +57,15 @@ impl Baseline {
             email: String::new(),
             applied: None,
             confirm_error: None,
+            identity_mode: false,
         };
         baseline.reload();
+        baseline
+    }
+
+    fn new_identity(root: &Path) -> Self {
+        let mut baseline = Self::new(root);
+        baseline.identity_mode = true;
         baseline
     }
 
@@ -78,23 +91,50 @@ impl Baseline {
         }
     }
 
-    /// Whether confirming would create a repository or a baseline commit.
-    pub fn has_work(&self) -> bool {
+    /// Whether the plan itself would create a repository or a baseline commit.
+    fn plan_has_work(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline)
+    }
+
+    /// Whether confirming would create a repository or a baseline commit. The identity-only
+    /// form never does, even when the plan finds pending project files.
+    pub fn has_work(&self) -> bool {
+        !self.identity_mode && self.plan_has_work()
     }
 
     /// Whether the only action is writing the repository-local identity.
     pub fn identity_only(&self) -> bool {
-        self.plan.is_some() && self.needs_identity && !self.has_work()
+        self.plan.is_some() && self.needs_identity && (self.identity_mode || !self.plan_has_work())
+    }
+
+    /// A project-files commit needs a branch to advance; a detached HEAD cannot name one.
+    pub fn branch_required(&self) -> bool {
+        !self.identity_mode
+            && self.plan.as_ref().is_some_and(|plan| plan.project_files_commit() && plan.target_ref.is_none())
+    }
+
+    fn identity_valid(&self) -> bool {
+        let name = self.name.trim();
+        let email = self.email.trim();
+        !name.is_empty()
+            && !email.is_empty()
+            && !name.chars().any(char::is_control)
+            && !email.chars().any(char::is_control)
     }
 
     /// Whether the confirm action may run with what was typed.
     pub fn ready(&self) -> bool {
-        self.applied.is_none()
-            && self.error.is_none()
-            && (self.has_work() || self.needs_identity)
-            && (!self.needs_identity
-                || (!self.name.trim().is_empty() && !self.email.trim().is_empty()))
+        if self.applied.is_some() || self.error.is_some() || self.plan.is_none() {
+            return false;
+        }
+        if self.identity_mode {
+            return self.needs_identity
+                && self.plan.as_ref().is_some_and(|plan| !plan.create_repository)
+                && self.identity_valid();
+        }
+        (self.plan_has_work() || self.needs_identity)
+            && !self.branch_required()
+            && (!self.needs_identity || self.identity_valid())
     }
 
     /// Apply the previewed initialization. A missing identity is written with
@@ -107,16 +147,45 @@ impl Baseline {
         let Some(plan) = self.plan.clone() else {
             return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
         };
+        if !self.identity_valid() && self.needs_identity {
+            return Err("a Git name and email must not contain control characters or line breaks".into());
+        }
+        if self.identity_only() {
+            if plan.create_repository {
+                return Err("this project has no Git repository yet; set up version history first".into());
+            }
+            // An identity save never reads HEAD or the current branch, so it works on a detached
+            // HEAD. The normal and identity-only forms share this path.
+            let name = self.name.trim().to_string();
+            let email = self.email.trim().to_string();
+            WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
+                self.reload();
+                error.to_string()
+            })?;
+            self.needs_identity = false;
+            self.confirm_error = None;
+            let applied = Applied {
+                branch: String::new(),
+                commit: String::new(),
+                identity_saved: true,
+            };
+            self.applied = Some(applied.clone());
+            return Ok(applied);
+        }
+        if self.identity_mode {
+            return Err("this action only sets a Git name and email; it never creates a project-files commit".into());
+        }
+        if self.branch_required() {
+            return Err(
+                "check out a branch before committing the project files; a detached HEAD has no branch to advance"
+                    .into(),
+            );
+        }
         if !plan.create_repository && !plan.create_baseline && !self.needs_identity {
             return Err("this project already has version history".into());
         }
         let identity = if self.needs_identity {
-            let name = self.name.trim();
-            let email = self.email.trim();
-            if name.is_empty() || email.is_empty() {
-                return Err("enter a name and email for the first commit".into());
-            }
-            Some((name.to_string(), email.to_string()))
+            Some((self.name.trim().to_string(), self.email.trim().to_string()))
         } else {
             None
         };
@@ -134,7 +203,7 @@ impl Baseline {
         let commit = store.git().resolve("HEAD").map_err(|error| error.to_string())?;
         self.needs_identity = false;
         self.confirm_error = None;
-        let applied = Applied { branch, commit };
+        let applied = Applied { branch, commit, identity_saved: false };
         self.applied = Some(applied.clone());
         Ok(applied)
     }
@@ -152,19 +221,26 @@ pub fn open(app: &mut SolveApp, root: &Path) {
 /// write or record is refused for a missing identity. It is the same form as the baseline step,
 /// so there is one place where a person learns what the values are used for.
 pub fn open_identity(app: &mut SolveApp, root: &Path) {
-    open(app, root);
+    app.new_project_baseline = Some(Baseline::new_identity(root));
 }
 
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
     let applied = baseline.applied.is_some();
-    let has_work = baseline.has_work();
-    let identity_only = baseline.identity_only();
-    let title = crate::i18n::tr("ui.work_items_baseline_title");
-    let (ok, cancel) = if applied || (!has_work && !baseline.needs_identity) {
+    let actionable = if baseline.identity_mode {
+        baseline.needs_identity
+    } else {
+        baseline.has_work() || baseline.needs_identity
+    };
+    let title = if baseline.identity_mode {
+        crate::i18n::tr("ui.work_items_baseline_identity_title")
+    } else {
+        crate::i18n::tr("ui.work_items_baseline_title")
+    };
+    let (ok, cancel) = if applied || !actionable {
         ("", crate::i18n::tr("ui.close"))
-    } else if identity_only {
+    } else if baseline.identity_only() || baseline.identity_mode {
         (crate::i18n::tr("ui.work_items_baseline_identity_save"), crate::i18n::tr("ui.work_items_baseline_later"))
     } else {
         (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
@@ -189,7 +265,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 /// The preview body: what would be created, the exact files and exclusions, and the identity
 /// fields when Git has none.
 fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
-    let intro = crate::i18n::tr("ui.work_items_baseline_intro");
+    let intro = if baseline.identity_mode {
+        crate::i18n::tr("ui.work_items_baseline_identity_intro")
+    } else {
+        crate::i18n::tr("ui.work_items_baseline_intro")
+    };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
     if let Some(error) = &baseline.error {
         if baseline.git_missing {
@@ -198,7 +278,19 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
         }
         ui_kit::text(ui, error, ui_kit::Text::Report("baseline_error", true));
     }
-    if let Some(plan) = &baseline.plan {
+    if baseline.identity_mode
+        && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
+    {
+        let note = crate::i18n::tr("ui.work_items_baseline_identity_needs_history");
+        ui_kit::text(ui, note, ui_kit::Text::Report("identity_needs_history", true));
+    }
+    if baseline.branch_required() {
+        let note = crate::i18n::tr("ui.work_items_baseline_checkout_branch");
+        ui_kit::text(ui, note, ui_kit::Text::Report("baseline_checkout_branch", true));
+    }
+    if !baseline.identity_mode
+        && let Some(plan) = &baseline.plan
+    {
         let repository = if plan.create_repository {
             crate::i18n::format("ui.work_items_baseline_repository_create", &[("root", &plan.root.display().to_string())])
         } else {
@@ -228,7 +320,11 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_no_files"), ui_kit::Text::Note("baseline_no_files"));
             }
             for (path, file) in &plan.baseline_files {
-                let line = format!("{path}  {}  {}", file.sha256, file.mode);
+                let digests = match &file.old_sha256 {
+                    Some(old) => format!("{old} -> {}", file.sha256),
+                    None => file.sha256.clone(),
+                };
+                let line = format!("{path}  {digests}  {}", file.mode);
                 ui_kit::text(ui, &line, ui_kit::Text::MonoNote("baseline_file"));
             }
             if !plan.pending.is_empty() {
@@ -255,13 +351,21 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
         });
     }
     if let Some(applied) = &baseline.applied {
-        ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
-        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
-            ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
-        });
-        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
-            ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
-        });
+        if applied.identity_saved {
+            ui_kit::text(
+                ui,
+                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
+                ui_kit::Text::Report("baseline_identity_applied", false),
+            );
+        } else {
+            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
+            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
+                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
+            });
+            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
+                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
+            });
+        }
     }
     if let Some(error) = &baseline.confirm_error {
         ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));

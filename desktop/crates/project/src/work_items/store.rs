@@ -195,6 +195,10 @@ impl InitPlan {
 pub struct BaselineFile {
     pub sha256: String,
     pub mode: String,
+    /// For a tracked file that differs from HEAD, the digest of the bytes HEAD holds. `None` for
+    /// a new file or an unborn baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_sha256: Option<String>,
 }
 
 impl InitPlan {
@@ -327,13 +331,15 @@ impl WorkItems {
             let git = existing_git.as_ref().expect("an existing repository has a Git handle");
             let mut files = BTreeMap::new();
             for path in baseline_paths(&root, &project, &[])? {
-                let (file, bytes) = init_file(&root, &path)?;
+                let (mut file, bytes) = init_file(&root, &path)?;
                 let blob = git.hash_blob(&bytes)?;
+                let tracked = git.tree_entry(head, &path)?;
                 let same = matches!(
-                    git.tree_entry(head, &path)?,
-                    Some((mode, object)) if mode == file.mode && object == blob
+                    &tracked,
+                    Some((mode, object)) if mode == &file.mode && object == &blob
                 );
                 if !same {
+                    file.old_sha256 = git.blob(head, &path)?.as_deref().map(init_digest);
                     files.insert(path, file);
                 }
             }
@@ -386,6 +392,17 @@ impl WorkItems {
             }
         }
         Ok(true)
+    }
+
+    /// Write the repository-local author identity without touching a branch, HEAD or any
+    /// project file. Used by the desktop's "Set Git name and email" form, including on a
+    /// detached HEAD. In a linked worktree `git config --local` writes the shared repository
+    /// configuration, which is the identity every checkout of this repository uses.
+    pub fn set_local_identity(root: &Path, name: &str, email: &str) -> Result<(), StoreError> {
+        let git = Git::open(root)?;
+        let _guard = lock::Lock::acquire(&git)?;
+        git.set_local_identity(name, email)?;
+        Ok(())
     }
 
     /// Apply a previewed initialization. A repository is made at the project root; a baseline
@@ -442,7 +459,9 @@ impl WorkItems {
             let mut selected = Vec::with_capacity(plan.baseline_files.len());
             for (path, reviewed) in &plan.baseline_files {
                 let (file, bytes) = init_file(&plan.root, path)?;
-                if file != *reviewed {
+                // The old digest describes HEAD, not the work-tree bytes; compare the bytes and
+                // mode that are about to be committed.
+                if file.sha256 != reviewed.sha256 || file.mode != reviewed.mode {
                     return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
                 }
                 selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
@@ -896,7 +915,7 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
             let executable = false;
             let mode = if executable { "100755" } else { "100644" }.into();
             let bytes = std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
-            return Ok((BaselineFile { sha256: init_digest(&bytes), mode }, bytes));
+            return Ok((BaselineFile { sha256: init_digest(&bytes), mode, old_sha256: None }, bytes));
         }
     }
     Err(StoreError::NotAProject(format!("`{path}` does not name a regular file")))
