@@ -170,10 +170,18 @@ fn sources() -> Vec<String> {
 }
 
 fn is_id_char(c: char) -> bool {
+    is_name_char(c) || c == '.'
+}
+
+/// A character of an argument name (`{name}`), which has no dots, unlike an id inside the
+/// arguments (`tr("ui.ai_model")`).
+fn is_name_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
 }
 
-/// Every string literal in `source` that is exactly an id of one of [`PREFIXES`].
+/// Every string literal in `source` that is exactly an id of one of [`PREFIXES`]: the prefix and
+/// what follows it up to the closing quote, dots included (`ui.dfm_check.title`), or the prefix
+/// alone where it is a whole id (`prefs.right_rail`).
 fn ids_in(source: &str) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for prefix in PREFIXES {
@@ -181,8 +189,9 @@ fn ids_in(source: &str) -> BTreeSet<String> {
         for (at, _) in source.match_indices(&opening) {
             let rest = &source[at + opening.len()..];
             let len = rest.find(|c: char| !is_id_char(c)).unwrap_or(rest.len());
-            if len > 0 && rest[len..].starts_with('"') {
-                ids.insert(format!("{prefix}{}", &rest[..len]));
+            let id = format!("{prefix}{}", &rest[..len]);
+            if rest[len..].starts_with('"') && !id.ends_with(['.', '_']) {
+                ids.insert(id);
             }
         }
     }
@@ -228,7 +237,7 @@ fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
         let names = calls.entry(id.to_string()).or_default();
         for (start, _) in args[..close].match_indices("(\"") {
             let name = &args[start + 2..];
-            let len = name.find(|c: char| !is_id_char(c)).unwrap_or(name.len());
+            let len = name.find(|c: char| !is_name_char(c)).unwrap_or(name.len());
             if len > 0 && name[len..].starts_with('"') {
                 names.insert(name[..len].to_string());
             }
@@ -289,6 +298,9 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "ui.mastra_runtime_failed",
         "ai.prefs.direct_streaming",
         "ui.agent_chat_models_heading",
+        "ui.dfm_check.title",
+        "prefs.right_rail",
+        "ui.files_move_to_recycle_bin",
     ] {
         assert!(ids.contains(id), "the scan missed {id}; found {ids:?}");
     }

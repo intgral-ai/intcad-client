@@ -996,7 +996,8 @@ fn delete_modal(app: &mut SolveApp, ctx: &egui::Context, paths: Vec<std::path::P
     );
     let dirty_note = (!dirty.is_empty()).then(|| trf("ui.files_delete_dirty", &[("n", &dirty.len().to_string())]));
     let ok = if dirty.is_empty() {
-        tr(if macos { "ui.files_move_to_trash_macos" } else { "ui.files_move_to_trash" })
+        // Windows calls it the Recycle Bin; macOS and Linux desktops, the Trash.
+        tr(if ctx.os() == egui::os::OperatingSystem::Windows { "ui.files_move_to_recycle_bin" } else { "ui.files_move_to_trash" })
     } else {
         tr("ui.files_discard_and_delete")
     };

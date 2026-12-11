@@ -105,7 +105,7 @@ settings, the surface dialogs, update verification and a few preferences request
 `ui.match_*`, `update.verification_*`, `prefs.*` and `cmd.project.*` ids that no
 restored catalog defined. They are defined by the Client-authored pending overlay
 `assets/locales/pending/issue123-panels.json` (SHA-256
-`72aff2210b358fd567258983f8fc9750ea824b6fb4f7e494370332c48506d94f`) in the same six
+`2ed650a974a9bc10c68e216437d121b69a7cbe29a5f5c1cdb4e70480933bc0be`) in the same six
 catalogs, written the same way and not yet reviewed by native speakers.
 
 The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
