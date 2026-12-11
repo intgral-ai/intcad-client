@@ -18,6 +18,9 @@
 #![deny(unsafe_code)]
 
 mod account;
+// Task 7 wires this into the desktop account port.
+#[allow(dead_code)]
+mod account_credits;
 #[cfg(not(target_os = "macos"))]
 #[path = "../../../assets/icons/app/shared/source/app_icon.rs"]
 mod app_icon;
