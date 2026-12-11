@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use intcad_entitlement::Refusal;
 use intcad_entitlement::RefusalCode;
 use serde_json::json;
-use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView, SignInState, State, Timestamp};
+use solidcraft_ui_egui::account::{AccountPort, AccountView, Action, DeleteAccountGuide, DeviceCode, OwnModelView, SignInState, State, Timestamp};
 use solidcraft_ui_egui::i18n::Locale;
 use solidcraft_ui_egui::scenario::{self, Harness};
 use solidcraft_ui_egui::theme::Tokens;
@@ -23,13 +23,14 @@ use solidcraft_ui_egui::titlebar;
 struct ScriptPort {
     view: Arc<Mutex<AccountView>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    refresh_refusal: Option<RefusalCode>,
 }
 
 impl ScriptPort {
     fn new(view: AccountView) -> (Self, Arc<Mutex<AccountView>>, Arc<Mutex<Vec<&'static str>>>) {
         let view = Arc::new(Mutex::new(view));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        (Self { view: view.clone(), calls: calls.clone() }, view, calls)
+        (Self { view: view.clone(), calls: calls.clone(), refresh_refusal: None }, view, calls)
     }
 
     /// One explicit action, in the order the UI sent it.
@@ -44,7 +45,10 @@ impl AccountPort for ScriptPort {
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
-        Ok(self.view())
+        match self.refresh_refusal {
+            Some(code) => Err(Refusal::new(code, "scripted status refusal")),
+            None => Ok(self.view()),
+        }
     }
 
     fn sign_in(&mut self) -> Result<(), Refusal> {
@@ -109,12 +113,16 @@ impl AccountPort for ScriptPort {
 /// mutable view, so later checks can move the window between account states.
 fn harness(view: AccountView, width: f32) -> (Harness, Arc<Mutex<AccountView>>, Arc<Mutex<Vec<&'static str>>>) {
     let (port, view, calls) = ScriptPort::new(view);
+    (harness_with_port(port, width), view, calls)
+}
+
+fn harness_with_port(port: ScriptPort, width: f32) -> Harness {
     let mut h = Harness::new();
     h.app.account = State::with_port(Box::new(port));
     h.app.home.open = false;
     h.app.custom_titlebar = true;
     h.call("ui.resize", json!({"width": width, "height": 720}));
-    (h, view, calls)
+    h
 }
 
 /// The desktop host's logic tick: draw `frames` frames, then give the account state the chance to
@@ -396,6 +404,88 @@ fn signed_in_panel_shows_email_and_credits() {
     assert!(scenario::handle_at("account:sign_out").is_some(), "the signed-in panel offers sign-out");
     assert!(scenario::handle_at("account:switch_account").is_some(), "the signed-in panel offers an account switch");
     assert!(scenario::handle_at("account:refresh_credits").is_none(), "fresh credits offer no refresh");
+}
+
+#[test]
+fn signed_in_panel_explains_server_blocking_reasons_with_the_balance() {
+    for (code, message) in [
+        (RefusalCode::EmailUnverified, "Verify your email address, then try again."),
+        (RefusalCode::AccountDisabled, "This account is disabled."),
+    ] {
+        let mut view = AccountView::signed_out();
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.available = Some(128);
+        view.tool_blocked = Some(code);
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        assert!(painted(&h, message), "the signed-in panel explains {code:?}");
+        let blocked = scenario::rect_of("dialog:report:account_panel_blocked").expect("the balance status has its own handle");
+        let balance = painted_rect(&h, "available").expect("the balance label is visible");
+        let action = scenario::rect_of("account:sign_out").unwrap();
+        assert!(blocked.top() > balance.bottom() && blocked.bottom() < action.top(), "the reason sits with the balance");
+        assert!(
+            h.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == message => {
+                    text.galley.job.sections.iter().all(|section| section.format.color == Tokens::get().form_error)
+                }
+                _ => false,
+            }),
+            "the reason uses error ink"
+        );
+        assert!(h.widget("Account: 128 credits available").is_some(), "the title-bar account still names its balance");
+    }
+}
+
+#[test]
+fn signed_in_panel_shows_no_extra_blocked_line_for_zero_held_or_unknown_credits() {
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(0);
+    view.tool_blocked = Some(RefusalCode::CreditsExhausted);
+    let (mut h, view, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, "No credits are available for new billed operations."));
+    assert!(scenario::rect_of("dialog:report:account_panel_blocked").is_none());
+    set_view(&mut h, &view, |view| {
+        view.held = 5;
+        view.tool_blocked = Some(RefusalCode::CreditsHeld);
+    });
+    assert!(painted(&h, "5 held until earlier work settles"));
+    assert!(scenario::rect_of("dialog:report:account_panel_blocked").is_none());
+    set_view(&mut h, &view, |view| {
+        view.available = None;
+        view.held = 0;
+        view.tool_blocked = None;
+    });
+    assert!(painted(&h, "Not updated · No snapshot yet"));
+    assert!(scenario::rect_of("dialog:report:account_panel_blocked").is_none());
+}
+
+#[test]
+fn signed_in_panel_shows_a_matching_action_notice_only_in_the_balance_group() {
+    let code = RefusalCode::EmailUnverified;
+    let mut view = AccountView::signed_out();
+    view.signed_in = true;
+    view.sign_in_visible = false;
+    view.available = Some(128);
+    view.tool_blocked = Some(code);
+    let (mut port, _, _) = ScriptPort::new(view);
+    port.refresh_refusal = Some(code);
+    let mut h = harness_with_port(port, 800.0);
+    h.app.account.request(Action::RefreshStatus);
+    tick(&mut h, 1);
+    assert_eq!(h.app.account.notice().map(|notice| notice.code), Some(code));
+    open_panel(&mut h);
+    let occurrences = h
+        .shapes
+        .iter()
+        .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Verify your email address, then try again."))
+        .count();
+    assert_eq!(occurrences, 1, "the account panel only explains the matching refusal once");
+    assert!(scenario::rect_of("dialog:report:account_panel_blocked").is_some(), "the explanation stays with the balance");
+    assert!(scenario::rect_of("dialog:report:account_panel_notice").is_none(), "the matching action notice is suppressed");
 }
 
 #[test]

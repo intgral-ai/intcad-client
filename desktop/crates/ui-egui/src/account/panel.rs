@@ -282,7 +282,7 @@ const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
     let t = Tokens::get();
     let view = app.account.view().clone();
-    let notice = app.account.notice().map(|refusal| refusal.code);
+    let mut notice = app.account.notice().map(|refusal| refusal.code);
     let upgrade_required = upgrade_required(&view, notice);
     let pending = app.account.pending_action();
     // Opening the panel and a credit refresh have their own quiet pending states; the generic
@@ -313,7 +313,11 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus_on_open: bool) -> bool {
             action = true;
         }
     } else if view.signed_in {
-        action |= signed_in_panel(app, ui, &view, busy, focus_on_open);
+        let blocked = view.tool_blocked.filter(|code| {
+            !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld | RefusalCode::VersionUnsupported)
+        });
+        action |= signed_in_panel(app, ui, &view, blocked, busy, focus_on_open);
+        notice = notice.filter(|code| Some(*code) != blocked);
     } else if view.sign_in_visible {
         action |= signed_out_panel(app, ui, &view, busy, focus_on_open);
     } else {
@@ -356,9 +360,16 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
     sign_in_controls(app, ui, view, focus_on_open)
 }
 
-/// Signed in: the account mark and email, the available credits with held and freshness lines,
+/// Signed in: the account mark and email, the balance with any account or credits status,
 /// the two secondary actions, and the deletion guide behind its disclosure.
-fn signed_in_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending: Option<Action>, focus_on_open: bool) -> bool {
+fn signed_in_panel(
+    app: &mut SolveApp,
+    ui: &mut Ui,
+    view: &AccountView,
+    blocked: Option<RefusalCode>,
+    pending: Option<Action>,
+    focus_on_open: bool,
+) -> bool {
     let t = Tokens::get();
     let mut action = false;
     ui.add_space(t.space_8);
@@ -374,6 +385,10 @@ fn signed_in_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending:
     } else if view.available == Some(0) && !view.credits_stale {
         let zero = app.tr(if view.chat_available { "account.zero_credits_chat" } else { "account.zero_credits" }).to_string();
         text(ui, &zero, Text::Error("account_panel_zero"));
+    }
+    if let Some(code) = blocked {
+        ui.add_space(t.space_8);
+        text(ui, &refusal_text(app, code), Text::Error("account_panel_blocked"));
     }
     let unknown = view.available.is_none();
     if view.credits_stale || view.credits_refreshing || unknown {
