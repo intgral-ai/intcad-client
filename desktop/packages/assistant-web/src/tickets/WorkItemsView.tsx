@@ -376,7 +376,12 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 {archive.files.map(file => <li key={file.path} className="break-all font-mono text-xs"><bdi>{file.path}</bdi></li>)}
               </ul>
               {archive.manualOnly
-                ? <p role="status" className="text-xs">{words.workItemsRecoveryManualOnly}</p>
+                ? <div role="status" className="space-y-1">
+                  <p className="text-xs">{words.workItemsRecoveryManualOnly}</p>
+                  <ul className="space-y-1">{archive.manual?.map(file => <li key={file.path} className="break-all font-mono text-xs">
+                    <bdi>{file.path}</bdi> — {file.reason === 'too large' ? 'too large' : file.reason === 'not a design' ? 'not a design' : 'cannot be read'}
+                  </li>)}</ul>
+                </div>
                 : <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="primary" disabled={!canComment} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>
                   <Button size="sm" disabled={!canComment} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>

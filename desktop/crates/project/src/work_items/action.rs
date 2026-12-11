@@ -2815,6 +2815,14 @@ pub struct RecoveryArchive {
     /// At least one entry is not a design this window may restore; the archive is only a manual
     /// artifact.
     pub manual_only: bool,
+    pub manual: Vec<RecoveryArchiveManual>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryArchiveManual {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2872,23 +2880,27 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
         }
         let head = git.resolve("HEAD").ok();
         let mut files = Vec::new();
-        let mut manual_only = false;
+        let mut manual = Vec::new();
         for file in &manifest.files {
-            if file.kind != "adoption" || file.label != "saved" || !is_sha256(&file.sha256) {
-                manual_only = true;
+            if file.kind != "adoption" || file.label != "saved" {
+                manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: "not a saved design".into() });
+                continue;
+            }
+            if !is_sha256(&file.sha256) {
+                manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: "invalid digest".into() });
                 continue;
             }
             if safe_path(&file.path).is_err() || !solidcraft_io::is_design_path(&file.path) {
-                manual_only = true;
+                manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: "not a design".into() });
                 continue;
             }
             let Ok(saved) = read_private_regular(git, &entry.path().join("saved").join(&file.sha256), Some(solidcraft_io::limits::Kind::Design.limit())) else {
-                manual_only = true;
+                manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: "cannot be read".into() });
                 continue;
             };
             let tracked = head.as_deref().is_some_and(|head| git.tree_entry(head, &file.path).ok().flatten().is_some());
             if sha256(&saved) != file.sha256 || !native_design_file(&file.path, &saved, tracked) {
-                manual_only = true;
+                manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: "not a native design".into() });
                 continue;
             }
             let old_sha256 = manifest.journal.paths.iter()
@@ -2896,8 +2908,9 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
                 .and_then(|path| path.old_sha256.clone());
             let current = match current_worktree_bytes(git, &file.path) {
                 Ok(current) => current,
-                Err(_) => {
-                    manual_only = true;
+                Err(error) => {
+                    let reason = if error.to_string().contains("size limit") { "too large" } else { "cannot be read" };
+                    manual.push(RecoveryArchiveManual { path: file.path.clone(), reason: reason.into() });
                     files.clear();
                     break;
                 }
@@ -2914,13 +2927,13 @@ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError>
                 needs_confirmation,
             });
         }
-        if manual_only {
+        if !manual.is_empty() {
             files.clear();
         }
-        if files.is_empty() && !manual_only {
+        if files.is_empty() && manual.is_empty() {
             continue;
         }
-        archives.push(RecoveryArchive { action: manifest.action, files, manual_only });
+        archives.push(RecoveryArchive { action: manifest.action, files, manual_only: !manual.is_empty(), manual });
     }
     archives.sort_by(|left, right| left.action.cmp(&right.action));
     Ok(archives)

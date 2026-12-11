@@ -594,7 +594,8 @@ export interface WorkItemsUnrecorded {
   /** A recovery scan waiting for this checkout's save, record job or file load. */
   recoveryWait?: { waiting: boolean; canForce: boolean } | null;
   /** Adoption archives a person can restore or keep. */
-  recoveryArchives?: { action: string; files: { path: string; sha256: string }[]; manualOnly: boolean }[] | null;
+  recoveryArchives?: { action: string; files: { path: string; sha256: string }[];
+    manualOnly: boolean; manual?: { path: string; reason: string }[] }[] | null;
   /** A differing current file waiting for explicit replacement confirmation. */
   restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
     savedSize: number; savedSha256: string }[] | null;
