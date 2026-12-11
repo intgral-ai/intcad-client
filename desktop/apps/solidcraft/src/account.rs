@@ -15,6 +15,7 @@
 //! ends the current attempt's authority immediately.
 
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -419,6 +420,7 @@ impl BrowserLauncher for SystemBrowserLauncher {
             command.arg(url);
             command
         };
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         command.spawn().map_err(|_| Refusal::new(RefusalCode::AuthUnavailable, "the system browser could not be started"))?;
         Ok(())
     }
@@ -469,13 +471,14 @@ struct LoginStatus {
     attempt: u64,
     phase: LoginPhase,
     prompt: Option<DeviceCode>,
+    challenge_received_at: Option<Instant>,
     account: Option<String>,
     binding: Option<RestartBinding>,
 }
 
 impl Default for LoginStatus {
     fn default() -> Self {
-        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, account: None, binding: None }
+        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, challenge_received_at: None, account: None, binding: None }
     }
 }
 
@@ -540,6 +543,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
             return;
         }
     };
+    let received_at = Instant::now();
     if !trusted_browser_url(prompt.verification_uri(), &verification_origin)
         || prompt.verification_uri_complete().is_some_and(|url| !trusted_browser_url(url, &verification_origin))
     {
@@ -555,11 +559,11 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         code_in_page: prompt.verification_uri_complete().is_some(),
         expires_at,
     };
-    if !publish(&status, attempt, LoginPhase::Waiting, Some(code)) {
+    if !publish_challenge(&status, attempt, code, received_at) {
         return;
     }
 
-    let deadline = Instant::now().checked_add(prompt.expires_in());
+    let deadline = received_at.checked_add(prompt.expires_in());
     let mut interval = prompt.interval();
     loop {
         if !current(&status, attempt) {
@@ -722,13 +726,14 @@ fn current(status: &Arc<Mutex<LoginStatus>>, attempt: u64) -> bool {
     status.lock().map(|status| status.attempt == attempt).unwrap_or(false)
 }
 
-fn publish(status: &Arc<Mutex<LoginStatus>>, attempt: u64, phase: LoginPhase, prompt: Option<DeviceCode>) -> bool {
+fn publish_challenge(status: &Arc<Mutex<LoginStatus>>, attempt: u64, prompt: DeviceCode, received_at: Instant) -> bool {
     let Ok(mut status) = status.lock() else { return false };
     if status.attempt != attempt {
         return false;
     }
-    status.phase = phase;
-    status.prompt = prompt;
+    status.phase = LoginPhase::Waiting;
+    status.prompt = Some(prompt);
+    status.challenge_received_at = Some(received_at);
     true
 }
 
@@ -747,8 +752,8 @@ fn unix_seconds() -> u64 {
 }
 
 /// The one-time browser intent of a trusted press stays valid for fifteen seconds after it.
-fn auto_open_due(intent_at: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(intent_at) <= Duration::from_secs(15)
+fn auto_open_due(intent_at: Instant, received_at: Instant) -> bool {
+    received_at.checked_duration_since(intent_at).is_some_and(|elapsed| elapsed <= Duration::from_secs(15))
 }
 
 /// One operation's background renewal checkpoint. The window reads only a cached result.
@@ -2072,7 +2077,6 @@ impl DesktopAccountPort {
         }
         let mut verified = None;
         let mut cleared = false;
-        let mut open_due = false;
         let terminal = match status.phase {
             LoginPhase::Idle => return None,
             LoginPhase::Starting => {
@@ -2087,8 +2091,6 @@ impl DesktopAccountPort {
                 self.view.sign_in_prompt = status.prompt.clone();
                 self.view.sign_in_error = None;
                 self.view.switch_account_pending = self.switch_from.as_ref().is_some_and(|(attempt, _)| *attempt == status.attempt);
-                open_due = status.prompt.as_ref().is_some_and(|code| code.expires_at.0 > unix_seconds())
-                    && self.open_when_ready.is_some_and(|(attempt, at)| attempt == status.attempt && auto_open_due(at, Instant::now()));
                 None
             }
             LoginPhase::Done => {
@@ -2134,9 +2136,6 @@ impl DesktopAccountPort {
         }
         // Service installation uses the binding captured by the sign-in worker.
         drop(status);
-        if open_due {
-            self.open_due_sign_in_page();
-        }
         if let Some(binding) = verified {
             self.identity_binding = binding;
             let admitted = self
@@ -2195,6 +2194,9 @@ impl DesktopAccountPort {
         } else {
             AccountView { sign_out_pending: pending, sign_out_error: error, ..AccountView::unavailable() }
         };
+        if completed {
+            self.start_switch_sign_in();
+        }
         Some(self.view.clone())
     }
 
@@ -2519,17 +2521,9 @@ pub(crate) fn countdown(expires_at: Timestamp, now_unix: u64) -> String {
     solidcraft_ui_egui::account::countdown(expires_at, now_unix)
 }
 
-/// Take the completed explicit sign-in the window has not announced yet, once. The panel keeps
-/// its **Signed in as …** confirmation when it is open; a completion with the panel closed is
-/// announced through the status surface instead.
+/// Take the completed explicit sign-in once, so the host can request window attention.
 pub fn take_signed_in_event(app: &mut SolveApp) -> bool {
     app.account.take_signed_in_event()
-}
-
-/// The catalog message for a completed sign-in that found the account panel closed. It never
-/// carries the email: status text can reach the scenario and control channel and the logs.
-pub(crate) fn signed_in_status(app: &SolveApp) -> Option<&'static str> {
-    (!app.account.panel_visible()).then_some("account.signed_in_confirmation")
 }
 
 impl AccountPort for DesktopAccountPort {
@@ -2653,23 +2647,19 @@ impl AccountPort for DesktopAccountPort {
         self.begin_sign_in(false)
     }
 
-    fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
-        // The intent belongs to the press, not to the moment the worker returns.
-        let at = Instant::now();
+    fn sign_in_with_browser(&mut self, pressed_at: Instant) -> Result<(), Refusal> {
         self.begin_sign_in(false)?;
-        // `sign_in` cleared the old attempt's intent at the new attempt's fence; this press owns
-        // exactly one intent for the attempt it just started.
-        self.open_when_ready = Some((self.login_attempt, at));
+        // `begin_sign_in` advances the attempt fence before this press installs its intent.
+        self.open_when_ready = Some((self.login_attempt, pressed_at));
         Ok(())
     }
 
-    fn retry_sign_in(&mut self, browser: bool) -> Result<(), Refusal> {
+    fn retry_sign_in(&mut self, pressed_at: Option<Instant>) -> Result<(), Refusal> {
         // Only the panel's Try again reaches this call, so only it may carry a switch attempt's
         // revoked account context. The intent still follows the trusted press.
-        let at = Instant::now();
         self.begin_sign_in(true)?;
-        if browser {
-            self.open_when_ready = Some((self.login_attempt, at));
+        if let Some(pressed_at) = pressed_at {
+            self.open_when_ready = Some((self.login_attempt, pressed_at));
         }
         Ok(())
     }
@@ -2684,6 +2674,8 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
+        // A cancel press withdraws permission to open the browser even if promotion refuses it.
+        self.open_when_ready = None;
         if self.view.sign_out_pending || self.view.sign_out_error.is_some() {
             return Err(account_unavailable("sign-out cleanup has not been confirmed"));
         }
@@ -2715,16 +2707,17 @@ impl AccountPort for DesktopAccountPort {
         if self.cleanup_confirmed().is_err() {
             return self.poll_cleanup().map(|view| self.decorated(view));
         }
-        let mut view = self.poll_cleanup().or_else(|| self.poll_identity());
-        if self.start_switch_sign_in() {
-            view = Some(self.view.clone());
-        }
+        let view = self.poll_cleanup().or_else(|| self.poll_identity());
         let credits_changed = self.poll_credits();
         match view {
             Some(view) => Some(self.decorated(view)),
             None if credits_changed => Some(self.decorated(self.view.clone())),
             None => None,
         }
+    }
+
+    fn finish_actions(&mut self) -> Option<AccountView> {
+        self.open_due_sign_in_page().then(|| self.view())
     }
 
     fn sign_out(&mut self) -> Result<(), Refusal> {
@@ -2735,8 +2728,8 @@ impl AccountPort for DesktopAccountPort {
         self.start_switch_account(None)
     }
 
-    fn switch_account_with_browser(&mut self) -> Result<(), Refusal> {
-        self.start_switch_account(Some(Instant::now()))
+    fn switch_account_with_browser(&mut self, pressed_at: Instant) -> Result<(), Refusal> {
+        self.start_switch_account(Some(pressed_at))
     }
 
     fn delete_account_guide(&self) -> DeleteAccountGuide {
@@ -2800,15 +2793,27 @@ impl DesktopAccountPort {
 
     /// Consume the attempt's one-time intent and open its verified page. The intent is spent even
     /// if the launch fails, so a later tick or a failed press can never open it a second time.
-    fn open_due_sign_in_page(&mut self) {
-        let Some((attempt, _)) = self.open_when_ready.take() else { return };
-        if attempt != self.login_attempt || self.view.sign_in_browser_opened {
-            return;
+    fn open_due_sign_in_page(&mut self) -> bool {
+        let Some((attempt, pressed_at)) = self.open_when_ready else { return false };
+        if attempt != self.login_attempt || self.view.sign_in_state != SignInState::Waiting || self.view.sign_in_browser_opened {
+            return false;
         }
-        let Some(prompt) = self.view.sign_in_prompt.clone() else { return };
-        if self.launch_sign_in_page(&prompt).is_ok() {
+        let Ok(status) = self.login_status.try_lock() else { return false };
+        let Some(prompt) = status.prompt.as_ref() else { return false };
+        if status.attempt != attempt || status.phase != LoginPhase::Waiting || self.view.sign_in_prompt.as_ref() != Some(prompt) {
+            return false;
+        }
+        // Hold the attempt fence across the launch so a terminal worker result cannot replace
+        // this challenge between the last check and the browser call.
+        self.open_when_ready = None;
+        if !status.challenge_received_at.is_some_and(|received_at| auto_open_due(pressed_at, received_at)) {
+            return false;
+        }
+        if self.launch_sign_in_page(prompt).is_ok() {
             self.view.sign_in_browser_opened = true;
+            return true;
         }
+        false
     }
 
     /// Revoke the signed-in account and remember the one switch attempt that must follow it.
@@ -2823,29 +2828,9 @@ impl DesktopAccountPort {
         Ok(())
     }
 
-    /// Start the sign-in behind a successful **Switch account** press once its cleanup confirms.
-    /// A failed cleanup starts nothing and leaves the existing sign-out-failed flow in place.
-    fn start_switch_sign_in(&mut self) -> bool {
-        let Some(pending) = self.switch_pending.take() else { return false };
-        match self.cleanup.try_lock() {
-            Ok(status) if status.pending.is_some() => {
-                // The revocation worker is still deleting the old credentials.
-                self.switch_pending = Some(pending);
-                return false;
-            }
-            Ok(status) if status.error.is_some() => {
-                self.switch_retry = None;
-                return false;
-            }
-            Ok(_) => {}
-            Err(_) => {
-                self.switch_pending = Some(pending);
-                return false;
-            }
-        }
-        if self.logout != StartupLogout::Clear {
-            return false;
-        }
+    /// Start the sign-in behind a **Switch account** press when adopting successful cleanup.
+    fn start_switch_sign_in(&mut self) {
+        let Some(pending) = self.switch_pending.take() else { return };
         // A fresh switch carries its own revoked id and never adopts a retained retry context.
         match self.start_sign_in(false) {
             Ok(()) => {
@@ -2855,11 +2840,9 @@ impl DesktopAccountPort {
                 if let Some(account) = pending.account {
                     self.switch_from = Some((self.login_attempt, account));
                 }
-                true
             }
             Err(_) => {
                 solidcraft_engine::note!("account: the sign-in after an account switch did not start");
-                false
             }
         }
     }
@@ -5973,34 +5956,6 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_panel_confirms_through_status_without_the_email() {
-        let (mut app, view) = movable_account_app();
-        app.account.process_actions();
-        complete_sign_in(&mut view.lock().unwrap());
-        app.account.process_actions();
-        assert!(take_signed_in_event(&mut app));
-        let id = signed_in_status(&app).expect("a completion with the panel closed uses the status surface");
-        let text = app.tr(id);
-        assert!(!text.contains('@'), "the status text carries no email: {text:?}");
-        assert!(!text.contains("name@example.com"), "the status text never carries the display email");
-        assert!(!app.account.signed_in_confirmation(), "the confirmation waits for the panel, not the status");
-    }
-
-    #[test]
-    fn an_open_panel_keeps_the_confirmation_instead_of_the_status() {
-        let (mut app, view) = movable_account_app();
-        app.account.process_actions();
-        app.account.set_panel_visible(true);
-        complete_sign_in(&mut view.lock().unwrap());
-        app.account.process_actions();
-        assert!(take_signed_in_event(&mut app));
-        assert!(signed_in_status(&app).is_none(), "the open panel shows the confirmation itself");
-        assert!(app.account.signed_in_confirmation(), "the open panel keeps the confirmation until it closes");
-        app.account.set_panel_visible(false);
-        assert!(!app.account.signed_in_confirmation(), "closing the panel clears the confirmation");
-    }
-
-    #[test]
     fn a_persisted_provider_login_alone_never_restores_a_scope() {
         let store = TestStore::default();
         let session = CredentialSession::new(Box::new(store.clone()));
@@ -7577,6 +7532,133 @@ mod tests {
         assert!(!auto_open_due(intent_at, intent_at + Duration::from_secs(60)));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn account_browser_launcher_suppresses_child_diagnostics() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const CHILD: &str = "INTCAD_TEST_BROWSER_LAUNCH_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            SystemBrowserLauncher.open("https://auth.example/device?user_code=TEST-CODE", "https://auth.example").unwrap();
+            return;
+        }
+
+        let scratch = IdentityScratch::new();
+        let opener = scratch.0.join("xdg-open");
+        fs::write(
+            &opener,
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$1\"\n\
+             printf '%s\\n' \"$1\" >&2\n\
+             if [ /proc/self/fd/0 -ef /dev/null ]; then : > stdin-null; fi\n\
+             : > launched\n",
+        )
+        .unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "account::tests::account_browser_launcher_suppresses_child_diagnostics", "--nocapture"])
+            .current_dir(&scratch.0)
+            .env("PATH", &scratch.0)
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        wait_until("the launcher fixture ran", || scratch.0.join("launched").is_file());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("TEST-CODE"), "launcher stdout must not carry the code");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("TEST-CODE"), "launcher stderr must not carry the code");
+        assert!(scratch.0.join("stdin-null").is_file(), "the launcher cannot read the app's stdin");
+    }
+
+    #[test]
+    fn account_browser_window_uses_code_arrival_even_when_polling_is_late() {
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let mut port = login_port(browser.clone(), runner, &store);
+        let pressed_at = Instant::now() - Duration::from_millis(15_400);
+        port.sign_in_with_browser(pressed_at).unwrap();
+        wait_until("worker published the challenge", || port.login_status.lock().unwrap().phase == LoginPhase::Waiting);
+        port.login_status.lock().unwrap().challenge_received_at = Some(pressed_at + Duration::from_millis(14_500));
+        port.poll();
+        port.finish_actions();
+        port.finish_actions();
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        port.shutdown();
+        assert_eq!(opened, 1, "a challenge received within the press window can open after the observation deadline");
+    }
+
+    #[test]
+    fn account_browser_window_starts_at_press_even_if_dispatch_is_delayed() {
+        use solidcraft_ui_egui::account::{Action, State};
+
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let port = login_port(browser.clone(), runner, &store);
+        let worker_status = Arc::clone(&port.login_status);
+        let mut state = State::with_port(Box::new(port));
+        let pressed_at = Instant::now() - Duration::from_secs(16);
+        state.request(Action::SignInWithBrowser { pressed_at });
+        state.process_actions();
+        wait_until("worker published the challenge", || worker_status.lock().unwrap().phase == LoginPhase::Waiting);
+        state.process_actions();
+        assert_eq!(state.view().sign_in_state, SignInState::Waiting, "the delayed dispatch still starts sign-in");
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        state.shutdown();
+        assert_eq!(opened, 0, "the provider responded after the press window had closed");
+    }
+
+    #[test]
+    fn account_cancel_queued_as_the_code_arrives_prevents_auto_open() {
+        use solidcraft_ui_egui::account::{Action, State};
+
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let mut port = login_port(browser.clone(), runner, &store);
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_until("worker published the challenge", || port.login_status.lock().unwrap().phase == LoginPhase::Waiting);
+        let mut state = State::with_port(Box::new(port));
+        state.request(Action::CancelSignIn);
+        state.process_actions();
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        state.shutdown();
+        assert_eq!(opened, 0, "the queued cancel spends the attempt before it can launch");
+        assert_eq!(state.view().sign_in_state, SignInState::Idle);
+    }
+
+    #[test]
+    fn account_switch_starts_when_cleanup_completes_after_pending_check() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            port.poll();
+            port.view().signed_in
+        });
+        port.switch_account().unwrap();
+        wait_for_cleanup(&port);
+        // Reproduce the early-return path in poll: it already saw cleanup as pending when the
+        // completion arrived, so its only action this tick is to adopt that cleanup.
+        let view = port.poll_cleanup().unwrap();
+        drop(release);
+        port.shutdown();
+        assert_eq!(view.sign_in_state, SignInState::Starting);
+    }
+
     #[test]
     fn trusted_sign_in_opens_the_browser_once_when_the_code_arrives() {
         let opener = RecordingOpener::default();
@@ -7587,16 +7669,18 @@ mod tests {
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
 
-        port.sign_in_with_browser().unwrap();
+        port.sign_in_with_browser(Instant::now()).unwrap();
         wait_until("the provider code", || {
             let _ = AccountPort::poll(&mut port);
-            port.view().sign_in_prompt.is_some()
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
         });
         let urls = opener.urls();
         assert_eq!(urls.len(), 1, "one trusted press opens the browser once");
         assert_eq!(urls[0], "https://auth.example/device?user_code=BCDF-GHJK", "the opened page carries the code");
         assert!(port.view().sign_in_browser_opened, "the waiting panel can say Open page again");
         let _ = AccountPort::poll(&mut port);
+        let _ = port.finish_actions();
         assert_eq!(opener.urls().len(), 1, "later ticks do not open the page again");
 
         release.send(()).unwrap();
@@ -7638,7 +7722,7 @@ mod tests {
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
 
-        port.sign_in_with_browser().unwrap();
+        port.sign_in_with_browser(Instant::now()).unwrap();
         wait_until("the provider code", || matches!(port.login_status.lock().unwrap().phase, LoginPhase::Waiting));
         AccountPort::cancel_sign_in(&mut port).unwrap();
         let _ = AccountPort::poll(&mut port);
@@ -7674,7 +7758,7 @@ mod tests {
         assert_eq!(port.login_attempt, 0, "a restored session has no explicit sign-in attempt");
         let revoked = port.view().account_label.clone();
 
-        port.switch_account_with_browser().unwrap();
+        port.switch_account_with_browser(Instant::now()).unwrap();
         assert_eq!(port.take_lifecycle_event(), Some(LifecycleEvent::AccountSwitched));
         wait_for_cleanup(&port);
         wait_until("the switch sign-in attempt", || {
@@ -7683,7 +7767,8 @@ mod tests {
         });
         wait_until("the switch sign-in code", || {
             let _ = port.poll();
-            port.view().sign_in_prompt.is_some()
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
         });
         assert!(port.view().switch_account_pending, "the waiting panel shows the switch hint");
         assert!(port.view().sign_in_browser_opened, "the switch press carries the same browser intent");
@@ -7741,7 +7826,7 @@ mod tests {
             port.view().signed_in
         });
 
-        port.switch_account_with_browser().unwrap();
+        port.switch_account_with_browser(Instant::now()).unwrap();
         wait_for_cleanup(&port);
         assert!(port.view().sign_out_pending, "the switch cleanup still owns the view");
         // `sign_out` is the same port path the panel's Retry sign out uses.
@@ -7769,7 +7854,7 @@ mod tests {
         });
 
         store.fail_delete.store(true, Ordering::SeqCst);
-        port.switch_account_with_browser().unwrap();
+        port.switch_account_with_browser(Instant::now()).unwrap();
         wait_until("the failed cleanup", || {
             let _ = port.poll();
             port.cleanup.lock().unwrap().error.is_some()
@@ -7814,7 +7899,7 @@ mod tests {
         });
         let revoked = port.view().account_label.clone();
 
-        port.switch_account_with_browser().unwrap();
+        port.switch_account_with_browser(Instant::now()).unwrap();
         wait_for_cleanup(&port);
         wait_until("the expired switch attempt", || {
             let _ = port.poll();
@@ -7823,10 +7908,11 @@ mod tests {
         let opened_before = opener.urls().len();
 
         // The panel's Try again is the explicit retry path.
-        port.retry_sign_in(true).unwrap();
+        port.retry_sign_in(Some(Instant::now())).unwrap();
         wait_until("the retried switch prompt", || {
             let _ = port.poll();
-            port.view().sign_in_prompt.is_some()
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
         });
         assert!(port.view().switch_account_pending, "the retry keeps the switch hint");
         release.send(()).unwrap();
@@ -7863,7 +7949,7 @@ mod tests {
             });
             let revoked = port.view().account_label.clone();
 
-            port.switch_account_with_browser().unwrap();
+            port.switch_account_with_browser(Instant::now()).unwrap();
             wait_for_cleanup(&port);
             wait_until("the expired switch attempt", || {
                 let _ = port.poll();
@@ -7873,13 +7959,15 @@ mod tests {
 
             // A Chat/Review prompt press is a fresh start, not the panel's Try again.
             if with_browser {
-                port.sign_in_with_browser().unwrap();
+                port.sign_in_with_browser(Instant::now()).unwrap();
             } else {
                 port.sign_in().unwrap();
             }
             wait_until("the prompt-style sign-in code", || {
                 let _ = port.poll();
-                port.view().sign_in_prompt.is_some()
+                let _ = port.finish_actions();
+                let view = port.view();
+                view.sign_in_prompt.is_some() && (!with_browser || view.sign_in_browser_opened)
             });
             assert!(
                 !port.view().switch_account_pending,
@@ -7931,7 +8019,7 @@ mod tests {
         });
         let revoked = port.view().account_label.clone();
 
-        port.switch_account_with_browser().unwrap();
+        port.switch_account_with_browser(Instant::now()).unwrap();
         wait_for_cleanup(&port);
         wait_until("the expired switch attempt", || {
             let _ = port.poll();
@@ -7949,13 +8037,13 @@ mod tests {
                 working(task)
             }
         });
-        let error = port.retry_sign_in(true).unwrap_err();
+        let error = port.retry_sign_in(Some(Instant::now())).unwrap_err();
         assert_eq!(error.code, RefusalCode::AuthUnavailable);
         assert!(port.view().sign_in_state == SignInState::Failed, "the panel still offers Try again");
         assert_eq!(port.switch_retry, revoked, "the failed retry keeps the revoked account id");
         assert!(port.open_when_ready.is_none(), "a failed retry leaves no browser intent");
 
-        port.retry_sign_in(true).unwrap();
+        port.retry_sign_in(Some(Instant::now())).unwrap();
         wait_until("the retried switch prompt", || {
             let _ = port.poll();
             port.view().sign_in_prompt.is_some()

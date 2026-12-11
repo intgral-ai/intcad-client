@@ -755,6 +755,7 @@ fn capture_unless_busy(app: &mut SolveApp, ctx: &egui::Context, dialog: Option<&
     if !busy {
         draft.note = "Capturing the current app view locally…".into();
     }
+    crate::account::close_account_panel(ctx);
     let now = crate::now_ms();
     app.issue_report.pending = Some(Pending {
         token,

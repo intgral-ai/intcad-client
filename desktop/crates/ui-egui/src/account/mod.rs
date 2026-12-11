@@ -12,11 +12,12 @@ mod panel;
 pub(crate) mod tests;
 
 use intcad_entitlement::{AccountService, AuthenticatedHostScope, MonotonicClock, Refusal, RefusalCode};
+use web_time::Instant;
 
 pub use panel::{PromptContext, show_product_prompt};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::has_product_prompt;
-pub(crate) use panel::{account_button, account_button_width, take_prompt_focus_return};
+pub(crate) use panel::{account_button, account_button_width, close_account_panel, take_prompt_focus_return};
 // The Assistant page, on desktop only, says a refusal when it shows it (#122).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use panel::refusal_id;
@@ -41,11 +42,11 @@ pub enum Action {
     SignIn,
     /// Start a sign-in and remember one browser intent for this attempt. Only a trusted platform
     /// activation may ask for this; a scenario or synthetic press starts a plain [`Action::SignIn`].
-    SignInWithBrowser,
+    SignInWithBrowser { pressed_at: Instant },
     /// Retry a failed or expired attempt. Only the account panel's **Try again** asks for this,
-    /// so the host may carry a switch attempt's revoked account context into the retry. `browser`
-    /// is true only when the press was a trusted platform activation.
-    RetrySignIn { browser: bool },
+    /// so the host may carry a switch attempt's revoked account context into the retry. Only a
+    /// trusted platform activation carries a press time.
+    RetrySignIn { pressed_at: Option<Instant> },
     /// Open the system browser at the current verification address. A trusted press's one-time
     /// intent opens this page automatically when the code arrives; this action is the person's
     /// explicit **Open page again** / **Open sign-in page** press and keeps the trusted-click gate.
@@ -57,7 +58,7 @@ pub enum Action {
     SwitchAccount,
     /// Revoke the signed-in account and start a new sign-in that may open its verified page when
     /// the code arrives. Only a trusted platform activation may ask for this.
-    SwitchAccountWithBrowser,
+    SwitchAccountWithBrowser { pressed_at: Instant },
     /// The account panel became visible; the host may refresh a stale credit snapshot.
     PanelOpened,
     /// The person explicitly asked for fresh credits.
@@ -338,14 +339,17 @@ pub trait AccountPort: Send + Sync {
     /// Start a sign-in and open its verified page once the provider code arrives. The caller has
     /// checked that the press was a trusted platform activation. Default: no browser of its own,
     /// so a port without one behaves like [`AccountPort::sign_in`].
-    fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
+    fn sign_in_with_browser(&mut self, _pressed_at: Instant) -> Result<(), Refusal> {
         self.sign_in()
     }
     /// Retry a failed or expired attempt from the account panel. Only this call may carry a
-    /// switch attempt's revoked account context; `browser` is true only for a trusted platform
-    /// activation. Default: the corresponding fresh start.
-    fn retry_sign_in(&mut self, browser: bool) -> Result<(), Refusal> {
-        if browser { self.sign_in_with_browser() } else { self.sign_in() }
+    /// switch attempt's revoked account context; only a trusted activation carries a press time.
+    /// Default: the corresponding fresh start.
+    fn retry_sign_in(&mut self, pressed_at: Option<Instant>) -> Result<(), Refusal> {
+        match pressed_at {
+            Some(pressed_at) => self.sign_in_with_browser(pressed_at),
+            None => self.sign_in(),
+        }
     }
     /// Open the browser at the current provider-issued verification address. Default: no browser.
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
@@ -360,11 +364,15 @@ pub trait AccountPort: Send + Sync {
     fn poll(&mut self) -> Option<AccountView> {
         None
     }
+    /// After queued actions have run, spend any still-valid one-time browser intent.
+    fn finish_actions(&mut self) -> Option<AccountView> {
+        None
+    }
     fn sign_out(&mut self) -> Result<(), Refusal>;
     fn switch_account(&mut self) -> Result<(), Refusal>;
     /// Revoke and start the switch sign-in with one browser intent. The caller has checked that
     /// the press was a trusted platform activation. Default: no browser intent.
-    fn switch_account_with_browser(&mut self) -> Result<(), Refusal> {
+    fn switch_account_with_browser(&mut self, _pressed_at: Instant) -> Result<(), Refusal> {
         self.switch_account()
     }
     fn delete_account_guide(&self) -> DeleteAccountGuide;
@@ -456,9 +464,17 @@ pub struct State {
     signed_in_event: bool,
     /// The panel's **Signed in as …** confirmation; it lasts until the panel closes or a new
     /// attempt starts.
-    signed_in_confirmation: bool,
-    /// The account panel painted in the last frame.
-    panel_visible: bool,
+    confirmation: Confirmation,
+    /// The confirmation was drawn on this pass, outside popup sizing.
+    confirmation_drawn: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Confirmation {
+    #[default]
+    None,
+    Pending,
+    Presented,
 }
 
 impl Default for AccountView {
@@ -472,13 +488,13 @@ impl Default for AccountView {
 /// announces, and the panel keeps its confirmation until it closes or a new attempt starts. A
 /// restored or re-verified saved sign-in (`Recovering`/`PendingVerification`) is not a new
 /// sign-in and shows no confirmation.
-fn adopt_view(current: &mut AccountView, event: &mut bool, confirmation: &mut bool, next: AccountView) {
+fn adopt_view(current: &mut AccountView, event: &mut bool, confirmation: &mut Confirmation, next: AccountView) {
     if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() {
         *event = true;
-        *confirmation = true;
+        *confirmation = Confirmation::Pending;
     }
     if !next.signed_in || next.sign_in_state.pending() {
-        *confirmation = false;
+        *confirmation = Confirmation::None;
     }
     *current = next;
 }
@@ -524,8 +540,8 @@ impl State {
             notice: None,
             startup_waiting,
             signed_in_event: false,
-            signed_in_confirmation: false,
-            panel_visible: false,
+            confirmation: Confirmation::None,
+            confirmation_drawn: false,
         }
     }
 
@@ -547,8 +563,8 @@ impl State {
         self.pending.clear();
         self.notice = None;
         self.signed_in_event = false;
-        self.signed_in_confirmation = false;
-        self.panel_visible = false;
+        self.confirmation = Confirmation::None;
+        self.confirmation_drawn = false;
     }
 
     /// No web build may install an account port, even through a shared host entry point.
@@ -573,19 +589,19 @@ impl State {
     /// Enqueue an explicit action. Rendering calls this and nothing else; repeated clicks on a
     /// pending action are ignored so one gesture starts one request.
     pub fn request(&mut self, action: Action) {
-        if self.port.is_none() || self.pending.contains(&action) {
+        if self.port.is_none() || self.pending.iter().any(|queued| std::mem::discriminant(queued) == std::mem::discriminant(&action)) {
             return;
         }
         if matches!(
             action,
             Action::SignIn
-                | Action::SignInWithBrowser
+                | Action::SignInWithBrowser { .. }
                 | Action::RetrySignIn { .. }
                 | Action::SwitchAccount
-                | Action::SwitchAccountWithBrowser
+                | Action::SwitchAccountWithBrowser { .. }
         ) {
             // A new attempt replaces the confirmation of the sign-in it follows.
-            self.signed_in_confirmation = false;
+            self.confirmation = Confirmation::None;
         }
         self.pending.push(action);
     }
@@ -610,7 +626,7 @@ impl State {
         adopt_view(
             &mut self.view,
             &mut self.signed_in_event,
-            &mut self.signed_in_confirmation,
+            &mut self.confirmation,
             port.poll().unwrap_or_else(|| port.view()),
         );
         self.guide = Some(port.delete_account_guide());
@@ -618,7 +634,7 @@ impl State {
             match action {
                 Action::RefreshStatus => match port.refresh_status() {
                     Ok(view) => {
-                        adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.signed_in_confirmation, view);
+                        adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.confirmation, view);
                         self.guide = Some(port.delete_account_guide());
                         self.notice = None;
                     }
@@ -628,12 +644,12 @@ impl State {
                     let result = port.sign_in();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
-                Action::SignInWithBrowser => {
-                    let result = port.sign_in_with_browser();
+                Action::SignInWithBrowser { pressed_at } => {
+                    let result = port.sign_in_with_browser(pressed_at);
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
-                Action::RetrySignIn { browser } => {
-                    let result = port.retry_sign_in(browser);
+                Action::RetrySignIn { pressed_at } => {
+                    let result = port.retry_sign_in(pressed_at);
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
                 Action::OpenSignInBrowser => {
@@ -652,8 +668,8 @@ impl State {
                     let result = port.switch_account();
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
-                Action::SwitchAccountWithBrowser => {
-                    let result = port.switch_account_with_browser();
+                Action::SwitchAccountWithBrowser { pressed_at } => {
+                    let result = port.switch_account_with_browser(pressed_at);
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
                 Action::PanelOpened => {
@@ -661,7 +677,7 @@ impl State {
                     adopt_view(
                         &mut self.view,
                         &mut self.signed_in_event,
-                        &mut self.signed_in_confirmation,
+                        &mut self.confirmation,
                         port.poll().unwrap_or_else(|| port.view()),
                     );
                     self.guide = Some(port.delete_account_guide());
@@ -671,12 +687,15 @@ impl State {
                     adopt_view(
                         &mut self.view,
                         &mut self.signed_in_event,
-                        &mut self.signed_in_confirmation,
+                        &mut self.confirmation,
                         port.poll().unwrap_or_else(|| port.view()),
                     );
                     self.guide = Some(port.delete_account_guide());
                 }
             }
+        }
+        if let Some(view) = port.finish_actions() {
+            adopt_view(&mut self.view, &mut self.signed_in_event, &mut self.confirmation, view);
         }
         self.startup_waiting = port.startup_waiting();
     }
@@ -693,39 +712,28 @@ impl State {
         self.startup_waiting
     }
 
-    /// Take the completed explicit sign-in the window has not announced, once. A completion with
-    /// the panel closed also ends the panel confirmation, because the host announces that case
-    /// through the status surface instead.
+    /// Take the completed explicit sign-in once, so the host can request window attention.
     pub fn take_signed_in_event(&mut self) -> bool {
-        if !self.signed_in_event {
-            return false;
-        }
-        self.signed_in_event = false;
-        if !self.panel_visible {
-            self.signed_in_confirmation = false;
-        }
-        true
+        std::mem::take(&mut self.signed_in_event)
     }
 
     /// Whether the signed-in panel shows its **Signed in as …** confirmation. It lasts until the
     /// panel closes or a new attempt starts.
     pub fn signed_in_confirmation(&self) -> bool {
-        self.signed_in_confirmation
+        self.confirmation != Confirmation::None
     }
 
-    /// Whether the account panel painted in the last frame. The host uses it to choose between
-    /// the panel's confirmation and the status surface.
-    pub fn panel_visible(&self) -> bool {
-        self.panel_visible
+    fn confirmation_drawn(&mut self) {
+        self.confirmation_drawn = true;
     }
 
-    /// Record whether the account panel painted in this frame. Closing the panel ends the
-    /// confirmation of a sign-in that completed while it was open.
-    pub fn set_panel_visible(&mut self, visible: bool) {
-        self.panel_visible = visible;
-        if !visible {
-            self.signed_in_confirmation = false;
+    /// Resolve the status fallback after the current UI pass knows what it presented.
+    pub(crate) fn finish_confirmation_frame(&mut self) -> bool {
+        if std::mem::take(&mut self.confirmation_drawn) && self.signed_in_confirmation() {
+            self.confirmation = Confirmation::Presented;
+            return false;
         }
+        std::mem::take(&mut self.confirmation) == Confirmation::Pending
     }
 
     /// Drain the host's end-of-session event after [`State::process_actions`], never from a
@@ -736,7 +744,7 @@ impl State {
     /// even when the action itself surfaced a storage refusal.
     pub fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
         let event = self.port.as_mut()?.take_lifecycle_event()?;
-        self.signed_in_confirmation = false;
+        self.confirmation = Confirmation::None;
         if let Some(port) = self.port.as_ref() {
             self.view = port.view();
             self.guide = Some(port.delete_account_guide());

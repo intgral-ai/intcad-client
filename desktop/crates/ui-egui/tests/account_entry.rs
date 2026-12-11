@@ -8,6 +8,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use intcad_entitlement::Refusal;
 use intcad_entitlement::RefusalCode;
@@ -57,14 +58,14 @@ impl AccountPort for ScriptPort {
         Ok(())
     }
 
-    fn sign_in_with_browser(&mut self) -> Result<(), Refusal> {
+    fn sign_in_with_browser(&mut self, _pressed_at: Instant) -> Result<(), Refusal> {
         self.record("sign_in_with_browser");
         self.view.lock().unwrap().sign_in_state = SignInState::Starting;
         Ok(())
     }
 
-    fn retry_sign_in(&mut self, browser: bool) -> Result<(), Refusal> {
-        self.record(if browser { "retry_sign_in_with_browser" } else { "retry_sign_in" });
+    fn retry_sign_in(&mut self, pressed_at: Option<Instant>) -> Result<(), Refusal> {
+        self.record(if pressed_at.is_some() { "retry_sign_in_with_browser" } else { "retry_sign_in" });
         self.view.lock().unwrap().sign_in_state = SignInState::Starting;
         Ok(())
     }
@@ -92,7 +93,7 @@ impl AccountPort for ScriptPort {
         Ok(())
     }
 
-    fn switch_account_with_browser(&mut self) -> Result<(), Refusal> {
+    fn switch_account_with_browser(&mut self, _pressed_at: Instant) -> Result<(), Refusal> {
         self.record("switch_account_with_browser");
         Ok(())
     }
@@ -905,6 +906,23 @@ fn a_switch_attempt_asks_to_sign_out_on_the_page_first() {
     assert!(!painted(&h, hint), "a plain attempt shows no switch hint");
 }
 
+#[test]
+fn waiting_instructions_and_code_are_accessible() {
+    for (code_in_page, instruction) in [
+        (true, "Your browser shows this code. Check that it matches, then confirm there."),
+        (false, "Enter this code on the page"),
+    ] {
+        let mut view = waiting_view(code_in_page);
+        view.switch_account_pending = true;
+        let (mut h, _, _) = harness(view, 800.0);
+        open_panel(&mut h);
+        let instruction = h.widget(instruction).expect("waiting instruction has a semantic label");
+        let hint = h.widget("If the page signs you in as the same account, sign out on that page first.").expect("switch hint has a label");
+        let code = h.widget("ABCD-1234").expect("the code is exposed as a separate value");
+        assert!(instruction[1] < hint[1] && hint[1] < code[1]);
+    }
+}
+
 /// Move a view into the signed-in state the panel shows after a completed sign-in.
 fn signed_in(view: &mut AccountView) {
     view.signed_in = true;
@@ -987,6 +1005,146 @@ fn a_switch_that_returns_the_same_account_says_still() {
         view.same_account_returned = true;
     });
     assert!(painted(&h, "Still signed in as name@example.com"), "a switch that returns the same account says so");
+}
+
+#[test]
+fn a_switch_that_returns_the_same_account_can_confirm_without_an_email() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    set_view(&mut h, &view, |view| {
+        signed_in(view);
+        view.same_account_returned = true;
+        view.account_email = None;
+    });
+    assert!(h.widget("Still signed in to the same account.").is_some());
+    set_view(&mut h, &view, |view| view.account_email = Some("name@example.com".into()));
+    assert!(h.widget("Still signed in as name@example.com").is_some());
+}
+
+#[test]
+fn a_completion_on_the_escape_frame_confirms_in_status() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    open_panel(&mut h);
+    signed_in(&mut view.lock().unwrap());
+    h.app.account.process_actions();
+    assert!(h.app.account.take_signed_in_event());
+    h.call("ui.key", json!({"key": "Escape"}));
+    h.frames(2);
+    assert!(!painted(&h, "Signed in as name@example.com"));
+    assert_eq!(h.app.status.as_ref().map(|status| status.0.as_str()), Some("Signed in to your Intcad account."));
+}
+
+#[test]
+fn a_completion_with_the_panel_closed_confirms_in_status_without_the_email() {
+    let (mut h, view, _) = harness(AccountView::signed_out(), 800.0);
+    set_view(&mut h, &view, signed_in);
+    assert_eq!(h.app.status.as_ref().map(|status| status.0.as_str()), Some("Signed in to your Intcad account."));
+    open_panel(&mut h);
+    assert!(!painted(&h, "Signed in as name@example.com"), "the status already confirmed the completed attempt");
+}
+
+#[test]
+fn issue_report_capture_closes_the_account_panel() {
+    let (mut h, _, _) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    assert!(painted(&h, "ABCD-1234"));
+    let popup = egui::Id::new("titlebar:account").with("popup");
+    assert!(egui::Popup::is_id_open(&h.ctx, popup));
+    solidcraft_ui_egui::issue_report::begin(&mut h.app, &h.ctx, None, None);
+    assert!(!egui::Popup::is_id_open(&h.ctx, popup), "the report closes the popup before requesting the screenshot");
+    h.frames(3);
+    assert!(!painted(&h, "ABCD-1234"), "the account code cannot appear in the report capture");
+}
+
+#[test]
+fn retry_waits_until_the_port_reports_expiry() {
+    let (mut h, view, calls) = harness(waiting_view_at(true, Timestamp(0)), 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:sign_in").is_none(), "the worker is still waiting and would refuse retry");
+    set_view(&mut h, &view, |view| {
+        view.sign_in_state = SignInState::Expired;
+        view.sign_in_prompt = None;
+    });
+    click(&mut h, "account:sign_in");
+    tick(&mut h, 2);
+    assert!(calls.lock().unwrap().contains(&"retry_sign_in"));
+    assert_eq!(h.app.account.view().sign_in_state, SignInState::Starting);
+}
+
+fn focus_button(h: &mut Harness, rect: egui::Rect) -> egui::Id {
+    let target_node = h
+        .output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(id, node)| {
+            let bounds = node.bounds()?;
+            (node.role() == egui::accesskit::Role::Button
+                && (bounds.x0 + bounds.x1) as f32 / 2.0 == rect.center().x
+                && (bounds.y0 + bounds.y1) as f32 / 2.0 == rect.center().y)
+                .then_some(*id)
+        })
+        .expect("the button has an accessibility node");
+    h.frame_with(vec![egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Focus,
+        target_node,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        data: None,
+    })]);
+    let id = h.ctx.memory(|memory| memory.focused()).expect("the button is focused");
+    assert_eq!(h.ctx.read_response(id).unwrap().rect, rect);
+    id
+}
+
+#[test]
+fn holding_enter_does_not_reopen_the_browser() {
+    let (mut h, _, calls) = harness(waiting_view(true), 800.0);
+    open_panel(&mut h);
+    focus_button(&mut h, scenario::rect_of("account:sign_in_browser").unwrap());
+    let press = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame_with(vec![press.clone()]);
+    h.app.account.process_actions();
+    h.frame_with(vec![press]); // A second key-down with no intervening release is auto-repeat.
+    h.app.account.process_actions();
+    assert_eq!(calls.lock().unwrap().iter().filter(|&&call| call == "open_sign_in_browser").count(), 1);
+}
+
+#[test]
+fn contextual_keyboard_open_transfers_and_restores_focus() {
+    for (context, open) in [("agent_chat", open_chat as fn(&mut Harness)), ("review", open_review)] {
+        for pending in [false, true] {
+            let view = if pending { waiting_view(true) } else { AccountView::signed_out() };
+            let (mut h, _, _) = harness(view, 1400.0);
+            open(&mut h);
+            let action = if pending { "show_sign_in" } else { "sign_in" };
+            let origin = scenario::rect_of(&format!("{context}:{action}")).expect("the contextual button is shown");
+            let focused = |h: &Harness| h.ctx.memory(|memory| memory.focused()).and_then(|id| h.ctx.read_response(id));
+            let origin_id = focus_button(&mut h, origin);
+            h.call("ui.key", json!({"key": "Enter"}));
+            for _ in 0..3 {
+                tick(&mut h, 1);
+            }
+            let control = if pending { "account:sign_in_browser" } else { "account:sign_in_cancel" };
+            let rect = scenario::rect_of(control).unwrap_or_else(|| panic!("{context}:{action} opens the panel with {control}"));
+            assert!(focused(&h).is_some_and(|response| response.rect == rect), "{context}:{action} transfers focus to {control}");
+            h.call("ui.key", json!({"key": "Escape"}));
+            tick(&mut h, 2);
+            assert!(scenario::handle_at(control).is_none());
+            let returned = if pending { origin } else { scenario::rect_of(&format!("{context}:show_sign_in")).unwrap() };
+            if pending {
+                assert_eq!(focused(&h).map(|response| response.id), Some(origin_id));
+            }
+            assert!(focused(&h).is_some_and(|response| response.rect == returned), "Escape returns to {context}");
+        }
+    }
 }
 
 #[test]

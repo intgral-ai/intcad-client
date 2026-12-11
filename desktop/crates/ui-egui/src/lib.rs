@@ -3293,6 +3293,21 @@ impl SolveApp {
         }
     }
 
+    /// Timestamp the trusted activation before the action crosses into the host queue.
+    pub(crate) fn trusted_press(&self, response: &egui::Response) -> Option<web_time::Instant> {
+        if !self.trusted_click(response) {
+            return None;
+        }
+        let fresh = response.clicked_by(egui::PointerButton::Primary)
+            || response.ctx.input(|input| {
+                input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
+                    || input.events.iter().any(|event| {
+                        matches!(event, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: false, .. })
+                    })
+            });
+        self.input_trust.activation_at().filter(|_| fresh)
+    }
+
     /// Inject synthetic events (one pointer event per frame). Each injected event is marked
     /// untrusted in `from_platform`, so automation input can never be mistaken for a native
     /// activation.
@@ -3382,6 +3397,11 @@ impl SolveApp {
         issue_report::CadInput::block(self, ui, &mut report_input);
         semantic_content::begin(self, ui.ctx());
         self.cad_ui(ui, &mut report_input);
+        if self.account.finish_confirmation_frame() {
+            // The panel did not present the completion; the status surface carries no email.
+            self.set_status(self.tr("account.signed_in_confirmation").to_string(), false);
+            ui.ctx().request_repaint();
+        }
         semantic_content::finalize(self, ui.ctx());
         drop(report_input);
         // After everything else, on every page (the start page too, which returns early from
