@@ -620,7 +620,12 @@ fn publish(name: &str, response: &egui::Response) {
 }
 
 pub(crate) fn refusal_text(app: &SolveApp, code: RefusalCode) -> String {
-    let id = match code {
+    app.tr(refusal_id(code)).to_string()
+}
+
+/// The message id of [`refusal_text`], for words shown later (#122).
+pub(crate) fn refusal_id(code: RefusalCode) -> &'static str {
+    match code {
         RefusalCode::AuthRequired => "account.reason_auth_required",
         RefusalCode::AuthUnavailable => "account.reason_auth_unavailable",
         RefusalCode::EmailUnverified => "account.reason_email_unverified",
@@ -632,6 +637,5 @@ pub(crate) fn refusal_text(app: &SolveApp, code: RefusalCode) -> String {
         RefusalCode::CreditsExhausted => "account.zero_credits",
         RefusalCode::CreditsHeld => "account.credits_held",
         RefusalCode::OperationConflict | RefusalCode::OperationFinalized | RefusalCode::OperationOwnedElsewhere => "account.reason_operation",
-    };
-    app.tr(id).to_string()
+    }
 }

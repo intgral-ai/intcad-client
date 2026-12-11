@@ -530,7 +530,7 @@ impl AcpBackend {
     fn stop_guesser_after_teardown_failure(&mut self, why: &str) -> Event {
         log::warn!("next-step suggestions: {why}; stopping the guessing process");
         self.proc.shutdown(false);
-        self.finish_exit(vec![crate::i18n::tr("ui.agent_chat_exited").to_string()])
+        self.finish_exit(Vec::new())
     }
 
     fn new_session(&mut self) {
@@ -748,7 +748,7 @@ impl AcpBackend {
                             out.push(Event::Documents(self.documents));
                             out.push(Event::Ready { agent: self.agent.clone(), images: self.images });
                         }
-                        None => out.push(Event::Error("session/new: no sessionId".into())),
+                        None => out.push(Event::Error(crate::i18n::Phrase::theirs("session/new: no sessionId"))),
                     },
                     (Pending::RetiredSessionNew, result) => {
                         let closing = result
@@ -828,7 +828,7 @@ impl AcpBackend {
                             if what == Pending::Prompt {
                                 out.push(Event::TurnEnded { reason: "error".into() });
                             }
-                            out.push(Event::Error(message));
+                            out.push(Event::Error(crate::i18n::Phrase::theirs(message)));
                         }
                     }
                 }
@@ -865,7 +865,7 @@ impl AcpBackend {
                 }
                 if problem.kind == connections::TurnKind::Other {
                     out.push(Event::TurnEnded { reason: "error".into() });
-                    out.push(Event::Error(error.1));
+                    out.push(Event::Error(crate::i18n::Phrase::theirs(error.1)));
                 } else {
                     out.push(Event::TurnProblem(problem));
                     out.push(Event::TurnEnded { reason: "error".into() });
@@ -901,7 +901,7 @@ impl AcpBackend {
         self.request(Pending::Connections(what), what.method(), request.params());
     }
 
-    fn finish_exit(&mut self, tail: Vec<String>) -> Event {
+    fn finish_exit(&mut self, tail: Vec<crate::i18n::Phrase>) -> Event {
         self.revoke_cad();
         self.exited = true;
         self.session = None;
@@ -929,7 +929,7 @@ impl AcpBackend {
                 _ => "ui.agent_chat_prompt_send_failed",
             };
             out.push(Event::TurnEnded { reason: "error".into() });
-            out.push(Event::Error(crate::i18n::tr(key).to_string()));
+            out.push(Event::Error(crate::i18n::Phrase::id(key)));
         }
         for _ in 0..512 {
             match self.proc.from_agent.try_recv() {
@@ -943,7 +943,7 @@ impl AcpBackend {
                     }
                 }
                 Ok(FromAgent::Exited(tail)) => {
-                    out.push(self.finish_exit(tail));
+                    out.push(self.finish_exit(tail.into_iter().map(crate::i18n::Phrase::theirs).collect()));
                     break;
                 }
                 Err(_) => break,
@@ -953,7 +953,7 @@ impl AcpBackend {
         // Drain replies first: an acknowledgement already waiting must keep the connection.
         if self.cancelling.is_some_and(|(_, started)| now.saturating_duration_since(started) >= CANCEL_GRACE) {
             self.proc.shutdown(false);
-            out.push(self.finish_exit(vec![crate::i18n::tr("ui.agent_chat_cancel_timeout").to_string()]));
+            out.push(self.finish_exit(vec![crate::i18n::Phrase::id("ui.agent_chat_cancel_timeout")]));
         }
         out
     }
@@ -1352,7 +1352,7 @@ mod tests {
         assert!(matches!(
             backend.poll().as_slice(),
             [Event::TurnEnded { reason }, Event::Error(notice)]
-                if reason == "error" && notice == crate::i18n::tr("ui.agent_chat_prompt_too_large")
+                if reason == "error" && *notice == crate::i18n::Phrase::id("ui.agent_chat_prompt_too_large")
         ));
         assert!(!backend.pending.values().any(|p| *p == Pending::Prompt));
         backend.prompt(&[PromptPart::Text("Words only".into())]);
@@ -1939,7 +1939,10 @@ mod tests {
         events.clear();
         backend.prompt(&[PromptPart::Text("make a box".into())]);
         backend.handle(acp::parse_builtin(&refusal(backend.next_id, -32603, "other")).unwrap(), &mut events);
-        assert_eq!(events, [Event::TurnEnded { reason: "error".into() }, Event::Error("authentication failed upstream".into())]);
+        assert_eq!(
+            events,
+            [Event::TurnEnded { reason: "error".into() }, Event::Error(crate::i18n::Phrase::theirs("authentication failed upstream"))]
+        );
         assert_eq!(backend.session.as_deref(), Some("s1"));
         // The same error from any other agent is read as before: by its code and words.
         let mut other = ready_backend().unwrap();

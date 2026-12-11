@@ -257,11 +257,17 @@ impl CodexPrerequisite {
 
     /// A localized, user-facing message. The caller never receives raw English diagnostics.
     pub fn message(&self) -> String {
+        self.phrase().words()
+    }
+
+    /// [`Self::message`], worded where it is shown.
+    pub fn phrase(&self) -> crate::i18n::Phrase {
+        use crate::i18n::Phrase;
         match self {
-            Self::Ready { .. } => crate::i18n::tr("ui.mastra_codex_ready").to_string(),
-            Self::Missing { install } => crate::i18n::format("ui.mastra_codex_missing", &[("install", install)]),
-            Self::Unusable { problem } => crate::i18n::format("ui.mastra_codex_unusable", &[("problem", problem)]),
-            Self::AuthenticationRequired => crate::i18n::tr("ui.mastra_codex_auth_required").to_string(),
+            Self::Ready { .. } => Phrase::id("ui.mastra_codex_ready"),
+            Self::Missing { install } => Phrase::format("ui.mastra_codex_missing", &[("install", install)]),
+            Self::Unusable { problem } => Phrase::format("ui.mastra_codex_unusable", &[("problem", problem)]),
+            Self::AuthenticationRequired => Phrase::id("ui.mastra_codex_auth_required"),
         }
     }
 }

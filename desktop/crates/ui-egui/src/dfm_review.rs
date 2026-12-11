@@ -808,17 +808,17 @@ fn adopt(app: &mut SolveApp, card: Card) {
 
 /// The report card's run as the Assistant's attachment: the run to read again when the message is
 /// sent, and what the chip says.
-pub fn attachment(app: &mut SolveApp, run: &str) -> Result<crate::agent_chat::attach::Attachment, String> {
+pub fn attachment(app: &mut SolveApp, run: &str) -> Result<crate::agent_chat::attach::Attachment, crate::i18n::Phrase> {
     // The card on show is the report itself; only a run the panel does not show is read back.
     let card = match app.dfm_review.card.clone().filter(|card| card.run_id == run) {
         Some(card) => card,
         None => crate::dfm_chat::refresh_run(app, Some(run)),
     };
     if card.status == "error" {
-        return Err(card.error.unwrap_or_else(|| tr("ui.dfm_review_unreadable").to_string()));
+        return Err(card.error.map_or_else(|| crate::i18n::Phrase::id("ui.dfm_review_unreadable"), crate::i18n::Phrase::theirs));
     }
     if card.run_id.is_empty() || card.run_id != run {
-        return Err(trf("ui.dfm_review_no_such_run", &[("run", run)]));
+        return Err(crate::i18n::Phrase::format("ui.dfm_review_no_such_run", &[("run", run)]));
     }
     Ok(crate::agent_chat::attach::Attachment::dfm_report(&card))
 }
