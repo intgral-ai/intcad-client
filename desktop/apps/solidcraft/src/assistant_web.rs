@@ -204,16 +204,25 @@ fn available() -> bool {
 
 /// Start GTK for the web views (Linux), once per process: `false` when it cannot start. The
 /// Assistant's and the Tickets panel's views both ask; the second must reuse the first start,
-/// since `gtk::disable_setlocale` after `gtk::init` panics (#128).
+/// since `gtk::disable_setlocale` after `gtk::init` panics (#128). A failed start is remembered
+/// too, as GTK cannot be started again after a failed `gtk::init`: only a restart retries it.
+/// Called on the app's main thread, where GTK then runs; the lock does not make GTK usable from
+/// another thread.
 #[cfg(target_os = "linux")]
 fn start_gtk() -> bool {
     static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *STARTED.get_or_init(start_gtk_now)
 }
 
+/// How many times [`start_gtk_now`] ran, for the test.
+#[cfg(all(target_os = "linux", test))]
+static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// [`start_gtk`]'s one start.
 #[cfg(target_os = "linux")]
 fn start_gtk_now() -> bool {
+    #[cfg(test)]
+    GTK_STARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // In a Wayland session the app's window is an XWayland one, and GDK left to choose opens the
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
@@ -329,7 +338,7 @@ pub struct AssistantWeb {
     told: String,
     /// The page has the keyboard.
     focused: bool,
-    /// GTK was started for the view, and takes turns.
+    /// GTK is up (started by either web view) and this host takes its turns.
     #[cfg(target_os = "linux")]
     gtk: bool,
     /// The GTK window that holds the page: GDK's own toplevel, reparented into the app's X11
@@ -1201,14 +1210,16 @@ mod tests {
 
     /// Both web views (the Assistant's and the Tickets panel's) start GTK; the process may start it
     /// only once. A second start called `gtk::disable_setlocale` after `gtk::init` and panicked
-    /// (#128). Without a display GTK cannot start and both calls say so; run under a display
-    /// (`xvfb-run`) to start it for real.
+    /// (#128). Without a display GTK cannot start, and the count shows the second call did not try
+    /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
+    /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
     #[cfg(target_os = "linux")]
     #[test]
     fn gtk_starts_once_for_both_web_views() {
         let first = super::start_gtk();
         let second = super::start_gtk();
         assert_eq!(first, second, "the second web view sees the first one's start");
+        assert_eq!(super::GTK_STARTS.load(std::sync::atomic::Ordering::SeqCst), 1, "GTK is started once");
     }
 
     #[cfg(target_os = "linux")]
