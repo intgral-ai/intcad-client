@@ -377,10 +377,10 @@ fn start_contribution_with(
     })
 }
 
-/// One trimmed line of at most 64 characters; the same rule T4 reads the trailer back with.
+/// One trimmed line of at most 64 characters; no control characters.
 fn clean_label(raw: &str) -> Result<String, ContributionError> {
     super::panel_compare::sanitize_label(raw).ok_or_else(|| {
-        refused("a contribution label must be 1–64 characters with no line breaks or control characters")
+        refused("a contribution label must be 1–64 characters with no line breaks, control or bidi format characters")
     })
 }
 
@@ -951,5 +951,104 @@ mod tests {
         fixture.git.text(&["update-ref", &fixture.reference, &moved, &fixture.task_tip]).unwrap();
         let error = plan_contribution(&fixture.git, &fixture.item, "Alice", None).unwrap_err();
         assert!(error.to_string().contains("design"), "{error}");
+    }
+
+    #[test]
+    fn every_accepted_label_reads_back_identically() {
+        let fixture = Fixture::new();
+        let edge = "x".repeat(64);
+        for label in ["A", "Alice Smith", "设计者", "أليس", "🚀 rocket", "x-y_z.1", edge.as_str()] {
+            let plan = fixture.plan(label, None);
+            let started = start_contribution(&fixture.git, &plan).unwrap();
+            assert_eq!(
+                super::super::panel_compare::contribution_label(
+                    &fixture.git, &started.reference, &fixture.reference,
+                ).as_deref(),
+                Some(plan.label.as_str()),
+                "label {label:?} round-trips"
+            );
+            fixture.cleanup(&plan);
+        }
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn plan_refuses_bidi_and_format_characters_in_labels() {
+        let fixture = Fixture::new();
+        for label in [
+            "Ali\u{202e}ce", "Ali\u{2066}ce", "Ali\u{2028}ce", "Ali\u{200b}ce",
+            "Ali\u{feff}ce", "Ali\u{00ad}ce", "Ali\u{2060}ce",
+        ] {
+            let error = plan_contribution(&fixture.git, &fixture.item, label, None).unwrap_err();
+            let text = error.to_string();
+            assert!(text.contains("1–64") || text.contains("control") || text.contains("format"), "{label:?}: {text}");
+            assert!(fixture.git.refs(&["refs/heads/work"]).unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn label_lookup_verifies_the_start_commit_shape() {
+        let fixture = Fixture::new();
+        let main = fixture.git.resolve("HEAD").unwrap();
+        let task_tree = fixture.git.commit_tree(&fixture.task_tip).unwrap();
+        let main_tree = fixture.git.commit_tree(&main).unwrap();
+        let commit = |tree: &str, parent: &str, message: &str| {
+            fixture.git.commit_object(tree, &[parent.into()], message).unwrap()
+        };
+        let branch = |name: &str, start: &str| {
+            let reference = format!("refs/heads/work/{}/{name}", fixture.item);
+            fixture.git.text(&["update-ref", &reference, start]).unwrap();
+            reference
+        };
+        let label = |reference: &str| {
+            super::super::panel_compare::contribution_label(
+                &fixture.git, reference, &fixture.reference,
+            )
+        };
+        let subject = "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice\n";
+
+        let wrong_subject = commit(&task_tree, &fixture.task_tip, "Work Items: begin contribution\n\nIntCAD-Contribution-Label: Alice\n");
+        assert_eq!(label(&branch(&format::new_id(), &wrong_subject)), None, "a non-start subject is not read");
+        let trailer_elsewhere = commit(&task_tree, &fixture.task_tip, "Work Items: publish contribution\n\nIntCAD-Contribution-Label: Alice\n");
+        assert_eq!(label(&branch(&format::new_id(), &trailer_elsewhere)), None, "a trailer on a non-start commit is not read");
+        let changed = fixture.git.tree_from(Some(&fixture.task_tip), &[("Bracket.sc".into(), Some(b"changed\n".to_vec()))]).unwrap();
+        let tree_mismatch = commit(&changed, &fixture.task_tip, subject);
+        assert_eq!(label(&branch(&format::new_id(), &tree_mismatch)), None, "a start commit must hold its parent's tree");
+        let duplicate = commit(&task_tree, &fixture.task_tip, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice\nIntCAD-Contribution-Label: Bob\n");
+        assert_eq!(label(&branch(&format::new_id(), &duplicate)), None, "exactly one trailer is required");
+        let based_on_main = commit(&main_tree, &main, subject);
+        assert_eq!(label(&branch(&format::new_id(), &based_on_main)), None, "a branch based on main is not a contribution start");
+        let two_parents = fixture.git.commit_object(&task_tree, &[fixture.task_tip.clone(), main.clone()], subject).unwrap();
+        assert_eq!(label(&branch(&format::new_id(), &two_parents)), None, "a start commit has exactly one parent");
+
+        let plan = fixture.plan("Alice", None);
+        let started = start_contribution(&fixture.git, &plan).unwrap();
+        assert_eq!(label(&started.reference).as_deref(), Some("Alice"));
+        fixture.cleanup(&plan);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
+    fn label_survives_a_task_that_now_contains_the_start() {
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Alice", None);
+        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let tree = fixture.git.commit_tree(&fixture.task_tip).unwrap();
+        let published = fixture.git.commit_object(
+            &tree,
+            &[fixture.task_tip.clone(), started.start_commit.clone()],
+            "Work Items: publish contribution\n",
+        ).unwrap();
+        fixture.git.text(&["update-ref", &fixture.reference, &published, &fixture.task_tip]).unwrap();
+        assert_eq!(
+            super::super::panel_compare::contribution_label(
+                &fixture.git, &started.reference, &fixture.reference,
+            ).as_deref(),
+            Some("Alice"),
+            "the start commit is still found by shape after the task contains it"
+        );
+        fixture.cleanup(&plan);
+        std::fs::remove_dir_all(&fixture.root).unwrap();
     }
 }

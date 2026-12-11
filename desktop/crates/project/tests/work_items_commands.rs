@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::command;
+use intcad_project::work_items::format;
 use intcad_project::project;
 use intcad_project::project::tickets::Host;
 use serde_json::json;
@@ -217,7 +218,7 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
         &json!({"kind":"ticket","title":"Third result"})).unwrap().unwrap();
     let id = item["item"]["id"].as_str().unwrap();
     let task = format!("refs/heads/task/{id}");
-    let source = format!("refs/heads/work/{id}/fixture");
+    let source = format!("refs/heads/work/{id}/{}", format::new_id());
     let make = |parent: &str, size| {
         let mut model = Session::default();
         model.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
@@ -357,7 +358,7 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
         &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
     let item = created["item"]["id"].as_str().unwrap();
     let task = format!("refs/heads/task/{item}");
-    let work = format!("refs/heads/work/{item}/fixture");
+    let work = format!("refs/heads/work/{item}/{}", format::new_id());
     let box_bytes = |size| {
         let mut design = solidcraft_engine::Session::new(Default::default());
         design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
@@ -460,7 +461,7 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
         &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
     let id = created["item"]["id"].as_str().unwrap();
     let target_ref = format!("refs/heads/task/{id}");
-    let source_ref = format!("refs/heads/work/{id}/bob");
+    let source_ref = format!("refs/heads/work/{id}/{}", format::new_id());
     let initial = git.resolve(&target_ref).unwrap();
     let tree = git.tree_from(Some(&initial), &[
         (".gitattributes".into(), Some(b"Bracket.sc text eol=lf\n".to_vec())),
@@ -893,7 +894,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     let item = created["item"]["id"].as_str().unwrap();
     let task = format!("refs/heads/task/{item}");
     let before = git.resolve(&task).unwrap();
-    let source = format!("refs/heads/work/{item}/bob");
+    let source = format!("refs/heads/work/{item}/{}", format::new_id());
     let tree = git.tree_from(Some(&before), &[("Notes.txt".into(), Some(b"Contribution\n".to_vec()))]).unwrap();
     let contribution = git.commit_object(&tree, &[before.clone()], "contribution\n").unwrap();
     git.text(&["update-ref", &source, &contribution]).unwrap();
@@ -2706,7 +2707,7 @@ fn panel_delivery_result_fix_opening_a_comparison_drops_a_pending_completion() {
         ("Contribution.txt".into(), Some(b"contribution\n".to_vec())),
     ]).unwrap();
     let source_tip = f.git.commit_object(&tree, &[task_tip], "contribution").unwrap();
-    let source = format!("refs/heads/work/{}/fixture", f.item);
+    let source = format!("refs/heads/work/{}/{}", f.item, format::new_id());
     f.git.text(&["update-ref", &source, &source_tip]).unwrap();
     f.reload();
     let view = f.preview(DeliveryChange::Undo).unwrap();
@@ -3436,7 +3437,7 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
         &json!({"kind":"ticket","title":"Publish this contribution"})).unwrap().unwrap();
     let item = item["item"]["id"].as_str().unwrap();
     let task = format!("refs/heads/task/{item}");
-    let work = format!("refs/heads/work/{item}/fixture");
+    let work = format!("refs/heads/work/{item}/{}", format::new_id());
     let target = git.resolve(&task).unwrap();
     let tree = git.tree_from(Some(&target), &[("note.txt".into(), Some(b"contribution\n".to_vec()))]).unwrap();
     let source = git.commit_object(&tree, &[target.clone()], "local contribution\n").unwrap();

@@ -5,6 +5,7 @@ import { ask, post, ticketAnswer } from '../host';
 import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
 import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { CheckoutNote } from './parts';
 import type { SnapshotAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
@@ -141,6 +142,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
       {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>}
+      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {

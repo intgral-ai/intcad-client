@@ -13,6 +13,7 @@ import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
+import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 
@@ -94,27 +95,6 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   })();
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
-  const checkoutText = (() => {
-    const checkout = view.checkout;
-    if (!checkout) return null;
-    const key = checkout.key ?? checkout.item;
-    switch (checkout.kind) {
-      case 'contribution':
-        return checkout.label && key
-          ? fill(words.workItemsCopyEditingContribution, { label: checkout.label, key, root: checkout.root })
-          : key
-            ? fill(words.workItemsCopyEditingUnnamed, { key, root: checkout.root })
-            : null;
-      case 'task':
-        return key ? fill(words.workItemsCopyEditingResult, { key }) : null;
-      case 'other': {
-        const branch = checkout.branch?.replace(/^refs\/heads\//, '') ?? '';
-        return branch ? fill(words.workItemsCopyEditingBranch, { branch }) : null;
-      }
-      case 'detached':
-        return fill(words.workItemsCopyDetached, { commit: checkout.head.slice(0, 7) });
-    }
-  })();
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
@@ -291,7 +271,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
       returnToComparison.current = null;
     }
   }, [view.comparison?.id]);
-  if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+  if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} checkout={view.checkout} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
@@ -317,12 +297,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {checkoutText && (
-          <section aria-label={words.workItemsCopyRegion} data-work-items-copy
-            className="mb-3 rounded-md border border-border bg-card px-3 py-2">
-            <p data-work-items-checkout className="break-all text-xs text-muted-foreground">{checkoutText}</p>
-          </section>
-        )}
+        {view.checkout && <CheckoutNote checkout={view.checkout} words={words} className="mb-3" />}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
@@ -509,7 +484,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
             {started?.status === 'started' && (
               <div role="status" data-work-items-contribution-result className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2">
                 <p className="min-w-0 flex-1 break-all text-sm">
-                  {fill(words.workItemsContributionStarted, { label: contributionStartLabel || contributionLabel, folder: started.directory })}
+                  <Filled text={words.workItemsContributionStarted} values={{ label: contributionStartLabel || contributionLabel, folder: started.directory }} />
                 </p>
                 <Button size="sm" onClick={openContributionWindow}>{words.workItemsContributionOpen}</Button>
               </div>
@@ -544,11 +519,12 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
                   className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="break-words text-sm font-medium">
-                      {branch.label ?? fill(words.workItemsContributionUnnamed, { contribution })}
+                      {branch.label ? <bdi>{branch.label}</bdi>
+                        : <Filled text={words.workItemsContributionUnnamed} values={{ contribution }} />}
                     </p>
                     {branch.author && (
                       <p className="break-words text-xs text-muted-foreground">
-                        {fill(words.workItemsContributionBy, { author: branch.author })}
+                        <Filled text={words.workItemsContributionBy} values={{ author: branch.author }} />
                       </p>
                     )}
                     <code className="block break-all font-mono text-xs text-muted-foreground">

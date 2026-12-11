@@ -4,7 +4,7 @@
 import { Ban, CircleDot, FileText, FileX, Image as Picture, PenLine, Pencil, Puzzle, RotateCcw, Unlock } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import type { TicketAttachment, TicketEvent } from '../host';
+import type { TicketAttachment, TicketEvent, TicketsState, WorkItemsCheckout } from '../host';
 import { ask, pictureUrl } from '../host';
 import { fill, goalWord, MAX_REASON, moment, stateWord } from './shared';
 import type { Words } from './shared';
@@ -22,6 +22,68 @@ export function Prop({ label, children }: { label: string; children: ReactNode }
       <dt className="text-xs leading-8 text-muted-foreground">{label}</dt>
       <dd className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 py-1">{children}</dd>
     </div>
+  );
+}
+
+/**
+ * A translated sentence with its values isolated: a label, author, branch or folder from a
+ * repository may be right-to-left or contain directional characters, and must not reorder the
+ * sentence around it. `fill` stays for plain text; this is for anyone-else's text.
+ */
+export function Filled({ text, values }: { text: string; values: Record<string, string> }) {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(/\{(\w+)\}/g)) {
+    const at = match.index ?? 0;
+    if (at > last) parts.push(text.slice(last, at));
+    parts.push(<bdi key={at}>{values[match[1]] ?? match[0]}</bdi>);
+    last = at + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
+/** The open copy's header, in every Tickets view: list, detail, comparison and history. */
+export function CheckoutNote({ checkout, words, className = '' }: { checkout?: WorkItemsCheckout | null; words: TicketsState['strings']; className?: string }) {
+  if (!checkout) return null;
+  const key = checkout.key ?? checkout.item;
+  let text: string | null = null;
+  let values: Record<string, string> = {};
+  switch (checkout.kind) {
+    case 'contribution':
+      if (checkout.label && key) {
+        text = words.workItemsCopyEditingContribution;
+        values = { label: checkout.label, key, root: checkout.root };
+      } else if (key) {
+        text = words.workItemsCopyEditingUnnamed;
+        values = { key, root: checkout.root };
+      }
+      break;
+    case 'task':
+      if (key) {
+        text = words.workItemsCopyEditingResult;
+        values = { key };
+      }
+      break;
+    case 'other': {
+      const branch = checkout.branch?.replace(/^refs\/heads\//, '') ?? '';
+      if (branch) {
+        text = words.workItemsCopyEditingBranch;
+        values = { branch };
+      }
+      break;
+    }
+    case 'detached':
+      text = words.workItemsCopyDetached;
+      values = { commit: checkout.head.slice(0, 7) };
+      break;
+  }
+  if (!text) return null;
+  return (
+    <section aria-label={words.workItemsCopyRegion} data-work-items-copy
+      className={`rounded-md border border-border bg-card px-3 py-2 ${className}`}>
+      <p data-work-items-checkout className="break-all text-xs text-muted-foreground"><Filled text={text} values={values} /></p>
+    </section>
   );
 }
 

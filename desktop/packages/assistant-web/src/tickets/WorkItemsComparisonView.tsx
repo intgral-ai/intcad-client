@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { post } from '../host';
-import type { TicketsState, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
+import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
+import { CheckoutNote } from './parts';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 
-export function WorkItemsComparisonView({ view, context, words, canChoose, error, thirdEditor, thirdBusy, thirdRetained }: {
-  view: WorkItemsComparison; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, thirdEditor, thirdBusy, thirdRetained }: {
+  view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
@@ -50,6 +51,7 @@ export function WorkItemsComparisonView({ view, context, words, canChoose, error
           </Button>
         </div>
       </header>
+      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
         {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}

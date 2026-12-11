@@ -11,7 +11,7 @@ use super::contribution::{
     self, ContributionError, ContributionPlan, ContributionPlanJob, ContributionPlanRequest,
     ContributionStartJob, ContributionStartRequest, ContributionStarted,
 };
-use super::panel_compare::{Branch, Comparison, Contribution, contribution_label, contributions};
+use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, cached_contribution, contribution_uuid, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
@@ -355,6 +355,9 @@ pub struct Panel {
     pending_contribution_plan: Option<ContributionPlanRequest>,
     pending_contribution_start: Option<ContributionStartRequest>,
     started_contribution: Option<StartedContribution>,
+    /// Labels and authors by `(reference, tip)`, so rows and the open-copy header do not run Git
+    /// again on every snapshot refresh.
+    contribution_cache: ContributionCache,
 }
 
 /// A started copy this checkout may open in a new window.
@@ -1521,6 +1524,7 @@ impl Panel {
         self.pending_contribution_plan = None;
         self.pending_contribution_start = None;
         self.started_contribution = None;
+        self.contribution_cache.clear();
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
@@ -1560,7 +1564,7 @@ impl Panel {
         if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
             self.started_contribution = None;
         }
-        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok(), &mut self.contribution_cache));
         view.history = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
@@ -1664,7 +1668,7 @@ impl Panel {
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
             comparison: None, comparison_error: None, comparison_identity: false,
-            history: None, checkout: checkout(root, &[]),
+            history: None, checkout: checkout(root, &[], &mut ContributionCache::default()),
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -1687,14 +1691,12 @@ impl Panel {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
                         }
                         view.items = items.iter().map(Row::from).collect();
-                        if let Some(checkout) = view.checkout.as_mut()
-                            && let Some(id) = checkout.item.as_deref()
-                        {
-                            checkout.key = items.iter().find(|item| item.id == id)
-                                .and_then(|item| item.found.iter().find_map(|found| found.item.as_ref()?.key.clone()));
-                        }
+                        // The header is computed from the open checkout and the items discovered
+                        // here: only a discovered Work Item may claim the header, and the open
+                        // contribution's label is cached for its row.
+                        view.checkout = checkout(root, &items, &mut self.contribution_cache);
                         view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
-                            .map(|item| detail(&store, item, writable));
+                            .map(|item| detail(&store, item, writable, &mut self.contribution_cache));
                         self.store = Some(store);
                         self.discovered = items;
                     }
@@ -2453,23 +2455,97 @@ mod tests {
         let long = "x".repeat(65);
         let limit = "y".repeat(64);
         let cases = [
-            ("clean", Some("Alice"), Some("Alice")),
-            ("spaced", Some("  Alice  "), Some("Alice")),
-            ("long", Some(long.as_str()), None),
-            ("limit", Some(limit.as_str()), Some(limit.as_str())),
-            ("control", Some("Ali\u{7}ce"), None),
-            ("missing", None, None),
+            (Some("Alice"), Some("Alice")),
+            (Some("  Alice  "), Some("Alice")),
+            (Some(long.as_str()), None),
+            (Some(limit.as_str()), Some(limit.as_str())),
+            (Some("Ali\u{7}ce"), None),
+            (Some("Ali\u{202e}ce"), None),
+            (Some("Ali\u{2066}ce"), None),
+            (Some("Ali\u{2028}ce"), None),
+            (Some("Ali\u{200b}ce"), None),
+            (Some("Ali\u{feff}ce"), None),
+            (None, None),
         ];
-        for (uuid, label, _) in cases {
+        let uuids: Vec<String> = cases.iter().map(|_| format::new_id()).collect();
+        for (uuid, (label, _)) in uuids.iter().zip(cases) {
             contribution_branch(&git, &task, uuid, label);
         }
         let store = WorkItems::open(&root).unwrap();
-        let rows = serde_json::to_value(contributions(&store, "t01").unwrap()).unwrap();
-        for (uuid, _, expected) in cases {
+        let rows = serde_json::to_value(contributions(&store, "t01", &mut ContributionCache::default()).unwrap()).unwrap();
+        for (uuid, (_, expected)) in uuids.iter().zip(cases) {
             let row = rows.as_array().unwrap().iter().find(|row| row["reference"] == format!("refs/heads/work/t01/{uuid}"))
                 .unwrap_or_else(|| panic!("no contribution row for {uuid}"));
             assert_eq!(row["label"].as_str(), expected, "{uuid}");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_label_survives_publish_close_and_refresh() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &start).unwrap();
+        let comparison = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"].clone();
+        let id = comparison["id"].as_str().unwrap().to_string();
+        panel.prepare_comparison(&host, &context, &id).unwrap();
+        let candidate = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["candidate"]["commit"]
+            .as_str().unwrap().to_string();
+        panel.publish_comparison(&host, &context, &id, &candidate).unwrap();
+        // Closing a published comparison rereads the snapshot.
+        panel.cancel_comparison(&context, &id).unwrap();
+        let task_tip = git.resolve("refs/heads/task/t01").unwrap();
+        assert_ne!(task_tip, task, "publishing advanced the task branch");
+        assert!(git.text(&["merge-base", "--is-ancestor", &start, &task_tip]).is_ok(), "the task contains the start commit");
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the published contribution is still listed");
+        assert_eq!(row["label"], "Alice", "the label is read from the start commit after publication: {detail}");
+        assert_eq!(row["author"], "IntCAD Test");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_checkout_does_not_claim_a_work_item_for_foreign_refs() {
+        let (root, git, task) = work_items_repo();
+        let check = |git: &Git, branch: &str| {
+            git.text(&["checkout", "-q", branch]).unwrap();
+            let mut panel = Panel::default();
+            panel.observe(Some(&root));
+            checkout_of(&panel)
+        };
+        for branch in ["task/notes", "work/t01", "work/t01/x/y"] {
+            git.text(&["update-ref", &format!("refs/heads/{branch}"), &task]).unwrap();
+            let checkout = check(&git, branch);
+            assert_eq!(checkout["kind"], "other", "{branch}: {checkout}");
+            assert_eq!(checkout["branch"], format!("refs/heads/{branch}"), "{branch}");
+            assert_eq!(checkout["item"], serde_json::Value::Null, "{branch}: {checkout}");
+            assert_eq!(checkout["key"], serde_json::Value::Null, "{branch}");
+            assert_eq!(checkout["contribution"], serde_json::Value::Null, "{branch}");
+            git.text(&["checkout", "-q", "main"]).unwrap();
+            git.text(&["update-ref", "-d", &format!("refs/heads/{branch}")]).unwrap();
+        }
+        let uuid = format::new_id();
+        let contribution = format!("refs/heads/work/t01/{uuid}");
+        for reference in ["refs/heads/work/t01/feature", contribution.as_str()] {
+            git.text(&["update-ref", reference, &task]).unwrap();
+        }
+        let foreign = check(&git, "work/t01/feature");
+        assert_eq!(foreign["kind"], "other", "{foreign}");
+        assert_eq!(foreign["item"], serde_json::Value::Null, "{foreign}");
+        let own = check(&git, contribution.trim_start_matches("refs/heads/"));
+        assert_eq!(own["kind"], "contribution", "{own}");
+        assert_eq!(own["item"], "t01", "{own}");
+        assert_eq!(own["contribution"], uuid, "{own}");
+        git.text(&["checkout", "-q", "main"]).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2535,23 +2611,38 @@ mod tests {
 }
 
 /// Read the open checkout, not the page's selection. A read-only or unborn
-/// checkout yields no header rather than failing the Work Items snapshot.
-fn checkout(root: &Path, items: &[Discovery]) -> Option<Checkout> {
+/// checkout yields no header rather than failing the Work Items snapshot. Only an item the
+/// snapshot discovered is named: `task/notes`, `work/t01`, `work/t01/x/y` and
+/// `work/t01/feature` are someone else's branches, not Work Items.
+fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> Option<Checkout> {
     let git = Git::open(root).ok()?;
     let head = git.resolve("HEAD").ok()?;
     let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
         .filter(|name| name.starts_with("refs/heads/"));
-    let (kind, item, contribution) = branch.as_deref().map(branch_kind)
+    let (mut kind, mut item, mut contribution) = branch.as_deref().map(branch_kind)
         .unwrap_or(("detached", None, None));
-    let key = item.as_deref().and_then(|id| items.iter().find(|item| item.id == id))
-        .and_then(|item| item.found.iter().find_map(|found| found.item.as_ref()?.key.clone()));
-    let label = item.as_deref().zip(branch.as_deref()).filter(|_| kind == "contribution")
-        .and_then(|(id, reference)| {
+    // A branch name alone never claims a Work Item: the snapshot must have read its definition.
+    let found_item = item.as_deref()
+        .and_then(|id| items.iter().find(|entry| entry.id == id))
+        .filter(|entry| !entry.divergent() && entry.errors().is_empty())
+        .and_then(|entry| entry.found.iter().find_map(|found| found.item.as_ref()));
+    if found_item.is_none() {
+        kind = if kind == "detached" { "detached" } else { "other" };
+        item = None;
+        contribution = None;
+    }
+    let key = found_item.and_then(|found| found.key.clone());
+    let label = match (item.as_deref(), branch.as_deref(), kind) {
+        (Some(id), Some(reference), "contribution") => {
             let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
-            contribution_label(&bounded, reference, &WorkItems::task_ref_for(id))
-        });
+            git.resolve(reference).ok().and_then(|tip| {
+                cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
+            })
+        }
+        _ => None,
+    };
     Some(Checkout {
         root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
     })
@@ -2561,8 +2652,7 @@ fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>
     if let Some(rest) = reference.strip_prefix("refs/heads/work/")
         && let Some((id, contribution)) = rest.split_once('/')
         && format::safe_id(id).is_ok()
-        && !contribution.is_empty()
-        && !contribution.contains('/')
+        && contribution_uuid(contribution)
     {
         return ("contribution", Some(id.into()), Some(contribution.into()));
     }
@@ -2593,7 +2683,7 @@ impl From<&Discovery> for Row {
     }
 }
 
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None,
         requirement_models: Vec::new(), volume_requirement: None,
@@ -2625,7 +2715,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         if writable {
             view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
         }
-        view.contributions = contributions(store, &discovery.id).unwrap_or_default();
+        view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
         view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
             .filter(|(reference, _)| is_panel_destination(reference))
             .map(|(reference, tip)| Branch { reference, tip }).collect();
