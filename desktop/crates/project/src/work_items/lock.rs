@@ -105,10 +105,65 @@ impl Drop for KernelGuard {
     }
 }
 
+/// A read-only view of the writer lock, for a project open or refresh. It neither creates the
+/// private state directories nor takes the lock, and it never retires anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// No marker file: no writer has published one, or the previous one was retired.
+    None,
+    /// A marker exists and this cannot prove its writer gone (its guard is held, or the guard
+    /// cannot be inspected). It may be a live writer in another window or process.
+    Live { pid: Option<u32> },
+    /// A marker exists but no process holds its guard: the writer exited between publishing the
+    /// marker and retiring it. Explicit recovery can safely retire it.
+    Stale { pid: Option<u32> },
+}
+
 impl Lock {
     /// Take the lock beside the repository's private Work Items state.
     pub fn acquire(git: &Git) -> Result<Self, LockError> {
         Self::acquire_inner(git, false)
+    }
+
+    /// What a project open can see of the writer lock, without creating or taking anything.
+    ///
+    /// Staleness is decided by the kernel lock on the writer guard, not by a PID: a live writer
+    /// holds it for its whole lock, so a guard this can lock has no live holder. A marker is also
+    /// never called stale when the guard cannot be checked. `acquire_for_recovery` repeats this
+    /// proof under the guard it locks and additionally requires the marker's recorded guard
+    /// identity and token to match that guard, so an explicit recovery cannot steal a live lock.
+    pub fn presence(git: &Git) -> Result<Presence, LockError> {
+        let dir = lock_directory_read_only(git).map_err(|error| LockError::Io {
+            path: PathBuf::new(),
+            message: error.to_string(),
+        })?;
+        let path = dir.join("writer.lock");
+        let guard_path = dir.join("writer.guard");
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Ok(Presence::Live { pid: None }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Presence::None),
+            Err(error) => return Err(LockError::Io { path, message: error.to_string() }),
+        }
+        let pid = read_owner_bytes(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok())
+            .map(|held| held.pid);
+        if !std::fs::symlink_metadata(&guard_path).is_ok_and(|meta| meta.is_file()) {
+            return Ok(Presence::Live { pid });
+        }
+        let guard = match OpenOptions::new().read(true).write(true).open(&guard_path) {
+            Ok(guard) => guard,
+            Err(_) => return Ok(Presence::Live { pid }),
+        };
+        match guard.try_lock() {
+            Ok(()) => {
+                let _ = guard.unlock();
+                Ok(Presence::Stale { pid })
+            }
+            Err(TryLockError::WouldBlock) => Ok(Presence::Live { pid }),
+            Err(TryLockError::Error(error)) => Err(LockError::Io { path: guard_path, message: error.to_string() }),
+        }
     }
 
     /// Explicit recovery may retire the marker of a writer that no longer holds its guard.
@@ -281,6 +336,11 @@ fn lock_directory(git: &Git) -> Result<PathBuf, GitError> {
     Ok(path)
 }
 
+/// The same location without creating it, for a read-only presence check.
+fn lock_directory_read_only(git: &Git) -> Result<PathBuf, GitError> {
+    Ok(git.common_dir()?.join("intcad-work-items").join("lock"))
+}
+
 fn busy(path: &Path) -> LockError {
     let pid = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         read_owner_bytes(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
@@ -413,6 +473,37 @@ mod tests {
         let result = Lock::acquire(&git);
         assert!(result.unwrap_err().to_string().contains("size limit"));
         assert_eq!(std::fs::read(guard).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presence_distinguishes_a_live_lock_from_a_crashed_marker() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        let lock = Lock::acquire(&git).unwrap();
+        match Lock::presence(&git).unwrap() {
+            Presence::Live { pid } => assert_eq!(pid, Some(std::process::id()), "the live writer is reported"),
+            other => panic!("a held lock is live: {other:?}"),
+        }
+        let marker = lock.path().to_path_buf();
+        let record = std::fs::read(&marker).unwrap();
+        drop(lock);
+        std::fs::write(&marker, &record).unwrap();
+        assert!(matches!(Lock::presence(&git).unwrap(), Presence::Stale { .. }),
+            "a marker whose guard can be locked has no live writer");
+        assert!(super::super::action::recover(&git).unwrap().is_empty());
+        assert!(!marker.exists(), "recovery retires the interrupted marker");
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presence_does_not_create_private_state() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        assert!(!git.common_dir().unwrap().join("intcad-work-items").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

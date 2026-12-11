@@ -16,7 +16,9 @@
     "ui.work_items_record_current": "Current blob",
     "ui.work_items_record_manual": "Recovery needs attention; the saved bytes are kept here:",
     "ui.work_items_record_recovery_error": "Saved changes could not be checked: {reason}",
-    "ui.work_items_record_sign_in": "Sign in to record saved changes"
+    "ui.work_items_record_sign_in": "Sign in to record saved changes",
+    "ui.work_items_lock_notice": "Another Work Items write is running or was interrupted.",
+    "ui.work_items_lock_recover": "Recover"
   },
   "zh": {
     "ui.work_items_record_recording": "正在本地记录…",
@@ -35,6 +37,8 @@
     "ui.work_items_record_current": "当前数据对象",
     "ui.work_items_record_manual": "恢复需要处理；保存的字节保留在：",
     "ui.work_items_record_recovery_error": "无法检查已保存的更改：{reason}",
-    "ui.work_items_record_sign_in": "登录后记录已保存的更改"
+    "ui.work_items_record_sign_in": "登录后记录已保存的更改",
+    "ui.work_items_lock_notice": "另一个工作项写入正在进行或已中断。",
+    "ui.work_items_lock_recover": "恢复"
   }
 }

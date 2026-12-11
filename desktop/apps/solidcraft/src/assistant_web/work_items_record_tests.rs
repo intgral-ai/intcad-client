@@ -682,6 +682,112 @@ fn record_untracked_notes_json_is_never_listed_or_recorded() {
     assert!(!host.git_text(&["ls-tree", "-r", "--name-only", "HEAD"]).lines().any(|path| path == "notes.json"));
 }
 
+#[test]
+fn stale_lock_marker_is_recovered_on_open_and_the_next_write_succeeds() {
+    let mut host = Host::new("stale-lock");
+    let root = host.root.clone();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::work_items_record_tests::lock_marker_crash_child", "--test-threads=1"])
+        .env("INTCAD_RECORD_LOCK_ROOT", &root)
+        .status().unwrap();
+    assert_eq!(status.code(), Some(77), "the child exits after taking the lock and publishing its marker");
+    let marker = intcad_project::work_items::Git::open(&root).unwrap()
+        .private("lock").unwrap().join("writer.lock");
+    assert!(marker.is_file(), "the crash left a published marker without a journal");
+
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the certain stale marker is recovered on open: {state}");
+    assert!(!marker.exists(), "the interrupted marker was retired");
+    assert!(!host.root.join(".git/intcad-work-items/journal").read_dir().is_ok_and(|mut entries| entries.next().is_some()),
+        "recovery is not confused by a journal");
+
+    let base = host.count();
+    host.change_design();
+    host.save("file.save", json!({}));
+    assert_eq!(host.count(), base + 1, "the next write succeeds after the automatic recovery");
+    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
+}
+
+struct KillOnDrop(std::process::Child);
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
+    let mut host = Host::new("live-lock");
+    let root = host.root.clone();
+    let ready = root.join("lock-ready");
+    let mut holder = KillOnDrop(std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::work_items_record_tests::lock_holder_child", "--test-threads=1"])
+        .env("INTCAD_RECORD_LOCK_ROOT", &root)
+        .env("INTCAD_RECORD_LOCK_READY", &ready)
+        .spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready.is_file() {
+        assert!(Instant::now() < deadline, "the lock holder did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let marker = intcad_project::work_items::Git::open(&root).unwrap()
+        .private("lock").unwrap().join("writer.lock");
+    let state = host.state();
+    let lock = &state["workItemsUnrecorded"]["lock"];
+    assert_ne!(lock, &Value::Null, "the page shows the live writer lock: {state}");
+    assert_eq!(lock["pid"], holder.0.id());
+    assert!(marker.is_file(), "the live lock marker stays");
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+    assert!(error.contains("another writer") || error.contains("holds the project lock"), "{error}");
+    assert!(marker.is_file(), "the Recover action never steals a live lock");
+
+    holder.0.kill().unwrap();
+    holder.0.wait().unwrap();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the killed writer's marker is recovered on refresh: {state}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn lock_recovery_is_signed_in_and_has_no_assistant_or_control_route() {
+    let mut signed_out = Host::signed_out("lock-out");
+    let context = signed_out.context();
+    let error = signed_out.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+    assert!(error.contains("sign in"), "{error}");
+
+    let mut host = Host::new("lock-routes");
+    let message = json!({"type":"ticket_work_items_lock_recover","context":"1"}).to_string();
+    let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
+    assert!(error.contains("unknown") || error.contains("not"), "{error}");
+    assert!(intcad_project::command::find("work_item.recover_lock").is_none());
+    assert!(intcad_project::command::find("ticket_work_items_lock_recover").is_none());
+}
+
+#[test]
+fn lock_marker_crash_child() {
+    let Some(root) = std::env::var_os("INTCAD_RECORD_LOCK_ROOT") else { return };
+    let git = intcad_project::work_items::Git::open(std::path::Path::new(&root)).unwrap();
+    let _lock = intcad_project::work_items::Lock::acquire(&git).unwrap();
+    // Exit without running `Lock::drop`: the published marker stays, the kernel guard is released.
+    std::process::exit(77);
+}
+
+#[test]
+fn lock_holder_child() {
+    let Some(root) = std::env::var_os("INTCAD_RECORD_LOCK_ROOT") else { return };
+    let ready = PathBuf::from(std::env::var_os("INTCAD_RECORD_LOCK_READY").expect("the parent names a ready file"));
+    let git = intcad_project::work_items::Git::open(std::path::Path::new(&root)).unwrap();
+    let _lock = intcad_project::work_items::Lock::acquire(&git).unwrap();
+    std::fs::write(&ready, b"ready\n").unwrap();
+    // Wait to be killed: a live writer still holds the guard.
+    for _ in 0..1200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     // The journal's digest rule, written out here so this test needs no extra dependency.
     const K: [u32; 64] = [

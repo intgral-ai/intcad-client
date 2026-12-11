@@ -96,9 +96,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
   })();
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
-  const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error);
+  const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error || !!unrecorded.lock);
   const retry = () => post({ type: 'ticket_work_items_record_retry', context });
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
+  const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
   const inspect = () => {
     if (inspectOpen) setInspectOpen(false);
     else {
@@ -343,7 +344,13 @@ export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, 
         {banner && unrecorded && (
           <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
             className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-            <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>
+            {(unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error) && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
+            {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
+              {canComment && <Button size="sm" onClick={recoverLock}>{words.workItemsLockRecover}</Button>}
+              {unrecorded.lock.error && <p role="alert" className="w-full break-words text-xs">{unrecorded.lock.error}</p>}
+              {!canComment && <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>}
+            </div>}
             {unrecorded.paths.length > 0 && <p className="text-xs text-muted-foreground">{words.workItemsRecordUnrecordedHint}</p>}
             {unrecorded.paths.length > 0 && <ul className="space-y-1">
               {unrecorded.paths.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}

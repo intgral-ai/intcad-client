@@ -497,6 +497,7 @@ export type TicketStringKey =
   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
+  | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -581,6 +582,8 @@ export interface WorkItemsUnrecorded {
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
   error?: string | null;
+  /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
+  lock?: { pid: number | null; error: string | null } | null;
 }
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
@@ -902,7 +905,7 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request: string; page: string }
   /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
   | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
-      | 'ticket_work_items_identity'; context: string }
+      | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }
 ) & { ask?: number };
 
 export interface TicketsState {

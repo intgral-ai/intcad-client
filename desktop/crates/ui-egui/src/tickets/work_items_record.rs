@@ -9,7 +9,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{Git, Recovery, WorkItems, unrecorded_changes};
+use intcad_project::work_items::{Git, Lock, Presence, Recovery, WorkItems, unrecorded_changes};
 
 use crate::SolveApp;
 
@@ -21,6 +21,14 @@ pub struct InspectEntry {
     pub current: Option<String>,
 }
 
+/// A writer-lock marker this project open did not retire. `pid` is diagnostic only; staleness is
+/// decided by the guard's kernel lock, never by the PID.
+#[derive(Clone, Debug, Serialize)]
+pub struct LockNotice {
+    pub pid: Option<u32>,
+    pub error: Option<String>,
+}
+
 /// The saved changes banner, read once per project open or panel refresh.
 #[derive(Default)]
 pub struct State {
@@ -30,6 +38,8 @@ pub struct State {
     pub manual: Vec<String>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<String>,
+    /// A live or interrupted writer lock the page must show with its **Recover** action.
+    pub lock: Option<LockNotice>,
 }
 
 /// Read the banner again after a save recorded, a recovery ran, or the project changed.
@@ -60,6 +70,7 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.manual.clear();
     app.tickets.work_items_record.error = None;
+    app.tickets.work_items_record.lock = None;
     let state = &mut app.tickets.work_items_record;
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
@@ -69,20 +80,52 @@ pub fn tick(app: &mut SolveApp) {
         }
     };
     let git = store.git();
+    let journals = journal_exists(git);
+    // A marker without a journal is a writer that exited after taking the lock and before it
+    // wrote anything: automatic recovery is safe only when no process holds the guard. That is
+    // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
+    let mut lock = match Lock::presence(git) {
+        Ok(Presence::None) => None,
+        Ok(Presence::Live { pid }) => Some(LockNotice { pid, error: None }),
+        Ok(Presence::Stale { pid }) => {
+            if journals {
+                Some(LockNotice { pid, error: None })
+            } else {
+                match store.recover() {
+                    Ok(_) => None,
+                    Err(error) => {
+                        state.error = Some(error.to_string());
+                        Some(LockNotice { pid, error: Some(error.to_string()) })
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            state.error = Some(error.to_string());
+            Some(LockNotice { pid: None, error: Some(error.to_string()) })
+        }
+    };
     // Resolve an interrupted adoption before listing: a journal from a crash between save and
     // record must not hide the saved bytes, and a journal that already committed must not leave
     // a second record for the person to make. With no journal this only reads a directory.
-    let recovered = if journal_exists(git) {
+    let recovered = if journals {
         match store.recover() {
-            Ok(outcomes) => outcomes,
+            Ok(outcomes) => {
+                lock = None;
+                outcomes
+            }
             Err(error) => {
                 state.error = Some(error.to_string());
+                if let Some(notice) = lock.as_mut() {
+                    notice.error = Some(error.to_string());
+                }
                 Vec::new()
             }
         }
     } else {
         Vec::new()
     };
+    state.lock = lock;
     // `Manual` is a typed recovery outcome, never a directory name or message test. Directories
     // preserved by an earlier run stay listed read-only as well.
     for outcome in recovered {
@@ -115,6 +158,7 @@ fn clear(state: &mut State) {
     state.manual.clear();
     state.inspect = None;
     state.error = None;
+    state.lock = None;
 }
 
 /// Directories under the private recovery area. `recover` moves only ambiguous journals there,
@@ -139,6 +183,7 @@ pub fn page(app: &SolveApp) -> Value {
         "manual": state.manual,
         "inspect": state.inspect,
         "error": state.error,
+        "lock": state.lock,
     })
 }
 
@@ -152,7 +197,11 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         return Err("the Work Items selection is no longer current".into());
     }
     if !crate::save_job::panel_write_allowed(app) {
-        let error = "sign in to record saved Work Items changes".to_string();
+        let error = if kind == "ticket_work_items_lock_recover" {
+            "sign in to recover Work Items writes".to_string()
+        } else {
+            "sign in to record saved Work Items changes".to_string()
+        };
         app.tickets.work_items_record.error = Some(error.clone());
         return Err(error);
     }
@@ -160,6 +209,7 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app),
         "ticket_work_items_record_inspect" => inspect(app),
+        "ticket_work_items_lock_recover" => recover_lock(app),
         _ => Err(format!("unknown Work Items record action {kind}")),
     };
     if let Err(error) = &result {
@@ -168,6 +218,23 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         app.tickets.work_items_record.error = Some(error.clone());
     }
     result
+}
+
+/// The page's **Recover** action for the writer-lock banner. `recover` takes the guard and proves
+/// the marker stale under it; a live writer's lock is refused, never retired.
+fn recover_lock(app: &mut SolveApp) -> Result<(), String> {
+    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
+    if let Err(error) = store.recover() {
+        let message = error.to_string();
+        app.tickets.work_items_record.error = Some(message.clone());
+        changed(app);
+        tick(app);
+        return Err(message);
+    }
+    changed(app);
+    tick(app);
+    Ok(())
 }
 
 /// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
