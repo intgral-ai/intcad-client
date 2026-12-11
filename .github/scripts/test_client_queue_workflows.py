@@ -92,20 +92,33 @@ class ClientQueueWorkflowTests(unittest.TestCase):
     def test_batch_runs_the_message_id_guard_after_the_check(self) -> None:
         """A raw message id in the account UI, the right rail or the Tickets view fails the batch."""
         workflow = self.workflow("develop-batch.yml")
-        check = re.search(r"(?m)^        run: cargo check --locked ", workflow)
-        guard = re.search(
-            r"(?m)^        working-directory: desktop\n"
+        batch = workflow[workflow.index("\n  batch:\n"):]
+        check = re.search(
+            r"(?m)^        run: cargo check --locked --target x86_64-unknown-linux-gnu "
+            r"-p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli$",
+            batch,
+        )
+        guards = list(re.finditer(
+            r"(?m)^        env:\n"
+            r'          CARGO_PROFILE_DEV_DEBUG: "0"\n'
+            r'          CARGO_INCREMENTAL: "0"\n'
+            r"        working-directory: desktop\n"
             r"        run: cargo test --locked --target x86_64-unknown-linux-gnu "
             r"-p solidcraft-ui-egui --test locale_ids$",
-            workflow,
-        )
-        self.assertIsNotNone(guard, "the batch does not run the message id guard")
+            batch,
+        ))
+        self.assertEqual(len(guards), 1, "the batch runs the message id guard exactly once, without debug info")
         self.assertIsNotNone(check)
-        self.assertLess(check.start(), guard.start(), "the guard runs after the locked check")
-        minutes = re.search(r"(?m)^    timeout-minutes: (\d+)$", workflow)
-        self.assertIsNotNone(minutes)
-        self.assertGreaterEqual(int(minutes.group(1)), 40, "the check and the guard's test build need the time")
+        self.assertLess(check.start(), guards[0].start(), "the guard runs after the locked check")
 
+    def test_batch_stops_before_the_queue_gives_up(self) -> None:
+        """Mergify's client-develop checks_timeout (.mergify.yml on main) is 30 minutes, no retry."""
+        workflow = self.workflow("develop-batch.yml")
+        batch = workflow[workflow.index("\n  batch:\n"):]
+        minutes = re.findall(r"(?m)^    timeout-minutes: (\d+)$", batch)
+        self.assertEqual(len(minutes), 1)
+        self.assertGreaterEqual(int(minutes[0]), 25, "the check and the guard need the time")
+        self.assertLessEqual(int(minutes[0]), 30, "the job must stop before the queue's 30 minutes")
 
 if __name__ == "__main__":
     unittest.main()
