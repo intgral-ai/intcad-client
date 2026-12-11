@@ -1392,13 +1392,13 @@ impl Panel {
     /// longer needs the identity action. Clear it only for the panel's own project and, when
     /// given, the context whose review is current: the baseline form is not modal and its
     /// stored root may no longer be the project the panel observes.
-    pub fn clear_comparison_identity(&mut self, root: &Path, context: Option<&str>) {
+    pub fn clear_comparison_identity(&mut self, root: &Path, context: &str) {
         let Some(current_root) = self.root.as_deref() else { return };
         if !super::contribution::same_path(current_root, root) {
             return;
         }
         if let Some(view) = self.snapshot.as_mut().filter(|view| {
-            view.comparison_identity && context.is_none_or(|context| view.context == context)
+            view.comparison_identity && view.context == context
         }) {
             view.comparison_identity = false;
             view.comparison_error = None;
@@ -2091,6 +2091,33 @@ mod tests {
         }
         keys.sort();
         keys
+    }
+
+    #[test]
+    fn identity_refusal_clears_only_for_the_same_root_and_context() {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-panel-identity-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        panel.snapshot = Some(Snapshot {
+            context: "current".into(), items: Vec::new(), detail: None, error: None,
+            baseline_missing: false, create_base: None, definition_admission_error: None,
+            definition_receipt: None, requirement_receipt: None, comment: None,
+            comparison: None, comparison_error: Some("identity".into()), comparison_identity: true,
+            history: None, checkout: None,
+        });
+        panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another root must not clear");
+        panel.clear_comparison_identity(&root, "other-context");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another context must not clear");
+        panel.clear_comparison_identity(&root, "current");
+        assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
+        assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
