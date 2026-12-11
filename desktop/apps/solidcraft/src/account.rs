@@ -16,7 +16,8 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use solidcraft_account_native::{
@@ -35,7 +36,7 @@ use solidcraft_ui_egui::account::{
     AccountPort, AccountView, CommitAuthority, DeleteAccountGuide, DeviceCode, LifecycleEvent, OwnModelView, SignInState, State, Timestamp,
 };
 
-use crate::account_credits::{apply_credits, CreditSchedule, CreditSnapshot, SettlementCounter};
+use crate::account_credits::{apply_credits, CreditSchedule, CreditSnapshot, SettlementReceipt, SettlementReporter};
 
 #[derive(Clone, Default)]
 struct RestartCancellation(Arc<AtomicBool>);
@@ -458,11 +459,12 @@ struct LoginStatus {
     phase: LoginPhase,
     prompt: Option<DeviceCode>,
     account: Option<String>,
+    binding: Option<RestartBinding>,
 }
 
 impl Default for LoginStatus {
     fn default() -> Self {
-        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, account: None }
+        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, account: None, binding: None }
     }
 }
 
@@ -679,7 +681,15 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
             if adopted.is_ok()
                 && let Ok(login) = credentials.commit_staged_login(&staged, &generation_current)
             {
-                finish(&status, attempt, LoginPhase::Done, Some(login.account_id));
+                let binding = read_restart_binding(&credentials).filter(|binding| binding.scope.account().as_str() == login.account_id);
+                if let Ok(mut status) = status.lock()
+                    && status.attempt == attempt
+                {
+                    status.phase = LoginPhase::Done;
+                    status.prompt = None;
+                    status.account = Some(login.account_id);
+                    status.binding = binding;
+                }
             } else {
                 // A superseded worker must not write a logout marker or retire a newer pair.
                 let _ = identity.abort_staged_login(&credentials, staged);
@@ -901,9 +911,9 @@ pub struct AccountRuntime {
     budget: BudgetTable,
     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
     service: Option<Box<dyn AccountService + Send + Sync>>,
-    /// Counts Server settlement answers for every service this runtime builds and for startup
-    /// recovery. Task 7 reads it to schedule a credit fetch.
-    settled: SettlementCounter,
+    settled: SettlementReporter,
+    // The port must be Sync; only the logic thread reads this via exclusive access.
+    settlement_receipts: Mutex<Receiver<SettlementReceipt>>,
     /// UI-only signal from the current service's existing requests; the panel does not query HTTP.
     service_version_unsupported: Option<Arc<AtomicBool>>,
     /// The scope checked against the live credentials and its revocation generation.
@@ -1017,6 +1027,7 @@ impl AccountRuntime {
 
     fn new(credentials: CredentialSession, ledger: Option<FileOperationStore>, config: Option<DesktopAccountConfig>) -> Self {
         let ledger_root = ledger.as_ref().map(|store| store.root().to_owned());
+        let (settled, settlement_receipts) = SettlementReporter::channel();
         Self {
             credentials,
             identity: None,
@@ -1027,7 +1038,8 @@ impl AccountRuntime {
             budget: desktop_budget(),
             clock: Some(Arc::new(SystemMonotonicClock::new())),
             service: None,
-            settled: SettlementCounter::default(),
+            settled,
+            settlement_receipts: Mutex::new(settlement_receipts),
             service_version_unsupported: None,
             service_proof: None,
             control_renewal: None,
@@ -1073,7 +1085,8 @@ impl AccountRuntime {
     }
 
     /// The host's authenticated account, installation and session binding, or `None`.
-    pub fn authenticated_scope(&self) -> Option<AuthenticatedHostScope> {
+    #[cfg(test)]
+    fn authenticated_scope(&self) -> Option<AuthenticatedHostScope> {
         self.credentials.authenticated_scope()
     }
 
@@ -1107,16 +1120,12 @@ impl AccountRuntime {
         if !secure_store || self.identity_root.is_none() || matches!(self.identity.as_ref()?.status(), IdentityStatus::SignedOut) {
             return None;
         }
-        let generation = self.credentials.authority_generation();
-        let scope = restorable_scope(&self.credentials)?;
-        if !WireCredentials::installation_bound(&self.credentials) {
-            return None;
-        }
-        let installation = WireCredentials::installation_credential(&self.credentials)?;
-        if self.credentials.authority_generation() != generation {
-            return None;
-        }
-        Some(RestartBinding { scope, installation, generation })
+        read_restart_binding(&self.credentials)
+    }
+
+    pub fn with_settlement_wake(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.settled.wake = Some(Arc::new(wake));
+        self
     }
 
     /// Collect the immutable pieces a bounded restart worker needs. A missing sign-in
@@ -1141,6 +1150,7 @@ impl AccountRuntime {
     /// Install the account service for the exact session a completed sign-in or a bounded online
     /// restart check proved. A locally readable pair, an unprovable scope or a scope that no
     /// longer matches the live credentials installs nothing.
+    #[cfg(test)]
     fn install_verified_service(&mut self) -> bool {
         let Some(scope) = self.authenticated_scope().filter(AuthenticatedHostScope::is_provable) else {
             return false;
@@ -1150,9 +1160,18 @@ impl AccountRuntime {
 
     /// Install the account service only when `scope` is provable and is still the live session's
     /// binding. A repeated call for the same scope keeps the installed service.
+    #[cfg(test)]
     fn install_verified_service_for(&mut self, scope: &AuthenticatedHostScope) -> bool {
         let generation = self.credentials.authority_generation();
-        if !scope.is_provable() || self.authenticated_scope().as_ref() != Some(scope) || self.credentials.authority_generation() != generation {
+        if self.authenticated_scope().as_ref() != Some(scope) {
+            return false;
+        }
+        self.install_proved_service(scope, generation)
+    }
+
+    /// Adopt a worker's proof using only the in-process revocation barrier.
+    fn install_proved_service(&mut self, scope: &AuthenticatedHostScope, generation: u64) -> bool {
+        if !scope.is_provable() || self.credentials.is_revoked() || self.credentials.authority_generation() != generation {
             return false;
         }
         if self.service.is_some() && self.service_proof.as_ref().is_some_and(|(proved, epoch)| proved == scope && *epoch == generation) {
@@ -1183,35 +1202,6 @@ impl AccountRuntime {
         self.service_version_unsupported = Some(version_unsupported);
         self.service_proof = Some((scope.clone(), generation));
         true
-    }
-
-    /// Build a one-shot service for reading the credit snapshot of the exact proved session.
-    ///
-    /// It is built like [`Self::install_verified_service_for`] but is never installed: a fetch
-    /// worker owns it and calls only `status()`, so it cannot admit or settle work.
-    fn credit_service(&self, scope: &AuthenticatedHostScope) -> Option<Box<dyn AccountService + Send>> {
-        let generation = self.credentials.authority_generation();
-        if !scope.is_provable() || self.authenticated_scope().as_ref() != Some(scope) || self.credentials.authority_generation() != generation {
-            return None;
-        }
-        let config = self.config.as_ref()?;
-        let clock = self.clock.as_ref().map(|clock| SharedClock(Arc::clone(clock)))?;
-        let transport: ProductTransportFactory = match self.restart_transport.clone() {
-            Some(factory) => factory,
-            None => Arc::new(|| Box::new(UreqTransport::with_limits(PRODUCT_REQUEST_TIMEOUT, RESTART_STATUS_CONNECT_TIMEOUT))),
-        };
-        Some(Box::new(HttpSessionAccountService {
-            connection: config.product.clone(),
-            transport,
-            credentials: self.credentials.clone(),
-            clock,
-            proved_scope: scope.clone(),
-            generation,
-            identity_ready: Arc::clone(&self.identity_ready),
-            ledger_root: self.ledger_root.clone(),
-            version_unsupported: Arc::new(AtomicBool::new(false)),
-            settled: self.settled.clone(),
-        }))
     }
 
     /// Remove the in-process account service and its proof, so a later controlled entry cannot
@@ -1277,7 +1267,7 @@ struct HttpSessionAccountService {
     identity_ready: Arc<AtomicBool>,
     ledger_root: Option<std::path::PathBuf>,
     version_unsupported: Arc<AtomicBool>,
-    settled: SettlementCounter,
+    settled: SettlementReporter,
 }
 
 impl HttpSessionAccountService {
@@ -1386,8 +1376,9 @@ impl AccountService for HttpSessionAccountService {
 
     fn finalize(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
         let receipt = self.service().finalize(scope, operation, result);
-        if receipt.is_ok() {
-            self.settled.bump();
+        let received_at = Instant::now();
+        if receipt.is_ok() && self.bridge_generation_matches(scope) {
+            self.settled.received(scope, self.generation, received_at);
         }
         receipt
     }
@@ -1406,6 +1397,16 @@ fn restorable_scope(credentials: &CredentialSession) -> Option<AuthenticatedHost
     crate::startup::can_restore_account_session(true, credentials.product_session_active(), scope.is_provable()).then_some(scope)
 }
 
+fn read_restart_binding(credentials: &CredentialSession) -> Option<RestartBinding> {
+    let generation = credentials.authority_generation();
+    let scope = restorable_scope(credentials)?;
+    if !WireCredentials::installation_bound(credentials) {
+        return None;
+    }
+    let installation = WireCredentials::installation_credential(credentials)?;
+    (credentials.authority_generation() == generation).then_some(RestartBinding { scope, installation, generation })
+}
+
 fn account_unavailable(message: &'static str) -> Refusal {
     Refusal::new(RefusalCode::AuthUnavailable, message)
 }
@@ -1418,7 +1419,7 @@ struct RestartVerifier {
     credentials: CredentialSession,
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
-    settled: SettlementCounter,
+    settled: SettlementReporter,
 }
 
 impl RestartVerifier {
@@ -1436,7 +1437,7 @@ impl RestartVerifier {
         cancel: &RestartCancellation,
         trigger: IdentityTrigger,
         recheck: bool,
-    ) -> Result<AuthenticatedHostScope, IdentityError> {
+    ) -> Result<(AuthenticatedHostScope, u64), IdentityError> {
         if cancel.is_cancelled() {
             return Err(IdentityError::SessionChanged);
         }
@@ -1457,7 +1458,7 @@ impl RestartVerifier {
             if WireCredentials::product_session(&self.credentials).as_ref() != Some(lease.access_token()) {
                 self.credentials.update_product_session(&scope, lease.access_token()).map_err(|_| IdentityError::Storage)?;
             }
-            Ok(scope)
+            Ok((scope, lease.login_generation()))
         })?
     }
 
@@ -1527,11 +1528,12 @@ impl RestartVerifier {
             }
             attempts += 1;
             let receipt = service.finalize(&binding.scope, operation, result);
-            if receipt.is_ok() {
-                self.settled.bump();
-            }
+            let received_at = Instant::now();
             if cancel.is_cancelled() || restart_binding_unchanged(&self.credentials, binding).is_none() {
                 break;
+            }
+            if receipt.is_ok() {
+                self.settled.received(&binding.scope, binding.generation, received_at);
             }
             if let Ok(status) = receipt
                 && status.is_terminal()
@@ -1637,9 +1639,6 @@ struct CleanupStatus {
 struct DesktopAccountPort {
     runtime: AccountRuntime,
     view: AccountView,
-    /// The display email the identity record carried at the last verification. It is display
-    /// data only, never logged, and every revoke path clears it at once.
-    email: Option<String>,
     /// The last accepted `/v1/status` snapshot for [`Self::active_login`].
     credits: Option<CreditSnapshot>,
     /// The last fetch failed; the retained snapshot is shown as not updated.
@@ -1647,10 +1646,7 @@ struct DesktopAccountPort {
     credit_schedule: CreditSchedule,
     /// The one fetch worker in flight. Its result is published only for the login that started it.
     credit_job: Option<CreditJob>,
-    /// The verified account and identity login generation the credits belong to.
-    active_login: Option<(String, u64)>,
-    /// The settlement counter value already observed, so one answer schedules one fetch.
-    settled_seen: u64,
+    active_login: Option<ActiveLogin>,
     lifecycle: Option<LifecycleEvent>,
     restored: Option<AuthenticatedHostScope>,
     /// `true` until a reviewed sign-in path or confirmed cleanup has cleared a durable logout
@@ -1666,7 +1662,7 @@ struct DesktopAccountPort {
     /// The stable binding to maintain after restart or explicit login.
     identity_binding: Option<RestartBinding>,
     next_identity_poll: Instant,
-    authority_handed_off: bool,
+    authority_handed_off: Option<(AuthenticatedHostScope, u64)>,
     identity_expired: bool,
     workers: Vec<std::thread::JoinHandle<()>>,
     login_attempt: u64,
@@ -1681,9 +1677,21 @@ struct DesktopAccountPort {
 
 /// One bounded credit fetch, tagged with the exact login it was started for.
 struct CreditJob {
-    account: String,
+    login: LoginKey,
+    // The receiver is only polled via exclusive access; the mutex supplies Sync to the port.
+    result: Mutex<Receiver<Option<CreditSnapshot>>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LoginKey {
+    scope: AuthenticatedHostScope,
+    authority_generation: u64,
     login_generation: u64,
-    result: Arc<Mutex<Option<Result<Availability, Refusal>>>>,
+}
+
+struct ActiveLogin {
+    key: LoginKey,
+    email: Option<String>,
 }
 
 impl DesktopAccountPort {
@@ -1695,17 +1703,14 @@ impl DesktopAccountPort {
 
     fn new(runtime: AccountRuntime, startup: &AccountStartup) -> Self {
         let view = current_view(startup);
-        let settled_seen = runtime.settled.get();
         let mut port = Self {
             runtime,
             view,
-            email: None,
             credits: None,
             credits_stale: false,
             credit_schedule: CreditSchedule::new(),
             credit_job: None,
             active_login: None,
-            settled_seen,
             lifecycle: None,
             restored: startup.restored.clone(),
             logout: startup.logout,
@@ -1715,7 +1720,7 @@ impl DesktopAccountPort {
             restart: None,
             identity_binding: startup.restart.clone(),
             next_identity_poll: Instant::now(),
-            authority_handed_off: false,
+            authority_handed_off: None,
             identity_expired: false,
             workers: Vec::new(),
             login_attempt: 0,
@@ -1751,9 +1756,14 @@ impl DesktopAccountPort {
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
             let mut verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
-            if verified.is_ok() && trigger == IdentityTrigger::Resume && verifier.ledger_root.is_some() {
+            if let Ok((_, login_generation)) = &verified
+                && trigger == IdentityTrigger::Resume
+                && verifier.ledger_root.is_some()
+            {
                 verifier.recover_settlement(&binding, &worker_cancel);
-                verified = restart_binding_unchanged(&verifier.credentials, &binding).ok_or(IdentityError::SessionChanged);
+                verified = restart_binding_unchanged(&verifier.credentials, &binding)
+                    .map(|scope| (scope, *login_generation))
+                    .ok_or(IdentityError::SessionChanged);
             }
             let status = match &verified {
                 Ok(_) => verifier.identity.status(),
@@ -1764,8 +1774,7 @@ impl DesktopAccountPort {
                 },
             };
             let version_unsupported = matches!(&verified, Err(IdentityError::VersionUnsupported));
-            // Retirement already marks the shared result done and clears any cached account. A
-            // late reply is dropped instead of writing after that decision.
+            // A retired job no longer has a reader.
             if worker_cancel.is_cancelled() {
                 return;
             }
@@ -1775,7 +1784,11 @@ impl DesktopAccountPort {
             }
             shared.done = true;
             shared.version_unsupported = version_unsupported;
-            shared.scope = verified.ok().filter(|_| matches!(status, IdentityStatus::Active { .. }));
+            shared.scope = verified.ok().and_then(|(scope, generation)| {
+                matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
+                    if *login_generation == generation && account_id == scope.account().as_str()
+                ).then_some(scope)
+            });
             shared.status = Some(status);
         });
         match worker {
@@ -1787,36 +1800,17 @@ impl DesktopAccountPort {
         }
     }
 
-    /// Retire the restart check without waiting on its network request. The shared result is
-    /// marked done and its cached account cleared immediately; a reply that lands after this
-    /// retirement is dropped rather than publishing beside a newer explicit attempt.
+    /// Retire the restart check without waiting on its network request or shared result.
     fn cancel_restart(&mut self) {
-        if let Some(job) = self.restart.as_mut() {
+        if let Some(job) = self.restart.take() {
             job.cancel.cancel();
-            if let Ok(mut shared) = job.shared.lock() {
-                shared.scope = None;
-                shared.status = None;
-                shared.version_unsupported = false;
-                shared.done = true;
-            }
         }
-    }
-
-    /// The online-verified restart result while it is still unadopted: its account scope and the
-    /// display email the verified identity carried. The email is display data only.
-    fn verified_restart(&self) -> Option<(AuthenticatedHostScope, Option<String>)> {
-        let shared = self.restart.as_ref()?.shared.lock().ok()?;
-        let scope = shared.scope.clone()?;
-        let email = match shared.status.as_ref() {
-            Some(IdentityStatus::Active { email, .. }) => email.clone(),
-            _ => None,
-        };
-        Some((scope, email))
     }
 
     #[cfg(test)]
     fn verified_restart_account(&self) -> Option<String> {
-        self.verified_restart().map(|(scope, _)| scope.account().as_str().to_owned())
+        let shared = self.restart.as_ref()?.shared.try_lock().ok()?;
+        Some(shared.scope.as_ref()?.account().as_str().to_owned())
     }
 
     /// Sign-out, an account switch and an identity sign-out all end the credit history: the
@@ -1827,35 +1821,37 @@ impl DesktopAccountPort {
         self.credit_job = None;
         self.credit_schedule.reset();
         self.active_login = None;
-        self.settled_seen = self.runtime.settled.get();
     }
 
-    /// Apply the credits of the active login and the version notice. A snapshot for any other
-    /// login is never shown.
-    fn decorated(&self, view: AccountView) -> AccountView {
-        let snapshot = self.credits.as_ref().filter(|snapshot| {
-            self.active_login.as_ref().is_some_and(|(account, generation)| account == &snapshot.account && *generation == snapshot.login_generation)
-        });
-        let view = apply_credits(view, snapshot, self.credits_stale, self.credit_schedule.pending());
+    fn login_is_current(&self, key: &LoginKey) -> bool {
+        !self.runtime.credentials.is_revoked() && self.runtime.credentials.authority_generation() == key.authority_generation
+    }
+
+    /// Decorate the adopted view with display data from its own verified login only.
+    fn decorated(&self, mut view: AccountView) -> AccountView {
+        if let Some(login) = self.active_login.as_ref().filter(|login| {
+            view.signed_in && view.account_label.as_deref() == Some(login.key.scope.account().as_str()) && self.login_is_current(&login.key)
+        }) {
+            view.account_email = login.email.clone();
+            let snapshot = self.credits.as_ref().filter(|snapshot| {
+                view.account_label.as_deref() == Some(snapshot.account.as_str()) && snapshot.login_generation == login.key.login_generation
+            });
+            view = apply_credits(view, snapshot, self.credits_stale, self.credit_schedule.pending());
+        }
         self.with_version_notice(view)
     }
 
     /// A verified login became the active one. Credits belong to one login: drop the previous
     /// snapshot and fetch once for this login. A background check of the unchanged login reports
     /// the same pair, so it never refetches.
-    fn observe_active_login(&mut self, account: String, login_generation: u64) {
-        let login = (account, login_generation);
-        if self.active_login.as_ref() == Some(&login) {
-            return;
+    fn observe_active_login(&mut self, key: LoginKey, email: Option<String>) {
+        let changed = self.active_login.as_ref().is_none_or(|login| login.key != key);
+        if changed {
+            self.clear_credits();
         }
-        self.active_login = Some(login);
-        self.credits = None;
-        self.credits_stale = false;
-        self.credit_job = None;
-        self.credit_schedule.reset();
-        self.settled_seen = self.runtime.settled.get();
+        self.active_login = Some(ActiveLogin { key, email });
         let now = Instant::now();
-        if self.credit_schedule.on_activation(now) {
+        if changed && self.credit_schedule.on_activation(now) {
             self.start_credit_fetch(now);
         }
     }
@@ -1863,25 +1859,64 @@ impl DesktopAccountPort {
     /// Start the one bounded `/v1/status` read on its own worker. The window thread only spawns
     /// and later reads the result; it never performs the request.
     fn start_credit_fetch(&mut self, now: Instant) {
-        let Some((account, login_generation)) = self.active_login.clone() else { return };
-        let Some(scope) = self.runtime.authenticated_scope().filter(|scope| scope.account().as_str() == account) else { return };
-        let Some(service) = self.runtime.credit_service(&scope) else { return };
-        let result = Arc::new(Mutex::new(None));
-        let published = Arc::clone(&result);
+        let Some(login) = self.active_login.as_ref().map(|login| login.key.clone()) else { return };
+        if !self.view.signed_in || !self.login_is_current(&login) || !self.runtime.identity_ready.load(Ordering::Acquire) {
+            return;
+        }
+        self.credit_schedule.started(now);
+        let Some((config, clock)) = self.runtime.config.as_ref().zip(self.runtime.clock.as_ref()) else {
+            self.finish_credit_fetch(None, now);
+            return;
+        };
+        let connection = config.product.clone();
+        let clock = SharedClock(Arc::clone(clock));
+        let transport = self.runtime.restart_transport.clone();
+        let credentials = self.runtime.credentials.clone();
+        let worker_login = login.clone();
+        let (published, result) = mpsc::channel();
         self.reap_workers();
         let worker = std::thread::Builder::new().name("intcad-account-credits".into()).spawn(move || {
-            let status = service.status();
-            if let Ok(mut slot) = published.lock() {
-                *slot = Some(status);
-            }
+            let snapshot = (|| {
+                let bearer = credentials.bound_product_session(&worker_login.scope, worker_login.authority_generation)?;
+                let transport = match transport {
+                    Some(factory) => factory(),
+                    None => Box::new(UreqTransport::with_limits(PRODUCT_REQUEST_TIMEOUT, RESTART_STATUS_CONNECT_TIMEOUT)),
+                };
+                let service = HttpAccountService::with_transport(
+                    transport,
+                    connection,
+                    Box::new(FixedCredentials::none().with_product_session(bearer.expose_secret())),
+                    Box::new(credentials),
+                    Box::new(clock.clone()),
+                );
+                let (account, availability) = service.status_snapshot().ok()?;
+                let at = Timestamp(clock.wall_now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs()));
+                (account == worker_login.scope.account().as_str()).then_some(CreditSnapshot {
+                    account,
+                    login_generation: worker_login.login_generation,
+                    availability,
+                    at,
+                })
+            })();
+            let _ = published.send(snapshot);
         });
         match worker {
             Ok(handle) => {
                 self.workers.push(handle);
-                self.credit_schedule.started(now);
-                self.credit_job = Some(CreditJob { account, login_generation, result });
+                self.credit_job = Some(CreditJob { login, result: Mutex::new(result) });
             }
-            Err(_) => solidcraft_engine::note!("account: the credit fetch could not start"),
+            Err(_) => {
+                solidcraft_engine::note!("account: the credit fetch could not start");
+                self.finish_credit_fetch(None, now);
+            }
+        }
+    }
+
+    fn finish_credit_fetch(&mut self, snapshot: Option<CreditSnapshot>, now: Instant) {
+        self.credit_schedule.finished(snapshot.is_some(), now);
+        self.credits_stale = snapshot.is_none();
+        if snapshot.is_some() {
+            self.credits = snapshot;
         }
     }
 
@@ -1889,44 +1924,31 @@ impl DesktopAccountPort {
     /// when the credit state changed, so the cached view is refreshed even without an identity
     /// event. A result is published only for the login that started it.
     fn poll_credits(&mut self) -> bool {
-        let now = Instant::now();
+        self.poll_credits_at(Instant::now())
+    }
+
+    fn poll_credits_at(&mut self, now: Instant) -> bool {
+        let Some(active) = self.active_login.as_ref() else { return false };
         let mut changed = false;
-        let finished = self.credit_job.as_ref().and_then(|job| job.result.lock().ok().and_then(|mut slot| slot.take()));
-        if let Some(result) = finished {
-            let job = self.credit_job.take();
-            let current = self.active_login.as_ref().is_some_and(|(account, generation)| {
-                job.as_ref().is_some_and(|job| account == &job.account && *generation == job.login_generation)
-            });
-            match result {
-                Ok(availability) => {
-                    if current && let Some(job) = job {
-                        self.credits = Some(CreditSnapshot {
-                            account: job.account,
-                            login_generation: job.login_generation,
-                            availability,
-                            at: Timestamp(unix_seconds()),
-                        });
-                        self.credits_stale = false;
-                    }
-                    self.credit_schedule.finished(true, now);
-                }
-                Err(_) => {
-                    if current {
-                        // Keep the last known value; only mark it as not updated.
-                        self.credits_stale = true;
-                    }
-                    self.credit_schedule.finished(false, now);
+        if let Ok(receipts) = self.runtime.settlement_receipts.get_mut() {
+            for receipt in receipts.try_iter() {
+                if receipt.authority_generation == active.key.authority_generation && receipt.scope == active.key.scope {
+                    self.credit_schedule.on_settlement(receipt.at);
+                    changed = true;
                 }
             }
+        }
+        let finished = self.credit_job.as_mut().and_then(|job| match job.result.get_mut().map(|receiver| receiver.try_recv()) {
+            Ok(Ok(snapshot)) => Some(snapshot),
+            Ok(Err(TryRecvError::Empty)) => None,
+            Ok(Err(TryRecvError::Disconnected)) | Err(_) => Some(None),
+        });
+        if let Some(snapshot) = finished && let Some(job) = self.credit_job.take() {
+            let snapshot = snapshot.filter(|_| active.key == job.login && self.login_is_current(&job.login));
+            self.finish_credit_fetch(snapshot, now);
             changed = true;
         }
-        let counter = self.runtime.settled.get();
-        if counter != self.settled_seen {
-            self.credit_schedule.on_settlement(counter, now);
-            self.settled_seen = counter;
-            changed = true;
-        }
-        if self.credit_job.is_none() && self.active_login.is_some() && self.credit_schedule.due(now) {
+        if self.view.signed_in && self.runtime.identity_ready.load(Ordering::Acquire) && self.credit_schedule.due(now) {
             self.start_credit_fetch(now);
             changed = true;
         }
@@ -1935,7 +1957,7 @@ impl DesktopAccountPort {
 
     fn with_version_notice(&self, mut view: AccountView) -> AccountView {
         if self.runtime.service_version_unsupported.as_ref().is_some_and(|unsupported| unsupported.load(Ordering::Relaxed))
-            || self.restart.as_ref().is_some_and(|job| job.shared.lock().is_ok_and(|shared| shared.version_unsupported))
+            || self.restart.as_ref().is_some_and(|job| job.shared.try_lock().is_ok_and(|shared| shared.version_unsupported))
         {
             view.tool_blocked = Some(RefusalCode::VersionUnsupported);
         }
@@ -1943,7 +1965,11 @@ impl DesktopAccountPort {
     }
 
     fn restart_waiting(&self) -> bool {
-        self.restart.as_ref().is_some_and(|job| job.shared.lock().is_ok_and(|shared| !shared.done))
+        self.restart.as_ref().is_some_and(|job| match job.shared.try_lock() {
+            Ok(shared) => !shared.done,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Poisoned(_)) => false,
+        })
     }
 
     #[cfg(test)]
@@ -1979,9 +2005,9 @@ impl DesktopAccountPort {
     /// Advance the generation without taking the persistence gate, so cancel and retry never wait
     /// on a keyring write. A worker that already entered its final write observes the changed
     /// generation and removes its own attempt write off the window thread.
-    fn invalidate_login(&mut self) {
+    fn invalidate_login(&mut self, status: Option<&mut LoginStatus>) {
         self.login_attempt = self.login_attempt.wrapping_add(1);
-        if let Ok(mut status) = self.login_status.lock() {
+        if let Some(status) = status {
             *status = LoginStatus::default();
             status.attempt = self.login_attempt;
         }
@@ -1992,11 +2018,12 @@ impl DesktopAccountPort {
 
     fn poll_login(&mut self) -> Option<AccountView> {
         self.reap_login_workers();
-        let mut status = self.login_status.lock().ok()?;
+        let status_slot = Arc::clone(&self.login_status);
+        let mut status = status_slot.try_lock().ok()?;
         if status.attempt != self.login_attempt {
             return None;
         }
-        let mut verified = false;
+        let mut verified = None;
         let mut cleared = false;
         let terminal = match status.phase {
             LoginPhase::Idle => return None,
@@ -2015,8 +2042,9 @@ impl DesktopAccountPort {
             LoginPhase::Done => {
                 let account = status.account.clone()?;
                 self.logout = StartupLogout::Clear;
-                verified = true;
-                self.view = signed_in_view(account, self.email.clone());
+                self.clear_credits();
+                verified = Some(status.binding.take());
+                self.view = signed_in_view(account, None);
                 Some(())
             }
             LoginPhase::Expired => {
@@ -2041,21 +2069,21 @@ impl DesktopAccountPort {
             status.prompt = None;
             status.account = None;
         }
-        // Install only after releasing the sign-in status lock: the credential read for the
-        // proven scope must not run while another account action waits to publish a result.
+        // Service installation uses the binding captured by the sign-in worker.
         drop(status);
-        if verified {
-            // The exchange verified the product session and the installation bootstrap persisted a
-            // provable scope. Install the reviewed HTTP account service for the commit gate. Chat
-            // and model authority are not part of that service and stay refused until a reviewed
-            // chat adapter exists.
-            self.identity_binding = self.runtime.restart_binding(self.secure_store);
-            // Respond at once: the next logic tick starts the identity check instead of waiting
-            // a full poll interval, so the email and the activation credit fetch appear now.
-            self.next_identity_poll = Instant::now();
-            self.runtime.identity_ready.store(self.identity_binding.is_some(), Ordering::Release);
-            if !self.runtime.install_verified_service() {
+        if let Some(binding) = verified {
+            self.identity_binding = binding;
+            let admitted = self
+                .identity_binding
+                .as_ref()
+                .is_some_and(|binding| self.runtime.install_proved_service(&binding.scope, binding.generation));
+            self.runtime.identity_ready.store(admitted, Ordering::Release);
+            if !admitted {
                 solidcraft_engine::note!("account: the verified sign-in produced no provable scope; commit authority stays closed");
+            }
+            if let Some(binding) = self.identity_binding.clone() {
+                self.start_identity_check(binding, IdentityTrigger::Background, false);
+                self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
             }
         } else if cleared {
             self.refuse_sign_in();
@@ -2065,7 +2093,7 @@ impl DesktopAccountPort {
 
     fn poll_cleanup(&mut self) -> Option<AccountView> {
         let (pending, error, completed) = {
-            let mut status = self.cleanup.lock().ok()?;
+            let mut status = self.cleanup.try_lock().ok()?;
             let completed = if status.pending.is_some() || status.error.is_some() {
                 false
             } else if status.completed {
@@ -2104,7 +2132,7 @@ impl DesktopAccountPort {
         if self.logout != StartupLogout::Clear {
             return Err(account_unavailable("a previous sign-out is not yet confirmed"));
         }
-        let status = self.cleanup.lock().map_err(|_| account_unavailable("the account cleanup state is unavailable"))?;
+        let status = self.cleanup.try_lock().map_err(|_| account_unavailable("the account cleanup state is unavailable"))?;
         if status.pending.is_some() {
             return Err(account_unavailable("the sign-out cleanup is still running"));
         }
@@ -2124,7 +2152,6 @@ impl DesktopAccountPort {
         self.identity_expired = false;
         // The display email and the credit history go with the session, whichever path this
         // revoke takes, including a refusal to start durable cleanup.
-        self.email = None;
         self.clear_credits();
         if !self.secure_store || (self.runtime.config.is_some() && self.runtime.identity.is_none()) {
             return Err(account_unavailable("no secure credential store is available"));
@@ -2144,14 +2171,15 @@ impl DesktopAccountPort {
         // barrier between generation publication and its own stale-result check. No keyring IO
         // happens while this lock is held.
         let cleanup = Arc::clone(&self.cleanup);
-        let mut status = match cleanup.lock() {
+        let mut status = match cleanup.try_lock() {
             Ok(status) => status,
-            Err(_) => {
+            Err(TryLockError::WouldBlock) => return Err(account_unavailable("the account cleanup state is busy")),
+            Err(TryLockError::Poisoned(_)) => {
                 self.runtime.credentials.revoke_in_process();
                 self.runtime.clear_account_service();
                 self.cancel_restart();
                 self.retire_control_renewal();
-                self.invalidate_login();
+                self.invalidate_login(None);
                 self.lifecycle = Some(event);
                 let error = account_unavailable("the account cleanup state is unavailable");
                 self.view = AccountView { sign_out_error: Some(error.code), ..AccountView::unavailable() };
@@ -2161,12 +2189,18 @@ impl DesktopAccountPort {
         if status.pending.is_some() {
             return Err(account_unavailable("a sign-out is already pending; wait for it to finish or try again"));
         }
+        let login_status = Arc::clone(&self.login_status);
+        let mut login = match login_status.try_lock() {
+            Ok(login) => Some(login),
+            Err(TryLockError::WouldBlock) => return Err(account_unavailable("the sign-in state is busy")),
+            Err(TryLockError::Poisoned(_)) => None,
+        };
         // Authority is revoked in this process now. The durable tombstone and delete run on one
         // worker; this action does not claim durable completion until that worker confirms its
         // own generation. No keyring write or delete happens on the window thread.
         self.runtime.credentials.revoke_in_process();
         self.runtime.clear_account_service();
-        self.authority_handed_off = false;
+        self.authority_handed_off = None;
         self.cancel_restart();
         self.identity_binding = None;
         self.retire_control_renewal();
@@ -2175,14 +2209,15 @@ impl DesktopAccountPort {
         status.pending = Some(generation);
         status.completed = false;
         status.error = None;
-        drop(status);
-        self.invalidate_login();
+        self.invalidate_login(login.as_deref_mut());
+        drop(login);
         drop(gate);
         self.lifecycle = Some(event);
         self.view = AccountView { sign_out_pending: true, ..AccountView::unavailable() };
 
         let credentials = self.runtime.credentials.clone();
         let identity = self.runtime.identity.clone();
+        let cleanup = Arc::clone(&cleanup);
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
             // Publish both barriers before deleting the product credentials. If the identity
             // barrier fails, leave the original credentials intact for a cleanup retry.
@@ -2221,11 +2256,9 @@ impl DesktopAccountPort {
                 let error = account_unavailable("the sign-out cleanup could not start");
                 self.view.sign_out_pending = false;
                 self.view.sign_out_error = Some(error.code);
-                if let Ok(mut status) = self.cleanup.lock() {
-                    status.pending = None;
-                    status.completed = false;
-                    status.error = Some(error.clone());
-                }
+                status.pending = None;
+                status.completed = false;
+                status.error = Some(error.clone());
                 Err(error)
             }
         }
@@ -2237,7 +2270,8 @@ impl DesktopAccountPort {
         // commit that was already inside the gate.
         let gate_holder = Arc::clone(&self.persist_gate);
         let gate = gate_holder.lock();
-        self.invalidate_login();
+        let status = Arc::clone(&self.login_status);
+        self.invalidate_login(status.lock().ok().as_deref_mut());
         drop(gate);
         let login_workers = std::mem::take(&mut self.login_workers);
         for worker in login_workers {
@@ -2262,24 +2296,31 @@ impl DesktopAccountPort {
 
     fn poll_identity(&mut self) -> Option<AccountView> {
         let result = self.restart.as_ref().and_then(|job| {
-            let mut shared = job.shared.lock().ok()?;
+            let mut shared = job.shared.try_lock().ok()?;
             Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported))
         });
         if let Some((status, scope, version_unsupported)) = result {
             self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
+            if let Some(login) = &mut self.active_login {
+                login.email = None;
+            }
             match (status, scope) {
                 (IdentityStatus::Active { account_id, login_generation, email, .. }, Some(scope)) => {
-                    // Reuse already handed-off authority for an unchanged scope. Reinstalling it
-                    // would invalidate existing admissions and their operation/settlement state.
-                    let admitted = self.authority_handed_off || self.runtime.install_verified_service_for(&scope);
-                    self.runtime.identity_ready.store(admitted, Ordering::Release);
-                    self.email = email.clone();
-                    if admitted {
-                        // Credits belong to one verified login; a refresh only when the pair
-                        // changed, never on every background identity check.
-                        self.observe_active_login(account_id.clone(), login_generation);
+                    let key = self.identity_binding.as_ref()
+                        .filter(|binding| binding.scope == scope && scope.account().as_str() == account_id)
+                        .map(|binding| LoginKey { scope, authority_generation: binding.generation, login_generation });
+                    let proved = key.filter(|key| {
+                        let handed_off = self.authority_handed_off.as_ref()
+                            .is_some_and(|(scope, generation)| scope == &key.scope && *generation == key.authority_generation);
+                        self.login_is_current(key) && (handed_off || self.runtime.install_proved_service(&key.scope, key.authority_generation))
+                    });
+                    self.runtime.identity_ready.store(proved.is_some(), Ordering::Release);
+                    if let Some(key) = proved {
+                        self.view = signed_in_view(account_id, None);
+                        self.observe_active_login(key, email);
+                    } else {
+                        self.view = recovering_view(Some(account_id), false);
                     }
-                    self.view = if admitted { signed_in_view(account_id, email) } else { recovering_view(Some(account_id), false) };
                 }
                 (IdentityStatus::SignedOut, _) => {
                     if let Err(error) = self.revoke(LifecycleEvent::SignedOut) {
@@ -2307,7 +2348,7 @@ impl DesktopAccountPort {
             }
             return Some(self.view.clone());
         }
-        if !self.restart_waiting()
+        if !self.startup_waiting()
             && Instant::now() >= self.next_identity_poll
             && let Some(binding) = self.identity_binding.clone()
         {
@@ -2400,7 +2441,7 @@ impl AccountPort for DesktopAccountPort {
             return None;
         }
         let authority = self.runtime.take_commit_authority(self.restored.as_ref())?;
-        self.authority_handed_off = true;
+        self.authority_handed_off = Some((authority.0.clone(), self.runtime.credentials.authority_generation()));
         Some(authority)
     }
 
@@ -2469,15 +2510,20 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn view(&self) -> AccountView {
-        let view = match self.verified_restart() {
-            Some((scope, email)) => {
-                // The unadopted restart result carries the freshest email; the cached one keeps
-                // the address while a later check only re-verifies the same login.
-                signed_in_view(scope.account().as_str().to_owned(), email.or_else(|| self.email.clone()))
+        let pending = self.restart.as_ref().and_then(|job| {
+            let shared = job.shared.try_lock().ok()?;
+            match (shared.status.as_ref()?, &shared.scope) {
+                (IdentityStatus::Active { account_id, login_generation, .. }, Some(scope)) => {
+                    self.active_login.as_ref().is_none_or(|login| login.key.scope != *scope || login.key.login_generation != *login_generation)
+                        .then(|| signed_in_view(account_id.clone(), None))
+                }
+                _ => Some(recovering_view(self.view.account_label.clone(), false)),
             }
-            None => self.view.clone(),
-        };
-        self.decorated(view)
+        });
+        match pending {
+            Some(view) => self.with_version_notice(view),
+            None => self.decorated(self.view.clone()),
+        }
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
@@ -2538,11 +2584,13 @@ impl AccountPort for DesktopAccountPort {
                 return Err(account_unavailable("the sign-in is completing; it can no longer be canceled"));
             }
         };
-        let completed = self.view.signed_in || self.login_status.lock().map(|status| status.phase == LoginPhase::Done).unwrap_or(false);
+        let status_slot = Arc::clone(&self.login_status);
+        let mut status = status_slot.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        let completed = self.view.signed_in || status.phase == LoginPhase::Done;
         if completed {
             return Err(account_unavailable("the sign-in has completed; sign out instead"));
         }
-        self.invalidate_login();
+        self.invalidate_login(Some(&mut status));
         self.view = if self.secure_store { AccountView::signed_out() } else { AccountView::unavailable() };
         drop(gate);
         Ok(())
@@ -2577,7 +2625,7 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
-        let status = self.login_status.lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
         status
             .prompt
             .clone()
@@ -2594,7 +2642,11 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn startup_waiting(&self) -> bool {
-        self.restart_waiting()
+        self.restart.as_ref().is_some_and(|job| match job.shared.try_lock() {
+            Ok(shared) => !shared.done || shared.status.is_some(),
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Poisoned(_)) => false,
+        })
     }
 
     fn shutdown(&mut self) {
@@ -2628,7 +2680,7 @@ impl DesktopAccountPort {
         if !self.secure_store {
             return Err(account_unavailable("no secure credential store is available"));
         }
-        if let Ok(mut status) = self.cleanup.lock() {
+        if let Ok(mut status) = self.cleanup.try_lock() {
             if status.pending.is_some() {
                 return Err(account_unavailable("the sign-out cleanup is still running"));
             }
@@ -2654,9 +2706,9 @@ impl DesktopAccountPort {
         self.identity_binding = None;
         self.login_attempt = self.login_attempt.wrapping_add(1);
         let attempt = self.login_attempt;
-        match self.login_status.lock() {
+        match self.login_status.try_lock() {
             Ok(mut status) => {
-                *status = LoginStatus { attempt, phase: LoginPhase::Starting, prompt: None, account: None };
+                *status = LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() };
             }
             Err(_) => return Err(account_unavailable("the sign-in state is unavailable")),
         }
@@ -2680,7 +2732,7 @@ impl DesktopAccountPort {
             }
             Err(error) => {
                 // A failed spawn is not a pending login and must not leave the menu in Starting.
-                self.invalidate_login();
+                self.invalidate_login(None);
                 self.view = AccountView::signed_out();
                 Err(error)
             }
@@ -2914,6 +2966,8 @@ mod tests {
         fail_value: Arc<Mutex<Option<(String, String)>>>,
         persistent: Arc<AtomicBool>,
         get_calls: Arc<AtomicUsize>,
+        forbidden_get_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+        forbidden_gets: Arc<AtomicUsize>,
         set_calls: Arc<AtomicUsize>,
         delete_calls: Arc<AtomicUsize>,
         delete_waiting: Arc<AtomicUsize>,
@@ -2936,6 +2990,8 @@ mod tests {
                 fail_value: Arc::new(Mutex::new(None)),
                 persistent: Arc::new(AtomicBool::new(true)),
                 get_calls: Arc::new(AtomicUsize::new(0)),
+                forbidden_get_thread: Arc::default(),
+                forbidden_gets: Arc::default(),
                 set_calls: Arc::new(AtomicUsize::new(0)),
                 delete_calls: Arc::new(AtomicUsize::new(0)),
                 delete_waiting: Arc::new(AtomicUsize::new(0)),
@@ -2991,6 +3047,9 @@ mod tests {
 
     impl CredentialStore for TestStore {
         fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            if *self.forbidden_get_thread.lock().unwrap() == Some(std::thread::current().id()) {
+                self.forbidden_gets.fetch_add(1, Ordering::SeqCst);
+            }
             self.get_calls.fetch_add(1, Ordering::SeqCst);
             let gate = self.block_get.lock().unwrap().take();
             if let Some(gate) = gate {
@@ -3099,7 +3158,7 @@ mod tests {
     }
 
     fn wait_for_restart(port: &DesktopAccountPort) {
-        wait_until("the bounded restart check", || !port.startup_waiting());
+        wait_until("the bounded restart check", || !port.restart_waiting());
     }
 
     fn account_config() -> SignInConfig {
@@ -3515,10 +3574,7 @@ mod tests {
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
         wait_for_restart(&port);
-        assert!(
-            port.view().account_email.as_deref() == Some("name@example.com"),
-            "a verified restart carries the stored email into the view"
-        );
+        assert!(port.view().account_email.is_none(), "the email waits for adoption of its login");
         let view = port.poll().expect("the verified restart is adopted once");
         assert!(view.signed_in);
         assert_eq!(view.account_email, Some("name@example.com".to_owned()));
@@ -4302,10 +4358,13 @@ mod tests {
         let mut runtime = restart_runtime(session, product, &opener);
         let scope = runtime.authenticated_scope().unwrap();
         assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
-        assert_eq!(runtime.settled.get(), 0, "nothing has settled before the first answer");
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "nothing has settled before the first answer");
         let status = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap();
         assert_eq!(status, OperationStatus::Charged);
-        assert_eq!(runtime.settled.get(), 1, "one Server finalize answer is counted");
+        let receipt = runtime.settlement_receipts.get_mut().unwrap().try_recv().unwrap();
+        assert_eq!(receipt.scope, scope);
+        assert_eq!(receipt.authority_generation, runtime.credentials.authority_generation());
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "the response produces exactly one receipt");
     }
 
     #[test]
@@ -4320,10 +4379,10 @@ mod tests {
         let mut runtime = restart_runtime(session, product, &opener);
         let scope = runtime.authenticated_scope().unwrap();
         assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
-        assert_eq!(runtime.settled.get(), 0);
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err());
         let refusal = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap_err();
         assert_eq!(refusal.code, RefusalCode::OperationFinalized);
-        assert_eq!(runtime.settled.get(), 0, "a refused finalize is not a settlement answer");
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "a refused finalize is not a settlement answer");
     }
 
     const FRESH_ACCOUNT: &str = "acct_desktop0001";
@@ -4357,7 +4416,10 @@ mod tests {
     /// the credit fetch.
     fn fresh_login_port(product: ScriptedProduct) -> DesktopAccountPort {
         let store = TestStore::default();
-        let (runner, _) = test_runner(ScriptedDeviceTransport::default(), ScriptedExchange::accepting());
+        let (runner, _) = sequence_runner(
+            vec![ScriptedDeviceTransport::default(), ScriptedDeviceTransport::default()],
+            ScriptedExchange::accepting(),
+        );
         login_port_with_product(RecordingBrowser::default(), runner, &store, product)
     }
 
@@ -4394,20 +4456,151 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_sign_in_publishes_credits_without_waiting_for_the_identity_interval() {
-        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status(FRESH_ACCOUNT)]);
+    fn review_fresh_sign_in_keeps_the_host_wake_pending() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT)]);
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        product.on_send(move || {
+            let _ = gate.lock().unwrap().recv();
+        });
         let mut port = fresh_login_port(product);
         port.sign_in().unwrap();
-        wait_for_login(&mut port, true);
-        let started = Instant::now();
-        wait_until("the activation credit snapshot", || {
+        let mut state = State::with_port(Box::new(port));
+        wait_until("the sign-in adoption tick", || {
+            state.process_actions();
+            state.view().signed_in
+        });
+        let pending = state.startup_waiting();
+        drop(release);
+        state.shutdown();
+        assert!(pending, "the host must use its pending-work wake on the sign-in adoption tick");
+    }
+
+    #[test]
+    fn review_wrong_account_credit_response_is_discarded() {
+        let product = ScriptedProduct::scripted(vec![ok_status_with_balance("acct_other0001", 900)]);
+        let mut port = fresh_login_port(product.clone());
+        port.sign_in().unwrap();
+        wait_until("the wrong-account credit request", || {
+            let _ = port.poll();
+            status_reads(&product) == 1 && !port.view().credits_refreshing
+        });
+        assert!(port.view().signed_in);
+        assert_eq!(port.view().available, None);
+        assert_eq!(port.view().tool_blocked, None);
+    }
+
+    #[test]
+    fn review_credit_fetch_does_not_read_the_store_on_the_window_thread() {
+        let store = TestStore::default();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::default(), ScriptedExchange::accepting());
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let mut port = login_port_with_product(RecordingBrowser::default(), runner, &store, product.clone());
+        *store.forbidden_get_thread.lock().unwrap() = Some(std::thread::current().id());
+        sign_in_and_fetch_credits(&mut port, &product);
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        wait_until("the refreshed balance", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        assert_eq!(store.forbidden_gets.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn review_disconnected_credit_worker_leaves_the_previous_value_stale() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let calls = AtomicUsize::new(0);
+        product.on_send(move || assert_ne!(calls.fetch_add(1, Ordering::SeqCst), 1, "injected worker failure"));
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        port.join_workers();
+        let _ = port.poll();
+        assert!(!port.view().credits_refreshing);
+        assert!(port.view().credits_stale);
+        assert_eq!(port.view().available, Some(10));
+        port.panel_opened();
+        wait_until("the next panel-triggered fetch", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+    }
+
+    #[test]
+    fn review_snapshot_time_is_the_workers_observation_time() {
+        use std::sync::atomic::AtomicU64;
+
+        struct Clock(Arc<AtomicU64>);
+        impl MonotonicClock for Clock {
+            fn now(&self) -> MonotonicInstant {
+                MonotonicInstant::from_millis(0)
+            }
+
+            fn wall_now(&self) -> SystemTime {
+                UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::SeqCst))
+            }
+        }
+
+        let wall = Arc::new(AtomicU64::new(100));
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT)]);
+        let mut port = fresh_login_port(product);
+        port.runtime.clock = Some(Arc::new(Clock(Arc::clone(&wall))));
+        port.sign_in().unwrap();
+        wait_until("the initial identity check starts the credit fetch", || {
+            let _ = port.poll_login().or_else(|| port.poll_identity());
+            port.credit_job.is_some()
+        });
+        wait_until("the credit worker has published without a window poll", || port.workers.iter().all(|worker| worker.is_finished()));
+        wall.store(500, Ordering::SeqCst);
+        let _ = port.poll();
+        assert_eq!(port.view().credits_at, Some(Timestamp(100)));
+    }
+
+    #[test]
+    fn review_switch_account_clears_email_and_credits_immediately() {
+        let mut runtime = verified_restart_runtime_with_email(active_session(), "first@example.com");
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001"), ok_status("acct_desktop_0001")]);
+        runtime.restart_transport = Some(Arc::new(move || Box::new(product.clone())));
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the first login's balance", || {
             let _ = port.poll();
             port.view().available == Some(10)
         });
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "a fresh sign-in must start the identity check at once, not after the 5 s interval"
+        assert!(port.view().account_email.is_some());
+
+        let scope = AuthenticatedHostScope::new(
+            AccountId::new("acct_other0001"), InstallationId::new("inst_other"), HostSessionBinding::new("binding_other"),
         );
+        let job = port.restart.as_ref().unwrap();
+        {
+            let mut shared = job.shared.lock().unwrap();
+            shared.scope = Some(scope);
+            shared.status = Some(IdentityStatus::Active {
+                account_id: "acct_other0001".into(),
+                login_generation: 99,
+                email: None,
+                token_generation: 1,
+                expires_at_unix: u64::MAX,
+            });
+        }
+        let view = port.view();
+        assert_eq!(view.account_label.as_deref(), Some("acct_other0001"));
+        assert!(view.account_email.is_none());
+        assert_eq!(view.available, None);
+        {
+            let mut shared = job.shared.lock().unwrap();
+            shared.scope = None;
+            shared.status = None;
+        }
+        assert!(port.view().account_email.is_some());
+        assert_eq!(port.view().available, Some(10));
+
+        port.switch_account().unwrap();
+        assert!(port.view().account_email.is_none());
+        assert_eq!(port.view().available, None);
         port.shutdown();
     }
 
@@ -4456,8 +4649,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_for_a_previous_login_is_dropped() {
-        let mut product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status(FRESH_ACCOUNT)]);
+    fn snapshot_for_a_previous_login_of_the_same_account_is_dropped() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status_with_balance(FRESH_ACCOUNT, 20), ok_status_with_balance(FRESH_ACCOUNT, 90)]);
         let (entered_tx, entered_rx) = channel();
         let (release_tx, release_rx) = channel();
         let release = Mutex::new(release_rx);
@@ -4479,31 +4672,108 @@ mod tests {
             entered = entered || entered_rx.try_recv().is_ok();
             entered
         });
+        let first = port.active_login.as_ref().unwrap().key.clone();
         port.sign_out().unwrap();
         wait_for_cleanup(&port);
+        let _ = port.poll();
+        port.sign_in().unwrap();
+        wait_until("the new login's credit snapshot", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        let second = &port.active_login.as_ref().unwrap().key;
+        assert_eq!(first.scope.account(), second.scope.account());
+        assert_ne!(first.login_generation, second.login_generation);
+
         release_tx.send(()).unwrap();
         port.join_workers();
         let _ = port.poll();
-        assert!(!port.view().signed_in);
-        assert_eq!(port.view().available, None, "a snapshot fetched for the previous login is dropped");
-        assert!(port.credits.is_none());
+        assert!(port.view().signed_in);
+        assert_eq!(port.view().available, Some(20), "the retired response cannot replace the new login's snapshot");
         assert!(port.credit_job.is_none());
         port.shutdown();
     }
 
     #[test]
-    fn settlement_triggers_one_fetch() {
+    fn review_settlement_triggers_one_fetch_from_receipt_time() {
+        let operation = OperationId::parse("op_credit_receipt_0001").unwrap();
+        let product = ScriptedProduct::scripted(vec![
+            ok_status(FRESH_ACCOUNT),
+            Ok(WireResponse::new(200, finalize_receipt_body(&operation))),
+            ok_status_with_balance(FRESH_ACCOUNT, 20),
+        ]);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_counter = Arc::clone(&wakes);
+        let mut port = fresh_login_port(product.clone());
+        port.runtime = port.runtime.with_settlement_wake(move || {
+            wake_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        sign_in_and_fetch_credits(&mut port, &product);
+        CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let scope = port.active_login.as_ref().unwrap().key.scope.clone();
+        let before = Instant::now();
+        let status = port.runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap();
+        let after = Instant::now();
+        assert_eq!(status, OperationStatus::Charged);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "the receipt wakes the host even when it is idle");
+
+        port.poll_credits_at(before + Duration::from_millis(1_900));
+        assert!(port.credit_job.is_none(), "the quiet period has not passed");
+        assert!(port.view().credits_refreshing);
+        let due = after + crate::account_credits::SETTLE_DEBOUNCE;
+        port.poll_credits_at(due);
+        assert!(port.credit_job.is_some(), "the deadline is measured from the response, not the first poll");
+        wait_until("the settled credit snapshot", || {
+            port.poll_credits_at(due);
+            port.view().available == Some(20)
+        });
+        port.poll_credits_at(due + Duration::from_secs(5));
+        assert!(port.credit_job.is_none());
+        assert_eq!(status_reads(&product), 2, "one settlement answer schedules one fetch");
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_late_receipt_from_a_retired_login_does_not_refresh_the_new_login() {
+        let operation = OperationId::parse("op_retired_receipt_0001").unwrap();
         let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
         let mut port = fresh_login_port(product.clone());
         sign_in_and_fetch_credits(&mut port, &product);
-        let baseline = status_reads(&product);
-        port.runtime.settled.bump();
-        wait_until("the settled credit snapshot", || {
+        CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let scope = port.active_login.as_ref().unwrap().key.scope.clone();
+
+        let (entered, in_flight) = channel();
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut finalize = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&operation)))]);
+        finalize.on_send(move || {
+            entered.send(()).unwrap();
+            let _ = gate.lock().unwrap().recv();
+        });
+        port.runtime.service.take();
+        let original_transport = port.runtime.restart_transport.replace(Arc::new(move || Box::new(finalize.clone())));
+        assert!(port.runtime.install_verified_service_for(&scope));
+        port.runtime.restart_transport = original_transport;
+        let mut service = port.runtime.service.take().unwrap();
+        let worker = std::thread::spawn(move || service.finalize(&scope, &operation, BillingResult::Succeeded));
+        in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        port.switch_account().unwrap();
+        wait_for_cleanup(&port);
+        let _ = port.poll();
+        port.sign_in().unwrap();
+        wait_until("the new login's balance", || {
             let _ = port.poll();
             port.view().available == Some(20)
         });
-        assert_eq!(status_reads(&product), baseline + 1, "one settlement answer schedules one fetch");
-        port.shutdown();
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), OperationStatus::Charged);
+        let now = Instant::now();
+        port.poll_credits_at(now);
+        assert!(!port.view().credits_refreshing);
+        port.poll_credits_at(now + Duration::from_secs(5));
+        assert!(!port.view().credits_refreshing);
+        assert_eq!(status_reads(&product), 2);
     }
 
     #[test]
@@ -4561,7 +4831,9 @@ mod tests {
         let binding = runtime.startup().restart.expect("the persisted pair is a restart candidate");
         let verifier = runtime.restart_verifier().expect("the configured runtime supplies a verifier");
         verifier.recover_settlement(&binding, &RestartCancellation::default());
-        assert_eq!(runtime.settled.get(), 1, "one recovered settlement receipt schedules a fetch");
+        let receipt = runtime.settlement_receipts.get_mut().unwrap().try_recv().unwrap();
+        assert_eq!(receipt.scope, binding.scope);
+        assert_eq!(receipt.authority_generation, binding.generation);
     }
 
     #[test]
@@ -6418,7 +6690,11 @@ mod tests {
     #[test]
     fn session_end_clears_the_apps_commit_authority() {
         for action in [Some(Action::SignOut), Some(Action::SwitchAccount), None] {
-            let port = verified_sign_in_port();
+            let mut port = verified_sign_in_port();
+            wait_until("the activation fetch has released its clock", || {
+                let _ = port.poll();
+                port.active_login.is_some() && port.credit_job.is_none() && port.workers.iter().all(|worker| worker.is_finished())
+            });
             // The runtime and installed service share this clock. The handover gives the app
             // a separate handle to the same clock, and teardown drops the service and that handle.
             let runtime_clock = port.runtime.clock.clone().unwrap();
@@ -6891,7 +7167,7 @@ mod tests {
             verification_origin: config.verification_origin.clone(),
             credentials: CredentialSession::new(Box::new(store.clone())),
             identity: identity_fixture(config, store, root, ScriptedProduct::default()),
-            status: Arc::new(Mutex::new(LoginStatus { attempt, phase: LoginPhase::Starting, prompt: None, account: None })),
+            status: Arc::new(Mutex::new(LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() })),
             persist_gate: Arc::new(Mutex::new(())),
             bootstrap_transport: Some(Box::new(fixture_bootstrap())),
         }

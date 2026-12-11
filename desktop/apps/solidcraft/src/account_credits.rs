@@ -6,29 +6,37 @@
 //! reads no clock, starts no thread and performs no I/O.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use intcad_entitlement::{Availability, RefusalCode};
+use intcad_entitlement::{AuthenticatedHostScope, Availability, RefusalCode};
 use solidcraft_ui_egui::account::{AccountView, Timestamp};
 
-/// Counts Server settlement answers (`finalize` receipts) so a credit fetch can wait for them.
-///
-/// Clones share one counter. [`Self::bump`] runs on whichever thread received the answer (the
-/// commit gate, the bridge worker, or the startup recovery worker); [`Self::get`] is read by the
-/// fetch schedule. Both are plain atomics: no lock is held across network work.
-#[derive(Clone, Default)]
-pub(crate) struct SettlementCounter(Arc<AtomicU64>);
+/// A Server finalize receipt bound to the authority that sent the request.
+pub(crate) struct SettlementReceipt {
+    pub(crate) scope: AuthenticatedHostScope,
+    pub(crate) authority_generation: u64,
+    pub(crate) at: Instant,
+}
 
-impl SettlementCounter {
-    /// One `Ok` finalize answer arrived from the Server.
-    pub(crate) fn bump(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+#[derive(Clone)]
+pub(crate) struct SettlementReporter {
+    sender: Sender<SettlementReceipt>,
+    pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl SettlementReporter {
+    pub(crate) fn channel() -> (Self, Receiver<SettlementReceipt>) {
+        let (sender, receiver) = mpsc::channel();
+        (Self { sender, wake: None }, receiver)
     }
 
-    /// The number of Server settlement answers seen so far.
-    pub(crate) fn get(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+    pub(crate) fn received(&self, scope: &AuthenticatedHostScope, authority_generation: u64, at: Instant) {
+        if self.sender.send(SettlementReceipt { scope: scope.clone(), authority_generation, at }).is_ok()
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
     }
 }
 
@@ -103,10 +111,8 @@ pub(crate) struct CreditSchedule {
     last_success: Option<Instant>,
     /// The last fetch failed, so the panel retries at once.
     last_failed: bool,
-    /// The last settlement counter this schedule saw.
-    settlement_counter: u64,
-    /// When the settlement debounce ends, after the last counter change.
-    settle_at: Option<Instant>,
+    /// Receipt time of the most recent settlement that still needs an update.
+    settlement: Option<Instant>,
 }
 
 impl CreditSchedule {
@@ -135,23 +141,19 @@ impl CreditSchedule {
     }
 
     /// The Server answered a settlement: fetch [`SETTLE_DEBOUNCE`] after the last change.
-    pub(crate) fn on_settlement(&mut self, counter: u64, now: Instant) {
-        if counter != self.settlement_counter {
-            self.settlement_counter = counter;
-            self.settle_at = Some(now + SETTLE_DEBOUNCE);
-        }
+    pub(crate) fn on_settlement(&mut self, at: Instant) {
+        self.settlement = Some(self.settlement.map_or(at, |last| last.max(at)));
     }
 
     /// A settled fetch is due now. Reporting it does not mark it started.
     pub(crate) fn due(&mut self, now: Instant) -> bool {
-        !self.running && self.settle_at.is_some_and(|at| now >= at)
+        !self.running && self.settlement.is_some_and(|at| now >= at + SETTLE_DEBOUNCE)
     }
 
-    /// A fetch started now: it blocks every other trigger and covers any due settlement.
+    /// A fetch started now: it blocks every other trigger while running.
     pub(crate) fn started(&mut self, now: Instant) {
         self.running = true;
         self.last_started = Some(now);
-        self.settle_at = None;
     }
 
     /// The running fetch finished; `ok` keeps or clears the failure state used by the panel.
@@ -160,6 +162,13 @@ impl CreditSchedule {
         self.last_failed = !ok;
         if ok {
             self.last_success = Some(now);
+        }
+        if self.settlement.is_some_and(|at| {
+            self.last_started.is_some_and(|started| started >= if ok { at } else { at + SETTLE_DEBOUNCE })
+        }) {
+            // A successful request started after the receipt covers it. A failed *due*
+            // attempt consumes that trigger too; otherwise every wake would retry it.
+            self.settlement = None;
         }
     }
 
@@ -170,7 +179,7 @@ impl CreditSchedule {
 
     /// A settlement deadline or a running fetch will update the view within a bounded time.
     pub(crate) fn pending(&self) -> bool {
-        self.running || self.settle_at.is_some()
+        self.running || self.settlement.is_some()
     }
 
     /// Test-only: move the last successful fetch into the past so a host test can observe the
@@ -333,16 +342,25 @@ mod tests {
     fn settlement_waits_for_quiet() {
         let mut schedule = CreditSchedule::new();
         let t = Instant::now();
-        schedule.on_settlement(0, t);
-        assert!(!schedule.due(t + seconds(10)), "an unchanged counter never fetches");
+        assert!(!schedule.due(t + seconds(10)), "no receipt means no settlement fetch");
 
-        schedule.on_settlement(1, t);
+        schedule.on_settlement(t);
         assert!(!schedule.due(t + Duration::from_millis(1_900)));
         assert!(schedule.due(t + seconds(2)));
 
-        schedule.on_settlement(2, t + seconds(1));
+        schedule.on_settlement(t + seconds(1));
         assert!(!schedule.due(t + Duration::from_millis(2_900)));
         assert!(schedule.due(t + seconds(3)), "a second change moves the deadline");
+    }
+
+    #[test]
+    fn review_failed_manual_fetch_keeps_the_settlement_deadline() {
+        let mut schedule = CreditSchedule::new();
+        let receipt = Instant::now();
+        schedule.on_settlement(receipt);
+        schedule.started(receipt + seconds(1));
+        schedule.finished(false, receipt + seconds(1));
+        assert!(schedule.due(receipt + seconds(2)));
     }
 
     #[test]
@@ -351,7 +369,7 @@ mod tests {
         let t = Instant::now();
         assert!(schedule.on_activation(t));
         schedule.started(t);
-        schedule.on_settlement(1, t + seconds(1));
+        schedule.on_settlement(t + seconds(1));
         assert!(!schedule.on_activation(t + seconds(1)));
         assert!(!schedule.on_panel_open(t + seconds(61)));
         assert!(!schedule.on_refresh(t + seconds(6)));
@@ -364,11 +382,10 @@ mod tests {
     fn reset_clears_the_schedule() {
         let mut schedule = CreditSchedule::new();
         let t = Instant::now();
-        schedule.on_settlement(1, t);
+        schedule.on_settlement(t);
         schedule.started(t);
         schedule.finished(false, t);
         schedule.reset();
-        schedule.on_settlement(0, t);
         assert!(!schedule.due(t + seconds(10)));
         assert!(schedule.on_activation(t));
         assert!(schedule.on_panel_open(t));
@@ -380,7 +397,7 @@ mod tests {
         let mut schedule = CreditSchedule::new();
         let t = Instant::now();
         assert!(!schedule.pending(), "an idle schedule needs no bounded repaint");
-        schedule.on_settlement(1, t);
+        schedule.on_settlement(t);
         assert!(schedule.pending(), "the settlement debounce is pending");
         schedule.started(t);
         assert!(schedule.pending(), "the running fetch is pending");

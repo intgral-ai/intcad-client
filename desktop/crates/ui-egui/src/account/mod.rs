@@ -313,9 +313,8 @@ pub trait AccountPort: Send + Sync {
         None
     }
 
-    /// A bounded startup check (such as restart verification) is still running, so the host
-    /// should wake the window within a bounded interval and read the cached view again. The
-    /// default has no startup work.
+    /// A bounded startup check is running or has a result awaiting adoption. The host should
+    /// wake the window within a bounded interval and read again. The default has no startup work.
     fn startup_waiting(&self) -> bool {
         false
     }
@@ -481,10 +480,8 @@ impl State {
     pub fn process_actions(&mut self) {
         let actions = std::mem::take(&mut self.pending);
         let Some(port) = self.port.as_mut() else { return };
-        // Sample before reading a snapshot. Completion between the two calls still gets a final
-        // wake, even if the snapshot has not caught up. Poll before actions so an already-finished
-        // login cannot be opened or canceled from the previous frame's prompt.
-        self.startup_waiting = port.startup_waiting();
+        // Poll before actions so an already-finished login cannot be opened or canceled from
+        // the previous frame's prompt.
         self.view = port.poll().unwrap_or_else(|| port.view());
         self.guide = Some(port.delete_account_guide());
         for action in actions {
@@ -529,6 +526,7 @@ impl State {
                 }
             }
         }
+        self.startup_waiting = port.startup_waiting();
     }
 
     /// A worker is still running, so the host should wake the window within a bounded interval
@@ -537,9 +535,8 @@ impl State {
         self.view.sign_in_state.pending()
     }
 
-    /// A bounded startup check (restart verification) was still running when the cached view was
-    /// sampled, so the host should wake the window once more and read again. No paint pass or
-    /// wake starts the check.
+    /// A bounded startup check (restart verification) needs another logic tick, so the host
+    /// should wake the window and read again.
     pub fn startup_waiting(&self) -> bool {
         self.startup_waiting
     }

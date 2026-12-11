@@ -655,7 +655,9 @@ impl CredentialSession {
         Ok(())
     }
 
-    pub(crate) fn bound_product_session(&self, scope: &AuthenticatedHostScope, generation: u64) -> Option<Secret> {
+    /// Read the bearer only while the original scope and authority generation are still current.
+    /// This may read the secure store and belongs on a worker.
+    pub fn bound_product_session(&self, scope: &AuthenticatedHostScope, generation: u64) -> Option<Secret> {
         let (mut state, epoch) = self.lock_if_authorized()?;
         if epoch != generation || current_scope(&mut state).as_ref() != Some(scope) {
             return None;

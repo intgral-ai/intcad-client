@@ -1394,6 +1394,8 @@ fn main() -> eframe::Result {
             // The single account composition root: UI port, durable ledger and, only when a
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
+            let account_context = cc.egui_ctx.clone();
+            let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
             account::install(&mut app, account_runtime, account_startup);
             if let Some(path) = &theme_file
                 && let Err(e) = solidcraft_ui_egui::prefs::follow_theme_file_for_run(&mut app, path)
