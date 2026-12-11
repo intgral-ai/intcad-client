@@ -699,6 +699,54 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
 
 #[test]
 #[cfg(unix)]
+fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
+    let (repo, git) = project("import-symlink-record");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let outside = std::env::temp_dir().join(format!(
+        "intcad-legacy-outside-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("record.json");
+    std::fs::write(&outside_file, json!({"uid": id, "id": "T-1", "title": "Outside"}).to_string()).unwrap();
+    let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside_file, &legacy).unwrap();
+    repo.commit_all("symlinked legacy record");
+    let head = git.resolve("HEAD").unwrap();
+
+    let error = migrate::import(&repo.path).unwrap_err();
+    assert!(
+        error.to_string().contains("regular") || error.to_string().contains("link") || error.to_string().contains("safe"),
+        "{error}"
+    );
+    assert_eq!(git.resolve("HEAD").unwrap(), head);
+    assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn legacy_import_refuses_a_fifo_legacy_record_without_blocking() {
+    let (repo, _) = project("import-fifo-record");
+    let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+    let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    assert!(Command::new("mkfifo").arg(&legacy).status().unwrap().success());
+    let root = repo.path.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(migrate::import(&root));
+    });
+    let outcome = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO legacy record must be refused without blocking");
+    assert!(outcome.is_err(), "{outcome:?}");
+}
+
+#[test]
+#[cfg(unix)]
 fn legacy_import_reports_linked_evidence_as_unknown() {
     let (repo, _) = project("import-linked-evidence");
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
@@ -1413,6 +1461,39 @@ fn create_saved_reports_a_cleanup_failure_instead_of_hiding_it() {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
+    let repo = unborn_project("init-baseline-symlink");
+    let outside = std::env::temp_dir().join(format!(
+        "intcad-baseline-outside-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("requirements.md");
+    std::fs::write(&outside_file, b"outside requirements\n").unwrap();
+    std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
+    std::os::unix::fs::symlink(&outside_file, repo.path.join("requirements.md")).unwrap();
+    let error = WorkItems::plan_init(&repo.path).unwrap_err();
+    assert!(error.to_string().contains("link") || error.to_string().contains("regular"), "{error}");
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside requirements\n");
+    std::fs::remove_dir_all(&outside).unwrap();
+
+    let repo = unborn_project("init-baseline-fifo");
+    std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
+    assert!(Command::new("mkfifo").arg(repo.path.join("requirements.md")).status().unwrap().success());
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = repo.path.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(WorkItems::plan_init(&path));
+    });
+    let outcome = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO baseline file must be refused without blocking");
+    assert!(outcome.is_err(), "{outcome:?}");
 }
 
 #[test]

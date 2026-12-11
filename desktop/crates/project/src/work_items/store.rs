@@ -914,7 +914,8 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
             #[cfg(not(unix))]
             let executable = false;
             let mode = if executable { "100755" } else { "100644" }.into();
-            let bytes = std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
+            let bytes = action::read_contained_worktree_file(root, &file, None)
+                .map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
             return Ok((BaselineFile { sha256: init_digest(&bytes), mode, old_sha256: None }, bytes));
         }
     }

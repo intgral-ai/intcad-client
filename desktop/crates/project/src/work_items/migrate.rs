@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::action::{ActionError, safe_path};
+use super::action::{ActionError, read_contained_worktree_file, safe_path};
 use super::format::{self, Event, Item, Link};
 use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
@@ -219,7 +219,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let (branch, base) = git.branch_tip()?;
     let target_ref = format!("refs/heads/{branch}");
 
-    let files = read_legacy(&legacy)?;
+    let files = read_legacy(root, &legacy)?;
     let mut source_files = Vec::new();
     let mut input_hashes = String::new();
     let mut estimated_bytes = 0;
@@ -237,8 +237,8 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let events_file = legacy.join(LEGACY_EVENTS);
     let mut legacy_events = Vec::new();
     if events_file.is_file() {
-        let bytes =
-            std::fs::read(&events_file).map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_contained_worktree_file(root, &events_file, None)
+            .map_err(|error| ImportError::Io(error.to_string()))?;
         estimated_bytes += bytes.len() as u64;
         source_files.push(SourceFile {
             path: format!("{LEGACY_DIR}/{LEGACY_EVENTS}"),
@@ -701,7 +701,8 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
         return Ok(None);
     }
     let saved = git.blob(base, path)?.ok_or_else(not_saved)?;
-    let current = std::fs::read(file).map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
+    let current = read_contained_worktree_file(root, &file, None)
+        .map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
     if saved != current {
         if current.windows(2).any(|pair| pair == b"\r\n")
             && current.iter().enumerate()
@@ -740,7 +741,7 @@ impl LegacyRecord {
     }
 }
 
-fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
+fn read_legacy(root: &Path, folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(folder).map_err(|error| ImportError::Io(error.to_string()))?;
     for entry in entries.flatten() {
@@ -756,7 +757,8 @@ fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
         if stem.is_empty() || stem == "index" {
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_contained_worktree_file(root, &path, None)
+            .map_err(|error| ImportError::Io(error.to_string()))?;
         let relative = format!("{LEGACY_DIR}/{name}");
         safe_path(&relative)?;
         files.push((relative, bytes));
