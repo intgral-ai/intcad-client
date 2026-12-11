@@ -895,7 +895,7 @@ fn publish_checkout(
     };
     write_publication_journal(git, &journal_path, &journal)?;
     #[cfg(feature = "test-support")]
-    if TEST_FAIL_PUBLICATION.load(std::sync::atomic::Ordering::SeqCst) {
+    if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
         return Err(ActionError::Io("injected publication failure after the journal".into()));
     }
     #[cfg(test)]
@@ -3057,11 +3057,13 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
 }
 
 #[cfg(feature = "test-support")]
-static TEST_FAIL_PUBLICATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static TEST_FAIL_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[cfg(feature = "test-support")]
 pub fn set_test_publication_failure(fail: bool) {
-    TEST_FAIL_PUBLICATION.store(fail, std::sync::atomic::Ordering::SeqCst);
+    TEST_FAIL_PUBLICATION.with(|value| value.set(fail));
 }
 
 #[cfg(feature = "test-support")]
