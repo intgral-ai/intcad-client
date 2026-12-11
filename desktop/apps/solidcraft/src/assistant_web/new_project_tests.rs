@@ -62,6 +62,8 @@ fn init_repository(root: &Path) {
         &["init", "-q", "-b", "main", "."][..],
         &["config", "user.name", "IntCAD Test"],
         &["config", "user.email", "test@example.invalid"],
+        &["config", "gc.auto", "0"],
+        &["config", "maintenance.auto", "false"],
     ] {
         assert!(git(root, args).status.success(), "git {args:?}");
     }

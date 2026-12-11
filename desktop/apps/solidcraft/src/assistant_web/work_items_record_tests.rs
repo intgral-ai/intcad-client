@@ -85,6 +85,8 @@ impl Host {
             git(&["config", "user.name", "Work Items Record Test"]);
             git(&["config", "user.email", "record@example.invalid"]);
         }
+        git(&["config", "gc.auto", "0"]);
+        git(&["config", "maintenance.auto", "false"]);
         let design = root.join("Box.sc");
         let mut session = Session::default();
         session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
