@@ -307,26 +307,38 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
     }
     let worker = goal.worker.take().expect("observed goal worker");
     if shown {
-        complete(&mut app.tickets, worker);
+        complete(app, worker);
     }
     ctx.request_repaint();
 }
 
-fn complete(state: &mut super::State, worker: Worker) {
-    let goal = &state.work_items_goal;
-    if !goal.ready || goal.epoch != worker.epoch
-        || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+fn complete(app: &mut SolveApp, worker: Worker) {
     {
+        let goal = &app.tickets.work_items_goal;
+        if !goal.ready || goal.epoch != worker.epoch
+            || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+        {
+            return;
+        }
+    }
+    let Ok(completion) = worker.result.try_recv() else {
+        dismiss(&mut app.tickets);
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+        return;
+    };
+    // A save, load or dirty edit may have started after the request was admitted; check the
+    // owner's live window again right before this deferred publication.
+    if let Completion::DeliveryConfirm(completion) = &completion
+        && let Some(root) = app.tickets.work_items_goal.checkout.clone()
+        && let Some(blocker) = super::session_update_blocker(app, &root, completion.target())
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: blocker } });
         return;
     }
+    let state = &mut app.tickets;
     // Only here, on the native owner after observe() has checked the live
     // checkout and account, may the consumed human decision publish.
     let host = live_host(state);
-    let Ok(completion) = worker.result.try_recv() else {
-        dismiss(state);
-        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
-        return;
-    };
     let outcome = match completion {
         Completion::Review(result) => match state.work_items.complete_goal_review(&host, result) {
             Ok(review) => Outcome::Ready { review, stale: false },

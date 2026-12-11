@@ -185,6 +185,13 @@ pub struct DeliveryChangeConfirmCompletion {
     pub(super) _flight: Arc<()>,
 }
 
+impl DeliveryChangeConfirmCompletion {
+    /// The local branch this confirmation will publish to, for the owner's live guard.
+    pub fn target(&self) -> &str {
+        &self.request.target
+    }
+}
+
 pub(super) struct Prepared {
     review: Review,
     commit: Option<String>,

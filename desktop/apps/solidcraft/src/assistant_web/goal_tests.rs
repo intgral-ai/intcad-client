@@ -1442,7 +1442,9 @@ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
 
 #[test]
 fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
-    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let (mut fixture, tip, _) = prepare_delivery(|fixture| {
+        fixture.git.text(&["checkout", "-q", "main"]).unwrap();
+    });
     let uid = fixture.app.session.uid;
     ui::save_job::begin_test_save(&mut fixture.app, uid);
     fixture.frame(vec![], false, |_| {});
