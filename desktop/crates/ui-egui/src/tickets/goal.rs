@@ -422,12 +422,11 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
     }
-    if matches!(operation, DeliveryPreview | DeliveryConfirm)
-        && let Some(root) = super::root(app)
-        && let Some(blocker) = super::session_update_blocker(app, &root, field("target"))
-    {
-        return Err(blocker);
-    }
+    let blocked = if matches!(operation, DeliveryPreview | DeliveryConfirm) {
+        super::root(app).and_then(|root| super::session_update_blocker(app, &root, field("target")))
+    } else {
+        None
+    };
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
@@ -467,6 +466,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             } });
         }
         return Ok(());
+    }
+    if let Some(blocker) = blocked {
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
+        return Err(blocker);
     }
     let host = live_host(state);
     let held = state.work_items_goal.hold(&request.item).is_some();

@@ -1843,6 +1843,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     observe_work_items(app);
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
+        answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();
         return result;
     }
@@ -1890,15 +1891,16 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             } else {
                 app.tickets.work_items.comparison_target_checked_out(context, id).unwrap_or_default()
             };
-            if !target.is_empty()
-                && let Some(root) = root(app)
-                && let Some(blocker) = session_update_blocker(app, &root, &target)
-            {
-                return Err(blocker);
-            }
+            let blocked = if target.is_empty() {
+                None
+            } else {
+                root(app).and_then(|root| session_update_blocker(app, &root, &target))
+            };
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
-            let result = if app.account.is_installed() {
+            let result = if let Some(blocker) = blocked {
+                Err(blocker)
+            } else if app.account.is_installed() {
                 pass_host(app);
                 let host = &app.tickets.host;
                 let panel = &mut app.tickets.work_items;
@@ -1965,17 +1967,18 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
-            if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish")
-                && let Some(target) = app.tickets.work_items.comparison_target_checked_out(context, id)
-                && let Some(root) = root(app)
-                && let Some(blocker) = session_update_blocker(app, &root, &target)
-            {
-                return Err(blocker);
-            }
+            let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
+                app.tickets.work_items.comparison_target_checked_out(context, id)
+                    .and_then(|target| root(app).and_then(|root| session_update_blocker(app, &root, &target)))
+            } else {
+                None
+            };
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
             let mut failure = None;
-            let result = if kind == "ticket_work_items_compare_cancel" {
+            let result = if let Some(blocker) = blocked {
+                Err(blocker)
+            } else if kind == "ticket_work_items_compare_cancel" {
                 app.tickets.work_items.cancel_comparison(context, id)
             } else if app.account.is_installed() {
                 pass_host(app);
