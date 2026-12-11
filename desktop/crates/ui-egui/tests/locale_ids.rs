@@ -12,8 +12,9 @@
 //! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
 //! surface dialogs, update verification and a few preferences.
 //!
-//! The ids are read from the source of those surfaces, so an id added there without an entry in
-//! English and in every catalog delivered complete fails here. This is an integration test
+//! The ids of those families are read from the source of those surfaces, written out whole (dots
+//! included), so an id added there without an entry in English and in every catalog delivered
+//! complete fails here. An id built at run time (`format!`) or outside the families is not read. This is an integration test
 //! because it must run where the library's own catalog guards in `i18n.rs` cannot.
 #![cfg(not(target_arch = "wasm32"))]
 

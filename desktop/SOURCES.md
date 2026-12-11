@@ -99,6 +99,8 @@ overlay `assets/locales/pending/issue123-assistant.json` (SHA-256
 catalogs, written the same way from the UI and page source, and not yet reviewed by
 native speakers.
 
+## Project panel messages (#123)
+
 The Files panel and file tree, the DFM review, the New Project dialog, project
 settings, the surface dialogs, update verification and a few preferences request 160
 `ui.files_*`, `ui.dfm_*`, `new_project.*`, `project_settings.*`, `ui.fair_*`,
@@ -108,9 +110,10 @@ restored catalog defined. They are defined by the Client-authored pending overla
 `9708a847be837532dd49f1e81babcaa1928443e6dec71a9aaa0bafd4f9d4db06`) in the same six
 catalogs, written the same way and not yet reviewed by native speakers.
 
-The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when those
-surfaces request an id that one of those six merged catalogs does not define,
-or when a translation drops a value its English text or a page fills in.
+The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when any of
+the surfaces above (the account UI, the right rail, the Tickets view, the Assistant
+and the project panels) requests an id that one of those six merged catalogs does
+not define, or when a translation drops a value its English text or a page fills in.
 
 ## Per-path allowlist and deliberate exclusions
 
