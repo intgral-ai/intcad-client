@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use intcad_entitlement::Refusal;
+use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
@@ -207,6 +208,56 @@ impl Host {
         self.app.account = ui::account::State::with_port(Box::new(WindowAccount(
             std::sync::Arc::new(std::sync::Mutex::new(view)),
         )));
+    }
+
+    /// One real ticket on its task branch: the item id and the branch tip.
+    fn create_ticket(&self) -> (String, String) {
+        let store = WorkItems::open(&self.root).unwrap();
+        let created = store.create_as(
+            &Actor::human("test").unwrap(),
+            CreateDraft { kind: "ticket".into(), title: "Window work history".into(), ..Default::default() },
+        ).unwrap();
+        (created.item.id, created.commit)
+    }
+
+    /// Open a real read-only history preview for the ticket and wait for its receipts.
+    fn open_ticket_history(&mut self, item: &str, tip: &str) -> Value {
+        let context = self.context();
+        self.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
+        let context = self.context();
+        self.send(json!({"type": "ticket_work_items_open", "context": context, "id": item})).unwrap();
+        self.send(json!({"type": "ticket_work_items_history_targets", "context": context, "item": item})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let state = self.state();
+            let targets = &state["workItems"]["detail"]["historyTargets"];
+            if targets["status"] == "ready" {
+                let target = format!("refs/heads/task/{item}");
+                assert!(targets["branches"].as_array().is_some_and(|branches| branches.iter().any(|branch| {
+                    branch["reference"] == target && branch["tip"] == tip
+                })), "the ticket task branch is a history target: {state}");
+                self.send(json!({
+                    "type": "ticket_work_items_history_read", "context": context, "item": item,
+                    "target": target, "tip": tip,
+                })).unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline, "the history targets did not finish: {state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        loop {
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            let state = self.state();
+            let history = &state["workItems"]["history"];
+            // A real read-only history view: receipts when the branch has deliveries, empty
+            // when the task branch has none. Both are the page's open history state.
+            if !history.is_null() && history["status"] != "pending" {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "the history view did not finish: {state}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -1469,14 +1520,18 @@ fn window_work_one_session() {
     assert!(second.is_err(), "a second bind in one window is refused: {second:?}");
     assert!(second.unwrap_err().to_string().contains("already has an assistant session"));
 
-    // A page read and a read-only history view change no identity: only an app-confirmed copy
-    // creation rebinds an active conversation.
-    let context = host.context();
-    host.send(json!({"type": "ticket_work_items_history_close", "context": context}))
-        .expect("closing a read-only history view is accepted");
+    // A page read and a real read-only history preview change no identity: only an
+    // app-confirmed copy creation rebinds an active conversation.
+    let (item, tip) = host.create_ticket();
+    let history = host.open_ticket_history(&item, &tip);
+    let open = &history["workItems"]["history"];
+    assert!(matches!(open["status"].as_str(), Some("receipts" | "empty")), "a real history view is open: {history}");
+    assert_eq!(open["item"], item);
+    assert_eq!(open["target"], format!("refs/heads/task/{item}"));
+    assert_eq!(open["tip"], tip);
     let _ = host.state();
     assert!(ui::work_items_session::admit(&mut host.app, &binding).is_ok(),
-        "history previews and page reads do not rebind the conversation");
+        "an open history preview and a page read do not rebind the conversation");
     let page = ui::agent_chat::web::act(&mut host.app, &host.ctx,
         &json!({"type": "window_work_bind", "goal": "g02"}).to_string()).unwrap_err();
     assert!(page.contains("unknown action"), "the page cannot bind a session: {page}");
