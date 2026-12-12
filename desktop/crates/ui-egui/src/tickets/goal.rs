@@ -38,6 +38,20 @@ fn take_test_panic_publication(root: &PathBuf) -> bool {
 }
 
 #[cfg(feature = "test-support")]
+static TEST_FAIL_PUBLICATION_SPAWN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_fail_next_publication_spawn(root: &PathBuf) {
+    TEST_FAIL_PUBLICATION_SPAWN.lock().expect("test publication spawn roots").insert(root.clone());
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_fail_publication_spawn(root: &PathBuf) -> bool {
+    TEST_FAIL_PUBLICATION_SPAWN.lock().expect("test publication spawn roots").remove(root)
+}
+
+#[cfg(feature = "test-support")]
 pub(super) fn test_gate() -> mpsc::Sender<()> {
     let (send, receive) = mpsc::channel();
     TEST_WORKER_GATES.lock().expect("test worker gates").push(receive);
@@ -616,6 +630,12 @@ fn spawn_publication(
     app: &mut SolveApp, ctx: &egui::Context, request: Request, root: PathBuf,
     run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
 ) {
+    #[cfg(feature = "test-support")]
+    if take_test_fail_publication_spawn(&root) {
+        // The worker never started: no write may be admitted.
+        apply_publication(app, request, unavailable);
+        return;
+    }
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
     #[cfg(feature = "test-support")]

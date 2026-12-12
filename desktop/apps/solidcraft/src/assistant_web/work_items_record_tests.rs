@@ -1759,9 +1759,9 @@ fn same_frame_close_and_reopen_is_not_a_new_project_open() {
     close_root_design(&mut host);
     reopen_root_design(&mut host);
     let journal = adoption_journal(&host, "sameframe", &design_bytes(5.0));
-    ui::tickets::work_items_record_refreshed(&mut host.app);
-    for _ in 0..2 { host.app.logic(&host.ctx); }
-    assert!(journal.exists(), "a close+reopen between ticks admitted a new recovery");
+    // A real page_state runs the saved-changes tick; a mere refresh call would prove nothing.
+    let state = host.state();
+    assert!(journal.exists(), "a close+reopen between ticks admitted a new recovery: {state}");
 }
 
 #[test]
@@ -1800,6 +1800,7 @@ fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
 }
 
 #[test]
+#[ignore = "launched by a_record_that_landed_then_failed_its_read_admits_the_rescan"]
 fn record_after_ref_read_failure_child() {
     if std::env::var_os("INTCAD_RECORD_AFTER_REF_CHILD").is_none() { return; }
     let mut host = Host::new("after-ref-child");
@@ -1816,12 +1817,15 @@ fn record_after_ref_read_failure_child() {
 
 #[test]
 fn a_record_that_landed_then_failed_its_read_admits_the_rescan() {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "assistant_web::work_items_record_tests::record_after_ref_read_failure_child", "--test-threads=1"])
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "assistant_web::work_items_record_tests::record_after_ref_read_failure_child", "--test-threads=1", "--nocapture"])
         .env("INTCAD_RECORD_AFTER_REF_CHILD", "1")
         .env("INTCAD_TEST_ACTION_FAIL", "adoption-after-ref")
-        .status().unwrap();
-    assert_eq!(status.code(), Some(0), "the child record/read failure did not recover its journal");
+        .output().unwrap();
+    assert!(output.status.success(), "the child record/read failure did not recover its journal:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the child test did not execute:\n{}", String::from_utf8_lossy(&output.stdout));
 }
 
 #[test]
@@ -1834,6 +1838,56 @@ fn a_record_refused_before_writing_does_not_admit_recovery() {
     host.wait_record();
     for _ in 0..3 { host.app.logic(&host.ctx); }
     assert!(journal.exists(), "a record refused before writing recovered the journal");
+}
+
+#[test]
+fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
+    let mut host = Host::new("cross-root-decisions");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "crossroot", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "crossroot");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    let (root_b, _) = open_second_project(&mut host.app);
+    let b = host.state();
+    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_null(),
+        "root A's prompt was offered while B was shown: {b}");
+    assert!(b["workItemsUnrecorded"]["discardConfirm"].is_null(), "{b}");
+    let context = b["workItemsContext"].as_str().unwrap().to_string();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_restore",
+        "context":context,"action":"crossroot","root":root_b.to_string_lossy()}))
+        .unwrap_err();
+    assert!(error.contains("current") || error.contains("archive") || error.contains("root"), "{error}");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
+    activate_root(&mut host.app, &host.root);
+    let a = host.state();
+    assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(), "A's prompt was lost");
+    host.send(json!({"type":"ticket_work_items_recovery_keep","context":a["workItemsContext"],
+        "action":"crossroot","root":host.root.to_string_lossy()})).unwrap();
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_record_in_root_b_does_not_drop_root_as_decisions() {
+    let mut host = Host::new("record-cross-root");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "recordcross", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "recordcross");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    let (root_b, _) = open_second_project(&mut host.app);
+    let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    host.wait_record();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    activate_root(&mut host.app, &host.root);
+    let a = host.state();
+    assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(),
+        "a record in B dropped A's restore decision: {a}");
+    assert!(a["workItemsUnrecorded"]["discardConfirm"].is_object(), "{a}");
+    std::fs::remove_dir_all(root_b).unwrap();
 }
 
 #[test]

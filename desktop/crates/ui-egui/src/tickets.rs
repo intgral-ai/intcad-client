@@ -399,6 +399,13 @@ pub fn test_account_changed(app: &mut SolveApp) {
     goal_account_changed(app);
 }
 
+/// Make the next admitted publication worker fail to spawn for `root`.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_publication_spawn(root: &std::path::Path) {
+    goal::test_fail_next_publication_spawn(&root.to_path_buf());
+}
+
+
 /// Run one saved-changes tick with no Work Items snapshot, as a transient frame does.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_no_snapshot_record_tick(app: &mut SolveApp) {

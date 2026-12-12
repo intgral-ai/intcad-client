@@ -3794,6 +3794,44 @@ fn a_pending_write_admission_does_not_survive_an_account_transition() {
 }
 
 #[test]
+fn a_publication_spawn_failure_never_admits_recovery() {
+    let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
+    goal_pending_decisions(&mut goal, "spawnfailure");
+    goal_adoption_journal(&mut goal, "spawnfailurejournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/spawnfailurejournal.json");
+    ui::tickets::test_fail_next_publication_spawn(&goal.root);
+    goal.post(confirm);
+    for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+    let state = goal.state();
+    assert!(journal.exists(), "a publication that never spawned recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn an_in_flight_publication_does_not_admit_under_the_new_account() {
+    for (label, account) in [
+        ("sign-out", ui::account::State::default()),
+        ("switch", ui::account::State::with_port(Box::new(Account::signed_in("bob")))),
+    ] {
+        let mut goal = Goal::new();
+        let gate = goal.start_publication();
+        goal_pending_decisions(&mut goal, &format!("inflight{label}"));
+        goal_adoption_journal(&mut goal, &format!("inflightjournal{label}"), b"journal design\n");
+        let journal = goal.root.join(format!(".git/intcad-work-items/journal/inflightjournal{label}.json"));
+        ui::tickets::test_account_changed(&mut goal.app);
+        goal.app.account = account;
+        gate.send(()).unwrap();
+        goal.settle_publication();
+        for _ in 0..4 { goal.web.logic(&mut goal.app, &goal.ctx); goal.web.finish_goal_frame(&mut goal.app, &goal.ctx); }
+        let state = goal.state();
+        assert!(journal.exists(), "{label}: the old account's in-flight publication admitted recovery: {state}");
+        assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "{label}");
+        assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "{label}");
+    }
+}
+
+#[test]
 fn refused_delivery_confirmation_kinds_never_recover() {
     for case in ["signed-out", "stale-context", "closed-comparison", "session-blocked"] {
         let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
