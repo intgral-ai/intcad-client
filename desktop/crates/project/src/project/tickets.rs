@@ -2773,8 +2773,6 @@ mod compound_write_tests {
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         assert_eq!(load(&root, &ticket.id).unwrap().revision, ticket.revision);
         assert_eq!(fs::read(folder(&root).join(EVENTS)).unwrap(), history);
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(external).unwrap();
     }
 
     #[test]
@@ -2816,7 +2814,5 @@ mod compound_write_tests {
         ] {
             assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
         }
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(external).unwrap();
     }
 }

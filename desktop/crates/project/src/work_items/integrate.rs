@@ -1308,7 +1308,7 @@ mod tests {
 
     #[cfg(unix)]
     fn conflicting_repo(label: &str) -> (PathBuf, Git) {
-        let root = crate::work_items::test_support::scratch_repo();
+        let root = crate::work_items::test_support::scratch_repo().keep();
         let git = Git::open(&root).unwrap();
         std::fs::write(root.join("first.txt"), b"base\n").unwrap();
         git.text(&["add", "--", "first.txt"]).unwrap();

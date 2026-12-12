@@ -1,9 +1,14 @@
 //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
 
+mod common;
+
+use common::Temp;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::project;
 use intcad_project::work_items::{
@@ -12,25 +17,13 @@ use intcad_project::work_items::{
 };
 use serde_json::json;
 
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
 struct Repo {
-    path: PathBuf,
+    path: Temp,
 }
 
 impl Repo {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "intcad-wi-{label}-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        let repo = Self { path };
+        let repo = Self { path: Temp::new(label) };
         repo.run(&["init", "-q", "-b", "main", "."]);
         repo.run(&["config", "user.name", "IntCAD Test"]);
         repo.run(&["config", "user.email", "test@example.invalid"]);
@@ -83,12 +76,6 @@ impl Repo {
         self.run(&["add", "-A"]);
         self.run(&["commit", "-q", "-m", message]);
         self.run(&["rev-parse", "HEAD"])
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -535,13 +522,12 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "comment");
     assert_eq!(events[0].actor, "alice");
-    let changed = store.load(&id).unwrap().item.unwrap();
+    store.load(&id).unwrap().item.unwrap();
     let tree = git.commit_tree(&first.commit).unwrap();
     assert_eq!(
         git.blob(&tree, &Item::path(&id)).unwrap().unwrap(),
         format::item_bytes(&created.item).unwrap()
     );
-    let _ = (changed, _repo);
 }
 
 #[test]
@@ -781,7 +767,7 @@ fn legacy_import_refuses_a_fifo_legacy_record_without_blocking() {
     let legacy = repo.path.join(format!(".intcad/tickets/{id}.json"));
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     assert!(Command::new("mkfifo").arg(&legacy).status().unwrap().success());
-    let root = repo.path.clone();
+    let root = repo.path.to_path_buf();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = send.send(migrate::import(&root));
@@ -921,11 +907,10 @@ fn integration_resume_refuses_external_changes() {
                 let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
                 match case {
                     "common-dir" => {
-                        let (other, other_git) = project("foreign-common-dir");
+                        let (_other, other_git) = project("foreign-common-dir");
                         std::fs::write(admin.join("commondir"), format!("{}\n", other_git.git_dir().display())).unwrap();
                         assert!(integrate::Integration::resume(&repo.path, &id).is_err(), "{case}");
                         assert!(scratch.join("first.txt").is_file());
-                        drop(other);
                         continue;
                     }
                     "merge-head" => std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap(),
@@ -1304,14 +1289,11 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert_eq!(work_items::Situation::from(&error).code(), "delivery_undone", "{error}");
     assert!(error.to_string().contains("delivery was undone"), "{error}");
     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit, "the refused review wrote nothing");
-    let _ = (repo, json!({}));
 }
 
 #[test]
 fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
-    let temp = std::env::temp_dir().join(format!("intcad-wi-init-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp);
-    std::fs::create_dir_all(&temp).unwrap();
+    let temp = Temp::new("init");
     let made = project::create(&temp, "Bracket", "Bracket").unwrap();
     let root = made.project.root().to_path_buf();
     let plan = WorkItems::plan_init(&root).unwrap();
@@ -1348,7 +1330,6 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
     let created = store.create(item_draft("goal", "First round")).unwrap();
     assert!(git.ref_target(&created.branch).unwrap().is_some());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1571,7 +1552,7 @@ fn initialization_refuses_a_symlinked_or_fifo_baseline_file() {
     std::fs::remove_file(repo.path.join("requirements.md")).unwrap();
     assert!(Command::new("mkfifo").arg(repo.path.join("requirements.md")).status().unwrap().success());
     let (send, receive) = std::sync::mpsc::channel();
-    let path = repo.path.clone();
+    let path = repo.path.to_path_buf();
     std::thread::spawn(move || {
         let _ = send.send(WorkItems::plan_init(&path));
     });
@@ -1739,12 +1720,8 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     let store = open_store(&git);
     let created = store.create(item_draft("ticket", "Portable")).unwrap();
     let id = created.item.id.clone();
-    let remote = std::env::temp_dir().join(format!(
-        "intcad-wi-remote-{}-{}",
-        std::process::id(),
-        format::new_id()
-    ));
-    let _ = std::fs::remove_dir_all(&remote);
+    let transport = Temp::new("transport");
+    let remote = transport.join("remote");
     let bare = std::process::Command::new("git")
         .args([
             "init",
@@ -1767,12 +1744,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     };
     let report = work_items::transport::publish(&repo.path, &spec).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
-    let clone = std::env::temp_dir().join(format!(
-        "intcad-wi-clone-{}-{}",
-        std::process::id(),
-        format::new_id()
-    ));
-    let _ = std::fs::remove_dir_all(&clone);
+    let clone = transport.join("clone");
     let cloned = std::process::Command::new("git")
         .args([
             "clone",
@@ -1855,7 +1827,6 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         local,
         "a rejection does not rewrite local commits"
     );
-    let _ = (repo, clone);
 }
 
 #[test]
