@@ -16,9 +16,6 @@ use super::kinds;
 use super::lock;
 use super::policy::{self, Change, KIND_CHANGE, Refusal};
 
-/// The core members an item definition writes, which a draft's extension map must not set.
-const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
-
 /// The most alternatives one decision may offer.
 const MAX_DECISION_ALTERNATIVES: usize = 16;
 /// The longest accepted reason in a decision choice, in bytes.
@@ -618,7 +615,7 @@ impl WorkItems {
         draft: CreateDraft,
         subject: Option<&str>,
     ) -> Result<Created, StoreError> {
-        if let Some(member) = ITEM_MEMBERS
+        if let Some(member) = format::ITEM_MEMBERS
             .iter()
             .find(|member| draft.extra.contains_key(**member))
         {
@@ -1083,7 +1080,16 @@ impl WorkItems {
                 if found.source != Source::Local {
                     continue;
                 }
+                let path = Item::path(&discovery.id);
                 let Some(item) = &found.item else {
+                    // The gate keeps an unreadable or mismatched definition that mentions the
+                    // work item as an open decision. Do the same here rather than hiding it.
+                    let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                        continue;
+                    };
+                    if wanted.iter().any(|id| mentions(&bytes, id)) {
+                        open.push(found.clone());
+                    }
                     continue;
                 };
                 if item.kind != "decision"
@@ -1094,7 +1100,6 @@ impl WorkItems {
                 {
                     continue;
                 }
-                let path = Item::path(&discovery.id);
                 let Some(bytes) = self.git.blob(&found.tip, &path)? else {
                     continue;
                 };

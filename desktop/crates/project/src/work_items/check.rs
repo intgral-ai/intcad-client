@@ -285,6 +285,7 @@ pub fn measure_volume(
 ) -> Result<VolumeRun, CheckError> {
     let git = open_local_evidence(root)?;
     let candidate = exact_commit(&git, candidate)?;
+    require_complete_local_inputs(&git, &candidate, requirement)?;
     let (check, limit) = recompute_volume(&git, &candidate, item, requirement)?;
     let id = format::new_id();
     let event_path = format::Item::event_path(item, &id);
@@ -303,6 +304,45 @@ pub fn measure_volume(
         &message, true,
     )?;
     Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+}
+
+/// A named requirement must be measured from the exact definition on its own local task branch.
+/// A legacy embedded requirement has no task branch and stays measurable, but the gate still
+/// reports it as MissingTaskBranch and never lets it authorize closure. A caller cannot measure
+/// a forged or stale copy and have the app record it as local evidence.
+fn require_complete_local_inputs(
+    git: &Git,
+    candidate: &str,
+    requirement: &str,
+) -> Result<(), CheckError> {
+    let reference = format!("refs/heads/task/{requirement}");
+    let Some(tip) = git.ref_target(&reference)? else {
+        return Ok(());
+    };
+    let path = format::Item::path(requirement);
+    let Some((tip_mode, tip_blob)) = git.tree_entry(&tip, &path)? else {
+        return Err(CheckError::Missing(format!(
+            "`{path}` is missing at the task branch tip; the local measurement inputs are incomplete"
+        )));
+    };
+    let Some((mode, blob)) = git.tree_entry(candidate, &path)? else {
+        return Err(CheckError::Missing(format!(
+            "`{path}` is missing from the candidate; the local measurement inputs are incomplete"
+        )));
+    };
+    if !matches!(mode.as_str(), "100644" | "100755")
+        || !matches!(tip_mode.as_str(), "100644" | "100755")
+    {
+        return Err(CheckError::Format(format!(
+            "`{path}` is not a regular file; the local measurement inputs are incomplete"
+        )));
+    }
+    if blob != tip_blob {
+        return Err(CheckError::Format(format!(
+            "the candidate carries an incomplete local measurement input; `{requirement}` is not the definition on `{reference}`"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {

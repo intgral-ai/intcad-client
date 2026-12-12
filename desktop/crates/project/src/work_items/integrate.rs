@@ -876,6 +876,56 @@ fn work_record_entries(
     Ok(entries)
 }
 
+/// Every entry under `.intcad` in one tree, with its exact mode, object kind and object. A
+/// non-regular entry is kept so provenance can refuse it instead of silently skipping it.
+fn protected_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the protected project tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a protected project tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid protected tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid protected tree metadata".into(),
+            ));
+        };
+        if path != ".intcad" && !path.starts_with(".intcad/") {
+            continue;
+        }
+        entries.insert(
+            path.into(),
+            (mode.into(), kind.into(), object.into()),
+        );
+    }
+    Ok(entries)
+}
+
 fn item_definition(
     git: &Git,
     tip: &str,
@@ -903,8 +953,8 @@ fn require_agent_work_record_provenance(
     candidate_tree: &str,
     target_tree: &str,
 ) -> Result<(), IntegrationError> {
-    let candidate = work_record_entries(git, candidate_tree)?;
-    let target = work_record_entries(git, target_tree)?;
+    let candidate = protected_entries(git, candidate_tree)?;
+    let target = protected_entries(git, target_tree)?;
     let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
     let paths: std::collections::BTreeSet<&String> =
         candidate.keys().chain(target.keys()).collect();
@@ -913,16 +963,22 @@ fn require_agent_work_record_provenance(
         if candidate_entry == target.get(path) {
             continue;
         }
-        let Some(entry) = candidate_entry else {
+        let Some((mode, kind, object)) = candidate_entry else {
             return Err(IntegrationError::Invalid(format!(
-                "automatic integration cannot delete Work Items record `{path}`"
+                "automatic integration cannot delete protected project metadata or Work Items record `{path}`"
             )));
         };
+        if kind != "blob" || !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot land non-regular protected entry `{path}`"
+            )));
+        }
         let Some(id) = work_record_id(path) else {
             return Err(IntegrationError::Invalid(format!(
-                "automatic integration cannot introduce Work Items record `{path}`"
+                "automatic integration cannot change protected project metadata `{path}`"
             )));
         };
+        let entry = (mode.clone(), object.clone());
         if !owning.contains_key(id) {
             let reference = format!("refs/heads/task/{id}");
             let Some(tip) = git.ref_target(&reference)? else {
@@ -932,7 +988,7 @@ fn require_agent_work_record_provenance(
             };
             owning.insert(id.into(), work_record_entries(git, &tip)?);
         }
-        if owning[id].get(path) != Some(entry) {
+        if owning[id].get(path) != Some(&entry) {
             return Err(IntegrationError::Invalid(format!(
                 "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
             )));

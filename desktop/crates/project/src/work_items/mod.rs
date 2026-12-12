@@ -41,6 +41,8 @@ pub(crate) mod test_support;
 #[cfg(feature = "test-support")]
 pub use action::{set_test_publication_failure, set_test_replace_failure};
 #[cfg(feature = "test-support")]
+pub use deliver::set_test_before_delivery_publication;
+#[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
 #[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;

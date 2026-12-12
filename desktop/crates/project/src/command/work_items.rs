@@ -284,7 +284,7 @@ fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<M
                     .transpose()?
                     .unwrap_or(Constraint::Manual),
                 source: input.source,
-                proposed_by: Some(actor.account.clone()),
+                proposed_by: Some(actor.label()),
                 confirmed_by: (!actor.is_agent()).then(|| actor.account.clone()),
             };
             typed_extra("requirement", command, |item| {
@@ -354,6 +354,19 @@ fn commit_json(commit: &work_items::store::Commit) -> Value {
         "tree": commit.tree,
         "recorded": commit.recorded,
     })
+}
+
+/// The actor already recorded on one event path. An action id that replays must keep the
+/// original event's attribution instead of crediting the caller.
+fn recorded_event_actor(root: &Path, item: &str, event_id: &str, commit: &str) -> Option<String> {
+    let git = work_items::Git::open(root).ok()?;
+    let bytes = git
+        .blob(commit, &Item::event_path(item, event_id))
+        .ok()
+        .flatten()?;
+    work_items::format::parse_event(&bytes)
+        .ok()
+        .map(|event| event.actor)
 }
 
 /// The typed view of one item, or the reason its typed members cannot be read.
@@ -619,10 +632,16 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
     let action = str_(p, "action");
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
-    let label = actor.label();
     let commit = store
         .comment(id, &actor, text, action)
         .map_err(|error| bad(ID, error.to_string()))?;
+    let label = if commit.recorded {
+        actor.label()
+    } else {
+        action
+            .and_then(|action| recorded_event_actor(&root, id, action, &commit.commit))
+            .unwrap_or_else(|| actor.label())
+    };
     reply(
         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
         ID,
@@ -835,9 +854,15 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             .map_err(|error| bad("work_item.check", error.to_string()))?,
     };
     let action = str_(p, "action");
-    let label = actor.label();
     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
         .map_err(|error| bad(ID, error.to_string()))?;
+    let label = if commit.recorded {
+        actor.label()
+    } else {
+        action
+            .and_then(|action| recorded_event_actor(&root, item, action, &commit.commit))
+            .unwrap_or_else(|| actor.label())
+    };
     reply(
         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
             "actor": label, "status": "reported_unverified", "reportedResult": check.result}),
@@ -1045,7 +1070,12 @@ fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .map_err(|error| bad(ID, error.to_string()))?
         .into_iter()
         .map(|found| {
-            let id = found.item.as_ref().map(|item| item.id.clone());
+            let id = found.item.as_ref().map(|item| item.id.clone()).or_else(|| {
+                found
+                    .ref_name
+                    .strip_prefix("refs/heads/task/")
+                    .map(str::to_string)
+            });
             json!({
                 "id": id,
                 "ref": found.ref_name,

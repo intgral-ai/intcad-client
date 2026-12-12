@@ -184,7 +184,7 @@ fn deliver_with_review(
     let git = Git::open(root)?.exact_local_objects();
     require_delivery_evidence(&git)?;
     let lock = Lock::acquire(&git)?;
-    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip)
+    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip, None)
 }
 
 fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
@@ -203,6 +203,7 @@ fn deliver_with_review_held(
     decision: &str,
     shown: Option<&FrozenReview>,
     source_tip: Option<&str>,
+    task_refs: Option<&[(String, String)]>,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if !matches!(decision, "approved" | "evidence") {
@@ -308,15 +309,33 @@ fn deliver_with_review_held(
     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
     #[cfg(test)]
     super::action::tests::interrupt_at("delivery-commit");
+    #[cfg(any(test, feature = "test-support"))]
+    before_delivery_publication();
     // The publication outcome is sampled under the writer lock: a checked-out target is
     // installed through the journal and reports its actual write set; an unchecked target is
-    // one expected-old ref update transaction with the source and candidate checks.
+    // one expected-old ref update transaction with the source and candidate checks. A gated
+    // goal delivery also pins every task ref it evaluated, so a task that moved during the call
+    // cannot leave a partial delivery.
+    let candidate_ref = format!("refs/intcad/candidates/{}", confirm.review);
+    let mut expected: Vec<(&str, &str)> = vec![
+        (&frozen.source_ref, accepted_source),
+        (&candidate_ref, &frozen.commit),
+    ];
+    if let Some(task_refs) = task_refs {
+        if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
+            return Err(DeliveryError::Invalid(
+                "the Work Items evidence changed during delivery; review the goal again".into(),
+            ));
+        }
+        for (name, tip) in task_refs {
+            if !expected.iter().any(|(existing, _)| *existing == name.as_str()) {
+                expected.push((name.as_str(), tip.as_str()));
+            }
+        }
+    }
     let publication = super::action::publish_target_outcome(
         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
-        &[
-            (&frozen.source_ref, accepted_source),
-            (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
-        ],
+        &expected,
     )?;
     Ok(Delivery {
         commit,
@@ -435,7 +454,7 @@ pub fn deliver_goal(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip))
+    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip), Some(&task_refs_before))
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that
@@ -1100,6 +1119,26 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
         .split_terminator('\0')
         .map(str::to_string)
         .collect())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_DELIVERY_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run once, immediately before a delivery's publication transaction. Test-only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_before_delivery_publication(hook: Box<dyn FnOnce()>) {
+    BEFORE_DELIVERY_PUBLICATION.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn before_delivery_publication() {
+    let hook = BEFORE_DELIVERY_PUBLICATION.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 #[cfg(test)]
