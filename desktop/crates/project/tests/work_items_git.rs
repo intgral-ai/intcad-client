@@ -1088,6 +1088,195 @@ fn linking_the_same_requirement_twice_is_refused() {
 }
 
 #[test]
+fn carry_requirement_refuses_a_pending_requirement() {
+    let (_repo, git) = project("carry-pending");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+
+    let error = store
+        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this requirement is not confirmed");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+}
+
+#[test]
+fn carry_requirement_refuses_a_malformed_requirement() {
+    let (_repo, git) = project("carry-malformed");
+    let store = open_store(&git);
+    let id = "requirement-malformed";
+    let mut item = Item::new(id.into(), "requirement", "Broken".into());
+    item.extra.insert("state".into(), json!(3));
+    let bytes = format::item_bytes(&item).unwrap();
+    let base = git.resolve("HEAD").unwrap();
+    action::commit_on_ref(
+        &git,
+        &WorkItems::task_ref_for(id),
+        Some(&base),
+        &[(Item::path(id), Some(bytes))],
+        "A malformed requirement\n",
+        true,
+    )
+    .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", id);
+
+    let error = store
+        .carry_requirement(&human(), &goal.item.id, id, &goal.commit)
+        .unwrap_err();
+
+    assert!(error.to_string().contains("malformed"), "{error}");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+}
+
+#[test]
+fn an_agent_carry_is_attributed_to_the_agent() {
+    let (_repo, git) = project("carry-agent-trailers");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+
+    let carried = store
+        .carry_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(carried.recorded);
+    let carried_message = message(&git, &carried.commit);
+    assert_eq!(actor_of_commit(&carried_message), Some(agent()));
+    assert_eq!(
+        carried_message,
+        format!(
+            "Work Items: carry confirmed requirement {}\n\n{}",
+            requirement.item.id,
+            agent().trailers().trim_end()
+        )
+    );
+}
+
+#[test]
+fn a_persons_edit_of_a_confirmed_requirement_is_the_definition_carried() {
+    let (_repo, git) = project("carry-edited");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let mut edited = requirement.item.clone();
+    edited.title = "Must fit after all".into();
+    let edit = store
+        .edit_as(&human(), &edited, Some(&requirement.commit), None)
+        .unwrap();
+    assert!(edit.recorded);
+    let edited_bytes = git
+        .blob(&edit.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+
+    let carried = store
+        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(carried.recorded);
+    assert_eq!(
+        git.blob(&carried.commit, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+        edited_bytes,
+        "the latest person-authored definition is carried, not the original confirmation"
+    );
+}
+
+#[test]
+fn an_agent_authored_latest_definition_is_refused() {
+    let (_repo, git) = project("carry-agent-definition");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let plain_goal = store
+        .create_as(&human(), item_draft("goal", "Another goal"))
+        .unwrap();
+
+    // A hostile or interrupted writer can land this directly; the store's policy prevents it
+    // through the editing API.
+    let mut rewritten = requirement.item.clone();
+    rewritten.title = "Agent rewrite".into();
+    let bytes = format::item_bytes(&rewritten).unwrap();
+    let agent_message = format!(
+        "Work Items: edit {}: {}\n\n{}",
+        rewritten.id,
+        rewritten.title,
+        agent().trailers()
+    );
+    action::commit_on_ref(
+        &git,
+        &requirement.branch,
+        None,
+        &[(Item::path(&rewritten.id), Some(bytes))],
+        &agent_message,
+        false,
+    )
+    .unwrap();
+
+    let refusal =
+        "this requirement's latest definition was written by an agent; a person must confirm it";
+    let carry_error = store
+        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap_err();
+    assert_eq!(carry_error.to_string(), refusal);
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+    let link_error = store
+        .link_requirement(
+            &human(),
+            &plain_goal.item.id,
+            &requirement.item.id,
+            &plain_goal.commit,
+        )
+        .unwrap_err();
+    assert_eq!(link_error.to_string(), refusal);
+    assert_eq!(
+        git.ref_target(&plain_goal.branch).unwrap().unwrap(),
+        plain_goal.commit
+    );
+}
+
+#[test]
+fn confirming_reports_unreadable_refs_that_mention_the_requirement() {
+    let (_repo, git) = project("confirm-unreadable");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let base = git.resolve("HEAD").unwrap();
+    for (id, bytes) in [
+        (
+            "broken-mentions",
+            format!("{{ not json }}\n{}", requirement.item.id),
+        ),
+        ("broken-unrelated", "{ not json }".to_string()),
+    ] {
+        action::commit_on_ref(
+            &git,
+            &WorkItems::task_ref_for(id),
+            Some(&base),
+            &[(Item::path(id), Some(bytes.into_bytes()))],
+            "A broken definition\n",
+            true,
+        )
+        .unwrap();
+    }
+
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    assert!(confirmed.carried.is_empty());
+    assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+    assert_eq!(confirmed.skipped[0].0, "broken-mentions");
+    assert_eq!(confirmed.skipped[0].1, "its definition cannot be read");
+}
+
+#[test]
 fn legacy_import_preserves_uid_links_written_in_schema_three() {
     let (repo, _) = project("import-uid-links");
     let child = "aa9994ea-90ae-44e2-ba69-2189ecab382d";

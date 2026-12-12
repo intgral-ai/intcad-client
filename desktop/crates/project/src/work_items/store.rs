@@ -1815,4 +1815,106 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn a_non_conflict_carry_failure_is_reported_after_the_confirmation() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+
+        // The carry itself fails for a reason that is not a moved ref.
+        let hook_git = git.clone();
+        test_hooks::set_before_carry_commit(Box::new(move || {
+            hook_git
+                .text(&["config", "filter.demo.clean", "cat"])
+                .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.requirement.recorded);
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+        assert_eq!(confirmed.skipped[0].0, goal.item.id);
+        assert!(
+            confirmed.skipped[0].1.contains("content rewriting"),
+            "{:?}",
+            confirmed.skipped
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_rewrite_after_the_confirmation_is_reported_after_the_confirmation() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+        let goal_tip = goal.commit.clone();
+
+        // A hostile writer rewrites the confirmed requirement as an agent before the carry reads it.
+        let hook_git = git.clone();
+        let hook_ref = requirement.branch.clone();
+        let path = Item::path(&requirement.item.id);
+        let id = requirement.item.id.clone();
+        let agent = claude.clone();
+        test_hooks::set_after_confirmation_commit(Box::new(move || {
+            let tip = hook_git.ref_target(&hook_ref).unwrap().unwrap();
+            let mut item = format::parse_item(&hook_git.blob(&tip, &path).unwrap().unwrap()).unwrap();
+            item.title = "Agent rewrite".into();
+            let bytes = format::item_bytes(&item).unwrap();
+            let message = format!(
+                "Work Items: edit {id}: {}\n\n{}",
+                item.title,
+                agent.trailers()
+            );
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[(path.clone(), Some(bytes))],
+                &message,
+                false,
+            )
+            .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.requirement.recorded);
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+        assert_eq!(confirmed.skipped[0].0, "*");
+        assert_eq!(
+            confirmed.skipped[0].1,
+            "this requirement's latest definition was written by an agent; a person must confirm it"
+        );
+        assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
