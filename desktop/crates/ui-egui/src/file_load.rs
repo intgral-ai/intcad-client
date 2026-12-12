@@ -229,6 +229,9 @@ pub struct FileLoad {
     /// Tests: report the worker thread, then wait for the window's explicit release.
     #[cfg(any(test, feature = "test-support"))]
     pub worker_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
+    /// Tests: report the computed result, then wait for the window's explicit release.
+    #[cfg(any(test, feature = "test-support"))]
+    pub result_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
 }
 
 impl FileLoad {
@@ -570,6 +573,8 @@ fn start(app: &mut SolveApp) {
     let worker_finished = finished;
     #[cfg(any(test, feature = "test-support"))]
     let worker_gate = app.file_load.worker_gate.take();
+    #[cfg(any(test, feature = "test-support"))]
+    let result_gate = app.file_load.result_gate.take();
     let spawned = std::thread::Builder::new().name("file-load".into()).spawn(move || {
         #[cfg(any(test, feature = "test-support"))]
         if let Some((started, release)) = worker_gate {
@@ -603,6 +608,15 @@ fn start(app: &mut SolveApp) {
             })
         }))
         .unwrap_or_else(|_| Err("the file operation failed; the current design is unchanged".into()));
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((computed, release)) = result_gate {
+            let _ = computed.send(std::thread::current().id());
+            if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
+                worker_finished.store(true, Ordering::Relaxed);
+                let _ = tx.send(Err("test file worker result was not released".into()));
+                return;
+            }
+        }
         worker_finished.store(true, Ordering::Relaxed);
         let _ = tx.send(result);
     });

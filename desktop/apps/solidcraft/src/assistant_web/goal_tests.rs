@@ -726,6 +726,38 @@ fn write_changed_box(goal: &Goal, length: u32, width: u32, height: u32) -> Vec<u
     bytes
 }
 
+/// Whether the status line or the kept messages ask the person to reopen a design by hand.
+fn manual_reopen_instruction(app: &SolveApp) -> bool {
+    app.status.as_ref().is_some_and(|(text, _, _)| text.contains("Reopen the design"))
+        || app.messages.iter().any(|message| message.text.contains("Reopen the design"))
+}
+
+/// How many kept messages ask for that manual reopen.
+fn manual_reopen_history(app: &SolveApp) -> usize {
+    app.messages.iter().filter(|message| message.text.contains("Reopen the design")).count()
+}
+
+/// A second real project with its own Box.sc, written but not opened.
+fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>) {
+    let root = std::env::temp_dir().join(format!("intcad-goal-held-{}", format::new_id()));
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = Git::open(&root).unwrap();
+    git.text(&["config", "user.name", "Held Project"]).unwrap();
+    git.text(&["config", "user.email", "held@example.invalid"]).unwrap();
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": length, "width": width, "height": height})).unwrap();
+    std::sync::Arc::make_mut(&mut session.doc).name = "Box".into();
+    let bytes = solidcraft_engine::io::write_design(&session.doc);
+    std::fs::write(&path, &bytes).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git.text(&["add", "-A"]).unwrap();
+    git.text(&["commit", "-qm", "held"]).unwrap();
+    (path, bytes)
+}
+
 /// Open a clean design file in the goal's project as another tab.
 fn open_project_tab(goal: &mut Goal, name: &str) -> (PathBuf, u64) {
     let path = goal.root.join(name);
@@ -859,18 +891,29 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
     assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
         json!({"path": installed, "overwrite": true})),
         "Save As overwrote the installed bytes after the reload failed");
-    // One automatic retry is allowed, then the guard stays until the person reopens it.
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the first failed load asked for a manual reopen before its automatic retry");
+    // One automatic retry is allowed, with a neutral state rather than the reopen instruction.
     ui::tickets::tick(&mut goal.app);
-    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
-        "the failed reload did not make its one automatic reopen attempt");
+    assert!(!goal.app.file_load.idle(), "the failed reload did not start its one automatic retry");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the automatic retry was announced as failed before it ran");
     while !goal.app.file_load.idle() {
         goal.app.logic(&goal.ctx);
         assert!(Instant::now() < until, "the retrying load never ended");
         std::thread::yield_now();
     }
+    // Only the second failure may ask the person to reopen the design, and only once.
     ui::tickets::tick(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
+        "the second failed load did not publish the manual reopen instruction");
+    assert_eq!(manual_reopen_history(&goal.app), 1,
+        "the manual reopen instruction was kept more than once");
     goal.app.logic(&goal.ctx);
+    ui::tickets::tick(&mut goal.app);
     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
+    assert_eq!(manual_reopen_history(&goal.app), 1,
+        "the manual reopen instruction was asked again on a later frame");
     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
     std::fs::set_permissions(&path, original_mode).unwrap();
     ui::tickets::test_open_design(&mut goal.app, &path);
@@ -883,6 +926,57 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
     assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
         "a manually reopened design did not clear the failed reload guard");
     assert_eq!(std::fs::read(&path).unwrap(), install);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_successful_automatic_reload_never_asks_for_a_manual_reopen() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let install = write_changed_box(&goal, 12, 7, 3);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "retry-succeeds".into(), paths: vec!["Box.sc".into()] },
+    ]);
+    use std::os::unix::fs::PermissionsExt;
+    let original_mode = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the first failing load never ended");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the first failure released the guard");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the first failed load asked for a manual reopen before its automatic retry");
+    // The retry can now read: the person repaired the file, so one automatic attempt must suffice.
+    std::fs::set_permissions(&path, original_mode).unwrap();
+    ui::tickets::tick(&mut goal.app);
+    assert!(!goal.app.file_load.idle(), "the automatic retry did not start");
+    assert!(!manual_reopen_instruction(&goal.app),
+        "the automatic retry was announced as failed before it ran");
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the successful retry never ended");
+        std::thread::yield_now();
+    }
+    ui::tickets::tick(&mut goal.app);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the successful retry left the reload guard");
+    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(path.to_string_lossy().as_ref()))
+        .expect("the successful retry did not reopen the design");
+    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install);
+    assert!(!manual_reopen_instruction(&goal.app),
+        "a successful automatic reload left a manual reopen instruction in the status or messages");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": path.to_string_lossy(), "overwrite": true})),
+        "a successful automatic reload left the design guarded");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a successfully reloaded design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
 }
 
 #[test]
@@ -2390,6 +2484,109 @@ fn a_consecutive_install_with_a_mixed_root_load_reopens_the_install2_bytes() {
         .any(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref())),
         "the unrelated B load was lost");
     assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+}
+
+#[test]
+fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    // Install 1 changes A's bytes. Its real reload is the next load, and it computes install 1
+    // before the window receives the result; the production pump closes A's tab to start it.
+    let install1 = write_changed_box(&goal, 12, 7, 3);
+    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "install-1".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    a_computed.recv_timeout(Duration::from_secs(10)).expect("A's real install-1 read did not compute");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
+        "A's held read is not the actual busy path");
+    // B is queued through the real loader while A holds its computed result.
+    let (b_path, b_install) = second_project_box(5, 6, 7);
+    let b_rel = b_path.to_string_lossy().into_owned();
+    ui::tickets::test_open_design(&mut goal.app, &b_path);
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel));
+    assert!(goal.app.file_load.busy_paths().any(|path| path == b_rel),
+        "B's real read was not queued while A was held");
+    // Install 2 writes real changed bytes and admits relative installed paths (the recovery
+    // outcomes are injected; the file bytes and the reload is the production path).
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1, install2);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // Pump the single pending root A with no current project, before A's old result lands.
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the pump did not keep install 2 guarded");
+    a_release.send(()).unwrap();
+    // The always-run logic path receives A's install-1 result with no Tickets frame.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(a_rel.as_str()))
+    {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's held result did not reopen");
+        std::thread::yield_now();
+    }
+    let stale = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A's held result did not reopen");
+    assert_eq!(solidcraft_engine::io::write_design(&stale.doc), install1,
+        "A did not hold the pre-install bytes");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "install 2 was not written");
+    // A's stale session must stay guarded even while B is shown, on the always-run path too.
+    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "A's pre-install model was unguarded on the always-run path after its held result");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "the refused save still wrote install 2");
+    uiload(&mut goal, &until);
+    let b_shown = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
+        .expect("B was lost when A's held result landed");
+    assert_eq!(solidcraft_engine::io::write_design(&b_shown.doc), b_install);
+    assert_eq!(goal.app.session.path.as_deref(), Some(b_rel.as_str()), "B is not shown");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": a_rel, "overwrite": true})),
+        "A's installed file was savable while B was shown: {:?}", goal.app.status);
+    assert!(ui::tickets::test_edit_blocked_path(&goal.app, &a_path),
+        "A's direct edit was not guarded while B was shown");
+    // Pump A to completion: it reopens install 2 exactly and both files stay as installed.
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A is open");
+    ui::documents::switch(&mut goal.app, a_index);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's install-2 reload did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A did not reopen with install 2");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
+        "A did not reopen with install 2 exactly");
+    let b_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
+        .expect("B was lost by A's install-2 reload");
+    assert_eq!(solidcraft_engine::io::write_design(&b_session.doc), b_install);
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+    assert_eq!(std::fs::read(&b_path).unwrap(), b_install);
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "A stayed guarded after its install-2 reload settled");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})));
+    ui::save_job::tick(&mut goal.app, true);
+    let _ = std::fs::remove_dir_all(b_path.parent().unwrap());
 }
 
 #[test]

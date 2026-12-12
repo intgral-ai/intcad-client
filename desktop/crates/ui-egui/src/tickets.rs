@@ -2107,6 +2107,20 @@ pub fn test_hold_next_file_load(
     (started, release)
 }
 
+/// Hold the next real file load after its worker computes the result, before the window gets it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_hold_next_file_load_result(
+    app: &mut SolveApp,
+) -> (
+    std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (computed_tx, computed) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    app.file_load.result_gate = Some((computed_tx, release_rx));
+    (computed, release)
+}
+
 /// Whether the save gate would refuse this command, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
