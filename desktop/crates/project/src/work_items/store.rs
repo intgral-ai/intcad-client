@@ -14,10 +14,10 @@ use super::format::{self, Event, FormatError, Item, KINDS, Link};
 use super::git::{Git, GitError};
 use super::kinds;
 use super::lock;
-use super::policy::{self, Change, Refusal};
+use super::policy::{self, Change, KIND_CHANGE, Refusal};
 
-/// The refusal for changing what kind of Work Item a branch holds.
-const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+/// The core members an item definition writes, which a draft's extension map must not set.
+const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
 
 /// Why the store refused an operation.
 #[derive(Debug)]
@@ -42,6 +42,8 @@ pub enum StoreError {
     Action(ActionError),
     /// The policy refused the change, with its text unchanged.
     Refused(String),
+    /// The definition on a branch is for a different item than the branch names.
+    Mismatch(String),
     /// Another writer holds the project lock.
     Lock(lock::LockError),
     /// A file could not be read or written.
@@ -72,6 +74,7 @@ impl fmt::Display for StoreError {
             ),
             Self::Action(error) => write!(f, "{error}"),
             Self::Refused(message) => write!(f, "{message}"),
+            Self::Mismatch(message) => write!(f, "{message}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
@@ -585,15 +588,22 @@ impl WorkItems {
     /// Create one definition for an actor: authorize it, base it on the right branch, then
     /// record it with the actor's trailers. The caller cannot choose the base.
     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
+        if let Some(member) = ITEM_MEMBERS
+            .iter()
+            .find(|member| draft.extra.contains_key(**member))
+        {
+            return Err(StoreError::NotAProject(format!(
+                "extra cannot set {member}"
+            )));
+        }
         let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
         // These bytes are authoritative: parse them before any typed kind reader, so a caller
         // that disagrees with them cannot get a different kind past the policy.
         let item = format::parse_item(&bytes)?;
         if item.id != prepared.id {
-            return Err(StoreError::Format(FormatError::Missing(
-                "id",
-                format!("{} does not match {}", item.id, prepared.id),
-            )));
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
         }
         policy::authorize(
             actor,
@@ -837,10 +847,9 @@ impl WorkItems {
             .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
         let item = format::parse_item(&bytes)?;
         if item.id != id {
-            return Err(StoreError::Format(FormatError::Missing(
-                "id",
-                format!("{} does not match {id}", item.id),
-            )));
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
         }
         Ok(item)
     }
@@ -1007,10 +1016,9 @@ impl WorkItems {
             .ok_or_else(|| StoreError::Missing(format!("{} at {tip}", item.id)))?;
         let before = format::parse_item(&before_bytes)?;
         if before.id != item.id {
-            return Err(StoreError::Format(FormatError::Missing(
-                "id",
-                format!("{} does not match {}", before.id, item.id),
-            )));
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
         }
         if before.kind != item.kind {
             return Err(StoreError::Refused(KIND_CHANGE.into()));
@@ -1020,10 +1028,9 @@ impl WorkItems {
         // choose a different top-level kind than the definition names.
         let after = format::parse_item(&bytes)?;
         if after.id != item.id {
-            return Err(StoreError::Format(FormatError::Missing(
-                "id",
-                format!("{} does not match {}", after.id, item.id),
-            )));
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
         }
         if after.kind != item.kind {
             return Err(StoreError::Refused(KIND_CHANGE.into()));
@@ -1050,16 +1057,46 @@ impl WorkItems {
                 actor.trailers()
             ),
         };
-        let result = action::commit_on_ref(
+        #[cfg(test)]
+        test_hooks::before_checked_commit();
+        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(bytes))], &message)
+    }
+
+    /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
+    /// moved while the caller read and authorized those bytes is the store's existing conflict,
+    /// with the reviewed tip as the expected revision. Later attributed writes reuse this.
+    fn commit_on_reviewed_tip(
+        &self,
+        ref_name: &str,
+        reviewed_tip: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+        message: &str,
+    ) -> Result<Commit, StoreError> {
+        let result = match action::commit_on_ref_expecting(
             &self.git,
-            &ref_name,
-            None,
-            &[(path, Some(bytes))],
-            &message,
-            false,
-        )?;
-        Ok(Commit {
             ref_name,
+            None,
+            Some(reviewed_tip),
+            changes,
+            message,
+            false,
+        ) {
+            Ok(result) => result,
+            Err(ActionError::RefMoved {
+                ref_name,
+                expected,
+                found,
+            }) => {
+                return Err(StoreError::Conflict {
+                    ref_name,
+                    expected,
+                    found,
+                });
+            }
+            Err(error) => return Err(StoreError::Action(error)),
+        };
+        Ok(Commit {
+            ref_name: ref_name.into(),
             commit: result.commit,
             tree: result.tree,
             recorded: result.recorded,
@@ -1182,6 +1219,28 @@ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
 
 fn init_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Test-only interruption points for otherwise impossible interleavings.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
+    pub fn set_before_checked_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CHECKED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    pub(super) fn before_checked_commit() {
+        let hook = BEFORE_CHECKED_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 #[cfg(test)]

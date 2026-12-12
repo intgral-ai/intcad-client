@@ -30,7 +30,7 @@ const CHOOSE_DECISION: &str = "only a person chooses in a decision";
 /// The refusal for an agent closing or delivering without enough evidence.
 const GATE_UNSATISFIED: &str = "the evidence gate is not satisfied; open a decision";
 /// The refusal for changing what kind of Work Item a branch holds.
-const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+pub(crate) const KIND_CHANGE: &str = "a Work Item's kind cannot change";
 
 /// One Work Item change whose write the policy must allow or refuse.
 #[derive(Clone, Copy, Debug)]

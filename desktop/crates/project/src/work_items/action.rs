@@ -64,6 +64,12 @@ pub enum ActionError {
     Verification(String),
     /// The owner's live guards refused the action before anything was written.
     Refused(String),
+    /// The ref moved after the caller read the tip it reviewed.
+    RefMoved {
+        ref_name: String,
+        expected: String,
+        found: String,
+    },
     /// A definition could not be serialized.
     Format(FormatError),
 }
@@ -98,6 +104,14 @@ impl fmt::Display for ActionError {
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
             Self::Refused(message) => write!(f, "{message}"),
+            Self::RefMoved {
+                ref_name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
+            ),
             Self::Format(error) => write!(f, "{error}"),
         }
     }
@@ -1116,6 +1130,29 @@ pub fn commit_on_ref(
     message: &str,
     expect_absent: bool,
 ) -> Result<ActionResult, ActionError> {
+    commit_on_ref_expecting(
+        git,
+        ref_name,
+        base_for_new,
+        None,
+        changes,
+        message,
+        expect_absent,
+    )
+}
+
+/// Commit a tree change on a named ref only while it still points at `expected`, when one is
+/// given. The comparison happens under the writer lock, before anything is written, so the
+/// bytes a caller reviewed can never land on a ref that moved in the meantime.
+pub fn commit_on_ref_expecting(
+    git: &Git,
+    ref_name: &str,
+    base_for_new: Option<&str>,
+    expected: Option<&str>,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+    expect_absent: bool,
+) -> Result<ActionResult, ActionError> {
     for (path, _) in changes {
         safe_path(path)?;
     }
@@ -1131,6 +1168,15 @@ pub fn commit_on_ref(
         return Err(ActionError::Verification(format!(
             "the ref `{ref_name}` already exists at {base}"
         )));
+    }
+    if let Some(expected) = expected
+        && base.as_deref() != Some(expected)
+    {
+        return Err(ActionError::RefMoved {
+            ref_name: ref_name.into(),
+            expected: expected.into(),
+            found: base.unwrap_or_else(|| "0".repeat(40)),
+        });
     }
     let parent = match (&base, base_for_new) {
         (Some(base), _) => Some(base.clone()),
