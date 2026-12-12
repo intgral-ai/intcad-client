@@ -379,6 +379,46 @@ fn painted_rect(h: &Harness, text: &str) -> Option<egui::Rect> {
 }
 
 #[test]
+fn inaccessible_storage_keeps_a_read_only_account_entry() {
+    for language in ["en", "zh", "ar", "he", "ja", "vi"] {
+        let view = AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
+        let (mut h, _, calls) = harness(view, 700.0);
+        h.app.preferences.language = language.into();
+        tick(&mut h, 3);
+        open_panel(&mut h);
+        let locale = Locale::for_language(language);
+        let message = locale.reading("account.storage_unavailable");
+        assert_ne!(message, "account.storage_unavailable");
+        match language {
+            "en" => assert!(message.contains("Unlock") && message.contains("other Intcad") && message.contains("restart")),
+            "zh" => assert!(message.contains("解锁") && message.contains("其他 Intcad") && message.contains("重启")),
+            _ => assert_ne!(message, Locale::for_language("en").reading("account.storage_unavailable")),
+        }
+        assert!(h.widget(message).is_some(), "{language}: the panel explains how to restore access");
+        if matches!(language, "en" | "zh") {
+            assert!(painted(&h, message), "{language}: the recovery guidance is visible");
+        }
+        assert!(!painted(&h, locale.text("account.unavailable")));
+        assert!(scenario::handles("account:").is_empty(), "{language}: no account controls");
+        assert!(calls.lock().unwrap().is_empty(), "opening the explanation must not request account work");
+    }
+}
+
+#[test]
+fn unconfigured_and_unfinished_sign_out_remain_distinct_from_inaccessible_storage() {
+    let (mut h, _, _) = harness(AccountView::unavailable(), 800.0);
+    tick(&mut h, 3);
+    assert!(scenario::handle_at("titlebar:account").is_none());
+
+    let view = AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
+    let (mut h, _, _) = harness(view, 800.0);
+    open_panel(&mut h);
+    assert!(scenario::handle_at("account:finish_sign_out").is_some());
+    assert!(scenario::handle_at("account:sign_in").is_none());
+    assert!(painted(&h, Locale::for_language("en").text("account.sign_out_recovery")));
+}
+
+#[test]
 fn panel_opening_is_reported_once() {
     let (mut h, _view, calls) = harness(AccountView::signed_out(), 800.0);
     click(&mut h, "titlebar:account");
