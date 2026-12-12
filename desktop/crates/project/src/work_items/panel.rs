@@ -2565,7 +2565,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
 mod tests {
     use super::*;
     use super::super::panel_compare::contributions;
-    use crate::work_items::{Git, test_support::scratch_repo};
+    use crate::work_items::{Action, Git, test_support::scratch_repo};
     use std::time::Duration;
 
     /// The keys the page declares for one interface (optionally one nested
@@ -3173,6 +3173,101 @@ mod tests {
         assert_eq!(snapshot["checkoutPending"], false, "{snapshot}");
         assert_eq!(snapshot["checkoutError"], serde_json::Value::Null, "{snapshot}");
         assert!(snapshot["checkout"].is_object(), "{snapshot}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_definition_read_is_a_read_error_without_recovery() {
+        let (root, git, _task) = work_items_repo();
+        let head = git.resolve("HEAD").unwrap();
+        let tracked = git.text(&["status", "--porcelain", "--untracked-files=no"]).unwrap();
+        let design = std::fs::read(root.join("Bracket.sc")).unwrap();
+        // A real project fixture whose definition read fails as a typed Git command failure.
+        crate::work_items::git::set_test_fail_blobs(true);
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        panel.read(Some("t01"));
+        crate::work_items::git::set_test_fail_blobs(false);
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        let failed = snapshot["detail"]["locations"].as_array().unwrap().iter()
+            .find(|location| location["error"].is_object()).expect("the failed read is shown");
+        assert_eq!(failed["error"]["situation"], "unknown", "{snapshot}");
+        assert_eq!(failed["error"]["action"], "retry_read", "{snapshot}");
+        assert_eq!(failed["error"]["refusal"], serde_json::Value::Null, "{snapshot}");
+        assert_eq!(git.resolve("HEAD").unwrap(), head, "the failed read changed the tip");
+        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), design, "the failed read changed the design");
+        assert_eq!(git.text(&["status", "--porcelain", "--untracked-files=no"]).unwrap(), tracked);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_partial_clone_probe_is_a_read_error_without_recovery() {
+        let (root, git, _task) = work_items_repo();
+        let head = git.resolve("HEAD").unwrap();
+        let design = std::fs::read(root.join("Bracket.sc")).unwrap();
+        crate::work_items::git::set_test_facts_disabled(true);
+        // The store admission and the writable probe pass; the detail's own probe fails.
+        crate::work_items::git::set_test_fail_partial_clone_after(2);
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        panel.read(Some("t01"));
+        crate::work_items::git::set_test_fail_partial_clone_after(usize::MAX);
+        crate::work_items::git::set_test_facts_disabled(false);
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["detail"]["error"]["situation"], "unknown", "{snapshot}");
+        assert_eq!(snapshot["detail"]["error"]["action"], "retry_read", "{snapshot}");
+        assert_eq!(git.resolve("HEAD").unwrap(), head, "the failed read changed the tip");
+        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), design, "the failed read changed the design");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_destination_probe_is_shown_instead_of_an_empty_list() {
+        let (root, _git, _task) = work_items_repo();
+        let store = WorkItems::open(&root).unwrap();
+        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
+        crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
+        let view = detail(&store, &discovery, true);
+        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
+        assert!(view.delivery_targets.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_requirement_model_probe_is_shown_instead_of_an_empty_picker() {
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        std::fs::write(&design_path, b"fixture design\n").unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        let tree = git.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
+        crate::work_items::git::set_test_fail_command_after("ls-tree", 0);
+        let view = detail(&store, &discovery, true);
+        assert!(view.requirement_models.is_empty());
+        assert_eq!(view.requirement_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+        assert_eq!(view.requirement_error.as_ref().map(PageError::action), Some(Action::RetryRead));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_edit_target_probe_is_shown_instead_of_silent_absence() {
+        let (root, _git, _task) = work_items_repo();
+        let store = WorkItems::open(&root).unwrap();
+        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
+        crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
+        let view = detail(&store, &discovery, true);
+        assert!(view.edit_target.is_none());
+        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
         std::fs::remove_dir_all(root).unwrap();
     }
 

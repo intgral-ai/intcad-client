@@ -324,6 +324,75 @@ fn test_facts_disabled() -> bool {
 #[cfg(not(any(test, feature = "test-support")))]
 fn test_facts_disabled() -> bool { false }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Host tests: make every blob read report a typed failed Git command.
+    static TEST_FAIL_BLOBS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Host tests: pass this many partial-clone probes, then report a failed Git command.
+    static TEST_FAIL_PARTIAL_CLONE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Host tests: pass this many runs of one Git subcommand, then report a failed command.
+    static TEST_FAIL_COMMAND_AFTER: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_fail_blobs(fail: bool) {
+    TEST_FAIL_BLOBS.with(|value| value.set(fail));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_fail_partial_clone_after(passes: usize) {
+    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|value| value.set(Some(passes)));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_fail_command_after(command: &str, passes: usize) {
+    TEST_FAIL_COMMAND_AFTER.with(|value| *value.borrow_mut() = Some((command.to_owned(), passes)));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_blob_failure() -> Option<GitError> {
+    TEST_FAIL_BLOBS.with(|fail| fail.get()).then(|| injected_read_failure("cat-file blob"))
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_partial_clone_failure() -> Option<GitError> {
+    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|remaining| match remaining.get() {
+        Some(0) => {
+            remaining.set(None);
+            Some(injected_read_failure("config --get extensions.partialclone"))
+        }
+        Some(passes) => {
+            remaining.set(Some(passes - 1));
+            None
+        }
+        None => None,
+    })
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_command_failure<S: AsRef<OsStr>>(args: &[S]) -> Option<GitError> {
+    let matches = |name: &str| args.iter().any(|arg| arg.as_ref() == OsStr::new(name));
+    TEST_FAIL_COMMAND_AFTER.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        let Some((command, passes)) = failure.as_mut() else { return None };
+        if !matches(command.as_str()) {
+            return None;
+        }
+        if *passes == 0 {
+            let command = command.clone();
+            *failure = None;
+            return Some(injected_read_failure(&format!("read {command}")));
+        }
+        *passes -= 1;
+        None
+    })
+}
+#[cfg(any(test, feature = "test-support"))]
+fn injected_read_failure(command: &str) -> GitError {
+    GitError::Failed {
+        command: command.into(),
+        status: Some(128),
+        stderr: "injected read failure".into(),
+    }
+}
+
 /// Configuration that makes a repository untrusted for Work Items writes. It can run a program
 /// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
 /// do not recognize) is refused.
@@ -523,6 +592,10 @@ impl Git {
 
     /// Run a command and return its complete output without judging the status.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_command_failure(args) {
+            return Err(error);
+        }
         if let Some(budget) = &self.history_budget {
             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
@@ -697,6 +770,10 @@ impl Git {
     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
     /// on a path that promises not to fetch, even on the supported Git floor.
     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_partial_clone_failure() {
+            return Err(error);
+        }
         if !test_facts_disabled() && let Some(answer) = *self.facts.partial_clone.lock()
             .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
         {
@@ -982,6 +1059,10 @@ impl Git {
 
     /// Read a blob from a revision and path. Returns `None` when the path does not exist there.
     pub fn blob(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_blob_failure() {
+            return Err(error);
+        }
         let spec = format!("{revision}:{path}");
         let output = self.output(&["cat-file", "blob", &spec])?;
         if output.status.success() {

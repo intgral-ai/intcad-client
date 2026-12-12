@@ -1477,6 +1477,78 @@ fn design_bytes(diameter: f64) -> Vec<u8> {
     solidcraft_engine::io::write_design_container(&session.doc).unwrap()
 }
 
+/// Make Git root discovery fail for this checkout: `.git` is present but not a repository.
+/// Returns the moved real repository so the test can restore it.
+fn break_git_root(root: &PathBuf) -> PathBuf {
+    let moved = root.join(".git-real");
+    std::fs::rename(root.join(".git"), &moved).unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    moved
+}
+
+fn restore_git_root(root: &PathBuf, moved: &PathBuf) {
+    std::fs::remove_dir(root.join(".git")).unwrap();
+    std::fs::rename(moved, root.join(".git")).unwrap();
+}
+
+#[test]
+fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
+    let mut host = Host::new("inspect-open-read");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(), "the fixture has a saved change");
+    let moved = break_git_root(&host.root);
+    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("read") || error.contains("Git") || error.contains("inspect"), "{error}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the failed Inspect worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "an Inspect read never claims a partial write: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
+    restore_git_root(&host.root, &moved);
+}
+
+#[test]
+fn a_failed_banner_open_is_a_read_error_not_a_silent_empty_list() {
+    let mut host = Host::new("banner-open-read");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    let before = host.state();
+    assert!(!before["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{before}");
+    let moved = break_git_root(&host.root);
+    ui::tickets::work_items_record_changed(&mut host.app);
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "a failed banner open is a read failure: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{state}");
+    restore_git_root(&host.root, &moved);
+}
+
+#[test]
+fn an_unreadable_journal_directory_is_a_read_error_not_a_journal() {
+    let mut host = Host::new("journal-read-error");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let journal = git.private("journal").unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::write(&journal, b"not a directory").unwrap();
+    ui::tickets::work_items_record_changed(&mut host.app);
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "a journal read failure is a read error: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "{state}");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"not a directory", "recovery must not run on an unread journal");
+}
+
 #[test]
 fn recovery_archive_restores_directly_when_current_matches_base() {
     let mut host = Host::new("archive-base");
