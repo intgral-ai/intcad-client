@@ -357,16 +357,22 @@ fn commit_json(commit: &work_items::store::Commit) -> Value {
 }
 
 /// The actor already recorded on one event path. An action id that replays must keep the
-/// original event's attribution instead of crediting the caller.
-fn recorded_event_actor(root: &Path, item: &str, event_id: &str, commit: &str) -> Option<String> {
-    let git = work_items::Git::open(root).ok()?;
+/// original event's attribution; an unreadable record is an explicit refusal, never a fallback
+/// to the caller.
+fn recorded_event_actor(
+    root: &Path,
+    item: &str,
+    event_id: &str,
+    commit: &str,
+) -> std::result::Result<String, String> {
+    let git = work_items::Git::open(root).map_err(|error| error.to_string())?;
     let bytes = git
         .blob(commit, &Item::event_path(item, event_id))
-        .ok()
-        .flatten()?;
-    work_items::format::parse_event(&bytes)
-        .ok()
-        .map(|event| event.actor)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the recorded action event is missing".to_string())?;
+    let event = work_items::format::parse_event(&bytes)
+        .map_err(|error| format!("the recorded action event cannot be read: {error}"))?;
+    Ok(event.actor)
 }
 
 /// The typed view of one item, or the reason its typed members cannot be read.
@@ -638,9 +644,11 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let label = if commit.recorded {
         actor.label()
     } else {
-        action
-            .and_then(|action| recorded_event_actor(&root, id, action, &commit.commit))
-            .unwrap_or_else(|| actor.label())
+        let action = action.ok_or_else(|| {
+            bad(ID, "the recorded action event has no action id")
+        })?;
+        recorded_event_actor(&root, id, action, &commit.commit)
+            .map_err(|reason| bad(ID, reason))?
     };
     reply(
         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
@@ -859,9 +867,11 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let label = if commit.recorded {
         actor.label()
     } else {
-        action
-            .and_then(|action| recorded_event_actor(&root, item, action, &commit.commit))
-            .unwrap_or_else(|| actor.label())
+        let action = action.ok_or_else(|| {
+            bad(ID, "the recorded action event has no action id")
+        })?;
+        recorded_event_actor(&root, item, action, &commit.commit)
+            .map_err(|reason| bad(ID, reason))?
     };
     reply(
         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,

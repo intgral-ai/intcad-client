@@ -19,7 +19,9 @@ use super::policy::{self, Change, KIND_CHANGE, Refusal};
 /// The most alternatives one decision may offer.
 const MAX_DECISION_ALTERNATIVES: usize = 16;
 /// The bounded decision history checked before attributing an alternative a person may waive.
-const MAX_DECISION_PROPOSAL_HISTORY: usize = 128;
+/// Measured with headroom: the worst scan uses one path log, one blob read per version and one
+/// actor log per candidate/review change, well inside the normal-operation spawn budget.
+const MAX_DECISION_PROPOSAL_HISTORY: usize = 64;
 /// The longest accepted reason in a decision choice, in bytes.
 const MAX_CHOICE_REASON_BYTES: usize = 2000;
 /// The most local task and contribution refs checked for one alternative's candidate.
@@ -1593,11 +1595,11 @@ impl WorkItems {
 
     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
     ///
-    /// Attribute the chosen alternative's exact value across a bounded path history. A value
-    /// introduced or last changed by an agent requires a review; so do missing history, an
-    /// unreadable blob or definition, a removal, more history than the bound, and an
-    /// unattributed commit. An unrelated title/description edit leaves the alternative value
-    /// unchanged, so it does not relabel a human proposal.
+    /// Attribute the chosen alternative's candidate/review identity across a bounded path
+    /// history. A candidate or review introduced or last changed by an agent requires a review;
+    /// so do missing history, an unreadable blob or definition, a removal, more history than the
+    /// bound, and an unattributed commit. Title/note wording is deliberately ignored, so a
+    /// person's copy edit does not relabel an agent-supplied candidate.
     fn alternative_needs_review_for_waiver(
         &self,
         tip: &str,
@@ -1607,16 +1609,23 @@ impl WorkItems {
         if chosen.review.is_some() {
             return Ok(false);
         }
-        let versions =
-            match super::gate::path_versions(&self.git, tip, path, MAX_DECISION_PROPOSAL_HISTORY)
-            {
-                Ok(versions) => versions,
-                Err(_) => return Ok(true),
-            };
+        // This scan is evidence: ignore replacement refs and lazy fetches, and refuse a shallow
+        // or incomplete local repository instead of reading a truncated boundary.
+        let git = self.git.clone().exact_local_objects();
+        git.require_complete_local_objects()?;
+        let versions = match super::gate::path_versions(
+            &git,
+            tip,
+            path,
+            MAX_DECISION_PROPOSAL_HISTORY,
+        ) {
+            Ok(versions) => versions,
+            Err(_) => return Ok(true),
+        };
         if versions.is_empty() || versions.len() > MAX_DECISION_PROPOSAL_HISTORY {
             return Ok(true);
         }
-        let mut previous: Option<kinds::Alternative> = None;
+        let mut previous: Option<(Option<String>, Option<String>)> = None;
         let mut needs_review = true;
         for version in versions.iter().rev() {
             if !matches!(version.mode.as_str(), "100644" | "100755")
@@ -1624,7 +1633,7 @@ impl WorkItems {
             {
                 return Ok(true);
             }
-            let Ok(bytes) = super::check::read_object(&self.git, &version.blob) else {
+            let Ok(bytes) = super::check::read_object(&git, &version.blob) else {
                 return Ok(true);
             };
             let Ok(item) = format::parse_item(&bytes) else {
@@ -1645,15 +1654,17 @@ impl WorkItems {
                 needs_review = true;
                 continue;
             };
-            if previous.as_ref() != Some(alternative) {
-                let message = self
-                    .git
-                    .text(&["log", "-1", "--format=%B", &version.commit])?;
+            let identity = (
+                alternative.candidate.clone(),
+                alternative.review.clone(),
+            );
+            if previous.as_ref() != Some(&identity) {
+                let message = git.text(&["log", "-1", "--format=%B", &version.commit])?;
                 needs_review = match actor_of_commit(&message) {
                     Some(actor) => actor.is_agent(),
                     None => true,
                 };
-                previous = Some(alternative.clone());
+                previous = Some(identity);
             }
         }
         Ok(needs_review)
