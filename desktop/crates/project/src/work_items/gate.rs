@@ -2,7 +2,7 @@
 //!
 //! This module is the app's own answer, not a caller's report. It reads committed bytes from an
 //! exact-local repository, measures the exact candidate with the app's checks, and accepts a
-//! requirement only when the candidate carries the definition a person confirmed on the
+//! requirement only when the candidate carries the newest definition a person confirmed on the
 //! requirement's own branch. A miss or an uncovered condition becomes a pass only through a
 //! person's waiver for that exact candidate tree. The gate never reads `check_report` events.
 
@@ -17,7 +17,7 @@ use super::kinds::{self, RequirementState};
 use super::policy::GateSummary;
 use super::store;
 
-/// The longest first-parent history a requirement or a decision choice may have.
+/// The longest path-limited history a requirement or a decision choice may have.
 const MAX_HISTORY: usize = 1024;
 
 /// What the gate found for one requirement of the goal.
@@ -53,11 +53,31 @@ pub struct GateReport {
     pub unintegrated_tickets: Vec<String>,
     /// Unresolved decisions that name the goal, its tickets or its requirements.
     pub open_decisions: Vec<String>,
+    /// Local task refs whose item definition is missing or is not a regular file.
+    pub unreadable_items: Vec<String>,
     /// Requirements the candidate carries that a person confirmed.
     pub confirmed_requirements: usize,
-    /// Every non-pending requirement passes or is waived, all tickets are integrated and no
-    /// decision is open.
+    /// Every non-pending requirement passes or is waived, all tickets are integrated, no
+    /// decision is open and no item definition is unreadable.
     pub satisfied: bool,
+}
+
+/// One local task ref and the definition read from its tip in the single enumeration.
+struct LocalTask {
+    id: String,
+    tip: String,
+    /// The tip blob, or `None` when the item file is missing or not a regular file.
+    blob: Option<String>,
+    /// The tip bytes, when the item file is a readable regular file.
+    bytes: Option<Vec<u8>>,
+    /// The parsed definition, when it parses and its id matches the ref.
+    item: Option<Item>,
+}
+
+impl LocalTask {
+    fn unreadable(&self) -> bool {
+        self.blob.is_none()
+    }
 }
 
 /// Evaluate one goal at one exact candidate commit.
@@ -65,43 +85,59 @@ pub struct GateReport {
 /// The caller's handle is only a location: every read and measurement uses a fresh exact-local
 /// handle, so a partial clone or a missing object is an error rather than a pass. A failure to
 /// measure one requirement (an unsupported design, a missing input) is reported as
-/// [`RequirementVerdict::Uncovered`] and does not discard the rest of the report.
+/// [`RequirementVerdict::Uncovered`] and can still be waived for the exact candidate tree.
 pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, CheckError> {
     format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
     let git = check::open_local_evidence(git.root())?;
     let candidate = check::exact_commit(&git, candidate)?;
     let candidate_tree = git.commit_tree(&candidate)?;
-
     let (candidate_goal, _) = read_goal(&git, &candidate, goal)?;
-    let goal_ref = format!("refs/heads/task/{goal}");
-    let Some(goal_tip) = git.ref_target(&goal_ref)? else {
+
+    // One enumeration serves every scan below: tickets, decisions, waivers, unreadable items
+    // and the requirement provenance checks.
+    let tasks = local_tasks(&git)?;
+    let Some(goal_task) = tasks.iter().find(|task| task.id == goal) else {
         return Err(CheckError::Missing(format!(
-            "`{goal_ref}` does not exist; the goal has no branch to verify"
+            "`refs/heads/task/{goal}` does not exist; the goal has no branch to verify"
         )));
     };
-    let (tip_goal, _) = read_goal(&git, &goal_tip, goal)?;
-    if !is_ancestor(&git, &goal_tip, &candidate)? {
+    let Some(tip_goal) = &goal_task.item else {
+        return Err(CheckError::Format(
+            "the goal branch definition cannot be read".into(),
+        ));
+    };
+    if tip_goal.kind != "goal" {
+        return Err(CheckError::Format(format!(
+            "`{goal}` is not a goal at its branch tip"
+        )));
+    }
+    if !is_ancestor(&git, &goal_task.tip, &candidate)? {
         return Err(CheckError::Format(
             "the candidate is not on the goal branch".into(),
         ));
     }
 
     let candidate_requires = requires(&candidate_goal);
-    let tip_requires = requires_set(&tip_goal);
+    let tip_requires = requires_set(tip_goal);
+    let unreadable_items: Vec<String> = tasks
+        .iter()
+        .filter(|task| task.unreadable())
+        .map(|task| task.id.clone())
+        .collect();
 
-    let (ticket_ids, unintegrated_tickets) = child_tickets(&git, goal, &candidate)?;
+    let (ticket_ids, unintegrated_tickets) = child_tickets(&git, &tasks, goal, &candidate)?;
     let mut decision_ids = BTreeSet::from([goal.to_string()]);
     decision_ids.extend(ticket_ids);
     decision_ids.extend(candidate_requires.iter().cloned());
     decision_ids.extend(tip_requires.iter().cloned());
-    let open_decisions = open_decisions(&git, &decision_ids)?;
-    let waivers = candidate_waivers(&git, &candidate_tree)?;
+    let open_decisions = open_decisions(&tasks, &decision_ids);
+    let waivers = candidate_waivers(&git, &tasks, &candidate_tree)?;
 
     let mut requirements = Vec::new();
     let present: BTreeSet<&str> = candidate_requires.iter().map(String::as_str).collect();
     for requirement in &candidate_requires {
         let (verdict, check) =
-            requirement_verdict(&git, &candidate, goal, requirement, &waivers)?;
+            requirement_verdict(&git, &candidate, goal, requirement, &tasks, &waivers)?;
         requirements.push((requirement.clone(), verdict, check));
     }
     for dropped in tip_requires
@@ -135,7 +171,8 @@ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, Ch
                 | RequirementVerdict::Pending
         )
     }) && unintegrated_tickets.is_empty()
-        && open_decisions.is_empty();
+        && open_decisions.is_empty()
+        && unreadable_items.is_empty();
 
     Ok(GateReport {
         candidate,
@@ -143,6 +180,7 @@ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, Ch
         requirements,
         unintegrated_tickets,
         open_decisions,
+        unreadable_items,
         confirmed_requirements,
         satisfied,
     })
@@ -186,6 +224,9 @@ impl GateReport {
         for id in &self.open_decisions {
             reasons.push(format!("decision {id} is open"));
         }
+        for id in &self.unreadable_items {
+            reasons.push(format!("work item {id} cannot be read"));
+        }
         if self.confirmed_requirements == 0 {
             reasons.push("the goal has no confirmed requirement".into());
         }
@@ -201,6 +242,54 @@ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), C
         )));
     }
     Ok((item, bytes))
+}
+
+/// Every local task ref, read exactly once. A missing or non-regular item file is kept as an
+/// unreadable entry rather than silently skipped.
+fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
+    let mut tasks = Vec::new();
+    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
+        let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let path = Item::path(&id);
+        let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
+            tasks.push(LocalTask {
+                id,
+                tip,
+                blob: None,
+                bytes: None,
+                item: None,
+            });
+            continue;
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            tasks.push(LocalTask {
+                id,
+                tip,
+                blob: None,
+                bytes: None,
+                item: None,
+            });
+            continue;
+        }
+        let bytes = check::read_object(git, &blob)?;
+        let item = match format::parse_item(&bytes) {
+            Ok(item) if item.id == id => Some(item),
+            _ => None,
+        };
+        tasks.push(LocalTask {
+            id,
+            tip,
+            blob: Some(blob),
+            bytes: Some(bytes),
+            item,
+        });
+    }
+    Ok(tasks)
 }
 
 fn requires(item: &Item) -> Vec<String> {
@@ -238,44 +327,36 @@ fn is_ancestor(git: &Git, ancestor: &str, descendant: &str) -> Result<bool, Chec
 /// an unreadable child must not disappear from the gate.
 fn child_tickets(
     git: &Git,
+    tasks: &[LocalTask],
     goal: &str,
     candidate: &str,
 ) -> Result<(BTreeSet<String>, Vec<String>), CheckError> {
     let mut tickets = BTreeSet::new();
     let mut unintegrated = Vec::new();
-    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
-        let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
-            continue;
-        };
-        if id.is_empty() || id == goal {
+    for task in tasks {
+        if task.id == goal || task.unreadable() {
             continue;
         }
-        let path = Item::path(&id);
-        let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
-            continue;
-        };
-        let bytes = if matches!(mode.as_str(), "100644" | "100755") {
-            check::read_object(git, &blob)?
-        } else {
-            Vec::new()
-        };
-        match format::parse_item(&bytes) {
-            Ok(item) if item.id == id && item.kind == "ticket" => {
+        match &task.item {
+            Some(item) if item.kind == "ticket" => {
                 let child = item
                     .links
                     .iter()
                     .any(|link| link.rel == "parent" && link.id == goal);
                 if child {
-                    tickets.insert(id.clone());
-                    if !is_ancestor(git, &tip, candidate)? {
-                        unintegrated.push(id);
+                    tickets.insert(task.id.clone());
+                    if !is_ancestor(git, &task.tip, candidate)? {
+                        unintegrated.push(task.id.clone());
                     }
                 }
             }
-            _ => {
-                if mentions(&bytes, goal) {
-                    tickets.insert(id.clone());
-                    unintegrated.push(id);
+            Some(_) => {}
+            None => {
+                if let Some(bytes) = &task.bytes
+                    && store::mentions(bytes, goal)
+                {
+                    tickets.insert(task.id.clone());
+                    unintegrated.push(task.id.clone());
                 }
             }
         }
@@ -286,85 +367,57 @@ fn child_tickets(
 /// Every local unresolved decision that names one of `ids`, plus a local ref whose item bytes
 /// cannot be read as that ref's definition but mention one of them. The latter is fail-closed: an
 /// unreadable or mismatched decision must not silently disappear.
-fn open_decisions(git: &Git, ids: &BTreeSet<String>) -> Result<Vec<String>, CheckError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let wanted: Vec<String> = ids.iter().cloned().collect();
-    let store = store::WorkItems::from_git(git.clone());
+fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
     let mut open = BTreeSet::new();
-    for found in store.open_decisions_for(&wanted).map_err(store_error)? {
-        if found.source != store::Source::Local {
+    for task in tasks {
+        let Some(bytes) = &task.bytes else {
             continue;
-        }
-        if let Some((store::Source::Local, id)) = store::task_ref_parts(&found.ref_name)
-            && !id.is_empty()
+        };
+        let Some(item) = &task.item else {
+            if ids.iter().any(|id| store::mentions(bytes, id)) {
+                open.insert(task.id.clone());
+            }
+            continue;
+        };
+        if item.kind != "decision"
+            || !item
+                .links
+                .iter()
+                .any(|link| link.rel == "resolves" && ids.contains(&link.id))
         {
-            open.insert(id);
+            continue;
+        }
+        match kinds::decision(bytes) {
+            Ok(spec) if spec.choice.is_none() => {
+                open.insert(task.id.clone());
+            }
+            Ok(_) => {}
+            Err(_) => {
+                open.insert(task.id.clone());
+            }
         }
     }
-    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
-        let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
-            continue;
-        };
-        if id.is_empty() || open.contains(&id) {
-            continue;
-        }
-        let path = Item::path(&id);
-        let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
-            continue;
-        };
-        if !matches!(mode.as_str(), "100644" | "100755") {
-            continue;
-        }
-        let bytes = check::read_object(git, &blob)?;
-        if matches!(format::parse_item(&bytes), Ok(item) if item.id == id) {
-            continue;
-        }
-        if wanted.iter().any(|wanted| mentions(&bytes, wanted)) {
-            open.insert(id);
-        }
-    }
-    Ok(open.into_iter().collect())
-}
-
-fn store_error(error: store::StoreError) -> CheckError {
-    match error {
-        store::StoreError::Git(error) => CheckError::Git(error),
-        other => CheckError::Format(other.to_string()),
-    }
+    open.into_iter().collect()
 }
 
 /// The requirement verdicts that a person waived for this exact tree, keyed by requirement id.
 /// A decision only counts when it parses, is resolved, names the candidate's exact tree, lists
-/// the requirement, resolves it, and the commit that introduced the choice is not agent-written.
+/// the requirement, resolves it, and the commit that introduced the current choice is not
+/// agent-written.
 fn candidate_waivers(
     git: &Git,
+    tasks: &[LocalTask],
     candidate_tree: &str,
 ) -> Result<BTreeMap<String, String>, CheckError> {
     let mut waivers = BTreeMap::new();
-    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
-        let Some((store::Source::Local, decision)) = store::task_ref_parts(&ref_name) else {
+    for task in tasks {
+        let (Some(item), Some(bytes)) = (&task.item, &task.bytes) else {
             continue;
         };
-        if decision.is_empty() {
+        if item.kind != "decision" {
             continue;
         }
-        let path = Item::path(&decision);
-        let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
-            continue;
-        };
-        if !matches!(mode.as_str(), "100644" | "100755") {
-            continue;
-        }
-        let bytes = check::read_object(git, &blob)?;
-        let Ok(item) = format::parse_item(&bytes) else {
-            continue;
-        };
-        if item.id != decision || item.kind != "decision" {
-            continue;
-        }
-        let Ok(spec) = kinds::decision(&bytes) else {
+        let Ok(spec) = kinds::decision(bytes) else {
             continue;
         };
         let Some(choice) = spec.choice else {
@@ -376,8 +429,9 @@ fn candidate_waivers(
         if waiver.candidate_tree != candidate_tree {
             continue;
         }
+        let path = Item::path(&task.id);
         let Some(introducer) =
-            choice_introducer(git, &tip, &path, &decision, &choice)?
+            choice_introducer(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)?
         else {
             continue;
         };
@@ -394,10 +448,32 @@ fn candidate_waivers(
             }
             waivers
                 .entry(requirement.clone())
-                .or_insert_with(|| decision.clone());
+                .or_insert_with(|| task.id.clone());
         }
     }
     Ok(waivers)
+}
+
+/// Only the commits that changed the definition path, newest first, up to `limit + 1`. The extra
+/// entry distinguishes "at most limit" from "more history exists".
+fn path_history(
+    git: &Git,
+    tip: &str,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<String>, CheckError> {
+    let count = format!("--max-count={}", limit.saturating_add(1));
+    let log = git.text(&["log", "--no-show-signature", "--first-parent", "--format=%H", &count, tip, "--", path])?;
+    let mut commits = Vec::new();
+    for line in log.split_whitespace() {
+        if line.len() != tip.len() || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(CheckError::Format(
+                "the commit history has an invalid commit id".into(),
+            ));
+        }
+        commits.push(line.to_string());
+    }
+    Ok(commits)
 }
 
 /// The commit that introduced the current choice on the decision's first-parent history. A later
@@ -408,16 +484,15 @@ fn choice_introducer(
     path: &str,
     decision: &str,
     choice: &kinds::Choice,
+    limit: usize,
 ) -> Result<Option<String>, CheckError> {
-    let count = format!("--max-count={}", MAX_HISTORY + 1);
-    let log = git.text(&["log", "--first-parent", "--format=%H", &count, tip, "--", path])?;
-    let commits: Vec<&str> = log.split_whitespace().collect();
-    if commits.is_empty() || commits.len() > MAX_HISTORY {
+    let commits = path_history(git, tip, path, limit)?;
+    if commits.is_empty() || commits.len() > limit {
         return Ok(None);
     }
     let mut introducer = None;
     for commit in commits {
-        let Some((mode, blob)) = git.tree_entry(commit, path)? else {
+        let Some((mode, blob)) = git.tree_entry(&commit, path)? else {
             break;
         };
         if !matches!(mode.as_str(), "100644" | "100755") {
@@ -436,9 +511,38 @@ fn choice_introducer(
         if spec.choice.as_ref() != Some(choice) {
             break;
         }
-        introducer = Some(commit.to_string());
+        introducer = Some(commit);
     }
     Ok(introducer)
+}
+
+enum OlderDefinition {
+    Found,
+    NotFound,
+    TooLong,
+}
+
+/// Whether the candidate's blob is one of the path-changing definitions older than the tip.
+fn older_definition(
+    git: &Git,
+    tip: &str,
+    path: &str,
+    candidate_blob: &str,
+) -> Result<OlderDefinition, CheckError> {
+    let commits = path_history(git, tip, path, MAX_HISTORY)?;
+    for commit in commits.iter().take(MAX_HISTORY) {
+        let Some((mode, blob)) = git.tree_entry(commit, path)? else {
+            continue;
+        };
+        if matches!(mode.as_str(), "100644" | "100755") && blob == candidate_blob {
+            return Ok(OlderDefinition::Found);
+        }
+    }
+    if commits.len() > MAX_HISTORY {
+        Ok(OlderDefinition::TooLong)
+    } else {
+        Ok(OlderDefinition::NotFound)
+    }
 }
 
 fn requirement_verdict(
@@ -446,6 +550,7 @@ fn requirement_verdict(
     candidate: &str,
     goal: &str,
     requirement: &str,
+    tasks: &[LocalTask],
     waivers: &BTreeMap<String, String>,
 ) -> Result<(RequirementVerdict, Option<Check>), CheckError> {
     let path = Item::path(requirement);
@@ -489,34 +594,41 @@ fn requirement_verdict(
         }
     };
 
-    let Some(tip) = git.ref_target(&format!("refs/heads/task/{requirement}"))? else {
+    let Some(task) = tasks.iter().find(|task| task.id == requirement) else {
         return Ok((RequirementVerdict::NotInCandidate, None));
     };
-    let history = first_parent_history(git, &tip)?;
-    let mut matched = None;
-    for commit in history.iter().take(MAX_HISTORY) {
-        let blob = git
-            .tree_entry(commit, &path)?
-            .filter(|(mode, _)| matches!(mode.as_str(), "100644" | "100755"))
-            .map(|(_, blob)| blob);
-        if blob.as_deref() == Some(candidate_blob.as_str()) {
-            matched = Some(commit.clone());
-            break;
-        }
+    if task.unreadable() {
+        return Ok((
+            RequirementVerdict::Malformed(
+                "the requirement branch definition cannot be read".into(),
+            ),
+            None,
+        ));
     }
-    let Some(matched) = matched else {
-        let reason = if history.len() > MAX_HISTORY {
-            "requirement history too long to verify"
-        } else {
-            "the candidate definition does not match the requirement branch"
+    let tip_blob = task
+        .blob
+        .as_deref()
+        .expect("a readable task has a blob");
+    if candidate_blob != tip_blob {
+        let verdict = match older_definition(git, &task.tip, &path, &candidate_blob)? {
+            OlderDefinition::Found => RequirementVerdict::Malformed(
+                "the candidate carries an older definition of this requirement; carry it again"
+                    .into(),
+            ),
+            OlderDefinition::NotFound => RequirementVerdict::Malformed(
+                "the candidate's definition of this requirement is not from its own branch".into(),
+            ),
+            OlderDefinition::TooLong => RequirementVerdict::Malformed(
+                "requirement history too long to verify".into(),
+            ),
         };
-        return Ok((RequirementVerdict::Malformed(reason.into()), None));
-    };
+        return Ok((verdict, None));
+    }
 
     if spec.state == RequirementState::Pending {
         return Ok((RequirementVerdict::Pending, None));
     }
-    let Some(introduced) = store::latest_definition_commit(git, &matched, &path)? else {
+    let Some(introduced) = store::latest_definition_commit(git, &task.tip, &path)? else {
         return Ok((
             RequirementVerdict::Malformed("the requirement has no authored definition".into()),
             None,
@@ -536,7 +648,8 @@ fn requirement_verdict(
         Err(CheckError::Git(error)) => return Err(CheckError::Git(error)),
         Err(CheckError::Action(error)) => return Err(CheckError::Action(error)),
         Err(CheckError::Missing(text) | CheckError::Format(text)) => {
-            return Ok((RequirementVerdict::Uncovered(text), None));
+            let verdict = waive_or(waivers.get(requirement), RequirementVerdict::Uncovered(text));
+            return Ok((verdict, None));
         }
     };
     let verdict = match check.result {
@@ -568,27 +681,6 @@ fn waive_or(decision: Option<&String>, verdict: RequirementVerdict) -> Requireme
         },
         None => verdict,
     }
-}
-
-fn first_parent_history(git: &Git, tip: &str) -> Result<Vec<String>, CheckError> {
-    let count = format!("--max-count={}", MAX_HISTORY + 1);
-    let log = git.text(&["rev-list", "--first-parent", &count, tip])?;
-    let mut commits = Vec::new();
-    for line in log.split_whitespace() {
-        if line.len() != tip.len() || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(CheckError::Format(
-                "the requirement history has an invalid commit id".into(),
-            ));
-        }
-        commits.push(line.to_string());
-    }
-    Ok(commits)
-}
-
-/// Whether raw definition bytes mention an id. This only decides whether an unreadable ref is
-/// reported; it never lets the bytes themselves become evidence.
-fn mentions(bytes: &[u8], id: &str) -> bool {
-    !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
 
 #[cfg(test)]

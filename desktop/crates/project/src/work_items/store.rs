@@ -291,12 +291,6 @@ impl WorkItems {
         &self.git
     }
 
-    /// A store over an already-opened handle. Read-only checks such as the evidence gate use
-    /// this so they can reuse the exact-local handle they already verified.
-    pub(super) fn from_git(git: Git) -> Self {
-        Self { git }
-    }
-
     pub(super) fn exact_local_reads(self) -> Result<Self, StoreError> {
         let git = self.git.exact_local_objects();
         if git.is_partial_clone()? {
@@ -1879,7 +1873,7 @@ pub(super) fn latest_definition_commit(
     revision: &str,
     path: &str,
 ) -> Result<Option<String>, GitError> {
-    let last = git.text(&["log", "-1", "--format=%H", revision, "--", path])?;
+    let last = git.text(&["log", "--no-show-signature", "--max-count=1", "--format=%H", revision, "--", path])?;
     Ok((!last.is_empty()).then_some(last))
 }
 
@@ -1908,7 +1902,7 @@ pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
 
 /// Whether raw definition bytes mention an id, used to report an unreadable ref that names the
 /// requirement without flooding `skipped` with every unrelated broken branch.
-fn mentions(bytes: &[u8], id: &str) -> bool {
+pub(super) fn mentions(bytes: &[u8], id: &str) -> bool {
     !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
 

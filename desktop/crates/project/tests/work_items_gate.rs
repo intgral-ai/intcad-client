@@ -1249,3 +1249,23 @@ fn a_small_goal_evaluation_stays_within_the_command_budget() {
     );
     assert!(report.satisfied, "{:?}", report.reasons());
 }
+
+#[test]
+fn the_requirement_branch_tip_is_the_measured_limit() {
+    let project = Project::new("tip-measured");
+    let older = confirmed(REQUIREMENT, envelope([30.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &older, human());
+    let tightened = confirmed(REQUIREMENT, envelope([20.0, 30.0, 39.0]));
+    project.advance(REQUIREMENT, &[item_change(&tightened)], human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&tightened)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(
+        report.requirements[0].1,
+        gate::RequirementVerdict::Miss,
+        "the tightened tip limit [20,30,39] must measure the 40 mm Z extent as a miss"
+    );
+    assert!(!report.satisfied);
+}

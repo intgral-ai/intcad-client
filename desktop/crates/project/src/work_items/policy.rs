@@ -23,6 +23,8 @@ const CONFIRMED_REQUIREMENT: &str =
     "an agent cannot change a confirmed requirement; open a decision";
 /// The refusal for an agent removing a requirement from a goal.
 const REMOVE_GOAL_REQUIREMENT: &str = "only a person can remove a goal's requirement";
+/// The refusal for an agent detaching a ticket from its goal.
+const DETACH_TICKET: &str = "only a person can detach a ticket from its goal";
 /// The refusal for editing a decision that already has a choice.
 const DECISION_RESOLVED: &str = "this decision is resolved; open a new one";
 /// The refusal for an agent adding a choice to a decision.
@@ -151,6 +153,21 @@ fn authorize_agent_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
     let after_item = parse_item(after).map_err(|_| repair("item"))?;
     if before_item.kind != after_item.kind {
         return Err(refusal(KIND_CHANGE));
+    }
+    let before_parents: BTreeSet<&str> = before_item
+        .links
+        .iter()
+        .filter(|link| link.rel == "parent")
+        .map(|link| link.id.as_str())
+        .collect();
+    let after_parents: BTreeSet<&str> = after_item
+        .links
+        .iter()
+        .filter(|link| link.rel == "parent")
+        .map(|link| link.id.as_str())
+        .collect();
+    if before_parents.difference(&after_parents).next().is_some() {
+        return Err(refusal(DETACH_TICKET));
     }
     let before_members = read_members(&before_item.kind, before).map_err(repair)?;
     let after_members = read_members(&before_item.kind, after).map_err(repair)?;
