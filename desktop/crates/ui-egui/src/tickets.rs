@@ -375,6 +375,25 @@ pub fn work_items_record_changed(app: &mut SolveApp) {
     work_items_record::changed(app);
 }
 
+/// Read the saved-changes banner again for host tests without clearing pending decisions.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_record_refreshed(app: &mut SolveApp) {
+    work_items_record::refresh(app);
+}
+
+/// Seed both pending archive decisions for an archive already listed by the banner.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
+    use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
+    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
+        action: action.into(), path: "Box.sc".into(), current_size: Some(1),
+        current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
+    }]);
+    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
+        action: action.into(), paths: vec!["Box.sc".into()],
+    });
+}
+
 /// The tracked saved modifications the last banner scan listed, for host tests.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_unrecorded(app: &SolveApp) -> Vec<String> {

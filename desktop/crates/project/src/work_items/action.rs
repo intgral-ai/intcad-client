@@ -4704,6 +4704,11 @@ fn write_publication_journal(git: &Git, path: &Path, journal: &Journal) -> Resul
     sync_archive_parents(path, git.git_dir())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_sha256(bytes: &[u8]) -> String {
+    sha256(bytes)
+}
+
 fn sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -7908,4 +7913,23 @@ pub(super) mod tests {
         });
         std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
+    #[test]
+    fn staged_entry_reads_glob_and_literal_magic_paths_on_both_git_handles() {
+        let (_parent, root, _design) = scratch_project("staged-magic");
+        let paths = ["glob[1].sc", "star*.sc", ":(magic).sc", "space name.sc"];
+        for path in paths {
+            std::fs::write(root.join(path), path.as_bytes()).unwrap();
+        }
+        let unbounded = Git::open(&root).unwrap();
+        unbounded.text(&["add", "-A"]).unwrap();
+        let bounded = Git::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(30), 100).unwrap();
+        for git in [&unbounded, &bounded] {
+            for path in paths {
+                let entry = staged_entry(git, path).unwrap();
+                assert!(entry.is_some(), "`{path}` was not read on this handle");
+            }
+        }
+        std::fs::remove_dir_all(_parent).unwrap();
+    }
+
 }

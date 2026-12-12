@@ -345,7 +345,7 @@ pub(crate) fn set_test_fail_partial_clone_after(passes: usize) {
 }
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn set_test_fail_command_after(command: &str, passes: usize) {
+pub fn set_test_fail_command_after(command: &str, passes: usize) {
     TEST_FAIL_COMMAND_AFTER.with(|value| *value.borrow_mut() = Some((command.to_owned(), passes)));
 }
 #[cfg(any(test, feature = "test-support"))]

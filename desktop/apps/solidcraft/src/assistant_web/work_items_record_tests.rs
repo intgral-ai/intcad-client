@@ -1401,6 +1401,8 @@ fn publication_archive(host: &mut Host, action: &str) -> String {
     let directory = git.private(&format!("recovery/{action}")).unwrap();
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("action.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    // The archive was written outside the scan that listed the previous archives.
+    ui::tickets::work_items_record_refreshed(&mut host.app);
     let state = host.state();
     assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
         .any(|archive| archive["action"] == action), "{state}");
@@ -1602,6 +1604,156 @@ fn restore_git_root(root: &PathBuf, moved: &PathBuf) {
     std::fs::rename(moved, root.join(".git")).unwrap();
 }
 
+/// Make the design under `root` the active tab again.
+fn activate_root(app: &mut SolveApp, root: &std::path::Path) {
+    let index = ui::documents::open_sessions(app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(root)))
+        .expect("the root still has an open design");
+    ui::documents::switch(app, index);
+}
+
+#[test]
+fn inspect_is_a_read_even_when_unsigned_or_stale() {
+    let mut unsigned = Host::signed_out("inspect-unsigned");
+    unsigned.state();
+    let journal = adoption_journal(&unsigned, "unsignedinspect", &design_bytes(5.0));
+    let context = unsigned.context();
+    unsigned.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("sign in"), "{error}");
+    assert!(journal.exists(), "an unsigned Inspect recovered a journal");
+    // Signed in later, an Inspect with a stale message is still a read.
+    unsigned.app.account = ui::account::State::with_port(Box::new(Account));
+    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":"outdated"})).unwrap_err();
+    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
+    for _ in 0..2 { unsigned.app.logic(&unsigned.ctx); }
+    assert!(journal.exists(), "a stale Inspect recovered a journal");
+}
+
+#[test]
+fn a_valid_inspect_does_not_recover_and_explicit_recovery_does() {
+    let mut host = Host::new("inspect-read-only");
+    host.state();
+    let journal = adoption_journal(&host, "validinspect", &design_bytes(5.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a valid read-only Inspect admitted recovery");
+    // Save- and owner-gated Inspect messages are reads too and must not admit recovery.
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("Wait") || error.contains("save"), "{error}");
+    ui::save_job::end_test_save(&mut host.app);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("in progress") || error.contains("Wait"), "{error}");
+    assert!(journal.exists(), "an owner-gated Inspect recovered a journal");
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
+}
+
+#[test]
+fn a_failed_first_scan_does_not_leave_a_project_open_admission() {
+    let mut host = Host::new("first-scan-fails");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    let moved = break_git_root(&host.root);
+    let failed = host.state();
+    assert_eq!(failed["workItemsUnrecorded"]["error"]["situation"], "unknown", "{failed}");
+    restore_git_root(&host.root, &moved);
+    let journal = adoption_journal(&host, "failedopen", &design_bytes(5.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a failed first open left a free recovery admission");
+}
+
+fn private_entries(root: &std::path::Path) -> Vec<String> {
+    let directory = root.join(".git/intcad-work-items");
+    let mut entries = std::fs::read_dir(directory).map(|entries| entries.filter_map(Result::ok)
+        .map(|entry| format!("{}:{:?}", entry.file_name().to_string_lossy(), entry.file_type().map(|kind| kind.is_dir())))
+        .collect::<Vec<_>>()).unwrap_or_default();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn a_failed_optional_probe_still_offers_the_goal_view() {
+    let mut host = Host::new("goal-probe-view");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let goal = intcad_project::work_items::Item::new("goal".into(), "goal", "Bounded goal".into());
+    let tree = git.tree_from(Some(&head), &[
+        (intcad_project::work_items::Item::path("goal"),
+         Some(intcad_project::work_items::format::item_bytes(&goal).unwrap())),
+    ]).unwrap();
+    let tip = git.commit_object(&tree, &[head], "goal").unwrap();
+    git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    intcad_project::work_items::git::set_test_fail_command_after("for-each-ref", 0);
+    host.send(json!({"type":"ticket_work_items_open","context":context,"id":"goal"})).unwrap();
+    let state = host.state();
+    let detail = &state["workItems"]["detail"];
+    assert!(detail["error"].is_null(), "an optional probe hid the goal view: {detail}");
+    assert_eq!(detail["definition"]["id"], "goal", "{detail}");
+    assert!(!detail["locations"].as_array().unwrap().is_empty());
+    assert_eq!(detail["probeError"]["situation"], "unknown", "the probe error is separate: {detail}");
+    assert_eq!(detail["probeError"]["action"], "retry_read", "{detail}");
+}
+
+#[test]
+fn a_read_scan_does_not_create_private_state() {
+    let mut host = Host::new("scan-no-state");
+    let before = private_entries(&host.root);
+    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir(), "fixture starts without recovery state");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    assert_eq!(private_entries(&host.root), before, "a read scan created private state directories");
+    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir());
+}
+
+#[test]
+fn an_archive_read_failure_keeps_pending_decisions() {
+    let mut host = Host::new("archive-read-error");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "archivefailure", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "archivefailure");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert_eq!(host.state()["workItemsUnrecorded"]["discardConfirm"]["action"], "archivefailure");
+    let recovery = host.root.join(".git/intcad-work-items/recovery");
+    std::fs::remove_dir_all(&recovery).unwrap();
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    let before = private_entries(&host.root);
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["error"]["situation"], "unknown", "an archive read failure is a read: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the restore decision was dropped: {state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "the discard decision was dropped: {state}");
+    assert_eq!(private_entries(&host.root), before, "the failed read created private state");
+}
+
+#[test]
+fn switching_roots_is_not_a_new_project_open() {
+    let mut host = Host::new("switch-roots");
+    host.state();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let journal = adoption_journal(&host, "switchjournal", &design_bytes(5.0));
+    activate_root(&mut host.app, &host.root);
+    for _ in 0..4 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "returning to A admitted another automatic recovery");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
 #[test]
 fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
     let mut host = Host::new("inspect-open-read");

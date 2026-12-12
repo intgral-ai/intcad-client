@@ -3295,6 +3295,34 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_optional_probe_keeps_the_goal_view_and_is_separate() {
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        std::fs::write(&design_path, b"fixture design\n").unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        let tree = git.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
+        crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
+        let view = detail(&store, &discovery, true);
+        assert!(view.error.is_none(), "an optional probe hides the goal view");
+        assert_eq!(view.definition.as_ref().map(|item| item.id.as_str()), Some("goal"));
+        assert!(view.edit_target.is_some(), "the goal pin was lost");
+        assert!(!view.locations.is_empty());
+        let probe = serde_json::to_value(&view).unwrap()["probeError"].clone();
+        assert_eq!(probe["situation"], "unknown", "the optional probe error is separate: {probe}");
+        assert_eq!(probe["action"], "retry_read", "{probe}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_failed_edit_target_probe_is_shown_instead_of_silent_absence() {
         let (root, _git, _task) = work_items_repo();
         let store = WorkItems::open(&root).unwrap();

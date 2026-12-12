@@ -3218,6 +3218,44 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
 }
 
 #[test]
+fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
+    intcad_project::work_items::set_test_publication_failure(false);
+    assert!(error.contains("injected publication failure"), "{error}");
+    // The admitted write's rescan is deferred behind a save; a read retry happens in between.
+    let uid = goal.app.session.uid;
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    ui::tickets::tick(&mut goal.app);
+    let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+    let _ = goal.send(json!({"type":"ticket_work_items_refresh","context":context}));
+    ui::tickets::tick(&mut goal.app);
+    ui::save_job::end_test_save(&mut goal.app);
+    for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
+    let journals = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+        .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")).count();
+    assert_eq!(journals, 0, "the deferred admitted write lost its recovery admission");
+}
+
+#[test]
 fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
     let mut goal = Goal::with_branches(&[]);
     let task = format!("refs/heads/task/{}", "goal");
@@ -3495,4 +3533,116 @@ fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
     fixture.settle_publication();
     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
+}
+
+/// Write a valid adoption archive through the real recovery path, leaving the work tree bytes.
+fn goal_adoption_archive(goal: &mut Goal, action: &str, saved: &[u8], worktree: &[u8], base: &[u8]) {
+    let git = goal.git.clone();
+    let path = goal.root.join("Box.sc");
+    std::fs::write(&path, worktree).unwrap();
+    let object = git.write_blob(saved).unwrap();
+    let old_object = git.write_blob(base).unwrap();
+    let journal = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&journal, serde_json::to_vec(&json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": "0".repeat(40),
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(saved),
+            "old_sha256": intcad_project::work_items::test_sha256(base), "old_exists": true,
+            "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    })).unwrap()).unwrap();
+    intcad_project::work_items::recover(&git).unwrap();
+    ui::tickets::work_items_record_refreshed(&mut goal.app);
+    let state = goal.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+}
+
+
+fn goal_adoption_journal(goal: &mut Goal, action: &str, bytes: &[u8]) {
+    let git = goal.git.clone();
+    std::fs::write(goal.root.join("Box.sc"), bytes).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let old_object = git.text(&["rev-parse", "HEAD:Box.sc"]).unwrap();
+    let object = git.write_blob(bytes).unwrap();
+    let journal = json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": head,
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(bytes),
+            "old_exists": true, "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    let path = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+}
+
+fn goal_pending_decisions(goal: &mut Goal, action: &str) {
+    let saved = Session::default();
+    let mut saved_session = saved;
+    saved_session.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    let saved = solidcraft_engine::io::write_design(&saved_session.doc);
+    let mut base_session = Session::default();
+    base_session.execute("solid.box", &json!({"length": 3, "width": 4, "height": 5})).unwrap();
+    let base = solidcraft_engine::io::write_design(&base_session.doc);
+    let mut worktree_session = Session::default();
+    worktree_session.execute("solid.sphere", &json!({"diameter": 8})).unwrap();
+    let worktree = solidcraft_engine::io::write_design(&worktree_session.doc);
+    goal_adoption_archive(goal, action, &saved, &worktree, &base);
+    ui::tickets::test_set_pending_archive_decisions(&mut goal.app, action);
+    assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "no restore decision");
+    assert_eq!(goal.state()["workItemsUnrecorded"]["discardConfirm"]["action"], action);
+}
+
+fn assert_goal_reply_is_a_read(goal: &mut Goal, settle: impl FnOnce(&mut Goal)) {
+    let action = format::new_id();
+    goal_pending_decisions(goal, &format!("{action}restore"));
+    let journal_action = format!("{action}journal");
+    goal_adoption_journal(goal, &journal_action, b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal").join(format!("{journal_action}.json"));
+    let head = goal.git.resolve("HEAD").unwrap();
+    settle(goal);
+    for _ in 0..4 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a goal read reply recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a goal read reply dropped the restore decision");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "a goal read reply dropped the discard decision");
+    assert_eq!(goal.git.resolve("HEAD").unwrap(), head, "a goal read reply moved the checkout");
+}
+
+#[test]
+fn goal_review_reply_is_a_read_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let reply = goal.request("review", "pending-review");
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(reply.clone());
+        goal.settle();
+    });
+}
+
+#[test]
+fn goal_history_replies_are_reads_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let reply = goal.request("history", "goal-history");
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(reply.clone());
+        goal.settle();
+    });
+}
+
+
+#[test]
+fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
+    let (mut goal, history) = delivered_history();
+    let preview = delivery_preview(&mut goal, &history);
+    assert_goal_reply_is_a_read(&mut goal, |goal| {
+        goal.post(preview.clone());
+        goal.settle();
+    });
 }

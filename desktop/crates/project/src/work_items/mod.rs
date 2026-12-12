@@ -37,6 +37,8 @@ pub(crate) mod test_support;
 /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
 #[cfg(feature = "test-support")]
 pub use action::{set_test_publication_failure, set_test_replace_failure};
+#[cfg(any(test, feature = "test-support"))]
+pub use action::test_sha256;
 pub use action::{
     ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
     RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
