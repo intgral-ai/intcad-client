@@ -1011,6 +1011,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_with_a_non_contribution_branch_is_invalid_input() {
+        let fixture = Fixture::new();
+        let mut plan = fixture.plan("Alice", None);
+        plan.reference.push_str("/nested");
+        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        assert!(matches!(&error, ContributionError::Refused { reason: crate::work_items::RefusalReason::InvalidInput, .. }), "{error}");
+        assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+        assert!(!plan.directory.exists());
+        std::fs::remove_dir_all(&fixture.root).unwrap();
+    }
+
+    #[test]
     fn start_refuses_when_the_task_moved_since_the_plan() {
         let fixture = Fixture::new();
         let plan = fixture.plan("Alice", None);

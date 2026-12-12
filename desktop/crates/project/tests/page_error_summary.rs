@@ -167,6 +167,7 @@ fn the_closed_sets_are_exhaustive_and_file_names_are_neutralized() {
     assert_eq!(FileName::new("C:\\x\\evil\u{202E}.sc").unwrap().as_str(), "evil.sc");
     assert_eq!(FileName::new("/home/x/Box.sc").unwrap().as_str(), "Box.sc");
     assert_eq!(FileName::new("a\u{202B}b\u{2066}c\u{200F}.sc").unwrap().as_str(), "abc.sc");
+    assert_eq!(FileName::new("a\u{061C}b\u{200B}c\u{2060}d\u{2028}e.sc").unwrap().as_str(), "abcde.sc");
     for invalid in ["", ".", "..", "   ", "/", "\\"] {
         assert_eq!(FileName::new(invalid), None, "{invalid:?}");
     }
