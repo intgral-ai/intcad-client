@@ -6297,6 +6297,7 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[cfg(feature = "test-support")]
 #[test]
 fn window_contract_provenance_bounds_history_and_spawns() {
     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
