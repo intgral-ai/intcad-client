@@ -2622,6 +2622,193 @@ fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
 }
 
 #[test]
+fn an_unrelated_busy_path_does_not_pin_the_install_guard_and_its_open_survives() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    // An unrelated design open reads real bytes; a real invalid read that never opens a session
+    // queues before it. Both are inside A and busy before the install is admitted.
+    let other_path = goal.root.join("Other.sc");
+    let mut other_session = Session::default();
+    other_session.execute("solid.box", &json!({"length": 4, "width": 5, "height": 6})).unwrap();
+    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
+    let other_bytes = solidcraft_engine::io::write_design(&other_session.doc);
+    std::fs::write(&other_path, &other_bytes).unwrap();
+    let broken_path = goal.root.join("Broken.sc");
+    std::fs::write(&broken_path, b"not a design file\n").unwrap();
+    let broken_rel = broken_path.to_string_lossy().into_owned();
+    let other_rel = other_path.to_string_lossy().into_owned();
+    let (broken_computed, broken_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
+    ui::tickets::test_open_design(&mut goal.app, &broken_path);
+    broken_computed.recv_timeout(Duration::from_secs(10))
+        .expect("the unrelated invalid read did not compute");
+    ui::tickets::test_open_design(&mut goal.app, &other_path);
+    assert!(goal.app.file_load.busy_paths().any(|path| path == broken_rel),
+        "the unrelated invalid read is not the actual busy path");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == other_rel),
+        "the unrelated design open was not queued before the install");
+    // Install 2 writes real changed bytes and admits the relative installed path.
+    let install = write_changed_box(&goal, 14, 8, 4);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "unrelated-busy-install".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    broken_release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    // The first pump must start A's reload; wait for it and every surviving unrelated read.
+    let mut wait = true;
+    while wait {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        wait = !goal.app.file_load.idle();
+        assert!(Instant::now() < until, "the install or the unrelated reads did not settle");
+        std::thread::yield_now();
+    }
+    // Everyone is idle: an unrelated completion may not pin the guard or start a reload by itself.
+    for _ in 0..5 {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+    }
+    assert!(!goal.app.file_load.busy(), "an idle frame started a reload for an unrelated path");
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an unrelated busy path pinned the install guard on idle frames: {:?}", goal.app.status);
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A did not reopen with the installed bytes");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install,
+        "A did not hold install 2 exactly");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install);
+    // The unrelated successful open survives the install and keeps its own bytes.
+    let other_open = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the unrelated successful open was cancelled by the install");
+    assert_eq!(solidcraft_engine::io::write_design(&other_open.doc), other_bytes,
+        "the unrelated open did not keep its own bytes");
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(broken_rel.as_str())),
+        "the invalid read opened a session");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": a_rel, "overwrite": true})),
+        "saves stayed blocked after the unrelated work settled: {:?}", goal.app.status);
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
+        "the installed checkout stayed unsavable");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_second_install_does_not_reopen_an_explicitly_closed_tab() {
+    let mut goal = Goal::with_branches(&[]);
+    let box_path = goal.root.join("Box.sc");
+    let box_rel = box_path.to_string_lossy().into_owned();
+    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
+    let other_rel = other_path.to_string_lossy().into_owned();
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(box_rel.as_str()));
+    // Install 1 changes both designs. Box is dirty, so its decision keeps install 1 pending;
+    // the clean sibling Other reloads by itself.
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 6})).unwrap();
+    let install1_box = write_changed_box(&goal, 12, 7, 3);
+    let mut other_session = Session::default();
+    other_session.execute("solid.box", &json!({"length": 5, "width": 6, "height": 7})).unwrap();
+    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
+    let install1_other = solidcraft_engine::io::write_design(&other_session.doc);
+    std::fs::write(&other_path, &install1_other).unwrap();
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-sibling-install-1".into(), paths: vec!["Box.sc".into(), "Other.sc".into()],
+        },
+    ]);
+    let until = Instant::now() + Duration::from_secs(20);
+    ui::tickets::tick(&mut goal.app);
+    uiload(&mut goal, &until);
+    ui::tickets::tick(&mut goal.app);
+    uiload(&mut goal, &until);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "install 1 must stay pending on Box's dirty decision");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "install 1 asks only about the dirty design");
+    let reloaded_other = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the clean sibling was not reloaded automatically");
+    assert_eq!(solidcraft_engine::io::write_design(&reloaded_other.doc), install1_other,
+        "the automatically closed sibling did not reopen install 1");
+    // While install 1 still waits on Box, the person deliberately closes Other.
+    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the sibling is open");
+    ui::documents::close(&mut goal.app, other_index, true);
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "the sibling did not close");
+    // Install 2 through the real queue in the same root (not the coalescing test helper).
+    let install2_box = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1_box, install2_box);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-sibling-install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let mut wait = true;
+    while wait {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        wait = !goal.app.file_load.idle();
+        assert!(Instant::now() < until, "install 2's reload did not settle");
+        std::thread::yield_now();
+    }
+    for _ in 0..5 {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+    }
+    assert!(!goal.app.file_load.busy(), "an idle frame started a reload");
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "install 2 auto-reopened the explicitly closed tab");
+    assert!(!ui::tickets::test_reload_queue(&goal.app).iter()
+        .any(|(path, _)| path == &other_rel),
+        "the explicitly closed tab was queued for a reload");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "install 2's prompt for Box disappeared");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "install 2 did not renew Box's prompt");
+    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})),
+        "install 2's pending prompt stopped guarding saves");
+    // Answering install 2's prompt releases the guard; the deliberate close stays closed.
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "install 2's discarded prompt did not settle");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
+        "the closed tab reopened while the prompt settled");
+    let box_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(box_rel.as_str()))
+        .expect("Box is open");
+    assert_eq!(solidcraft_engine::io::write_design(&box_session.doc), install2_box,
+        "Box did not take install 2's bytes");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
+        &json!({"path": other_rel, "overwrite": true})),
+        "saves stayed blocked after install 2's decision");
+    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": other_rel, "overwrite": true})),
+        "the checkout stayed unsavable after the deliberate close");
+    ui::save_job::tick(&mut goal.app, true);
+    // A later explicit reopen works normally and reads install 1's unchanged Other bytes.
+    ui::tickets::test_open_design(&mut goal.app, &other_path);
+    uiload(&mut goal, &until);
+    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
+        .expect("the explicit reopen did not open the closed design");
+    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install1_other,
+        "the explicit reopen did not read the install 1 bytes");
+}
+
+#[test]
 fn tickets_recovery_waits_for_a_save_in_this_checkout() {
     let mut goal = Goal::with_branches(&[]);
     let _ = goal.state();
