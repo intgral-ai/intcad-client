@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use intcad_project::project::tickets::{Host, Person};
-use intcad_project::work_items::Actor;
+use intcad_project::work_items::{Actor, ContributionStarted};
 
 use crate::SolveApp;
 
@@ -36,12 +36,6 @@ pub struct ActiveCopy {
 }
 
 impl ActiveCopy {
-    /// A copy the native app has confirmed: a started contribution's worktree, or the window's
-    /// live checkout. Never built from a page or a tool parameter.
-    pub fn confirmed(root: PathBuf, branch: Option<String>) -> Self {
-        Self { root, branch }
-    }
-
     /// The checkout folder (the `.intcad` project root inside it).
     pub fn root(&self) -> &Path {
         &self.root
@@ -220,6 +214,8 @@ pub enum BindError {
     GoalEnded,
     /// The binding's session is not the active session.
     UnknownSession,
+    /// A different binding is now the active session (for example after a copy rebind).
+    StaleBinding,
     /// The identity fields match but the window generation moved: a change and return.
     ContextChanged,
     /// The copy offered to rebind is not an open project checkout on a branch.
@@ -244,6 +240,7 @@ impl std::fmt::Display for BindError {
             Self::CopyChanged => "the active editing copy changed; bind the conversation again",
             Self::GoalEnded => "the conversation goal ended; bind the conversation again",
             Self::UnknownSession => "this binding belongs to an ended assistant session",
+            Self::StaleBinding => "this binding is no longer the active assistant session",
             Self::ContextChanged => "the window context changed; bind the conversation again",
             Self::InvalidCopy => "the new copy is not an open project checkout on a branch",
         };
@@ -338,34 +335,18 @@ impl WindowWork {
         if binding.window != live.window {
             return Err(BindError::WrongWindow);
         }
-        if binding.identity.account.is_some() && live.identity.account.is_none() {
-            return Err(BindError::SignedOut);
+        if let Some(error) = identity_changes(binding, live) {
+            return Err(error);
         }
-        if binding.identity.account != live.identity.account {
-            return Err(BindError::AccountChanged);
-        }
-        if !live.identity.enabled {
-            return Err(BindError::TicketsOff);
-        }
-        if binding.identity.agent != live.identity.agent {
-            return Err(BindError::AgentChanged);
-        }
-        if binding.identity.project != live.identity.project {
-            return Err(BindError::ProjectChanged);
-        }
-        if binding.identity.copy != live.identity.copy {
-            return Err(BindError::CopyChanged);
-        }
+        // The active binding is the whole session, not just its number: a rebind keeps the
+        // session number, so a stale binding (or a cached older context) must not slip through.
         let Some(active) = &self.active else {
             return Err(BindError::GoalEnded);
         };
-        if active.window != binding.window || active.session != binding.session {
-            return Err(BindError::UnknownSession);
+        if active != binding {
+            return Err(BindError::StaleBinding);
         }
-        if active.goal != binding.goal {
-            return Err(BindError::GoalEnded);
-        }
-        if binding.generation != live.generation {
+        if self.generation != live.generation || binding.generation != live.generation {
             return Err(BindError::ContextChanged);
         }
         let account = live.identity.account.as_deref().ok_or(BindError::SignedOut)?;
@@ -389,47 +370,106 @@ impl WindowWork {
             return Err(BindError::WrongWindow);
         }
         match &self.active {
-            Some(active) if active.session == binding.session => {
+            Some(active) if active == binding => {
                 self.active = None;
                 Ok(())
             }
-            _ => Err(BindError::UnknownSession),
+            _ => Err(BindError::StaleBinding),
         }
     }
 
-    /// Move the active conversation to a copy the app itself created (Task 6 calls this after
-    /// `start_contribution` succeeds). The goal and session generation stay; only the copy, its
-    /// project and the window generation move. Native code only: no page message or tool
-    /// parameter reaches this function.
-    pub fn rebind_to_copy(&mut self, binding: &Binding, new_copy: ActiveCopy) -> Result<Binding, BindError> {
-        if binding.window != self.window {
+    /// Move the active conversation to a copy the app itself created. Task 6 calls this only
+    /// after `start_contribution` returns its confirmed [`ContributionStarted`], and while the
+    /// live window is still the unchanged binding; the app then opens the receipt's design in
+    /// this window so admission resumes on the new copy. Only the copy and its generation move:
+    /// the project, person, agent, goal and session stay. Native code only; no page message or
+    /// tool parameter reaches this function.
+    pub fn rebind_to_copy(
+        &mut self,
+        binding: &Binding,
+        live: &WindowContext,
+        started: &ContributionStarted,
+    ) -> Result<Binding, BindError> {
+        if binding.window != self.window || live.window != self.window {
             return Err(BindError::WrongWindow);
         }
+        if let Some(error) = identity_changes(binding, live) {
+            return Err(error);
+        }
         let Some(active) = &self.active else {
-            return Err(BindError::UnknownSession);
+            return Err(BindError::GoalEnded);
         };
-        if active.session != binding.session
-            || active.goal != binding.goal
-            || active.identity.project != binding.identity.project
-            || active.identity.copy != binding.identity.copy
-        {
-            return Err(BindError::UnknownSession);
+        if active != binding {
+            return Err(BindError::StaleBinding);
         }
-        if new_copy.branch.is_none()
-            || intcad_project::project::Project::locate(&new_copy.root).as_deref() != Some(new_copy.root.as_path())
-            || read_git_dir(&new_copy.root).is_none()
-        {
-            return Err(BindError::InvalidCopy);
+        if self.generation != live.generation || binding.generation != live.generation {
+            return Err(BindError::ContextChanged);
         }
+        let copy = confirmed_contribution_copy(active, started)?;
         let mut next = active.clone();
-        next.identity.project = Some(project_root_for(&new_copy.root));
-        next.identity.copy = Some(new_copy);
+        next.identity.copy = Some(copy);
         self.generation = next_generation();
         next.generation = self.generation;
         self.observed = Some(next.identity.clone());
         self.active = Some(next.clone());
         Ok(next)
     }
+}
+
+/// The copy a confirmed contribution adds to an active binding: a linked worktree of the same
+/// project whose actual `HEAD` is the start branch the result names. No Git process; only the
+/// checkout's own `.git`, `HEAD` and project files are read.
+fn confirmed_contribution_copy(
+    binding: &Binding,
+    started: &ContributionStarted,
+) -> Result<ActiveCopy, BindError> {
+    let project = binding.identity.project.as_deref().ok_or(BindError::ProjectChanged)?;
+    let current = binding.identity.copy.as_ref().ok_or(BindError::CopyChanged)?;
+    let directory = &started.directory;
+    if directory == current.root() || !directory.join(".git").is_file() {
+        return Err(BindError::InvalidCopy);
+    }
+    if intcad_project::project::Project::locate(directory).as_deref() != Some(directory.as_path()) {
+        return Err(BindError::InvalidCopy);
+    }
+    if project_root_for(directory) != project {
+        return Err(BindError::InvalidCopy);
+    }
+    let branch = started.reference.strip_prefix("refs/heads/").ok_or(BindError::InvalidCopy)?;
+    if !branch.starts_with("work/") {
+        return Err(BindError::InvalidCopy);
+    }
+    let git_dir = read_git_dir(directory).ok_or(BindError::InvalidCopy)?;
+    if branch_of(&git_dir).as_deref() != Some(branch) {
+        return Err(BindError::InvalidCopy);
+    }
+    if started.start_commit.is_empty() || !started.design.starts_with(directory) {
+        return Err(BindError::InvalidCopy);
+    }
+    Ok(ActiveCopy { root: directory.clone(), branch: Some(branch.to_owned()) })
+}
+
+/// Why the live window no longer matches the bound conversation's identity.
+fn identity_changes(binding: &Binding, live: &WindowContext) -> Option<BindError> {
+    if binding.identity.account.is_some() && live.identity.account.is_none() {
+        return Some(BindError::SignedOut);
+    }
+    if binding.identity.account != live.identity.account {
+        return Some(BindError::AccountChanged);
+    }
+    if !live.identity.enabled {
+        return Some(BindError::TicketsOff);
+    }
+    if binding.identity.agent != live.identity.agent {
+        return Some(BindError::AgentChanged);
+    }
+    if binding.identity.project != live.identity.project {
+        return Some(BindError::ProjectChanged);
+    }
+    if binding.identity.copy != live.identity.copy {
+        return Some(BindError::CopyChanged);
+    }
+    None
 }
 
 /// The actor Work Items records: the project's own host rule (agent when named, else the person;
@@ -506,9 +546,16 @@ pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
     app.work_items_session.end(binding)
 }
 
-/// Rebind an active conversation to a copy the app created. Native only.
-pub fn rebind_to_copy(app: &mut SolveApp, binding: &Binding, new_copy: ActiveCopy) -> Result<Binding, BindError> {
-    app.work_items_session.rebind_to_copy(binding, new_copy)
+/// Rebind an active conversation to a copy the app created. Native only. Task 6 order:
+/// `start_contribution` returns the confirmed receipt, this rebinds while the window still shows
+/// the original copy, then the app opens `started.design` in the window.
+pub fn rebind_to_copy(
+    app: &mut SolveApp,
+    binding: &Binding,
+    started: &ContributionStarted,
+) -> Result<Binding, BindError> {
+    let live = context(app);
+    app.work_items_session.rebind_to_copy(binding, &live, started)
 }
 
 /// Each frame while a session is active, observe the context so a change moves the generation
