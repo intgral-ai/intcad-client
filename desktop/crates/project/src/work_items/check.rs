@@ -672,7 +672,6 @@ mod tests {
         assert_eq!(git.resolve(&full[..40]).unwrap(), full);
         let error = measure_volume(&repo, &full[..40], "ticket", "requirement").unwrap_err();
         assert!(error.to_string().contains("exact commit object ID"), "{error}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn pin(path: &str, blob: &str) -> Pin {
@@ -788,9 +787,7 @@ mod tests {
 
     #[test]
     fn pinned_paths_are_the_blobs_at_the_named_revision() {
-        let temp = std::env::temp_dir().join(format!("intcad-check-pin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp);
-        std::fs::create_dir_all(&temp).unwrap();
+        let temp = crate::work_items::test_support::Temp::new("check-pin");
         let run = |args: &[&str]| {
             let output = std::process::Command::new("git").current_dir(&temp).args(args).env("LC_ALL", "C").output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -813,7 +810,6 @@ mod tests {
         }).unwrap();
         assert_eq!(moved, pins, "lookup must not resolve the now-moved ref again");
         assert_eq!(git.resolve("refs/heads/check-inputs").unwrap(), latest);
-        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

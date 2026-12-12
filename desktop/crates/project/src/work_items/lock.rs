@@ -468,12 +468,11 @@ mod tests {
         assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated");
         let person = Person { account: "fixture".into(), name: "Pat".into() };
         std::fs::create_dir_all(root.join(".intcad")).unwrap();
-        vfs::scoped(Some(PathScope::new([root.clone()])), || {
+        vfs::scoped(Some(PathScope::new([root.to_path_buf()])), || {
             tickets::create(&root, Draft { title: "After recovery".into(), ..Default::default() },
                 &Who::of(Actor::Person, Some(&person)), &Limit::default()).unwrap();
         });
         assert_eq!(std::fs::metadata(&guard).unwrap().nlink(), 1);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -495,7 +494,6 @@ mod tests {
         assert!(Lock::acquire(&git).is_err());
         assert!(std::fs::read(&file).unwrap().is_empty());
         assert!(!dir.join("writer.lock").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -509,7 +507,6 @@ mod tests {
         let result = Lock::acquire(&git);
         assert!(result.unwrap_err().to_string().contains("size limit"));
         assert_eq!(std::fs::read(guard).unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -552,7 +549,6 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert!(super::super::action::recover(&git).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -587,6 +583,5 @@ mod tests {
         assert!(Lock::acquire_for_recovery(&git).is_err());
         assert_eq!(std::fs::read(&marker).unwrap(), old_record);
         drop(lock);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
