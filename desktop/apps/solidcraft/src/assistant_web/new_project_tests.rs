@@ -469,49 +469,63 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
     // That Windows failure came after blobs were written: the window must ask for a readback.
     baseline.readback = ui::new_project_baseline::Readback::Required;
     host.app.new_project_baseline = Some(baseline);
-    host.app.preferences.language = "en".into();
 
+    // The interrupted state in English and Chinese: collapsed first, then expanded, then
+    // collapsed again for the next language.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
-    let painted = painted_text(&host.settle_at(screen.size()));
+    for language in ["en", "zh"] {
+        host.app.preferences.language = language.into();
+        let locale = ui::i18n::Locale::for_language(language);
+        let painted = painted_text(&host.settle_at(screen.size()));
 
-    let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
-    assert!(screen.contains_rect(window), "the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
-    for (name, rect) in [
-        ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_name")))),
-        ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_email")))),
-        ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
-        ("readback action", ui::scenario::rect_of("dialog:baseline:readback")),
-        ("Technical details", ui::scenario::rect_of("dialog:baseline:details")),
-    ] {
-        let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
-        assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
-    }
-    for handle in [
-        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_name")),
-        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_email")),
-        "dialog:ok".into(),
-        "dialog:baseline:readback".into(),
-        "dialog:baseline:details".into(),
-    ] {
-        visible_handle(&handle, screen);
-    }
-    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_confirm_interrupted")), "the short explanation is shown:\n{painted}");
-    assert!(!painted.contains("update-index"), "the raw error stays behind Technical details:\n{painted}");
-    assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "Technical details starts collapsed");
+        let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
+        assert!(screen.contains_rect(window), "{language}: the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
+        for (name, rect) in [
+            ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_name")))),
+            ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_email")))),
+            ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+            ("readback action", ui::scenario::rect_of("dialog:baseline:readback")),
+            ("Technical details", ui::scenario::rect_of("dialog:baseline:details")),
+        ] {
+            let rect = rect.unwrap_or_else(|| panic!("{language}: {name} has no rect"));
+            assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?} in {screen:?}");
+        }
+        for handle in [
+            format!("dialog:{}", locale.text("ui.work_items_baseline_name")),
+            format!("dialog:{}", locale.text("ui.work_items_baseline_email")),
+            "dialog:ok".into(),
+            "dialog:baseline:readback".into(),
+            "dialog:baseline:details".into(),
+        ] {
+            visible_handle(&handle, screen);
+        }
+        assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "{language}: one recovery action, the readback");
+        assert!(
+            painted.contains(locale.text("ui.work_items_baseline_confirm_interrupted")),
+            "{language}: the short explanation is shown:\n{painted}"
+        );
+        assert!(painted.contains(locale.text("ui.work_items_baseline_readback")), "{language}: the readback action is labelled:\n{painted}");
+        assert!(!painted.contains("update-index"), "{language}: the raw error stays behind Technical details:\n{painted}");
+        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: Technical details starts collapsed");
 
-    // Expanded, the raw text and its Copy action fit the same window, and the fields stay.
-    let at = visible_handle("dialog:baseline:details", screen);
-    host.click_at(screen.size(), at);
-    let painted = painted_text(&host.settle_at(screen.size()));
-    assert!(painted.contains("update-index"), "Technical details shows the raw error once expanded:\n{painted}");
-    for name in ["dialog:baseline:details_text", "dialog:baseline:copy_details"] {
-        let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{name} has no rect"));
-        assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
+        // Expanded, the raw text and its Copy action fit the same window, and the fields stay.
+        let at = visible_handle("dialog:baseline:details", screen);
+        host.click_at(screen.size(), at);
+        let painted = painted_text(&host.settle_at(screen.size()));
+        assert!(painted.contains("update-index"), "{language}: Technical details shows the raw error once expanded:\n{painted}");
+        assert!(painted.contains(locale.text("ui.work_items_baseline_copy_details")), "{language}: {painted}");
+        for name in ["dialog:baseline:details_text", "dialog:baseline:copy_details"] {
+            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
+            assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?} in {screen:?}");
+        }
+        visible_handle("dialog:baseline:copy_details", screen);
+        visible_handle("dialog:ok", screen);
+        let baseline = host.app.new_project_baseline.as_ref().expect("the window stays open");
+        assert_eq!((baseline.name.as_str(), baseline.email.as_str()), ("Alice Designer", "alice@example.invalid"));
+        host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
+        assert!(painted_text(&host.settle_at(screen.size())).contains(locale.text("ui.work_items_baseline_details")));
+        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed again");
     }
-    visible_handle("dialog:baseline:copy_details", screen);
-    visible_handle("dialog:ok", screen);
-    let baseline = host.app.new_project_baseline.as_ref().expect("the window stays open");
-    assert_eq!((baseline.name.as_str(), baseline.email.as_str()), ("Alice Designer", "alice@example.invalid"));
 }
 
 /// A confirmation that stopped after it could write keeps the folder and the typed identity,
@@ -582,6 +596,30 @@ fn an_interrupted_confirmation_requires_a_readback_before_another_write() {
     assert_eq!(copied_text(&commands), vec![raw.clone()], "Copy puts exactly the raw error on the clipboard");
     assert!(opened_urls(&commands).is_empty());
 
+    // A readback that itself fails keeps writes disabled and offers one recovery action: read
+    // the project again, not also "Check again".
+    let manifest = root.join(".intcad").join("project.toml");
+    let hidden = root.join(".intcad").join("project.toml.hidden");
+    std::fs::rename(&manifest, &hidden).unwrap();
+    host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
+    let unread = host.app.new_project_baseline.as_ref().expect("the step stays open");
+    let readback_error = unread.error.clone().expect("the readback is refused without the project manifest");
+    assert_eq!(unread.readback, ui::new_project_baseline::Readback::Required, "a failed readback is not a readback");
+    assert!(!unread.ready(), "writes stay disabled after a failed readback");
+    assert_eq!((unread.name.as_str(), unread.email.as_str()), ("Typed Person", "typed@example.invalid"));
+    let painted = painted_text(&host.settle_at(screen.size()));
+    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_readback_failed")), "{painted}");
+    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_confirm_interrupted")), "{painted}");
+    assert!(!painted.contains(ui::i18n::tr("ui.work_items_baseline_preview_failed")), "{painted}");
+    assert!(!painted.contains(&readback_error) && !painted.contains(&raw), "raw errors stay behind Technical details:\n{painted}");
+    visible_handle("dialog:baseline:readback", screen);
+    assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "one recovery action after a failed readback");
+    host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
+    let painted = painted_text(&host.settle_at(screen.size()));
+    assert!(painted.contains(&readback_error) && painted.contains(&raw), "both raw errors are in Technical details:\n{painted}");
+    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), commits, "the failed readback wrote nothing");
+    std::fs::rename(&hidden, &manifest).unwrap();
+
     // Read the project back: the preview is current again and a retry is allowed.
     host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
     let read = host.app.new_project_baseline.as_ref().expect("the step stays open");
@@ -602,6 +640,47 @@ fn an_interrupted_confirmation_requires_a_readback_before_another_write() {
     assert!(done.applied.is_some(), "the retry after a readback commits: {:?}", done.confirm_error);
     assert_eq!(done.readback, ui::new_project_baseline::Readback::NotNeeded);
     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2", "exactly one commit after the retry");
+}
+
+/// The confirmation's answer was lost, but the readback finds the baseline made and nothing left
+/// to do: the step says it finished instead of asking for another try, and the page drops the
+/// stale failure reason.
+#[test]
+fn a_readback_that_finds_the_work_done_says_it_finished() {
+    let mut host = Host::new();
+    let root = host.project("Finished");
+    let mut first = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut first);
+    first.confirm().unwrap();
+    let head = git_text(&root, &["rev-parse", "HEAD"]);
+
+    // The state a failure after `update-ref` leaves: the write landed, the error came anyway.
+    let raw = "`git read-tree` failed (signal): the connection to Git was lost after `update-ref`";
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    baseline.confirm_error = Some(raw.into());
+    baseline.readback = ui::new_project_baseline::Readback::Required;
+    host.app.new_project_baseline = Some(baseline);
+    ui::tickets::work_items_setup_changed(&mut host.app, Some(raw.into()));
+    assert_eq!(host.state()["workItemsSetupError"], Value::String(raw.into()), "the page shows the failure first");
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.app.preferences.language = "en".into();
+    host.settle_at(screen.size());
+    host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
+    let read = host.app.new_project_baseline.as_ref().expect("the step stays open");
+    assert_eq!(read.readback, ui::new_project_baseline::Readback::Done);
+    assert!(!read.has_work() && !read.ready(), "nothing is left to do");
+    assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
+    for language in ["en", "zh"] {
+        host.app.preferences.language = language.into();
+        let locale = ui::i18n::Locale::for_language(language);
+        let painted = painted_text(&host.settle_at(screen.size()));
+        assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
+        assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
+        assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+        visible_handle("dialog:baseline:details", screen);
+    }
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "the readback wrote nothing");
 }
 
 /// A refused preview explains itself in a short sentence with a next action, keeps the raw
@@ -897,6 +976,126 @@ fn new_project_missing_git_child() {
     let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
     assert!(error.to_string().contains("IntCAD project") || error.to_string().contains("inside another project"), "{error}");
     assert!(!root.join("Nested").exists(), "no nested project is written");
+}
+
+/// The first executable called `name` on this process's PATH.
+#[cfg(unix)]
+fn find_program(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").expect("the test runs with a PATH");
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|candidate| std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+        .unwrap_or_else(|| panic!("no `{name}` on PATH"))
+}
+
+/// Git 2.25.9 as Work Items sees it: `git version` answers 2.25.9 and every other command runs
+/// the real Git, so a project without a repository previews successfully.
+#[cfg(unix)]
+#[test]
+fn new_project_outdated_git_disables_confirm_before_any_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = OwnedDir::new("old-git");
+    let wrapper = bin.0.join("git");
+    let script = format!(
+        "#!{}\nfor last; do :; done\nif [ \"$last\" = version ]; then echo 'git version 2.25.9'; exit 0; fi\nexec '{}' \"$@\"\n",
+        find_program("sh").display(),
+        find_program("git").display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "assistant_web::new_project_tests::new_project_outdated_git_child", "--nocapture", "--test-threads=1"])
+        .env("INTCAD_OUTDATED_GIT_CHILD", "1")
+        .env("PATH", &bin.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the isolated outdated-Git test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the isolated outdated-Git test did not run:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn new_project_outdated_git_child() {
+    use intcad_project::work_items::git::Version;
+    if std::env::var_os("INTCAD_OUTDATED_GIT_CHILD").is_none() {
+        return;
+    }
+    assert_eq!(intcad_project::work_items::git::version().unwrap(), Version(2, 25, 9), "the wrapper reports an old Git");
+    let mut host = Host::new();
+    let root = host.project("OldGit");
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    assert!(baseline.plan.is_some() && baseline.error.is_none(), "a project without a repository previews without opening one");
+    assert!(!baseline.git_missing);
+    assert_eq!(baseline.outdated_git, Some(Version(2, 25, 9)), "the step checks the floor itself");
+    baseline.name = "Typed Person".into();
+    baseline.email = "typed@example.invalid".into();
+    assert!(!baseline.ready(), "confirm stays disabled for a Git older than 2.26");
+    assert!(baseline.confirm().is_err(), "a direct confirm refuses too");
+    assert_eq!(baseline.readback, ui::new_project_baseline::Readback::NotNeeded, "the refusal comes before any write");
+    assert!(!root.join(".git").exists(), "no repository is started for a Git the floor refuses");
+    host.app.new_project_baseline = Some(baseline);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.ctx.set_os(egui::os::OperatingSystem::Windows);
+    for language in ["en", "zh"] {
+        host.app.preferences.language = language.into();
+        let locale = ui::i18n::Locale::for_language(language);
+        let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
+        assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
+        let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
+        assert!(other.contains("2.25.9") && other.contains("2.26") && other.contains("PATH") && !other.contains("Git for Windows"), "{language}: {other}");
+        for text in [&guidance, &other] {
+            assert!(!text.contains("tested") && !text.contains("测试"), "{language}: no version is claimed as tested: {text}");
+        }
+        let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
+        let output = host.frame_at(screen.size(), Vec::new());
+        commands.extend(output.platform_output.commands.iter().cloned());
+        let painted = painted_text(&output);
+        assert!(painted.contains(&guidance), "{language}: the installed version and the Windows guidance:\n{painted}");
+        assert!(painted.contains(locale.text("ui.work_items_baseline_git_versions")), "{language}: the 2.26/2.34 note:\n{painted}");
+        assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "{language}: no Check again for an old Git");
+        let rect = ui::scenario::rect_of("dialog:report:baseline_install").expect("the guidance is laid out");
+        assert!(screen.contains_rect(rect), "{language}: the guidance must be visible at 1024x720: {rect:?}");
+        assert!(opened_urls(&commands).is_empty(), "{language}: nothing opens before the person activates the link");
+        let commands = host.click_at(screen.size(), visible_handle("dialog:baseline:git_for_windows", screen));
+        assert_eq!(opened_urls(&commands), vec!["https://gitforwindows.org/".to_string()], "{language}: the fixed official link");
+        host.click_at(screen.size(), visible_handle("dialog:ok", screen));
+        assert!(!root.join(".git").exists(), "{language}: the disabled OK starts no repository");
+    }
+
+    host.ctx.set_os(egui::os::OperatingSystem::Nix);
+    host.app.preferences.language = "en".into();
+    let painted = painted_text(&host.settle_at(screen.size()));
+    let other = ui::i18n::Locale::for_language("en").format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
+    assert!(painted.contains(&other), "{painted}");
+    assert!(ui::scenario::handle_at("dialog:baseline:git_for_windows").is_none(), "no Windows link off Windows");
+
+    // A repository's preview is refused by the floor itself: the step names the old Git and how
+    // to upgrade, not "check the folder" and Check again.
+    let repo = host.project("OldGitRepository");
+    assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
+    let refused = ui::new_project_baseline::Baseline::new(&repo);
+    assert!(refused.error.is_some() && !refused.git_missing, "{:?}", refused.error);
+    assert_eq!(refused.outdated_git, Some(Version(2, 25, 9)));
+    assert!(!refused.ready());
+    let raw = refused.error.clone().unwrap();
+    host.app.new_project_baseline = Some(refused);
+    let painted = painted_text(&host.settle_at(screen.size()));
+    assert!(painted.contains(&other), "{painted}");
+    assert!(!painted.contains(ui::i18n::tr("ui.work_items_baseline_preview_failed")), "{painted}");
+    assert!(!painted.contains(&raw), "{painted}");
+    assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none());
+    visible_handle("dialog:baseline:details", screen);
+    host.app.new_project_baseline = None;
 }
 
 #[test]

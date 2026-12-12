@@ -11,11 +11,14 @@
 //! the folder and the typed name and email are kept. A confirmation that failed after it could
 //! write is never taken to have changed nothing: writes stay disabled until [`Baseline::reload`]
 //! reads the project back. When Git cannot run, the step explains how to install it; on Windows
-//! it offers the official Git for Windows site as a link that opens only when activated.
+//! it offers the official Git for Windows site as a link that opens only when activated. A Git
+//! older than the Work Items floor gets the same guidance with its version, and confirm stays
+//! disabled: the step checks the floor itself, because a project without a repository is
+//! previewed without opening one and its confirmation would run `git init` before the floor.
 
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{WorkItems, store::InitPlan};
+use intcad_project::work_items::{WorkItems, git::Version, store::InitPlan};
 
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, ui_kit};
@@ -23,6 +26,17 @@ use crate::{SolveApp, ui_kit};
 /// The official Git for Windows site. Fixed here, never taken from an error or a setting, and
 /// opened only when the person activates the link; nothing is downloaded or installed for them.
 pub const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
+
+/// The oldest Git every Work Items entry point accepts: the same floor `Git::open` applies
+/// (`intcad-project`'s `WORK_ITEMS_GIT`, which is private to that crate).
+const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
+
+/// The installed Git when it is older than [`WORK_ITEMS_GIT`], compared as an ordered version,
+/// never by reading an error message. A Git whose version cannot be read is left to the preview
+/// and the confirmation, which report it themselves.
+fn outdated_git() -> Option<Version> {
+    intcad_project::work_items::git::version().ok().filter(|version| *version < WORK_ITEMS_GIT)
+}
 
 /// Whether a failed confirmation may have left the project changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +92,9 @@ pub struct Baseline {
     pub identity_mode: bool,
     /// Whether the last failed confirmation requires reading the project back before a write.
     pub readback: Readback,
+    /// The installed Git, when it is older than 2.26: confirm stays disabled and the step shows
+    /// install or upgrade guidance with this version.
+    pub outdated_git: Option<Version>,
     /// Technical details is expanded. Every new failure starts collapsed.
     details_open: bool,
 }
@@ -98,6 +115,7 @@ impl Baseline {
             scroll_to_confirm_error: false,
             identity_mode: false,
             readback: Readback::NotNeeded,
+            outdated_git: None,
             details_open: false,
         };
         baseline.reload();
@@ -118,6 +136,7 @@ impl Baseline {
         self.error = None;
         self.git_missing = false;
         self.needs_identity = false;
+        self.outdated_git = None;
         self.details_open = false;
         match WorkItems::plan_init(&self.root) {
             Ok(plan) => {
@@ -136,6 +155,24 @@ impl Baseline {
                 self.error = Some(text);
             }
         }
+        // A successful preview of a project without a repository never opened one, so the Git
+        // floor was not applied; a refused preview may have been refused by it. Either way an
+        // old Git disables confirm here, before `git init` could leave a repository behind.
+        if !self.git_missing {
+            self.outdated_git = outdated_git();
+        }
+    }
+
+    /// The work a confirmation could still do: in the identity form the identity, otherwise a
+    /// repository, a baseline commit or the identity.
+    fn actionable(&self) -> bool {
+        if self.identity_mode { self.needs_identity } else { self.has_work() || self.needs_identity }
+    }
+
+    /// A readback after a failed confirmation found nothing left to do: the attempt finished
+    /// before its error was reported.
+    fn finished_after_readback(&self) -> bool {
+        self.readback == Readback::Done && self.error.is_none() && self.plan.is_some() && !self.actionable()
     }
 
     /// A write was attempted and failed: it may have changed the project, so the stale preview
@@ -179,7 +216,12 @@ impl Baseline {
     /// Whether the confirm action may run with what was typed. Never while a failed confirmation
     /// waits for the project to be read back.
     pub fn ready(&self) -> bool {
-        if self.applied.is_some() || self.error.is_some() || self.plan.is_none() || self.readback == Readback::Required {
+        if self.applied.is_some()
+            || self.error.is_some()
+            || self.plan.is_none()
+            || self.readback == Readback::Required
+            || self.outdated_git.is_some()
+        {
             return false;
         }
         if self.identity_mode {
@@ -209,6 +251,14 @@ impl Baseline {
         let Some(plan) = self.plan.clone() else {
             return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
         };
+        // Check the floor again just before writing: Git may have changed since the preview.
+        // An upgrade is only taken from a readback; a newly found old Git refuses at once.
+        if let Some(version) = outdated_git() {
+            self.outdated_git = Some(version);
+        }
+        if let Some(version) = self.outdated_git {
+            return Err(format!("Work Items needs Git {WORK_ITEMS_GIT} or later; this computer has Git {version}"));
+        }
         if !self.identity_valid() && self.needs_identity {
             return Err("a Git name and email must not contain control characters or line breaks".into());
         }
@@ -289,11 +339,7 @@ pub fn open_identity(app: &mut SolveApp, root: &Path) {
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
     let applied = baseline.applied.is_some();
-    let actionable = if baseline.identity_mode {
-        baseline.needs_identity
-    } else {
-        baseline.has_work() || baseline.needs_identity
-    };
+    let actionable = baseline.actionable();
     let title = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_title")
     } else {
@@ -317,13 +363,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if let Some(Request::Reload) = request {
         // A readback after a failure that may have written also re-reads the Work Items view, as
-        // the failure did, and keeps the failure reason beside its setup banner. An identity-only
-        // form never touched the repository's baseline, so the panel keeps an open comparison or
-        // review.
+        // the failure did, and keeps the failure reason beside its setup banner, unless the
+        // readback found the work finished. An identity-only form never touched the repository's
+        // baseline, so the panel keeps an open comparison or review.
         let refresh = baseline.readback == Readback::Required && !baseline.identity_mode && !baseline.identity_only();
         baseline.reload();
         if refresh {
-            crate::tickets::work_items_setup_changed(app, baseline.confirm_error.clone());
+            let reason = if baseline.finished_after_readback() { None } else { baseline.confirm_error.clone() };
+            crate::tickets::work_items_setup_changed(app, reason);
         }
     }
     if action == ui_kit::Action::Ok && baseline.ready() {
@@ -359,18 +406,22 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     app.new_project_baseline = Some(baseline);
 }
 
-/// How to get Git when it cannot run. On Windows: Git for Windows from its official site, on
-/// PATH, then a restart, with the site as a link that opens only when activated. Elsewhere: the
-/// same steps without the Windows download. Both name the 2.26 floor apart from the operations
-/// that need 2.34.
-fn git_guidance(ui: &mut egui::Ui) {
+/// How to get a usable Git when it cannot run (`outdated` is `None`) or is older than 2.26 (the
+/// installed version). On Windows: Git for Windows from its official site, on PATH, then a
+/// restart, with the site as a link that opens only when activated. Elsewhere: the same steps
+/// without the Windows download. Both name the 2.26 floor apart from the operations that need
+/// 2.34.
+fn git_guidance(ui: &mut egui::Ui, outdated: Option<Version>) {
     let windows = ui.ctx().os() == egui::os::OperatingSystem::Windows;
-    let install = if windows {
-        crate::i18n::tr("ui.work_items_baseline_install_windows")
-    } else {
-        crate::i18n::tr("ui.work_items_baseline_install")
+    let install = match (outdated, windows) {
+        (None, true) => crate::i18n::tr("ui.work_items_baseline_install_windows").to_owned(),
+        (None, false) => crate::i18n::tr("ui.work_items_baseline_install").to_owned(),
+        (Some(version), true) => {
+            crate::i18n::format("ui.work_items_baseline_git_outdated_windows", &[("version", &version.to_string())])
+        }
+        (Some(version), false) => crate::i18n::format("ui.work_items_baseline_git_outdated", &[("version", &version.to_string())]),
     };
-    ui_kit::text(ui, install, ui_kit::Text::Report("baseline_install", true));
+    ui_kit::text(ui, &install, ui_kit::Text::Report("baseline_install", true));
     if windows {
         let t = crate::theme::Tokens::get();
         let label = crate::i18n::tr("ui.work_items_baseline_install_link");
@@ -415,10 +466,18 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
         crate::i18n::tr("ui.work_items_baseline_intro")
     };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
-    if baseline.error.is_some() {
-        if baseline.git_missing {
-            // Git on PATH is read when Intcad starts, so the next step is a restart, not a retry.
-            git_guidance(ui);
+    // Each state offers one recovery action: a restart for a missing or old Git (PATH is read
+    // when Intcad starts), Check again for a refused preview, or the readback below after a
+    // confirmation that may have written, also when that readback itself fails.
+    let git_unusable = baseline.git_missing || baseline.outdated_git.is_some();
+    if baseline.git_missing {
+        git_guidance(ui, None);
+    } else if let Some(version) = baseline.outdated_git {
+        git_guidance(ui, Some(version));
+    } else if baseline.error.is_some() {
+        if baseline.readback == Readback::Required {
+            let explanation = crate::i18n::tr("ui.work_items_baseline_readback_failed");
+            ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_error", true));
         } else {
             let explanation = crate::i18n::tr("ui.work_items_baseline_preview_failed");
             ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_error", true));
@@ -433,8 +492,14 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
         // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
         // of a long baseline list is out of view, and a person who pressed Confirm must see why
         // nothing happened. A fresh failure scrolls this first line into view.
+        let finished = if baseline.identity_mode {
+            "ui.work_items_baseline_identity_finished"
+        } else {
+            "ui.work_items_baseline_confirm_finished"
+        };
         let (explanation, alert) = match baseline.readback {
             Readback::Required => (crate::i18n::tr("ui.work_items_baseline_confirm_interrupted"), true),
+            Readback::Done if baseline.finished_after_readback() => (crate::i18n::tr(finished), false),
             Readback::Done => (crate::i18n::tr("ui.work_items_baseline_confirm_read_back"), false),
             Readback::NotNeeded => (crate::i18n::tr("ui.work_items_baseline_confirm_refused"), true),
         };
@@ -443,7 +508,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
             response.scroll_to_me(Some(egui::Align::TOP));
             baseline.scroll_to_confirm_error = false;
         }
-        if baseline.readback == Readback::Required {
+        if baseline.readback == Readback::Required && !git_unusable {
             let read = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_readback"), ui_kit::Button::Normal);
             crate::scenario::publish_target("dialog:baseline:readback", read.rect);
             if read.clicked() {
