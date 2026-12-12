@@ -521,6 +521,13 @@ mod tests {
         format::item_bytes(&item).unwrap()
     }
 
+    fn raw_definition(kind: &str, members: &str) -> Vec<u8> {
+        format!(
+            r#"{{"v": 1, "id": "aa9994ea-90ae-44e2-ba69-2189ecab382d", "kind": "{kind}", "title": "Typed members"{members}}}"#
+        )
+        .into_bytes()
+    }
+
     fn malformed(error: KindError) -> (&'static str, String) {
         match error {
             KindError::Malformed { member, reason } => (member, reason),
@@ -861,5 +868,93 @@ mod tests {
             malformed(requirement(&bytes).unwrap_err()).0,
             "volume_limit"
         );
+    }
+
+    #[test]
+    fn a_nested_duplicate_key_is_refused() {
+        let duplicate_path = r#","volume_limit": {"path": "../bad", "path": "designs/Ok.sc", "max_mm3": 1.0}"#;
+        assert_eq!(
+            malformed(requirement(&raw_definition("requirement", duplicate_path)).unwrap_err()).0,
+            "volume_limit"
+        );
+
+        let duplicate_max_mm =
+            r#","envelope": {"path": "designs/Ok.sc", "max_mm": [0.0, 0.0, 0.0], "max_mm": [1.0, 2.0, 3.0]}"#;
+        assert_eq!(
+            malformed(requirement(&raw_definition("requirement", duplicate_max_mm)).unwrap_err()).0,
+            "envelope"
+        );
+
+        let candidate = CANDIDATE.repeat(40);
+        let duplicate_candidate = format!(
+            r#","alternatives": [{{"id": "a1", "title": "T", "candidate": "{}", "candidate": "{candidate}", "note": ""}}]"#,
+            "g".repeat(40)
+        );
+        assert_eq!(
+            malformed(decision(&raw_definition("decision", &duplicate_candidate)).unwrap_err()).0,
+            "alternatives"
+        );
+
+        let tree = CANDIDATE.repeat(64);
+        let duplicate_tree = format!(
+            r#","choice": {{"alternative": "a1", "by": "alice", "reason": "because", "waiver": {{"candidate_tree": "{}", "candidate_tree": "{tree}", "requirements": []}}}}"#,
+            "g".repeat(40)
+        );
+        assert_eq!(
+            malformed(decision(&raw_definition("decision", &duplicate_tree)).unwrap_err()).0,
+            "choice"
+        );
+    }
+
+    #[test]
+    fn a_delivery_target_with_an_empty_or_dot_component_is_malformed() {
+        for target in [
+            "refs/heads/",
+            "refs/heads//main",
+            "refs/heads/main/",
+            "refs/heads/./main",
+            "refs/heads/main/..",
+            "refs/heads/task",
+            "refs/heads/work/branch",
+        ] {
+            let bytes = definition("goal", json!({"delivery_target": target}));
+            assert_eq!(
+                malformed(goal(&bytes).unwrap_err()).0,
+                "delivery_target",
+                "{target} must be refused"
+            );
+        }
+        for target in ["refs/heads/main", "refs/heads/release/1.0"] {
+            let bytes = definition("goal", json!({"delivery_target": target}));
+            assert_eq!(goal(&bytes).unwrap().delivery_target.as_deref(), Some(target));
+        }
+    }
+
+    #[test]
+    fn a_source_path_must_be_canonical() {
+        for path in ["", "/requirements.md", "../requirements.md", "docs//requirements.md", "C:/requirements.md", "docs/./requirements.md"] {
+            let bytes = definition(
+                "requirement",
+                json!({"source": {"kind": "project_file", "path": path}}),
+            );
+            assert_eq!(
+                malformed(requirement(&bytes).unwrap_err()).0,
+                "source",
+                "{path:?} must be refused"
+            );
+        }
+        let bytes = definition(
+            "requirement",
+            json!({"source": {"kind": "project_file", "path": "docs/requirements.md"}}),
+        );
+        assert_eq!(
+            requirement(&bytes).unwrap().source.unwrap().path.as_deref(),
+            Some("docs/requirements.md")
+        );
+        let bytes = definition(
+            "requirement",
+            json!({"source": {"kind": "person"}}),
+        );
+        assert!(requirement(&bytes).unwrap().source.unwrap().path.is_none());
     }
 }
