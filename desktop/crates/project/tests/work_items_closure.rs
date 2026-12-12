@@ -1052,6 +1052,89 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
     );
 }
 
+#[test]
+fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+    let project = Project::new("goal-integrate");
+    let (_goal_tip, _first_candidate) = build_passing(&project, "refs/heads/main", true);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let source = WorkItems::task_ref_for(GOAL);
+    let review = command::execute(
+        &mut session,
+        &host,
+        "work_item.integrate",
+        &json!({"source": source, "target": "refs/heads/main", "item": GOAL}),
+    )
+    .unwrap()
+    .unwrap();
+    let report = command::execute(
+        &mut session,
+        &host,
+        "work_item.gate",
+        &json!({"goal": GOAL, "review": review["review"]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report["candidate"], review["commit"]);
+    assert_eq!(report["satisfied"], true, "{report}");
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": review["review"]}),
+    )
+    .unwrap()
+    .unwrap();
+    let delivered = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": review["review"],
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(delivered["decision"], "evidence");
+    assert_ne!(closed["commit"], delivered["commit"]);
+
+    // The goal -> destination review is review-only; it never publishes onto a task.
+    let refused = command::execute(
+        &mut session,
+        &host,
+        "work_item.integrate_publish",
+        &json!({
+            "item": GOAL, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("does not belong to the named task branch"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        closed["commit"].as_str().unwrap(),
+        "the goal branch holds the review candidate plus its closure"
+    );
+}
+
 mod check {
     pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
     pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";

@@ -3944,6 +3944,293 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
 }
 
 #[test]
+fn an_agent_integrates_publishes_and_guards_work_records_through_commands() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let human = signed_in("alice");
+    let call = |session: &mut Session, host: &Host, command: &str, params| {
+        command::execute(session, host, command, &params).unwrap()
+    };
+    let created = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let base = git.resolve(&task).unwrap();
+    let work = format!(
+        "refs/heads/work/{item}/{}",
+        intcad_project::work_items::format::new_id()
+    );
+    let tree = git
+        .tree_from(
+            Some(&base),
+            &[("notes.txt".into(), Some(b"contribution\n".to_vec()))],
+        )
+        .unwrap();
+    let source = git
+        .commit_object(&tree, &[base.clone()], "contribution\n")
+        .unwrap();
+    git.text(&["update-ref", &work, &source]).unwrap();
+    let review = call(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        json!({"source": work, "target": task, "item": item}),
+    )
+    .unwrap();
+    let published = call(
+        &mut session,
+        &agent,
+        "work_item.integrate_publish",
+        json!({
+            "item": item, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(published["commit"], review["commit"]);
+    assert_eq!(git.resolve(&task).unwrap(), review["commit"]);
+    assert_eq!(
+        committed_actor(&git, review["commit"].as_str().unwrap()),
+        Some(agent_actor("alice", "claude"))
+    );
+
+    // A contribution cannot rewrite or add a Work Items record the owning branch does not hold.
+    let current_tip = git.resolve(&task).unwrap();
+    let mut forged_item = intcad_project::work_items::format::parse_item(
+        &git.blob(
+            &current_tip,
+            &intcad_project::work_items::Item::path(&item),
+        )
+        .unwrap()
+        .unwrap(),
+    )
+    .unwrap();
+    forged_item.title = "Forged".into();
+    let forged_bytes = intcad_project::work_items::format::item_bytes(&forged_item).unwrap();
+    for (label, changes) in [
+        (
+            "rewrite the ticket",
+            vec![(
+                intcad_project::work_items::Item::path(&item),
+                Some(forged_bytes),
+            )],
+        ),
+        (
+            "add another record",
+            vec![(
+                intcad_project::work_items::Item::path("forged-record"),
+                Some(b"{\"v\":1,\"id\":\"forged-record\",\"kind\":\"ticket\",\"title\":\"Forged\"}\n".to_vec()),
+            )],
+        ),
+    ] {
+        let current = git.resolve(&task).unwrap();
+        let forged_work = format!(
+            "refs/heads/work/{item}/{}",
+            intcad_project::work_items::format::new_id()
+        );
+        let forged_tree = git.tree_from(Some(&current), &changes).unwrap();
+        let forged = git
+            .commit_object(&forged_tree, &[current], "forged contribution\n")
+            .unwrap();
+        git.text(&["update-ref", &forged_work, &forged]).unwrap();
+        let before = git.resolve(&task).unwrap();
+        let refused = command::execute(
+            &mut session,
+            &agent,
+            "work_item.integrate",
+            &json!({"source": forged_work, "target": task, "item": item}),
+        )
+        .unwrap()
+        .unwrap_err();
+        let text = refused.to_string();
+        assert!(
+            text.contains("automatic integration cannot"),
+            "{label}: {text}"
+        );
+        assert_eq!(git.resolve(&task).unwrap(), before, "{label}: nothing landed");
+    }
+
+    // An agent cannot resolve a Work Items record through a conflict choice.
+    let current = git.resolve(&task).unwrap();
+    let mut edited = intcad_project::work_items::Item::new(item.clone(), "ticket", "Source side".into());
+    edited.key = Some("T01".into());
+    let source_bytes = intcad_project::work_items::format::item_bytes(&edited).unwrap();
+    let conflict_work = format!(
+        "refs/heads/work/{item}/{}",
+        intcad_project::work_items::format::new_id()
+    );
+    let conflict_tree = git
+        .tree_from(
+            Some(&current),
+            &[(intcad_project::work_items::Item::path(&item), Some(source_bytes))],
+        )
+        .unwrap();
+    let conflict_source = git
+        .commit_object(&conflict_tree, &[current.clone()], "source side\n")
+        .unwrap();
+    git.text(&["update-ref", &conflict_work, &conflict_source]).unwrap();
+    let mut target_item = call(
+        &mut session,
+        &human,
+        "work_item.inspect",
+        json!({"id": item}),
+    )
+    .unwrap()["item"]
+        .clone();
+    target_item["title"] = json!("Target side");
+    let target_bytes = serde_json::to_vec_pretty(&target_item).unwrap();
+    let target_tree = git
+        .tree_from(
+            Some(&current),
+            &[(
+                intcad_project::work_items::Item::path(&item),
+                Some(target_bytes),
+            )],
+        )
+        .unwrap();
+    let target_side = git
+        .commit_object(&target_tree, &[current.clone()], "target side\n")
+        .unwrap();
+    git
+        .text(&["update-ref", &task, &target_side, &current])
+        .unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        &json!({
+            "source": conflict_work, "target": task, "item": item,
+            "resolutions": [{
+                "path": intcad_project::work_items::Item::path(&item),
+                "choice": "incoming"
+            }]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("an agent cannot resolve Work Items records in an integration"),
+        "{refused}"
+    );
+    assert_eq!(git.resolve(&task).unwrap(), target_side, "nothing landed");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_integrates_a_child_ticket_into_its_parent_goal_through_commands() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let goal = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Ship the bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let ticket = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({
+            "kind": "ticket", "title": "Bracket work",
+            "links": [{"rel": "parent", "id": goal_id}]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let ticket_task = format!("refs/heads/task/{ticket_id}");
+    let goal_task = format!("refs/heads/task/{goal_id}");
+    let ticket_tip = git.resolve(&ticket_task).unwrap();
+    let ticket_tree = git
+        .tree_from(
+            Some(&ticket_tip),
+            &[("notes.txt".into(), Some(b"ticket work\n".to_vec()))],
+        )
+        .unwrap();
+    let ticket_work = git
+        .commit_object(&ticket_tree, &[ticket_tip.clone()], "ticket work\n")
+        .unwrap();
+    git
+        .text(&["update-ref", &ticket_task, &ticket_work, &ticket_tip])
+        .unwrap();
+
+    let review = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        &json!({"source": ticket_task, "target": goal_task, "item": goal_id}),
+    )
+    .unwrap()
+    .unwrap();
+    let published = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate_publish",
+        &json!({
+            "item": goal_id, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(published["commit"], review["commit"]);
+    let goal_tip = git.resolve(&goal_task).unwrap();
+    assert_eq!(goal_tip, review["commit"]);
+    assert!(
+        git.blob(&goal_tip, &intcad_project::work_items::Item::path(&ticket_id))
+            .unwrap()
+            .is_some(),
+        "the child ticket record is integrated into the goal branch"
+    );
+    assert_eq!(
+        git.blob(&goal_tip, "notes.txt").unwrap().unwrap(),
+        b"ticket work\n"
+    );
+
+    // Only a child ticket's task may integrate into its parent goal.
+    let sibling = format!(
+        "refs/heads/sibling/{}",
+        intcad_project::work_items::format::new_id()
+    );
+    let sibling_base = git.resolve("refs/heads/main").unwrap();
+    let sibling_tree = git
+        .tree_from(Some(&sibling_base), &[("other.txt".into(), Some(b"other\n".to_vec()))])
+        .unwrap();
+    let sibling_tip = git
+        .commit_object(&sibling_tree, &[sibling_base], "sibling\n")
+        .unwrap();
+    git.text(&["update-ref", &sibling, &sibling_tip]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        &json!({"source": sibling, "target": goal_task, "item": goal_id}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal"),
+        "{refused}"
+    );
+    assert_eq!(git.resolve(&goal_task).unwrap(), goal_tip);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn integration_command_resumes_only_the_named_checkpoint() {
     let (path, mut session) = project();
     let host = signed_in("fixture");
