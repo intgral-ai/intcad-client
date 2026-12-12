@@ -6,6 +6,7 @@ import type {
   DeliveredModel, DeliveredResultEvidence, DeliveredResultView, DeliveredSnapshotPin,
   DeliveredSnapshotRefusal, DeliveredViewReply, TicketsState,
 } from '../host';
+import { ErrorNotice } from './ErrorNotice';
 
 export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { kind: 'snapshot'; page: string; request: string };
 export type ResultAttempt = { kind: 'result'; page: string; request: string; context: string; generation: string; commit: string };
@@ -147,7 +148,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       </div>}
       <div role="status" className="space-y-1 text-sm">
         <p>{status}</p>
-        {diagnosis && <p className="break-all text-xs text-muted-foreground">{diagnosis}</p>}
+        {diagnosis && <ErrorNotice error={diagnosis} words={words} role="status" />}
       </div>
       {view && selected && <>
         <dl className="space-y-2">

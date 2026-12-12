@@ -16,6 +16,7 @@ use intcad_project::work_items::contribution::{
     ContributionStarted,
 };
 use intcad_project::work_items::panel::{ContributionPlanOutcome, ContributionStartOutcome};
+use intcad_project::work_items::{PageError, Situation};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -34,7 +35,7 @@ pub(super) struct State {
     plan: Option<PlanReply>,
     started: Option<StartReply>,
     /// Why the last Open request could not launch the window; the page shows it beside the form.
-    open_error: Option<String>,
+    open_error: Option<PageError>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub(super) enum PlanReply {
     Pending { request: String, item: String },
     Ready { request: String, item: String, plan: ContributionPlan },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String, identity: bool },
+    Refused { request: String, item: String, error: PageError, identity: bool },
 }
 
 /// The start result the page may show. Only a Started receipt can be opened.
@@ -91,7 +92,7 @@ pub(super) enum StartReply {
         started: ContributionStarted,
     },
     Stale { request: String, item: String },
-    Refused { request: String, item: String, error: String, identity: bool },
+    Refused { request: String, item: String, error: PageError, identity: bool },
 }
 
 impl State {
@@ -115,7 +116,7 @@ impl State {
         self.started.as_ref()
     }
 
-    pub(super) fn open_error(&self) -> Option<&String> {
+    pub(super) fn open_error(&self) -> Option<&PageError> {
         self.open_error.as_ref()
     }
 }
@@ -263,12 +264,12 @@ fn complete(state: &mut super::State, worker: Worker) {
             Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(), identity: false,
+                error: PageError::new(Situation::Unknown, "the contribution worker stopped"), identity: false,
             }),
             Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                 request: worker.request.request,
                 item: worker.request.item,
-                error: "the contribution worker stopped".into(), identity: false,
+                error: PageError::new(Situation::Unknown, "the contribution worker stopped"), identity: false,
             }),
         }
         return;
@@ -318,11 +319,11 @@ fn spawn(
             match request.kind {
                 Kind::Plan => state.work_items_contribution.plan = Some(PlanReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(), identity: false,
+                    error: PageError::new(Situation::Unknown, "the contribution worker could not start"), identity: false,
                 }),
                 Kind::Start => state.work_items_contribution.started = Some(StartReply::Refused {
                     request: request.request, item: request.item,
-                    error: "the contribution worker could not start".into(), identity: false,
+                    error: PageError::new(Situation::Unknown, "the contribution worker could not start"), identity: false,
                 }),
             }
         }
@@ -412,7 +413,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.plan = Some(PlanReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
+                        request: request.into(), item: item.into(), error: PageError::refused(error.clone()), identity: false,
                     });
                     return Err(error);
                 }
@@ -435,7 +436,7 @@ pub(super) fn receive(
                 Ok(job) => job,
                 Err(error) => {
                     app.tickets.work_items_contribution.started = Some(StartReply::Refused {
-                        request: request.into(), item: item.into(), error: error.clone(), identity: false,
+                        request: request.into(), item: item.into(), error: PageError::refused(error.clone()), identity: false,
                     });
                     return Err(error);
                 }
@@ -469,7 +470,7 @@ pub(super) fn receive(
                 }
             })();
             if let Err(error) = &result {
-                app.tickets.work_items_contribution.open_error = Some(error.clone());
+                app.tickets.work_items_contribution.open_error = Some(PageError::refused(error.clone()));
             }
             result
         }
@@ -480,10 +481,10 @@ pub(super) fn receive(
 fn refuse_reply(state: &mut State, operation: Operation, request: &str, item: &str, error: &str) {
     match operation {
         Operation::Plan => state.plan = Some(PlanReply::Refused {
-            request: request.into(), item: item.into(), error: error.into(), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(error), identity: false,
         }),
         Operation::Start => state.started = Some(StartReply::Refused {
-            request: request.into(), item: item.into(), error: error.into(), identity: false,
+            request: request.into(), item: item.into(), error: PageError::refused(error), identity: false,
         }),
         Operation::Open => {}
     }

@@ -58,6 +58,8 @@ pub enum ActionError {
     Path(String),
     /// A work-tree path is not a regular file inside the repository.
     UnsafeFile(String),
+    /// The repository's attributes would convert a checked-out file's bytes.
+    UnsupportedCheckout(String),
     /// Files could not be staged or installed.
     Io(String),
     /// The commit did not contain the staged bytes.
@@ -95,6 +97,7 @@ impl fmt::Display for ActionError {
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Path(path) => write!(f, "`{path}` is not a safe repository-relative path"),
             Self::UnsafeFile(message) => write!(f, "{message}"),
+            Self::UnsupportedCheckout(message) => write!(f, "{message}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::Verification(message) => write!(f, "{message}"),
             Self::Refused(message) => write!(f, "{message}"),
@@ -191,6 +194,9 @@ pub enum RecordOutcome {
     NotRecorded {
         /// A person-readable explanation, including any other changed paths.
         reason: String,
+        /// The typed situation the page renders with the reason.
+        #[serde(default)]
+        situation: super::Situation,
         /// Whether taking a fresh snapshot and retrying can succeed.
         retryable: bool,
         /// Git refused only because the repository has no author identity. A typed flag, never
@@ -996,7 +1002,7 @@ fn refuse_checkout_conversion(
     } else {
         attributes.join(", ")
     };
-    Err(ActionError::Verification(format!(
+    Err(ActionError::UnsupportedCheckout(format!(
         "checkout conversion would change `{path}` ({attribute}); change `.gitattributes` or `.git/info/attributes` before publishing"
     )))
 }
@@ -1819,16 +1825,31 @@ fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
     not_recorded_flag(reason, retryable, false)
 }
 
+fn not_recorded_situation(reason: impl Into<String>, situation: super::Situation, retryable: bool) -> RecordOutcome {
+    RecordOutcome::NotRecorded {
+        reason: reason.into(),
+        situation,
+        retryable,
+        identity: false,
+    }
+}
+
 fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: reason.into(),
+        situation: super::Situation::NotRecorded,
         retryable,
         identity,
     }
 }
 
 fn not_recorded_error(error: &ActionError, retryable: bool) -> RecordOutcome {
-    not_recorded_flag(error.to_string(), retryable, error.is_identity())
+    RecordOutcome::NotRecorded {
+        reason: error.to_string(),
+        situation: super::PageError::of_record(error).situation,
+        retryable,
+        identity: error.is_identity(),
+    }
 }
 
 fn is_object_id(value: &str) -> bool {
@@ -1943,7 +1964,12 @@ fn record_adoption(
         }
     }
     if let Err(error) = git.require_identity() {
-        return not_recorded_flag(error.to_string(), false, error.is_identity());
+        return RecordOutcome::NotRecorded {
+            reason: error.to_string(),
+            situation: super::PageError::of_record(&super::ActionError::Git(error)).situation,
+            retryable: false,
+            identity: true,
+        };
     }
 
     // Normalize selected spellings to the index/HEAD spelling before comparing with status and
@@ -1994,11 +2020,12 @@ fn record_adoption(
             }
         }
         if !others.is_empty() {
-            return not_recorded(
+            return not_recorded_situation(
                 format!(
                     "the project has changes outside the saved file(s) ({}); inspect, commit or recover them, then retry",
                     others.join(", ")
                 ),
+                super::Situation::ForeignChanges,
                 true,
             );
         }
@@ -3178,6 +3205,23 @@ pub fn discard_publication_archive(
         }
         let current = read_recovery_file(git, &entry.path)?;
         if !publication_path_matches(git, commit, &publication.old, entry, current.as_deref())? {
+            return Err(ActionError::Refused(format!(
+                "`{}` holds bytes that are neither the unfinished delivery's old nor new version",
+                entry.path
+            )));
+        }
+        // The work-tree bytes are not the whole state: a staged edit at this path would be
+        // replaced by `update-index` below even though the file on disk still matches. Accept
+        // only the journal's old or new index entry (or no entry for a path absent from both).
+        let old_entry = git.tree_entry(&publication.old, &entry.path)?;
+        let new_entry = git.tree_entry(commit, &entry.path)?;
+        let index_matches = match staged_entry(git, &entry.path)? {
+            Some((mode, object, 0)) => [old_entry, new_entry].into_iter().flatten()
+                .any(|(expected_mode, expected_object)| expected_mode == mode && expected_object == object),
+            None => old_entry.is_none(),
+            Some(_) => false,
+        };
+        if !index_matches {
             return Err(ActionError::Refused(format!(
                 "`{}` holds bytes that are neither the unfinished delivery's old nor new version",
                 entry.path

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::project::tickets::{Host, MAX_COMMENT};
 
-use super::{Discovery, Event, IntegrationError, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
+use super::{Discovery, Event, IntegrationError, Item, Lock, PageError, Situation, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
 use super::contribution::{
     self, ContributionCopy, ContributionError, ContributionPlan, ContributionPlanJob,
     ContributionPlanRequest, ContributionStartJob, ContributionStartRequest, ContributionStarted,
@@ -43,25 +43,25 @@ pub use super::panel_history_snapshot::{
 /// A comparison, publication or delivery refusal with its typed identity flag.
 #[derive(Clone, Debug)]
 pub struct ComparisonFailure {
-    pub error: String,
+    pub error: PageError,
     pub identity: bool,
 }
 
 impl ComparisonFailure {
     pub fn message(error: impl Into<String>) -> Self {
-        Self { error: error.into(), identity: false }
+        Self { error: PageError::refused(error), identity: false }
     }
 
     fn from_string(error: String) -> Self {
-        Self { error, identity: false }
+        Self { error: PageError::refused(error), identity: false }
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
-        Self { identity: error.is_identity(), error: error.to_string() }
+        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
     }
 
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
-        Self { identity: error.is_identity(), error: error.to_string() }
+        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
     }
 }
 
@@ -71,16 +71,16 @@ pub struct Snapshot {
     context: String,
     items: Vec<Row>,
     detail: Option<Detail>,
-    error: Option<String>,
+    error: Option<PageError>,
     /// The repository exists but has no commit yet: its Work Items baseline is missing.
     baseline_missing: bool,
     create_base: Option<DefinitionPin>,
-    definition_admission_error: Option<String>,
+    definition_admission_error: Option<PageError>,
     definition_receipt: Option<DefinitionReceipt>,
     requirement_receipt: Option<RequirementReceipt>,
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
-    comparison_error: Option<String>,
+    comparison_error: Option<PageError>,
     /// Typed companion of `comparison_error`; true only for Git's missing identity refusal.
     comparison_identity: bool,
     history: Option<HistoryView>,
@@ -267,10 +267,10 @@ struct CommentReply {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum CommentResult {
     Recorded { commit: String, needs_recovery: bool },
-    Uncertain { error: String, #[serde(skip)] publication: CommentPublication },
+    Uncertain { error: PageError, #[serde(skip)] publication: CommentPublication },
     Stale,
     Refused {
-        error: String,
+        error: PageError,
         /// Set only for Git's missing-author-identity refusal; the page offers the one form.
         identity: bool,
     },
@@ -303,7 +303,7 @@ struct Row {
 struct Location {
     reference: String,
     tip: String,
-    error: Option<String>,
+    error: Option<PageError>,
 }
 
 #[derive(Serialize)]
@@ -317,7 +317,7 @@ struct Detail {
     /// Why this goal cannot take a volume requirement in this release, when closure would not
     /// accept one. The page hides Add and says this instead of offering a refused step.
     #[serde(rename = "requirementError")]
-    requirement_error: Option<String>,
+    requirement_error: Option<PageError>,
     #[serde(rename = "volumeRequirement")]
     volume_requirement: Option<VolumeRequirement>,
     events: Vec<Event>,
@@ -327,7 +327,7 @@ struct Detail {
     delivery_targets: Vec<DeliveryTarget>,
     #[serde(rename = "historyTargets")]
     history_targets: HistoryTargets,
-    error: Option<String>,
+    error: Option<PageError>,
 }
 
 /// No request may change selection after its checkout has been replaced, even
@@ -378,14 +378,14 @@ pub(crate) struct StartedContribution {
 pub enum ContributionPlanOutcome {
     Ready(ContributionPlan),
     Stale,
-    Refused { error: String, identity: bool },
+    Refused { error: PageError, identity: bool },
 }
 
 #[derive(Debug)]
 pub enum ContributionStartOutcome {
     Started { request: String, started: ContributionStarted },
     Stale,
-    Refused { error: String, identity: bool },
+    Refused { error: PageError, identity: bool },
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
@@ -766,21 +766,21 @@ impl Panel {
 
     /// Native signed-in Tickets only. Admit the selected goal's exact local tip
     /// from this checkout's snapshot. The detached job cannot publish.
-    pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, String> {
-        let actor = goal_actor(host)?;
-        let detail = self.goal_detail(context, item)?;
-        format::safe_id(item).map_err(|error| error.to_string())?;
+    pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, PageError> {
+        let actor = goal_actor(host).map_err(PageError::refused)?;
+        let detail = self.goal_detail(context, item).map_err(PageError::refused)?;
+        format::safe_id(item).map_err(|error| PageError::new(Situation::ProjectUnusable, error.to_string()))?;
         let reference = WorkItems::task_ref_for(item);
         if !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == tip && entry.error.is_none()) {
-            return Err("choose the displayed canonical local goal revision".into());
+            return Err(PageError::refused("choose the displayed canonical local goal revision"));
         }
         if self.uncertain_goals.contains(item) {
-            return Err("a goal confirmation may have been recorded; inspect local history before starting a new review".into());
+            return Err(PageError::refused("a goal confirmation may have been recorded; inspect local history before starting a new review"));
         }
         if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some() {
-            return Err("a goal review or confirmation is already running".into());
+            return Err(PageError::refused("a goal review or confirmation is already running"));
         }
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
+        let git = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?.git();
         let request = panel_goal::Request {
             id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
         };
@@ -792,17 +792,17 @@ impl Panel {
 
     /// Observe the live checkout and account at completion, never the worker's
     /// captured account. Only a displayed native review can later be confirmed.
-    pub fn complete_goal_review(&mut self, host: &Host, completion: GoalReviewCompletion) -> Result<GoalReviewView, String> {
+    pub fn complete_goal_review(&mut self, host: &Host, completion: GoalReviewCompletion) -> Result<GoalReviewView, PageError> {
         if self.pending_goal.as_ref() != Some(&completion.request) {
-            return Err("the goal review is no longer pending".into());
+            return Err(PageError::refused("the goal review is no longer pending"));
         }
         let request = self.pending_goal.take().expect("matched pending goal review");
-        let detail = self.goal_detail(&request.context, &request.item)?;
+        let detail = self.goal_detail(&request.context, &request.item).map_err(PageError::refused)?;
         let reference = WorkItems::task_ref_for(&request.item);
-        if goal_actor(host)? != request.actor
+        if goal_actor(host).map_err(PageError::refused)? != request.actor
             || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
         {
-            return Err("the signed-in account or displayed goal changed; start a new review".into());
+            return Err(PageError::refused("the signed-in account or displayed goal changed; start a new review"));
         }
         let review = completion.result?;
         let view = review.view.clone();
@@ -956,7 +956,7 @@ impl Panel {
             Err(ContributionError::Stale(_)) => ContributionPlanOutcome::Stale,
             Err(error) => ContributionPlanOutcome::Refused {
                 identity: error.is_identity(),
-                error: error.to_string(),
+                error: PageError::of_contribution(&error),
             },
         }
     }
@@ -1032,7 +1032,7 @@ impl Panel {
             Err(ContributionError::Stale(_)) => ContributionStartOutcome::Stale,
             Err(error) => ContributionStartOutcome::Refused {
                 identity: error.is_identity(),
-                error: error.to_string(),
+                error: PageError::of_contribution(&error),
             },
         }
     }
@@ -1253,25 +1253,26 @@ impl Panel {
         comparison.preview_pending = false;
         match result {
             Ok(picture) => comparison.preview = Some(picture),
-            Err(error) => comparison.preview_error = Some(error),
+            Err(error) => comparison.preview_error = Some(PageError::new(Situation::Unknown, error)),
         }
         Ok(())
     }
 
-    pub fn start_comparison(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
-        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
-        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+    pub fn start_comparison(&mut self, host: &Host, context: &str, source: &str, tip: &str) -> Result<(), PageError> {
+        comparison_authorized(host).map_err(PageError::refused)?;
+        let store = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused("the checkout changed"))?;
         if view.comparison.is_some() {
-            return Err("close the open comparison first".into());
+            return Err(PageError::refused("close the open comparison first"));
         }
-        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused("open a local Work Item first"))?;
         let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
-            .ok_or("choose a listed local contribution")?;
+            .ok_or_else(|| PageError::refused("choose a listed local contribution"))?;
         let branch = Branch { reference: branch.reference.clone(), tip: branch.tip.clone() };
         let task = format!("refs/heads/task/{}", detail.id);
-        let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
-        let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+        let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or_else(|| PageError::refused("the item has no local branch"))?;
+        let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false)
+            .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
         view.comparison_error = None;
         view.comparison_identity = false;
         view.comparison = Some(comparison);
@@ -1282,22 +1283,22 @@ impl Panel {
     }
 
     /// Start a distinct review from the owning task into a listed local destination.
-    pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
-        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
-        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
+    pub fn start_delivery(&mut self, host: &Host, context: &str, target: &str, expected: &str) -> Result<(), PageError> {
+        comparison_authorized(host).map_err(PageError::refused)?;
+        let store = self.store.as_ref().ok_or_else(|| PageError::refused("the local project is unavailable"))?;
+        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or_else(|| PageError::refused("the checkout changed"))?;
         if view.comparison.is_some() {
-            return Err("close the open comparison first".into());
+            return Err(PageError::refused("close the open comparison first"));
         }
-        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
+        let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused("open a local Work Item first"))?;
         let destination = detail.delivery_targets.iter().find(|branch| branch.reference == target && branch.tip == expected)
-            .ok_or("choose a listed local delivery branch")?;
+            .ok_or_else(|| PageError::refused("choose a listed local delivery branch"))?;
         let task = format!("refs/heads/task/{}", detail.id);
         let source = detail.locations.iter().find(|location| location.reference == task)
-            .ok_or("the item has no local task branch")?;
+            .ok_or_else(|| PageError::refused("the item has no local task branch"))?;
         let branch = Branch { reference: task, tip: source.tip.clone() };
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
         view.comparison_error = None;
         view.comparison_identity = false;
         view.comparison = Some(comparison);
@@ -1313,7 +1314,7 @@ impl Panel {
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error)
+        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error.details)
     }
 
     /// The typed form the native page uses: a missing identity is marked, never parsed from text.
@@ -1326,7 +1327,7 @@ impl Panel {
 
     /// Explicit approval from the signed-in native Tickets surface.
     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
-        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error)
+        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error.details)
     }
 
     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
@@ -1338,7 +1339,7 @@ impl Panel {
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
-        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error)
+        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error.details)
     }
 
     pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
@@ -1374,7 +1375,7 @@ impl Panel {
         result
     }
 
-    pub fn comparison_error(&mut self, context: &str, error: Option<String>) {
+    pub fn comparison_error(&mut self, context: &str, error: Option<PageError>) {
         if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
             view.comparison_error = error;
             view.comparison_identity = false;
@@ -1556,7 +1557,7 @@ impl Panel {
             }
             return;
         }
-        let refuse = |error: &str| CommentResult::Refused { error: error.into(), identity: false };
+        let refuse = |error: &str| CommentResult::Refused { error: PageError::refused(error), identity: false };
         let result = if let Some(pending) = self.uncertain_items.get(id) {
             pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
@@ -1693,7 +1694,9 @@ impl Panel {
                 let next = match publication.evidence(store.git()) {
                     BranchEvidence::Recorded => Some(CommentResult::Recorded { commit: publication.update.new.clone(), needs_recovery: true }),
                     BranchEvidence::Absent { .. } => Some(CommentResult::Refused {
-                        error: "the comment was not found on the local branch; submit the retained draft if you still want to record it".into(),
+                        error: PageError::refused(
+                            "the comment was not found on the local branch; submit the retained draft if you still want to record it",
+                        ),
                         identity: false,
                     }),
                     BranchEvidence::Unknown => None,
@@ -1767,7 +1770,7 @@ impl Panel {
                 view.baseline_missing = !store.git().has_head().unwrap_or(true);
                 match store.discover() {
                     Ok(items) => {
-                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
+                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| PageError::of_work_items(&error));
                         let writable = view.definition_admission_error.is_none();
                         if writable {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
@@ -1782,10 +1785,10 @@ impl Panel {
                         self.store = Some(store);
                         self.discovered = items;
                     }
-                    Err(error) => view.error = Some(error.to_string()),
+                    Err(error) => view.error = Some(PageError::of_store(&error)),
                 }
             }
-            Err(error) => view.error = Some(error.to_string()),
+            Err(error) => view.error = Some(PageError::of_store(&error)),
         }
         self.snapshot = Some(view);
     }
@@ -1884,7 +1887,7 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             {
                 CommentResult::Stale
             } else {
-                CommentResult::Refused { error: error.to_string(), identity: error.is_identity() }
+                CommentResult::Refused { error: PageError::of_action(&error), identity: error.is_identity() }
             }
         }
     }
@@ -1899,12 +1902,12 @@ fn finish_comment_publication(
     if let Err(error) = publish(git, publication.update.clone()) {
         // Publishing a checked-out branch can fail *after* advancing its ref.
         // Check the exact event bytes at the current ref before offering retry.
-        let original_error = error.to_string();
+        let original_error = PageError::of_action(&error);
         return match publication.evidence(git) {
             BranchEvidence::Recorded => CommentResult::Recorded { commit, needs_recovery: true },
             BranchEvidence::Absent { changed: true } => CommentResult::Stale,
             BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error, identity: false },
-            BranchEvidence::Unknown => CommentResult::Uncertain { error: original_error, publication },
+            BranchEvidence::Unknown => CommentResult::Uncertain { error: PageError::interrupted(original_error.details.clone()), publication },
         };
     }
     CommentResult::Recorded { commit, needs_recovery: false }
@@ -1981,7 +1984,8 @@ fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>
 
 fn locations(discovery: &Discovery) -> Vec<Location> {
     discovery.found.iter().map(|found| Location {
-        reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
+        reference: found.ref_name.clone(), tip: found.tip.clone(),
+        error: found.error.clone().map(|details| PageError::new(found.error_situation, details)),
     }).collect()
 }
 
@@ -2012,11 +2016,14 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
         match store.git().is_partial_clone() {
             Ok(false) => {}
             Ok(true) => {
-                view.error = Some("reading activity requires a complete local repository, not a partial clone".into());
+                view.error = Some(PageError::new(
+                    Situation::ProjectUnusable,
+                    "reading activity requires a complete local repository, not a partial clone",
+                ));
                 return view;
             }
             Err(error) => {
-                view.error = Some(error.to_string());
+                view.error = Some(PageError::of_git(&error));
                 return view;
             }
         }
@@ -2025,7 +2032,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
             view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
                 .unwrap_or_default();
             view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
-                .err().map(|error| error.to_string());
+                .err().map(|error| PageError::of_work_items(&error));
             view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
                 .ok().flatten();
         }
@@ -2051,7 +2058,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
                 }
                 view.events = events;
             }
-            Err(error) => view.error = Some(error.to_string()),
+            Err(error) => view.error = Some(PageError::of_store(&error)),
         }
     }
     view
@@ -2117,7 +2124,7 @@ mod tests {
             context: "current".into(), items: Vec::new(), detail: None, error: None,
             baseline_missing: false, create_base: None, definition_admission_error: None,
             definition_receipt: None, requirement_receipt: None, comment: None,
-            comparison: None, comparison_error: Some("identity".into()), comparison_identity: true,
+            comparison: None, comparison_error: Some(PageError::refused("identity")), comparison_identity: true,
             history: None, checkout: None,
         });
         panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
@@ -2261,9 +2268,9 @@ mod tests {
             DeliveryChangeOutcome::Stale,
             DeliveryChangeOutcome::Limited,
             DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
-            DeliveryChangeOutcome::Refused { error: "no".into(), identity: false },
+            DeliveryChangeOutcome::Refused { error: PageError::refused("no"), identity: false },
             DeliveryChangeOutcome::Uncertain {
-                target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
+                target: "refs/heads/main".into(), commit: "c".into(), error: PageError::interrupted("lost ack"),
             },
         ] {
             panel.record_delivery_outcome(&request, &outcome);
@@ -2434,7 +2441,7 @@ mod tests {
         let replay = GoalConfirmCompletion { request: still_pending, prepared: Err(GoalPublication::Stale) };
         assert!(matches!(panel.complete_goal_confirmation_with(&host, replay, |_, _| panic!("must not publish twice")), GoalPublication::Refused { .. }));
         assert!(panel.refresh(&context));
-        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().contains("may have been recorded"));
+        assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().details.contains("may have been recorded"));
         let history = read_goal_history(&root, "goal", &receipt.commit).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].actor_provenance, "reported_unverified");

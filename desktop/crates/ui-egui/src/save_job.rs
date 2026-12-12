@@ -26,7 +26,7 @@ pub enum RecordStateView {
     Recorded { commit: String, warning: Option<String> },
     NoChange,
     Superseded,
-    NotRecorded { reason: String, retryable: bool, identity: bool },
+    NotRecorded { reason: String, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool },
 }
 
 /// The last record job's state, scoped to the checkout that produced it.
@@ -306,6 +306,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
                 path: app.session.path.clone(),
                 view: RecordStateView::NotRecorded {
                     reason,
+                    situation: intcad_project::work_items::Situation::NotRecorded,
                     retryable: true,
                     identity: false,
                 },
@@ -373,6 +374,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: format!("could not start the record job: {error}"),
+                        situation: intcad_project::work_items::Situation::Unknown,
                         retryable: true,
                         identity: false,
                     },
@@ -424,6 +426,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: "the record worker stopped".into(),
+                        situation: intcad_project::work_items::Situation::Unknown,
                         retryable: true,
                         identity: false,
                     },
@@ -452,13 +455,15 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
             Ok(Some(snapshot)) => run_snapshot(&snapshot),
             Ok(None) => RecordOutcome::NotRecorded {
                 reason: "the saved design is not in a usable Work Items repository".into(),
+                situation: intcad_project::work_items::Situation::ProjectUnusable,
                 retryable: false,
                 identity: false,
             },
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
+                situation: intcad_project::work_items::PageError::of_action(&error).situation,
                 retryable: true,
-                identity: false,
+                identity: error.is_identity(),
             },
         },
         RecordTask::Current(root) => match Git::open(&root) {
@@ -476,6 +481,7 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
             }
             Err(error) => RecordOutcome::NotRecorded {
                 reason: error.to_string(),
+                situation: intcad_project::work_items::PageError::of_git(&error).situation,
                 retryable: true,
                 identity: false,
             },
@@ -493,6 +499,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
     let Ok(git) = Git::open(&snapshot.root) else {
         return RecordOutcome::NotRecorded {
             reason: "the saved design belongs to a checkout that is no longer readable".into(),
+            situation: intcad_project::work_items::Situation::ProjectUnusable,
             retryable: false,
             identity: false,
         };
@@ -516,8 +523,9 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
         Ok(None) => outcome,
         Err(error) => RecordOutcome::NotRecorded {
             reason: error.to_string(),
+            situation: intcad_project::work_items::PageError::of_action(&error).situation,
             retryable: true,
-            identity: false,
+            identity: error.is_identity(),
         },
     }
 }
@@ -537,9 +545,10 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
         }
         intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
         intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
-        intcad_project::work_items::RecordOutcome::NotRecorded { reason, retryable, identity } => {
+        intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity } => {
             RecordStateView::NotRecorded {
                 reason: reason.clone(),
+                situation: *situation,
                 retryable: *retryable,
                 identity: *identity,
             }
@@ -668,10 +677,14 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
         }),
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
-        RecordStateView::NotRecorded { reason, retryable, identity } => serde_json::json!({
-            "status": "notRecorded", "path": status.path, "reason": reason,
-            "retryable": retryable, "identity": identity,
-        }),
+        RecordStateView::NotRecorded { reason, situation, retryable, identity } => {
+            let error = serde_json::to_value(intcad_project::work_items::PageError::new(*situation, reason))
+                .expect("serializable record error");
+            serde_json::json!({
+                "status": "notRecorded", "path": status.path, "reason": error,
+                "retryable": retryable, "identity": identity,
+            })
+        },
     })
 }
 
@@ -838,6 +851,7 @@ mod tests {
         let mut h = crate::scenario::Harness::new();
         super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::NotRecorded {
             reason: "Git has no author identity: configure user.name and user.email".into(),
+            situation: intcad_project::work_items::Situation::Identity,
             retryable: false,
             identity: true,
         }));

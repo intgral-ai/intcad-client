@@ -45,24 +45,32 @@ const MAX_MODEL_BYTES: u64 = 1024 * 1024;
 pub enum DeliverySnapshotError {
     Stale,
     Busy,
-    Limited { error: String },
-    Incomplete { error: String },
-    Unsupported { error: String },
-    Refused { error: String },
+    Limited { error: super::PageError },
+    Incomplete { error: super::PageError },
+    Unsupported { error: super::PageError },
+    Refused { error: super::PageError },
 }
 
 impl DeliverySnapshotError {
-    fn limited(error: impl Into<String>) -> Self { Self::Limited { error: error.into() } }
-    pub(super) fn incomplete(error: impl Into<String>) -> Self { Self::Incomplete { error: error.into() } }
-    fn unsupported(error: impl Into<String>) -> Self { Self::Unsupported { error: error.into() } }
-    pub(super) fn refused(error: impl Into<String>) -> Self { Self::Refused { error: error.into() } }
+    fn limited(error: impl Into<String>) -> Self {
+        Self::Limited { error: super::PageError::new(super::Situation::Slow, error) }
+    }
+    pub(super) fn incomplete(error: impl Into<String>) -> Self {
+        Self::Incomplete { error: super::PageError::new(super::Situation::Slow, error) }
+    }
+    fn unsupported(error: impl Into<String>) -> Self {
+        Self::Unsupported { error: super::PageError::new(super::Situation::ProjectUnusable, error) }
+    }
+    pub(super) fn refused(error: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::new(super::Situation::Changed, error) }
+    }
 }
 
 impl From<GitError> for DeliverySnapshotError {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::limited("the local delivery snapshot exceeded its Git read budget"),
-            _ => Self::incomplete(error.to_string()),
+            _ => Self::Incomplete { error: super::PageError::of_git(&error) },
         }
     }
 }
@@ -917,7 +925,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
-            if error.contains("single-parent")));
+            if error.details.contains("single-parent")));
         std::fs::remove_dir_all(root).unwrap();
     }
 

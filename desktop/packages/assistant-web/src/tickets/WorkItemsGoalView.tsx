@@ -3,9 +3,10 @@ import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import { GitIdentity } from './GitIdentity';
 import type {
-  TicketsState, WorkItemDefinitionPin, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
+  TicketsState, WorkItemDefinitionPin, WorkItemsError, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
   WorkItemsGoalReview, WorkItemsGoalUncertain,
 } from '../host';
+import { ErrorNotice } from './ErrorNotice';
 
 type Words = TicketsState['strings'];
 type Sheet = {
@@ -174,10 +175,10 @@ function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }
     [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
 }
 
-function Diagnostic({ words, error, history }: { words: Words; error: string; history?: boolean }) {
+function Diagnostic({ words, error, history }: { words: Words; error: WorkItemsError; history?: boolean }) {
   return <div role="alert">
     <p>{history ? words.workItemsGoalHistoryFailed : words.workItemsGoalRefused}</p>
-    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {error}</p>
+    <ErrorNotice error={error} words={words} />
   </div>;
 }
 
@@ -185,7 +186,7 @@ function Uncertain({ value, words }: { value: WorkItemsGoalUncertain; words: Wor
   return <div role="alert" className="space-y-1 text-sm">
     <p>{words.workItemsGoalUncertain}</p>
     <Receipt value={value.receipt} words={words} />
-    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {value.error}</p>
+    <ErrorNotice error={value.error} words={words} />
   </div>;
 }
 

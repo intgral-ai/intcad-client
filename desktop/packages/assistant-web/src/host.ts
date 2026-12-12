@@ -501,7 +501,7 @@ export type TicketStringKey =
   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
-  | 'workItemsLockNotice' | 'workItemsLockRecover'
+  | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
@@ -574,21 +574,31 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
 
 export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
 
+/** One Work Items page error: the typed situation, the plain summary and next step, and the
+ * original technical text behind the disclosure. */
+export interface WorkItemsError {
+  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'changed' | 'project_unusable'
+    | 'identity' | 'slow' | 'interrupted' | 'refused' | 'unknown';
+  summary: string;
+  next: string;
+  details: string;
+}
+
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
 export type WorkItemsRecord =
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: string | null }
   | { status: 'noChange' | 'superseded'; path?: string | null }
-  | { status: 'notRecorded'; path?: string | null; reason: string; retryable: boolean; identity: boolean };
+  | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
 
 /** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
 export interface WorkItemsUnrecorded {
   paths: string[];
   manual: string[];
   inspect?: { path: string; base: string | null; current: string | null }[] | null;
-  error?: string | null;
+  error?: WorkItemsError | null;
   /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
-  lock?: { pid: number | null; error: string | null } | null;
+  lock?: { pid: number | null; error: WorkItemsError | null } | null;
   /** Checked-out publications an interrupted recovery finished and/or restored. */
   recovered?: { completed: boolean; undone: boolean } | null;
   /** A recovery scan waiting for this checkout's save, record job or file load. */
@@ -603,7 +613,7 @@ export interface WorkItemsUnrecorded {
   discardConfirm?: { action: string; paths: string[] } | null;
 }
 
-interface WorkItemLocation { reference: string; tip: string; error: string | null }
+interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
 
 export interface WorkItemDefinitionPin { reference: string; tip: string }
 export interface WorkItemsGoalCheck {
@@ -618,7 +628,7 @@ export interface WorkItemsGoalReview extends WorkItemDefinitionPin {
   check: WorkItemsGoalCheck | null; maxMm3: number | null; canConfirm: boolean; reasons: string[];
 }
 export interface WorkItemsGoalReceipt { reference: string; commit: string; checkPath: string; closurePath: string }
-export interface WorkItemsGoalUncertain { receipt: WorkItemsGoalReceipt; error: string }
+export interface WorkItemsGoalUncertain { receipt: WorkItemsGoalReceipt; error: WorkItemsError }
 export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'reference'> {
   candidate: string; tree: string; actor: string; actorProvenance: 'reported_unverified';
   check: WorkItemsGoalCheck; maxMm3: number; present: boolean; applicable: boolean;
@@ -626,12 +636,12 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
 type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
 export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 'confirm' | 'history' } & (
   | { status: 'pending' | 'stale' }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: WorkItemsError }
   | { status: 'ready'; review: WorkItemsGoalReview; stale?: boolean }
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
-      | { status: 'refused'; error: string; identity: boolean } | { status: 'stale' } }
+      | { status: 'refused'; error: WorkItemsError; identity: boolean } | { status: 'stale' } }
 );
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
@@ -648,16 +658,16 @@ export type WorkItemsDeliveryPreview = WorkItemsDeliveryChange & {
   checkoutRef: string | null; checkoutTip: string;
   paths: { path: string; before: WorkItemsDeliveryFile | null; after: WorkItemsDeliveryFile | null }[];
 };
-export type WorkItemsDeliveryHold = { target: string; commit: string; error: string };
+export type WorkItemsDeliveryHold = { target: string; commit: string; error: WorkItemsError };
 export type WorkItemsDeliveryResult =
   | { status: 'recorded'; target: string; commit: string }
   | { status: 'no_change' | 'stale' | 'limited' }
   | { status: 'conflict'; paths: string[] }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
   | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
 export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
   | { status: 'pending' }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: WorkItemsError }
   | { status: 'delivery_ready'; review: WorkItemsDeliveryPreview }
   | { status: 'delivery_result'; result: WorkItemsDeliveryResult }
 );
@@ -674,7 +684,7 @@ export type DeliveredResultRequest = {
 } & ({ operation: 'undo' } | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string });
 export type DeliveredModel = { path: string; mode: string; object: string };
 type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
-  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
+  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: WorkItemsError };
 export type DeliveredSnapshotRefusal = { page: string; request: string; kind?: 'snapshot' | 'result'; snapshot: string | null } &
   (DeliveredSnapshotError | { status: 'request_limit' });
 type DeliveredModelPin = { id: string; model: DeliveredModel } & (
@@ -682,7 +692,7 @@ type DeliveredModelPin = { id: string; model: DeliveredModel } & (
 type DeliveredModelReply = { request: string; pin: DeliveredModelPin } & (
   | { status: 'pending' }
   | { status: 'ready'; png: string }
-  | { status: 'render_failed'; error: string }
+  | { status: 'render_failed'; error: WorkItemsError }
   | DeliveredSnapshotError
 );
 interface DeliveredSnapshotView {
@@ -766,17 +776,17 @@ interface WorkItemDefinitionText { title: string; description: string }
 interface WorkItemPublication { item: string; reference: string; commit: string }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | ({ status: 'recorded' } & WorkItemPublication)
-  | ({ status: 'uncertain'; error: string } & WorkItemPublication)
+  | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** One goal's typed volume requirement write: the same receipt protocol as a definition. */
 export type WorkItemRequirementReceipt = { request: string } & (
   | { status: 'recorded'; item: string; requirement: string; reference: string; commit: string }
-  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: string }
+  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: WorkItemsError }
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** A contribution row: the person label and latest author travel with the branch. */
@@ -816,7 +826,7 @@ export type WorkItemsContributionPlanReply = { request: string; item: string } &
   | { status: 'pending' }
   | { status: 'ready'; plan: WorkItemsContributionPlan }
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 /** The branch, start commit and normal project checkout a start created. */
@@ -831,7 +841,7 @@ export type WorkItemsContributionReply = { request: string; item: string } & (
   | { status: 'pending' }
   | { status: 'started' } & WorkItemsContributionStarted
   | { status: 'stale' }
-  | { status: 'refused'; error: string; identity: boolean }
+  | { status: 'refused'; error: WorkItemsError; identity: boolean }
 );
 
 export interface WorkItemsSnapshot {
@@ -843,7 +853,7 @@ export interface WorkItemsSnapshot {
     id: string;
     editTarget?: WorkItemDefinitionPin | null;
     requirementModels?: string[];
-    requirementError?: string | null;
+    requirementError?: WorkItemsError | null;
     volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
@@ -851,15 +861,15 @@ export interface WorkItemsSnapshot {
     contributions?: WorkItemsContribution[];
     deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
-    error: string | null;
+    error: WorkItemsError | null;
   } | null;
-  error: string | null;
+  error: WorkItemsError | null;
   createBase?: WorkItemDefinitionPin | null;
-  definitionAdmissionError?: string | null;
+  definitionAdmissionError?: WorkItemsError | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
   requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
-  comparisonError?: string | null;
+  comparisonError?: WorkItemsError | null;
   /** The same refusal is a missing Git author identity; the page offers the one identity form. */
   comparisonIdentity?: boolean;
   history?: WorkItemsHistory | null;
@@ -867,8 +877,8 @@ export interface WorkItemsSnapshot {
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
-    | { status: 'refused'; error: string; identity: boolean }
-    | { status: 'uncertain'; error: string }
+    | { status: 'refused'; error: WorkItemsError; identity: boolean }
+    | { status: 'uncertain'; error: WorkItemsError }
   )) | null;
 }
 
@@ -885,7 +895,7 @@ export interface WorkItemsComparison {
   choicesLocked: boolean;
   preview?: { path: string; stage: number; revision: string; object: string; png: string } | null;
   previewPending?: boolean;
-  previewError?: string | null;
+  previewError?: WorkItemsError | null;
   candidate: { commit: string; tree: string; files?: WorkItemsReviewFile[] | null; models?: WorkItemsReviewFile[] | null } | null;
   published?: boolean;
   formalDelivery?: boolean;
@@ -937,7 +947,7 @@ export interface TicketsState {
   project: boolean;
   /** The project is known but has no repository at its root yet. */
   workItemsSetup?: boolean;
-  workItemsSetupError?: string | null;
+  workItemsSetupError?: WorkItemsError | null;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
@@ -954,7 +964,7 @@ export interface TicketsState {
   workItemsContributionPage?: string | null;
   workItemsContributionPlan?: WorkItemsContributionPlanReply | null;
   workItemsContribution?: WorkItemsContributionReply | null;
-  workItemsContributionOpenError?: string | null;
+  workItemsContributionOpenError?: WorkItemsError | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsSnapshot?: DeliveredViewReply | null;

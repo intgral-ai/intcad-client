@@ -6,6 +6,7 @@ use intcad_project::work_items::panel::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
+use intcad_project::work_items::{PageError, Situation};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -41,7 +42,7 @@ struct Live {
 #[derive(Serialize)]
 pub(super) struct Uncertain {
     receipt: GoalReceipt,
-    error: String,
+    error: PageError,
 }
 
 impl State {
@@ -118,13 +119,13 @@ enum Outcome {
     DeliveryReady { review: DeliveryChangePreview },
     DeliveryResult { result: DeliveryChangeOutcome },
     Stale,
-    Failed { error: String },
+    Failed { error: PageError },
 }
 
 enum Completion {
     Review(GoalReviewCompletion),
     Confirm(GoalConfirmCompletion),
-    History(Result<Vec<GoalClosure>, String>),
+    History(Result<Vec<GoalClosure>, PageError>),
     DeliveryPreview(DeliveryChangePreviewCompletion),
     DeliveryConfirm(DeliveryChangeConfirmCompletion),
 }
@@ -323,7 +324,9 @@ fn complete(app: &mut SolveApp, worker: Worker) {
     }
     let Ok(completion) = worker.result.try_recv() else {
         dismiss(&mut app.tickets);
-        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::new(Situation::Unknown, "the Tickets worker stopped"),
+        } });
         return;
     };
     // A save, load or dirty edit may have started after the request was admitted; check the
@@ -332,7 +335,9 @@ fn complete(app: &mut SolveApp, worker: Worker) {
         && let Some(root) = app.tickets.work_items_goal.checkout.clone()
         && let Some(blocker) = super::session_update_blocker(app, &root, completion.target())
     {
-        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: blocker } });
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::refused(blocker),
+        } });
         return;
     }
     let state = &mut app.tickets;
@@ -401,7 +406,9 @@ fn spawn(
         Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
         Err(_) => {
             dismiss(state);
-            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the Tickets worker could not start".into() } });
+            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
+                error: PageError::new(Situation::Unknown, "the Tickets worker could not start"),
+            } });
         }
     }
 }
@@ -458,7 +465,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(());
     }
     if let Some(blocker) = blocked {
-        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
+            error: PageError::refused(blocker.clone()),
+        } });
         return Err(blocker);
     }
     let accepted = &mut state.work_items_goal.accepted;
@@ -479,7 +488,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     {
         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
             state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
-                error: "another Tickets operation is already running".into(),
+                error: PageError::refused("another Tickets operation is already running"),
             } });
         }
         return Ok(());
@@ -577,8 +586,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             return Ok(());
         }
         History => Outcome::Stale,
-        _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
-        _ => Outcome::Failed { error: "this goal action is not available".into() },
+        _ if held => Outcome::Failed {
+            error: PageError::refused("a goal confirmation may have been recorded; do not submit it again"),
+        },
+        _ => Outcome::Failed { error: PageError::refused("this goal action is not available") },
     };
     state.work_items_goal.reply = Some(Reply { request, outcome });
     Ok(())

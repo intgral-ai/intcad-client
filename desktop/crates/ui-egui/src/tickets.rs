@@ -181,7 +181,7 @@ pub struct State {
     /// Why the tickets could not be read or a button's step was refused.
     pub error: Option<String>,
     /// Why the last version-history setup attempt failed, kept beside the setup banner.
-    work_items_setup_error: Option<String>,
+    work_items_setup_error: Option<intcad_project::work_items::PageError>,
     /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     reload_paths: Option<Vec<String>>,
@@ -348,7 +348,7 @@ pub fn project_changed(app: &mut SolveApp) {
 /// repository, so the page shows the state the attempt left (a repository made but no baseline)
 /// instead of the state before it started. `None` is a success.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
+pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<intcad_project::work_items::PageError>) {
     project_changed(app);
     app.tickets.work_items_setup_error = error;
 }
@@ -1559,7 +1559,7 @@ pub fn tick(_app: &mut SolveApp) {}
 
 /// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
 #[cfg(target_arch = "wasm32")]
-pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<String>) {}
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<intcad_project::work_items::PageError>) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
@@ -1609,7 +1609,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
         let goal = &app.tickets.work_items_goal;
         let contribution = &app.tickets.work_items_contribution;
-        return serde_json::json!({
+        let state = serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
@@ -1637,7 +1637,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
-        }).to_string();
+        });
+        return page_json(state, &app.preferences.language);
     }
     let project = root(app).is_some();
     let work_items_setup = setup_available(app);
@@ -1670,7 +1671,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let tickets = &app.tickets;
     let file = |path: &String| attachment(path, &tickets.pictures);
     let names = Names::of(&tickets.events);
-    serde_json::json!({
+    let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
         "workItemsThirdRetained": tickets.third_retained,
@@ -1696,8 +1697,40 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "adding": tickets.adding.iter().map(file).collect::<Vec<_>>(),
         "commenting": tickets.commenting.iter().map(file).collect::<Vec<_>>(),
         "assistant": assistant,
-    })
-    .to_string()
+    });
+    page_json(state, &app.preferences.language)
+}
+
+/// Fill every typed page error with the summary and next step in the page's language.
+fn page_json(mut state: serde_json::Value, language: &str) -> String {
+    localize_page_errors(&mut state, language);
+    state.to_string()
+}
+
+fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(code) = map.get("situation").and_then(serde_json::Value::as_str)
+                && map.contains_key("details")
+                && let Some(situation) = intcad_project::work_items::Situation::from_code(code)
+            {
+                let zh = language.starts_with("zh");
+                let (summary_en, summary_zh) = situation.summary();
+                map.entry("summary").or_insert_with(|| serde_json::Value::from(if zh { summary_zh } else { summary_en }));
+                let (next_en, next_zh) = situation.next();
+                map.insert("next".into(), serde_json::Value::from(if zh { next_zh } else { next_en }));
+            }
+            for child in map.values_mut() {
+                localize_page_errors(child, language);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                localize_page_errors(child, language);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A file of the project as the page reads one (`TicketAttachment` in host.ts): its path, its
@@ -1993,13 +2026,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 let host = &app.tickets.host;
                 let panel = &mut app.tickets.work_items;
                 if opening {
-                    panel.start_delivery(host, context, field("target"), field("targetTip"))
+                    match panel.start_delivery(host, context, field("target"), field("targetTip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details.clone();
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            Err(details)
+                        }
+                    }
                 } else {
                     match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
                         Ok(()) => Ok(()),
                         Err(refused) => {
-                            failure = Some(refused.clone());
-                            Err(refused.error)
+                            let details = refused.error.details.clone();
+                            failure = Some(refused);
+                            Err(details)
                         }
                     }
                 }
@@ -2010,7 +2051,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
                 }
             }
             if !opening && result.is_err() {
@@ -2038,7 +2079,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 finish_third_editor(app, context, id, kind == "ticket_work_items_third_import")
             };
             if app.tickets.work_items.comparison_matches(context, Some(id)) {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
             }
             result
         }
@@ -2052,7 +2093,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if let Err(error) = &result
                 && app.tickets.work_items.comparison_matches(context, Some(id))
             {
-                app.tickets.work_items.comparison_error(context, Some(error.clone()));
+                app.tickets.work_items.comparison_error(context, Some(intcad_project::work_items::PageError::refused(error.clone())));
             }
             result
         }
@@ -2079,15 +2120,30 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 let panel = &mut app.tickets.work_items;
                 let host = &app.tickets.host;
                 match kind {
-                    "ticket_work_items_compare" => panel.start_comparison(host, context, field("source"), field("tip")),
+                    "ticket_work_items_compare" => match panel.start_comparison(host, context, field("source"), field("tip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details.clone();
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            Err(details)
+                        }
+                    },
                     "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice")),
                     "ticket_work_items_compare_publish" => match panel.publish_comparison_failure(host, context, id, field("candidate")) {
                         Ok(()) => Ok(()),
-                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                        Err(refused) => {
+                            let details = refused.error.details.clone();
+                            failure = Some(refused);
+                            Err(details)
+                        }
                     },
                     _ => match panel.prepare_comparison_failure(host, context, id) {
                         Ok(()) => Ok(()),
-                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                        Err(refused) => {
+                            let details = refused.error.details.clone();
+                            failure = Some(refused);
+                            Err(details)
+                        }
                     },
                 }
             } else {
@@ -2097,7 +2153,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(intcad_project::work_items::PageError::refused));
                 }
             }
             result
@@ -2708,6 +2764,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),
+        ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
+        ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

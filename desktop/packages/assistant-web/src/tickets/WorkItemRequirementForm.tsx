@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
+import { ErrorNotice } from './ErrorNotice';
 import { post } from '../host';
 import { GitIdentity } from './GitIdentity';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsSnapshot } from '../host';
@@ -78,9 +79,9 @@ export function WorkItemRequirementForm({ view, pin, words, canWrite, onClose }:
       {waiting && <p role="status" className="text-sm">{words.workItemsRequirementRecording}</p>}
       {reply?.status === 'recorded' && <p role="status" className="text-sm">{words.workItemsRequirementRecorded}</p>}
       {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsRequirementStale}</p>}
-      {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementUncertain} {reply.error}</Notice.Message></Notice>}
+      {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementUncertain}</p><ErrorNotice error={reply.error} words={words} /></div>}
       {missingReceipt && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementUncertain}</Notice.Message></Notice>}
-      {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{words.workItemsRequirementRefused} {reply.error}</Notice.Message></Notice>}
+      {reply?.status === 'refused' && <div className="space-y-1"><p className="text-sm">{words.workItemsRequirementRefused}</p><ErrorNotice error={reply.error} words={words} /></div>}
       {reply?.status === 'refused' && reply.identity && (
         <GitIdentity context={context} words={words} />
       )}

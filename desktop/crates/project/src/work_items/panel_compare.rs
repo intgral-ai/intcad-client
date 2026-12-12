@@ -257,7 +257,7 @@ pub(super) struct Comparison {
     delivery_blocked: bool,
     pub(super) preview: Option<ComparisonPicture>,
     pub(super) preview_pending: bool,
-    pub(super) preview_error: Option<String>,
+    pub(super) preview_error: Option<super::PageError>,
     #[serde(skip)]
     checkpoint: Option<String>,
     #[serde(skip)]

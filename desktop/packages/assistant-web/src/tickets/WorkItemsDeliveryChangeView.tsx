@@ -2,8 +2,9 @@ import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type {
-  TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsHistoryReceipt,
+  TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsError, WorkItemsHistoryReceipt,
 } from '../host';
+import { ErrorNotice } from './ErrorNotice';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
 import { GitIdentity } from './GitIdentity';
 import type { ResultAttempt } from './WorkItemsSnapshotView';
@@ -13,7 +14,7 @@ type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['versi
 type Attempt =
   | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
   | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
-type InspectionRetired = { kind: 'stale' | 'request_limit' } | { kind: 'refused'; error: string | null };
+type InspectionRetired = { kind: 'stale' | 'request_limit' } | { kind: 'refused'; error: WorkItemsError | null };
 
 const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
 const pathEncoder = new TextEncoder();
@@ -151,7 +152,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
           {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
           {ready && <p>{words.workItemsChangeReady}</p>}
           {result && <DeliveryResult result={result} words={words} context={context} />}
-          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <p className="break-all">{failed}</p>}</>}
+          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <ErrorNotice error={failed} words={words} />}</>}
         </div>
       </div>
       {recordedCommit && <div className="space-y-1">
@@ -163,7 +164,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
         {inspectionRetired?.kind === 'request_limit' && <p role="status" className="text-sm">{words.workItemsResultRequestLimit}</p>}
         {inspectionRetired?.kind === 'refused' && <>
           <p role="status" className="text-sm">{words.workItemsResultRefused}</p>
-          {inspectionRetired.error && <p role="status" className="break-all text-xs">{inspectionRetired.error}</p>}
+          {inspectionRetired.error && <ErrorNotice error={inspectionRetired.error} words={words} role="status" />}
         </>}
       </div>}
       <dl className="space-y-2 text-xs">
@@ -266,7 +267,7 @@ export function DeliveryResult({ result, words, context }: { result: WorkItemsDe
       <Pin label={words.workItemsChangeCommit} value={result.commit} />
     </dl>}
     {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
-    {(result.status === 'uncertain' || result.status === 'refused') && <p className="break-all">{result.error}</p>}
+    {(result.status === 'uncertain' || result.status === 'refused') && <ErrorNotice error={result.error} words={words} />}
     {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}
   </>;
 }

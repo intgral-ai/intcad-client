@@ -13,6 +13,8 @@ import { WorkItemsGoalView } from './WorkItemsGoalView';
 import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
 import type { DefinitionEditor } from './WorkItemDefinitionForm';
 import { WorkItemRequirementForm } from './WorkItemRequirementForm';
+import { ErrorNotice } from './ErrorNotice';
+import type { WorkItemsError } from '../host';
 import { CheckoutNote, Filled } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
@@ -34,9 +36,9 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
         <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
       {state.workItemsSetupError && (
-        <p role="alert" className="shrink-0 break-words border-b border-border bg-card px-3 py-2 text-xs text-destructive-foreground">
-          {state.workItemsSetupError}
-        </p>
+        <div className="shrink-0 border-b border-border bg-card px-3 py-2 text-destructive-foreground">
+          <ErrorNotice error={state.workItemsSetupError} words={words} />
+        </div>
       )}
       {state.workItemsSetup && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
@@ -59,7 +61,7 @@ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
 export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded }: {
-  view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: string | null;
+  view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   historyBusy: boolean;
   answers: TicketsState['answered'];
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
@@ -68,7 +70,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   contributionPage?: TicketsState['workItemsContributionPage'];
   contributionPlan?: WorkItemsContributionPlanReply | null;
   contribution?: WorkItemsContributionReply | null;
-  contributionOpenError?: string | null;
+  contributionOpenError?: WorkItemsError | null;
   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
   snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
@@ -103,7 +105,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
       case 'recorded': return fill(words.workItemsRecordRecorded, { commit: record.shortCommit || record.commit.slice(0, 7) });
       case 'noChange': return words.workItemsRecordNoChange;
       case 'superseded': return words.workItemsRecordSuperseded;
-      case 'notRecorded': return fill(words.workItemsRecordNotRecorded, { reason: record.reason });
+      case 'notRecorded': return null;
     }
   })();
   // The open copy, not the page's selection: it stays the same while history or
@@ -340,7 +342,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {view.checkout && <CheckoutNote checkout={view.checkout} words={words} className="mb-3" />}
-        {setupError && <p role="alert" className="mb-3 break-words text-xs text-destructive-foreground">{setupError}</p>}
+        {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} /></div>}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
@@ -349,10 +351,11 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             </Button>
           </div>
         )}
-        {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
-        {recordText && (
+        {error && <div className="mb-3"><ErrorNotice error={error} words={words} /></div>}
+        {(recordText || record?.status === 'notRecorded') && (
           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-            <p className="min-w-0 flex-1 break-words">{recordText}</p>
+            {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
+            {record?.status === 'notRecorded' && <div className="w-full"><ErrorNotice error={record.reason} words={words} /></div>}
             {record?.status === 'recorded' && record.warning && (
               <p role="alert" className="w-full break-words text-xs">{record.warning}</p>
             )}
@@ -427,7 +430,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
               {canComment && <Button size="sm" onClick={recoverLock}>{words.workItemsLockRecover}</Button>}
-              {unrecorded.lock.error && <p role="alert" className="w-full break-words text-xs">{unrecorded.lock.error}</p>}
+              {unrecorded.lock.error && <div className="w-full text-xs"><ErrorNotice error={unrecorded.lock.error} words={words} /></div>}
               {!canComment && <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>}
             </div>}
             {unrecorded.paths.length > 0 && <p className="text-xs text-muted-foreground">{words.workItemsRecordUnrecordedHint}</p>}
@@ -440,7 +443,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 {unrecorded.manual.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
               </ul>
             </div>}
-            {unrecorded.error && <p role="alert" className="break-words text-xs">{fill(words.workItemsRecordRecoveryError, { reason: unrecorded.error })}</p>}
+            {unrecorded.error && <ErrorNotice error={unrecorded.error} words={words} />}
             {(unrecorded.paths.length > 0 || inspectOpen) && canComment && <div className="flex flex-wrap gap-2">
               {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" onClick={recordNow}>{words.workItemsRecordNow}</Button>}
               <Button size="sm" onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
@@ -465,7 +468,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
         </div>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {view.comparisonError && <div className="space-y-2">
-          <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>
+          <ErrorNotice error={view.comparisonError} words={words} />
           {view.comparisonIdentity && <GitIdentity context={context} words={words} />}
         </div>}
         {reply?.status === 'recorded' && (
@@ -474,7 +477,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             {reply.needs_recovery && <p>{words.workItemsCommentRecovery}</p>}
           </div>
         )}
-        {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
+        {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-xs">{words.workItemsCommentUncertain}</p><ErrorNotice error={reply.error} words={words} /></div>}
         {goalItem && goalPage && <div className="mb-3">
           <WorkItemsGoalView key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem}
             pin={goalPin || undefined} words={words} signedIn={canComment} busy={goalBusy}
@@ -547,7 +550,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 onClick={() => setRequirementOpen(true)}>{words.workItemsRequirementAdd}</Button>
             )}
             {detail.definition?.kind === 'goal' && !hasRequirement && detail.requirementError && (
-              <p role="status" className="text-sm">{fill(words.workItemsRequirementUnavailable, { reason: detail.requirementError })}</p>
+              <ErrorNotice error={detail.requirementError} words={words} role="status" />
             )}
             {requirementOpen && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && (
               <WorkItemRequirementForm view={view} pin={detail.editTarget} words={words} canWrite={canWrite}
@@ -575,7 +578,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                   className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-sm" />
                 <p id="work-item-contribution-folder-hint" className="text-xs text-muted-foreground">{words.workItemsContributionFolderHint}</p>
                 {(plan?.status === 'pending' || (contributionPlanRequest && !plan)) && <p role="status" className="text-sm">{words.workItemsContributionPlanning}</p>}
-                {plan?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{fill(words.workItemsContributionRefused, { reason: plan.error })}</Notice.Message></Notice>}
+                {plan?.status === 'refused' && <ErrorNotice error={plan.error} words={words} />}
                 {plan?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
                 <div className="flex flex-wrap gap-2">
                   <Button type="submit" size="sm" variant="primary"
@@ -593,7 +596,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 </div>
               </form>
             )}
-            {contributionOpenError && <Notice variant="destructive"><Notice.Message>{contributionOpenError}</Notice.Message></Notice>}
+            {contributionOpenError && <ErrorNotice error={contributionOpenError} words={words} />}
             {started?.status === 'pending' && <p role="status" className="text-sm">{words.workItemsContributionStarting}</p>}
             {started?.status === 'started' && (
               <div role="status" data-work-items-contribution-result className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2">
@@ -603,7 +606,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 <Button size="sm" onClick={openContributionWindow}>{words.workItemsContributionOpen}</Button>
               </div>
             )}
-            {started?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{fill(words.workItemsContributionRefused, { reason: started.error })}</Notice.Message></Notice>}
+            {started?.status === 'refused' && <ErrorNotice error={started.error} words={words} />}
             {started?.status === 'refused' && started.identity && (
               <GitIdentity context={context} words={words} />
             )}
@@ -687,7 +690,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 {detail.locations.map(location => <li key={`${location.reference}/${location.tip}`}>
                   <p className="break-all font-mono text-xs">{location.reference}</p>
                   <p className="break-all font-mono text-xs text-muted-foreground">{location.tip}</p>
-                  {location.error && <p className="break-words text-xs">{location.error}</p>}
+                  {location.error && <ErrorNotice error={location.error} words={words} />}
                 </li>)}
               </ul>
             </section>
@@ -708,7 +711,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
               {reply?.status === 'refused' && <div className="space-y-2">
-                <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>
+                <ErrorNotice error={reply.error} words={words} />
                 {reply.identity && <GitIdentity context={context} words={words} />}
               </div>}
                 <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>

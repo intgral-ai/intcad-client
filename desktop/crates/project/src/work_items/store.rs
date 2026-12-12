@@ -132,6 +132,8 @@ pub struct Found {
     pub source: Source,
     pub item: Option<Item>,
     pub error: Option<String>,
+    /// The typed situation that belongs with `error`; `Changed` when there is none.
+    pub error_situation: super::Situation,
 }
 
 /// A local or fetched ref.
@@ -636,6 +638,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(format!("no definition at `{path}`")),
+                error_situation: super::Situation::ProjectUnusable,
             },
             Ok(Some(bytes)) => match format::parse_item(&bytes) {
                 Ok(item) if item.id == id => Found {
@@ -644,6 +647,7 @@ impl WorkItems {
                     source,
                     item: Some(item),
                     error: None,
+                    error_situation: super::Situation::Changed,
                 },
                 Ok(item) => Found {
                     ref_name: ref_name.into(),
@@ -654,6 +658,7 @@ impl WorkItems {
                         "the definition's id `{}` does not match the ref's `{id}`",
                         item.id
                     )),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
                 Err(error) => Found {
                     ref_name: ref_name.into(),
@@ -661,6 +666,7 @@ impl WorkItems {
                     source,
                     item: None,
                     error: Some(error.to_string()),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
             },
             Err(error) => Found {
@@ -669,6 +675,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(error.to_string()),
+                error_situation: super::Situation::of_git(&error),
             },
         }
     }

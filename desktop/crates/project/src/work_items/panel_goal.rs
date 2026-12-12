@@ -57,14 +57,14 @@ pub enum GoalPublication {
     },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// Set only for Git's missing-author-identity refusal; the page offers the one form.
         identity: bool,
     },
     /// Do not retry this confirmation. Inspect the exact proposed commit in local history.
     Uncertain {
         receipt: GoalReceipt,
-        error: String,
+        error: super::PageError,
     },
 }
 
@@ -104,7 +104,7 @@ pub struct GoalReviewJob {
 /// Return to the native panel after observing the live checkout and account.
 pub struct GoalReviewCompletion {
     pub(super) request: Request,
-    pub(super) result: Result<Review, String>,
+    pub(super) result: Result<Review, super::PageError>,
 }
 
 /// One consumed affirmative decision. The worker may write candidate objects
@@ -211,7 +211,7 @@ impl GoalReviewJob {
     pub fn unavailable(self) -> GoalReviewCompletion {
         GoalReviewCompletion {
             request: self.request,
-            result: Err("the goal review worker is unavailable".into()),
+            result: Err(super::PageError::new(super::Situation::Unknown, "the goal review worker is unavailable")),
         }
     }
 }
@@ -251,7 +251,7 @@ fn complete_local(git: &Git) -> Result<(), GitError> {
     Ok(())
 }
 
-fn review(git: &Git, request: &Request) -> Result<Review, String> {
+fn review(git: &Git, request: &Request) -> Result<Review, super::PageError> {
     let inspect = || -> Result<Review, CheckError> {
         complete_local(git)?;
         let reference = WorkItems::task_ref_for(&request.item);
@@ -311,7 +311,7 @@ fn review(git: &Git, request: &Request) -> Result<Review, String> {
                 .is_some_and(|check| check.result == CheckResult::Pass);
         Ok(Review { view, checkout })
     };
-    inspect().map_err(|error| error.to_string())
+    inspect().map_err(|error| super::PageError::of_check(&error))
 }
 
 fn require_unchecked(git: &Git, reference: &str) -> Result<(), GitError> {
@@ -623,11 +623,15 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
 }
 
 pub(super) fn refused(error: impl Into<String>) -> GoalPublication {
-    GoalPublication::Refused { error: error.into(), identity: false }
+    GoalPublication::Refused { error: super::PageError::refused(error), identity: false }
 }
 
-fn refused_error(error: &impl ToString, identity: bool) -> GoalPublication {
-    GoalPublication::Refused { error: error.to_string(), identity }
+fn refused_error(error: &CheckError, identity: bool) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::of_check(error), identity }
+}
+
+fn refused_git(error: &GitError, identity: bool) -> GoalPublication {
+    GoalPublication::Refused { error: super::PageError::of_git(error), identity }
 }
 
 fn prepare(git: &Git, review: Review) -> Result<PreparedClosure, GoalPublication> {
@@ -732,7 +736,7 @@ pub(super) fn publish_with_ack(
     prepared: PreparedClosure,
     receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
 ) -> GoalPublication {
-    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused_error(&error, error.is_identity()))
+    publish_inner(git, prepared, receive).unwrap_or_else(|error| refused_git(&error, error.is_identity()))
 }
 
 fn publish_inner(
@@ -782,19 +786,21 @@ fn publish_inner(
     Ok(match outcome {
         Err(DefinitionRefError::BeforeCommit(_)) if stale().unwrap_or(false) => GoalPublication::Stale,
         Err(DefinitionRefError::BeforeCommit(error)) => GoalPublication::Refused {
-            error: error.to_string(),
+            error: super::PageError::of_git(&error),
             identity: error.is_identity(),
         },
         Err(DefinitionRefError::PossiblyCommitted(error)) => GoalPublication::Uncertain {
             receipt,
-            error: error.to_string(),
+            error: super::PageError::interrupted(error.to_string()),
         },
         Ok(()) if exact_ref(&read, reference, &receipt.commit).unwrap_or(false) => {
             GoalPublication::Recorded { receipt }
         }
         Ok(()) => GoalPublication::Uncertain {
             receipt,
-            error: "Git acknowledged publication but its exact goal ref could not be verified".into(),
+            error: super::PageError::interrupted(
+                "Git acknowledged publication but its exact goal ref could not be verified",
+            ),
         },
     })
 }
@@ -839,7 +845,7 @@ fn exact_additions(git: &Git, parent: &str, commit: &str, mut paths: [&str; 2]) 
 
 /// Read goal history from an exact local commit, without changing anything.
 /// Use off the render thread and correlate the result with the requested tip.
-pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, String> {
+pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
     let read = || -> Result<Vec<GoalClosure>, CheckError> {
         format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
         let git = Git::open(root)?.bounded_history(false);
@@ -866,7 +872,7 @@ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalC
         }
         Ok(receipts)
     };
-    read().map_err(|error| error.to_string())
+    read().map_err(|error| super::PageError::of_check(&error))
 }
 
 fn read_closure(
@@ -1077,7 +1083,8 @@ mod tests {
 
         super::super::git::set_test_history_command_cost(Duration::from_secs(2));
         let error = review(&git.bounded_history(false), &request).err().unwrap();
-        assert_eq!(error, "reading the project history took too long; try again");
+        assert_eq!(error.situation, crate::work_items::Situation::Slow);
+        assert_eq!(error.details, "reading the project history took too long; try again");
         super::super::git::set_test_history_command_cost(Duration::ZERO);
         std::fs::remove_dir_all(root).unwrap();
     }

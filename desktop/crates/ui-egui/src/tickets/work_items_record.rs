@@ -12,8 +12,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use intcad_project::work_items::{
-    DiscardConfirmation, DiscardOutcome, Git, Lock, Presence, Recovery, RecoveryArchive,
-    RestoreConflict, RestoreOutcome, WorkItems, discard_publication_archive,
+    DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
+    RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
     unrecorded_changes,
 };
@@ -33,7 +33,7 @@ pub struct InspectEntry {
 #[derive(Clone, Debug, Serialize)]
 pub struct LockNotice {
     pub pid: Option<u32>,
-    pub error: Option<String>,
+    pub error: Option<PageError>,
 }
 
 /// What an interrupted checked-out publication left for the person to see.
@@ -65,7 +65,7 @@ pub struct State {
     /// An unfinished delivery waiting for the person's explicit discard confirmation.
     pub discard_confirm: Option<DiscardConfirmation>,
     pub inspect: Option<Vec<InspectEntry>>,
-    pub error: Option<String>,
+    pub error: Option<PageError>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
     pub lock: Option<LockNotice>,
     /// A checked-out publication this scan finished or restored.
@@ -170,15 +170,17 @@ pub fn tick(app: &mut SolveApp) {
                 match store.recover() {
                     Ok(_) => None,
                     Err(error) => {
-                        state.error = Some(error.to_string());
-                        Some(LockNotice { pid, error: Some(error.to_string()) })
+                        let error = PageError::of_store(&error);
+                        state.error = Some(error.clone());
+                        Some(LockNotice { pid, error: Some(error) })
                     }
                 }
             }
         }
         Err(error) => {
-            state.error = Some(error.to_string());
-            Some(LockNotice { pid: None, error: Some(error.to_string()) })
+            let error = PageError::new(Situation::Busy, error.to_string());
+            state.error = Some(error.clone());
+            Some(LockNotice { pid: None, error: Some(error) })
         }
     };
     #[cfg(feature = "test-support")]
@@ -198,9 +200,10 @@ pub fn tick(app: &mut SolveApp) {
                 outcomes
             }
             Err(error) => {
-                state.error = Some(error.to_string());
+                let error = PageError::of_store(&error);
+                state.error = Some(error.clone());
                 if let Some(notice) = lock.as_mut() {
-                    notice.error = Some(error.to_string());
+                    notice.error = Some(error);
                 }
                 Vec::new()
             }
@@ -324,40 +327,47 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
     if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
         return Err("the Work Items selection is no longer current".into());
     }
+    app.tickets.work_items_record.error = None;
     if !crate::save_job::panel_write_allowed(app) {
         let error = if kind == "ticket_work_items_lock_recover" {
             "sign in to recover Work Items writes".to_string()
         } else {
             "sign in to record saved Work Items changes".to_string()
         };
+        let error = PageError::refused(error);
         app.tickets.work_items_record.error = Some(error.clone());
-        return Err(error);
+        return Err(error.details);
     }
     let result = match kind {
         "ticket_work_items_recovery_force" => force_recovery(app),
         "ticket_work_items_recovery_restore"
         | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
-        "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
-        "ticket_work_items_record_now" => crate::save_job::record_now(app),
+        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(PageError::refused),
+        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(PageError::refused),
         "ticket_work_items_record_inspect" => inspect(app),
         "ticket_work_items_lock_recover" => recover_lock(app),
-        _ => Err(format!("unknown Work Items record action {kind}")),
+        _ => Err(PageError::refused(format!("unknown Work Items record action {kind}"))),
     };
-    if let Err(error) = &result {
-        // The page has no request/response channel for these routes; the banner's error line is
-        // the one place a native refusal can be read.
-        app.tickets.work_items_record.error = Some(error.clone());
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // The page has no request/response channel for these routes; the banner's error line
+            // is the one place a native refusal can be read.
+            app.tickets.work_items_record.error = Some(error.clone());
+            Err(error.details)
+        }
     }
-    result
 }
 
 /// Restore a saved adoption archive, keep the work-tree bytes, or discard an unfinished delivery.
 /// A design open with unsaved edits refuses every write through the same window guard as delivery.
-fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let id = action.get("action").and_then(Value::as_str).ok_or("no recovery archive")?;
-    let git = Git::open(&root).map_err(|error| error.to_string())?;
+fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+    let id = action.get("action").and_then(Value::as_str)
+        .ok_or_else(|| PageError::refused("no recovery archive"))?;
+    let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
     let live_guard = || -> Result<(), String> {
         if crate::save_job::save_in_progress_within(app, &root)
             || app.save_record.busy()
@@ -394,13 +404,14 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             }).collect::<std::collections::BTreeMap<_, _>>()
         });
         let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || live_guard())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| PageError::of_action(&error))?;
         match outcome {
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
-                app.tickets.work_items_record.error = Some(
-                    "The current file differs from the archive's base. Confirm replacing it with the saved version.".into(),
+                let error = PageError::refused(
+                    "The current file differs from the archive's base. Confirm replacing it with the saved version.",
                 );
+                app.tickets.work_items_record.error = Some(error.clone());
                 return Ok(());
             }
             RestoreOutcome::Restored { paths } => {
@@ -415,7 +426,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     } else if kind == "ticket_work_items_recovery_discard" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
         let outcome = discard_publication_archive(&git, id, confirm, || live_guard())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| PageError::of_action(&error))?;
         match outcome {
             DiscardOutcome::ConfirmationRequired { action, paths } => {
                 app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
@@ -426,7 +437,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             }
         }
     } else {
-        keep_recovery_archive(&git, id).map_err(|error| error.to_string())?;
+        keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
     changed(app);
     tick(app);
@@ -434,12 +445,13 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
 }
 
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
-fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
     let waited = app.tickets.work_items_record.deferred_since
         .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30));
     if !waited {
-        return Err("Recovery has not waited 30 seconds for the save or file load".into());
+        return Err(PageError::refused("Recovery has not waited 30 seconds for the save or file load"));
     }
     if crate::save_job::save_in_progress_within(app, &root)
         || app.save_record.busy()
@@ -456,15 +468,16 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
 
 /// The page's **Recover** action for the writer-lock banner. `recover` takes the guard and proves
 /// the marker stale under it; a live writer's lock is refused, never retired.
-fn recover_lock(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
+fn recover_lock(app: &mut SolveApp) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+    let store = WorkItems::open(&root).map_err(|error| PageError::of_store(&error))?;
     if let Err(error) = store.recover() {
-        let message = error.to_string();
-        app.tickets.work_items_record.error = Some(message.clone());
+        let error = PageError::of_store(&error);
+        app.tickets.work_items_record.error = Some(error.clone());
         changed(app);
         tick(app);
-        return Err(message);
+        return Err(error);
     }
     changed(app);
     tick(app);
@@ -474,14 +487,15 @@ fn recover_lock(app: &mut SolveApp) -> Result<(), String> {
 /// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
 /// reread the banner, then show each path's committed and current blob. No object is written: the
 /// current bytes are hashed without `-w`.
-fn inspect(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
+fn inspect(app: &mut SolveApp) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused("the open design is not in a project"))?;
+    let store = WorkItems::open(&root).map_err(|error| PageError::of_store(&error))?;
     let git = store.git();
     // Recovery may turn an unfinished journal into "saved changes not recorded"; the rescan must
     // happen before the path list is read, or Inspect would act on a stale, empty banner.
     if journal_exists(git) {
-        store.recover().map_err(|error| error.to_string())?;
+        store.recover().map_err(|error| PageError::of_store(&error))?;
         changed(app);
         tick(app);
     }
@@ -489,10 +503,10 @@ fn inspect(app: &mut SolveApp) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    let branch = git.branch().map_err(|error| error.to_string())?;
+    let branch = git.branch().map_err(|error| PageError::of_git(&error))?;
     let base = git
         .resolve(&format!("refs/heads/{branch}"))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| PageError::of_git(&error))?;
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {
         let base = git.blob(&base, &path).ok().flatten().and_then(|bytes| hash_bytes(git, &bytes));

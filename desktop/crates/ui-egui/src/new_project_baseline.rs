@@ -143,19 +143,25 @@ impl Baseline {
     /// Apply the previewed initialization. A missing identity is written with
     /// `git config --local` only; the global configuration is never changed. With an existing
     /// baseline and no pending project files, this only writes the identity.
-    pub fn confirm(&mut self) -> Result<Applied, String> {
+    pub fn confirm(&mut self) -> Result<Applied, intcad_project::work_items::PageError> {
         if self.applied.is_some() {
             return Ok(self.applied.clone().expect("checked above"));
         }
         let Some(plan) = self.plan.clone() else {
-            return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
+            return Err(intcad_project::work_items::PageError::refused(
+                self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()),
+            ));
         };
         if !self.identity_valid() && self.needs_identity {
-            return Err("a Git name and email must not contain control characters or line breaks".into());
+            return Err(intcad_project::work_items::PageError::refused(
+                "a Git name and email must not contain control characters or line breaks",
+            ));
         }
         if self.identity_only() {
             if plan.create_repository {
-                return Err("this project has no Git repository yet; set up version history first".into());
+                return Err(intcad_project::work_items::PageError::refused(
+                    "this project has no Git repository yet; set up version history first",
+                ));
             }
             // An identity save never reads HEAD or the current branch, so it works on a detached
             // HEAD. The normal and identity-only forms share this path.
@@ -163,7 +169,7 @@ impl Baseline {
             let email = self.email.trim().to_string();
             WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
                 self.reload();
-                error.to_string()
+                intcad_project::work_items::PageError::of_store(&error)
             })?;
             self.needs_identity = false;
             self.confirm_error = None;
@@ -176,16 +182,19 @@ impl Baseline {
             return Ok(applied);
         }
         if self.identity_mode {
-            return Err("this action only sets a Git name and email; it never creates a project-files commit".into());
+            return Err(intcad_project::work_items::PageError::refused(
+                "this action only sets a Git name and email; it never creates a project-files commit",
+            ));
         }
         if self.branch_required() {
-            return Err(
-                "check out a branch before committing the project files; a detached HEAD has no branch to advance"
-                    .into(),
-            );
+            return Err(intcad_project::work_items::PageError::refused(
+                "check out a branch before committing the project files; a detached HEAD has no branch to advance",
+            ));
         }
         if !plan.create_repository && !plan.create_baseline && !self.needs_identity {
-            return Err("this project already has version history".into());
+            return Err(intcad_project::work_items::PageError::refused(
+                "this project already has version history",
+            ));
         }
         let identity = if self.needs_identity {
             Some((self.name.trim().to_string(), self.email.trim().to_string()))
@@ -200,10 +209,10 @@ impl Baseline {
             // The repository may now exist with no baseline; show its current state so a retry
             // works instead of repeating the stale preview.
             self.reload();
-            error.to_string()
+            intcad_project::work_items::PageError::of_store(&error)
         })?;
-        let branch = store.git().branch().map_err(|error| error.to_string())?;
-        let commit = store.git().resolve("HEAD").map_err(|error| error.to_string())?;
+        let branch = store.git().branch().map_err(|error| intcad_project::work_items::PageError::of_git(&error))?;
+        let commit = store.git().resolve("HEAD").map_err(|error| intcad_project::work_items::PageError::of_git(&error))?;
         self.needs_identity = false;
         self.confirm_error = None;
         let applied = Applied { branch, commit, identity_saved: false };
@@ -274,7 +283,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 crate::tickets::work_items_setup_changed(app, None);
             }
             Err(error) => {
-                baseline.confirm_error = Some(error.clone());
+                baseline.confirm_error = Some(error.details.clone());
                 baseline.scroll_to_confirm_error = true;
                 // An identity-only failure wrote nothing into the repository or its baseline,
                 // so the panel state stays as it was. Any other attempt may have made a

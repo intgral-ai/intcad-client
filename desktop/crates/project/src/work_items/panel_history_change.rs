@@ -104,7 +104,7 @@ pub enum DeliveryChangeOutcome {
     Stale,
     Limited,
     Refused {
-        error: String,
+        error: super::PageError,
         /// Set only for Git's missing-author-identity refusal; the page offers the one form.
         identity: bool,
     },
@@ -112,13 +112,13 @@ pub enum DeliveryChangeOutcome {
     Uncertain {
         target: String,
         commit: String,
-        error: String,
+        error: super::PageError,
     },
 }
 
 pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
     DeliveryChangeOutcome::Refused {
-        error: error.into(),
+        error: super::PageError::refused(error),
         identity: false,
     }
 }
@@ -131,8 +131,17 @@ impl From<GitError> for DeliveryChangeOutcome {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::Limited,
-            GitError::Identity(message) => Self::Refused { error: format!("Git has no author identity: {message}"), identity: true },
-            _ => refused(error.to_string()),
+            GitError::Identity(message) => Self::Refused {
+                error: super::PageError::new(
+                    super::Situation::Identity,
+                    format!("Git has no author identity: {message}"),
+                ),
+                identity: true,
+            },
+            _ => DeliveryChangeOutcome::Refused {
+                error: super::PageError::of_git(&error),
+                identity: false,
+            },
         }
     }
 }
@@ -588,7 +597,10 @@ fn prepare(
             if deliver::has_inverse_delta(&read, &commit, &request.commit).map_err(
                 |error| match error {
                     deliver::DeliveryError::Git(error) => DeliveryChangeOutcome::from(error),
-                    _ => refused(error.to_string()),
+                    _ => DeliveryChangeOutcome::Refused {
+                        error: super::PageError::new(super::Situation::from(&error), error.to_string()),
+                        identity: error.is_identity(),
+                    },
                 },
             )? => {}
         _ => {
@@ -860,13 +872,15 @@ fn publish_with_ack(
         Err(DefinitionRefError::PossiblyCommitted(error)) => Uncertain {
             target,
             commit,
-            error: error.to_string(),
+            error: super::PageError::interrupted(error.to_string()),
         },
         Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
         Ok(()) => Uncertain {
             target,
             commit,
-            error: "Git acknowledged publication but the exact ref could not be verified".into(),
+            error: super::PageError::interrupted(
+                "Git acknowledged publication but the exact ref could not be verified",
+            ),
         },
     })
 }
