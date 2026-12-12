@@ -11,6 +11,7 @@ pub mod check;
 pub mod contribution;
 pub mod deliver;
 pub mod format;
+pub mod gate;
 pub mod git;
 mod git_history_process;
 pub mod integrate;
@@ -53,6 +54,7 @@ pub use contribution::{
 };
 pub use deliver::{Confirm, Delivery, History};
 pub use format::{Event, FormatError, Item, Link};
+pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};
 pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};

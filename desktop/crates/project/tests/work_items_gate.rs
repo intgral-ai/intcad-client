@@ -115,10 +115,6 @@ impl Project {
             .unwrap();
         (commit, tree)
     }
-
-    fn tree_of(&self, commit: &str) -> String {
-        self.git.commit_tree(commit).unwrap()
-    }
 }
 
 fn message(subject: &str, trailers: &str) -> String {
@@ -555,6 +551,87 @@ fn a_waiver_for_a_requirement_the_decision_does_not_resolve_does_not_count() {
 }
 
 #[test]
+fn an_agent_choice_stays_agent_written_after_a_person_edits_the_decision() {
+    let project = Project::new("agent-choice-edit");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, tree) = project.candidate(
+        &goal_tip,
+        &[
+            item_change(&requirement),
+            ("Bracket.sc".into(), Some(box_design(20, 30, 41))),
+        ],
+    );
+    let agent_choice = decision(&[REQUIREMENT], Some(waiver(&tree, &[REQUIREMENT])));
+    project.task(DECISION, &project.base, &agent_choice, agent());
+    // A person edits an unrelated member later. The latest change is human, but the choice
+    // itself was introduced by the agent and must not become a waiver.
+    let mut renamed = agent_choice.clone();
+    renamed.title = "Which bracket, reviewed".into();
+    project.advance(DECISION, &[item_change(&renamed)], human());
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report.requirements[0].1, gate::RequirementVerdict::Miss);
+    assert!(!report.satisfied);
+}
+
+#[test]
+fn a_waiver_on_a_remote_ref_does_not_count() {
+    let project = Project::new("remote-waiver");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, tree) = project.candidate(
+        &goal_tip,
+        &[
+            item_change(&requirement),
+            ("Bracket.sc".into(), Some(box_design(20, 30, 41))),
+        ],
+    );
+    let decision = decision(&[REQUIREMENT], Some(waiver(&tree, &[REQUIREMENT])));
+    let tree = project
+        .git
+        .tree_from(Some(&project.base), &[item_change(&decision)])
+        .unwrap();
+    let commit = project
+        .git
+        .commit_object(&tree, std::slice::from_ref(&project.base), "remote decision\n")
+        .unwrap();
+    project
+        .git
+        .text(&[
+            "update-ref",
+            "refs/remotes/origin/task/decision-1",
+            &commit,
+        ])
+        .unwrap();
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report.requirements[0].1, gate::RequirementVerdict::Miss);
+    assert!(!report.satisfied);
+}
+
+#[test]
+fn a_malformed_decision_blocks() {
+    let project = Project::new("malformed-decision");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let mut broken = decision(&[REQUIREMENT], None);
+    broken.extra.insert("choice".into(), json!({}));
+    project.task(DECISION, &project.base, &broken, human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&requirement)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report.open_decisions, vec![DECISION.to_string()]);
+    assert!(!report.satisfied);
+}
+
+#[test]
 fn a_candidate_whose_goal_definition_dropped_a_requirement_is_unsatisfied() {
     let project = Project::new("dropped");
     let first = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
@@ -703,6 +780,23 @@ fn an_unparseable_decision_mentioning_the_goal_blocks() {
     let goal_tip = project.task(GOAL, &project.base, &goal, human());
     let raw = format!("{{\"v\": 1, \"id\": \"{DECISION}\", \"note\": \"{GOAL}\"");
     project.task_bytes(DECISION, &project.base, raw.as_bytes(), human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&requirement)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report.open_decisions, vec![DECISION.to_string()]);
+    assert!(!report.satisfied);
+}
+
+#[test]
+fn a_decision_with_a_mismatched_id_mentioning_the_goal_blocks() {
+    let project = Project::new("mismatched-decision");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let mut wrong = decision(&[REQUIREMENT], None);
+    wrong.id = "other-decision".into();
+    project.task(DECISION, &project.base, &wrong, human());
     let (candidate, _) = project.candidate(&goal_tip, &[item_change(&requirement)]);
 
     let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();

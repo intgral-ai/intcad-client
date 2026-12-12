@@ -79,6 +79,8 @@ const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
 const VOLUME_ENGINE: &str = "bf8988db47105666e33d29a5fad32d4d95d857db";
 /// The outer-envelope check method: one self-contained box's axis-aligned bounding box.
 pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+/// A manual requirement has no measurable method; this names only that fact.
+pub const MANUAL_METHOD: &str = "intcad.manual";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -310,7 +312,7 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
     Ok(resolved)
 }
 
-fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
+pub(super) fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
     let git = Git::open(root)?.exact_local_objects();
     if git.is_partial_clone()? {
         return Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into()));
@@ -333,7 +335,7 @@ pub(super) fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>,
         }).collect()
 }
 
-fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError> {
+pub(super) fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError> {
     if git.has_history_budget() {
         return Ok(git.history_blob(blob)?);
     }
@@ -352,7 +354,7 @@ fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -
     compute_volume(git, candidate, item, requirement, single_box_volume)
 }
 
-fn read_definition_at(
+pub(super) fn read_definition_at(
     git: &Git, candidate: &str, id: &str,
 ) -> Result<(format::Item, Vec<u8>), CheckError> {
     let invalid = |message: &str| CheckError::Format(message.to_string());
@@ -449,9 +451,9 @@ pub fn measure_constraint(
                     paths: Vec::new(),
                     requirements,
                     selection: Value::String("whole_design".into()),
-                    method: ENVELOPE_METHOD.into(),
+                    method: MANUAL_METHOD.into(),
                     version: VOLUME_ENGINE.into(),
-                    units: "mm".into(),
+                    units: String::new(),
                 },
                 measured: None,
                 extents_mm: None,
@@ -593,14 +595,26 @@ fn goal_box_volume(bytes: &[u8]) -> Result<f64, String> {
 }
 
 fn require_single_box(doc: &solidcraft_engine::doc::Document) -> Result<(), String> {
-    use solidcraft_engine::doc::FeatureKind;
-    if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
-        || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
-        || !matches!(doc.features.as_slice(), [feature] if !feature.suppressed && matches!(feature.kind, FeatureKind::Box { .. }))
-    {
-        return Err("the local volume method only covers a self-contained single box".into());
+    if single_box_shape(doc) {
+        Ok(())
+    } else {
+        Err("the local volume method only covers a self-contained single box".into())
     }
-    Ok(())
+}
+
+fn require_envelope_single_box(doc: &solidcraft_engine::doc::Document) -> Result<(), String> {
+    if single_box_shape(doc) {
+        Ok(())
+    } else {
+        Err("the local envelope method only covers a design with one box feature".into())
+    }
+}
+
+fn single_box_shape(doc: &solidcraft_engine::doc::Document) -> bool {
+    use solidcraft_engine::doc::FeatureKind;
+    doc.links.is_empty() && doc.parts.is_empty() && doc.components.is_empty()
+        && doc.occurrences.is_empty() && doc.configs.is_empty() && doc.marker.is_none()
+        && matches!(doc.features.as_slice(), [feature] if !feature.suppressed && matches!(feature.kind, FeatureKind::Box { .. }))
 }
 
 fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
@@ -610,7 +624,7 @@ fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
 fn single_box_envelope(bytes: &[u8]) -> Result<[f64; 3], String> {
     let doc = solidcraft_io::read_design(bytes)
         .map_err(|_| "the pinned blob is not a readable native design".to_string())?;
-    require_single_box(&doc)?;
+    require_envelope_single_box(&doc)?;
     measure_box_extents(doc)
 }
 

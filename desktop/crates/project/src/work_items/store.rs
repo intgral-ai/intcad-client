@@ -191,6 +191,7 @@ impl Discovery {
     pub fn divergent(&self) -> bool {
         self.tips().len() > 1
     }
+
     /// The errors reported at any tip.
     pub fn errors(&self) -> Vec<String> {
         self.found
@@ -288,6 +289,12 @@ impl WorkItems {
     /// The repository this store reads.
     pub fn git(&self) -> &Git {
         &self.git
+    }
+
+    /// A store over an already-opened handle. Read-only checks such as the evidence gate use
+    /// this so they can reuse the exact-local handle they already verified.
+    pub(super) fn from_git(git: Git) -> Self {
+        Self { git }
     }
 
     pub(super) fn exact_local_reads(self) -> Result<Self, StoreError> {
@@ -1819,16 +1826,10 @@ impl WorkItems {
         tip: &str,
     ) -> Result<(), StoreError> {
         let path = Item::path(requirement);
-        let last = self
-            .git
-            .text(&["log", "-1", "--format=%H", tip, "--", path.as_str()])?;
-        if last.is_empty() {
+        let Some(last) = latest_definition_commit(&self.git, tip, &path)? else {
             return Ok(());
-        }
-        let message = self
-            .git
-            .text(&["log", "-1", "--format=%B", last.as_str()])?;
-        if actor_of_commit(&message).is_some_and(|actor| actor.is_agent()) {
+        };
+        if commit_is_agent_authored(&self.git, &last)? {
             return Err(StoreError::Refused(
                 "this requirement's latest definition was written by an agent; a person must confirm it"
                     .into(),
@@ -1870,6 +1871,23 @@ impl WorkItems {
     pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
         action::recover(&self.git).map_err(StoreError::Action)
     }
+}
+
+/// The commit that last changed one definition path at `revision`, when it has one.
+pub(super) fn latest_definition_commit(
+    git: &Git,
+    revision: &str,
+    path: &str,
+) -> Result<Option<String>, GitError> {
+    let last = git.text(&["log", "-1", "--format=%H", revision, "--", path])?;
+    Ok((!last.is_empty()).then_some(last))
+}
+
+/// Whether a commit's final trailers attribute it to an agent. The check reads the commit
+/// message, never the author Git configuration.
+pub(super) fn commit_is_agent_authored(git: &Git, commit: &str) -> Result<bool, GitError> {
+    let message = git.text(&["log", "-1", "--format=%B", commit])?;
+    Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
 }
 
 fn task_ref(id: &str) -> String {
