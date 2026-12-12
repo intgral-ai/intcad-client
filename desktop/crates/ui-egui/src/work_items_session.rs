@@ -491,7 +491,14 @@ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, Bind
 /// Admit work for a binding, checking the live window context immediately.
 pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
     let live = context(app);
-    app.work_items_session.admit(binding, &live)
+    admit_with(app, binding, &live)
+}
+
+/// Admit work against a window context captured by the caller (a delayed approval or
+/// completion). `live` can only come from [`context`]; a context that the window has moved past
+/// is refused, so a cached one can never re-admit an older binding.
+pub fn admit_with(app: &SolveApp, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
+    app.work_items_session.admit(binding, live)
 }
 
 /// End a conversation, freeing the one session slot in this window.
