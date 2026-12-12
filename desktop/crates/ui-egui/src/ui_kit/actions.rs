@@ -117,6 +117,28 @@ fn styled_button(ui: &Ui, label: egui::WidgetText, tone: ButtonTone) -> egui::Bu
     egui::Button::new(label.color(appearance.ink)).fill(appearance.fill).stroke(appearance.stroke)
 }
 
+/// Primary fills can match the native focus stroke. Keep a separate, contrasting ring outside
+/// the button so keyboard focus stays visible without changing the button's layout or fill.
+fn paint_primary_focus(ui: &Ui, response: &Response) {
+    if !response.enabled() || !response.has_focus() {
+        return;
+    }
+    let t = Tokens::get();
+    // The gap separates the ring from the button fill. Maximize its least contrast against
+    // the surrounding surfaces instead; toasts also use the panel fill.
+    let surfaces = [t.dialog_body, t.dialog_footer, t.panel];
+    let contrast = |ink| surfaces.into_iter().map(|surface| crate::theme::contrast_ratio(ink, surface)).fold(f64::INFINITY, f64::min);
+    let ink = [t.text, t.on_accent, t.form_primary, t.tab_on_fill_dark].into_iter().fold(t.form_ink, |best, ink| {
+        if contrast(ink) > contrast(best) { ink } else { best }
+    });
+    ui.painter().rect_stroke(
+        response.rect.expand(t.space_2),
+        f32::from(t.control_radius) + t.space_2,
+        egui::Stroke::new(t.space_2, ink),
+        egui::StrokeKind::Outside,
+    );
+}
+
 /// Icon action inside an existing rectangle. Tokens: `form_icon_inset, text, text_dim; icon palette`.
 pub(crate) fn icon_button_at(ui: &mut Ui, rect: egui::Rect, icon: &str, label: &str) -> Response {
     icon_button_colored(ui, rect, icon, label, None)
@@ -369,6 +391,9 @@ fn action_button(ui: &mut Ui, label: &str, kind: Action, look: &ActionLook, padd
         )
     });
     t.button_bevel(ui, &response, false);
+    if matches!(tone, ButtonTone::Primary) {
+        paint_primary_focus(ui, &response);
+    }
     pointer_on_hover(ui, &response);
     let key = match kind {
         Action::Ok => "dialog:ok",
@@ -557,7 +582,11 @@ fn button_widget(label: egui::WidgetText, options: Button) -> impl egui::Widget 
             Button::SmallSelected => styled_button(ui, label, ButtonTone::Selected).small(),
             _ => styled_button(ui, label, ButtonTone::Normal),
         };
-        ui.add(widget)
+        let response = ui.add(widget);
+        if matches!(options, Button::Primary) {
+            paint_primary_focus(ui, &response);
+        }
+        response
     }
 }
 
@@ -630,6 +659,7 @@ pub(crate) fn wide_primary_button(ui: &mut Ui, label: &str) -> Response {
         })
         .inner;
     t.button_bevel(ui, &response, false);
+    paint_primary_focus(ui, &response);
     pointer_on_hover(ui, &response);
     response
 }
