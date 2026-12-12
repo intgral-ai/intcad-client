@@ -446,6 +446,7 @@ impl Comparison {
         }
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
+        integration.bind_actor(actor);
         self.choices_locked = true;
         let result = (|| {
             for conflict in integration.conflicts()? {

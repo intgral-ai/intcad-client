@@ -1,5 +1,6 @@
 //! Isolated integration of one contribution into a target, with explicit per-path choices.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -248,6 +249,11 @@ fn publish_task_with_review(
     if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
         return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
     }
+    if actor.is_agent() {
+        require_agent_task_topology(&git, &review.source_ref, &review.target_ref, &review.source, &review.target)?;
+        let target_tree = git.commit_tree(&review.target)?;
+        require_agent_work_record_provenance(&git, &review.tree, &target_tree)?;
+    }
     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
     publish(
         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
@@ -273,6 +279,8 @@ pub struct Integration {
     lock: Option<Lock>,
     finished: bool,
     preserve: bool,
+    /// Whether this integration was opened for an agent, which restricts conflict choices.
+    agent: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -355,6 +363,7 @@ impl Integration {
             lock: Some(lock),
             finished: false,
             preserve: false,
+            agent: false,
         };
         let admin = owned_worktree(&integration.git, &integration.worktree)?;
         #[cfg(test)]
@@ -454,6 +463,7 @@ impl Integration {
             source: record.source, source_tip: record.source_tip,
             target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
             registration: Some(record.registration), last_snapshot: Some(record.snapshot),
+            agent: false,
         };
         integration.verify_registration()?;
         if check_live_refs {
@@ -476,6 +486,12 @@ impl Integration {
             self.item = Some(item.into());
         }
         Ok(())
+    }
+
+    /// Record whether this integration was opened for an agent. An agent may not choose how a
+    /// `.intcad` path is resolved; Work Items records change only through the app's own writes.
+    pub(crate) fn bind_actor(&mut self, actor: &Actor) {
+        self.agent = actor.is_agent();
     }
 
     fn checkpoint_path(&self) -> PathBuf {
@@ -578,6 +594,11 @@ impl Integration {
         choice: Choice,
     ) -> Result<Vec<Conflict>, IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         let conflicts = self.conflicts()?;
         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
@@ -637,6 +658,11 @@ impl Integration {
     /// worktree or feeding them through a text filter.
     pub(super) fn stage_validated_model(&mut self, path: &str, mode: &str, bytes: &[u8]) -> Result<(), IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         if !matches!(mode, "100644" | "100755")
             || !self.conflicts()?.iter().any(|conflict| conflict.path == path && conflict.stages.iter().any(|entry| entry.mode == mode))
@@ -685,6 +711,11 @@ impl Integration {
             if parsed.id != item {
                 return Err(IntegrationError::Invalid("the candidate definition has a different work item id".into()));
             }
+        }
+        if actor.is_agent() {
+            require_agent_task_topology(&self.git, &self.source, &self.target, &self.source_tip, &self.target_tip)?;
+            let target_tree = self.git.commit_tree(&self.target_tip)?;
+            require_agent_work_record_provenance(&self.git, &tree, &target_tree)?;
         }
         let mut parents = vec![self.target_tip.clone()];
         if self.base != self.source_tip {
@@ -775,6 +806,212 @@ impl Drop for Integration {
             let _ = self.close();
         }
     }
+}
+
+/// Whether a path belongs to the app's own project settings and Work Items records.
+fn is_intcad_path(path: &str) -> bool {
+    path == ".intcad" || path.starts_with(".intcad/")
+}
+
+/// The item id a `.intcad/work-items/<id>/...` path names.
+fn work_record_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(".intcad/work-items/")?;
+    let (id, tail) = rest.split_once('/')?;
+    (!id.is_empty()
+        && !id.contains('/')
+        && !tail.is_empty()
+        && format::safe_id(id).is_ok())
+    .then_some(id)
+}
+
+/// Every blob under `.intcad/work-items` in one tree, by path and exact mode/blob.
+fn work_record_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad/work-items",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the Work Items tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a Work Items tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid Work Items tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid Work Items tree metadata".into(),
+            ));
+        };
+        if kind != "blob" || !path.starts_with(".intcad/work-items/") {
+            continue;
+        }
+        entries.insert(path.into(), (mode.into(), object.into()));
+    }
+    Ok(entries)
+}
+
+fn item_definition(
+    git: &Git,
+    tip: &str,
+    id: &str,
+) -> Result<(format::Item, Vec<u8>), IntegrationError> {
+    let path = format::Item::path(id);
+    let bytes = git.blob(tip, &path)?.ok_or_else(|| {
+        IntegrationError::Invalid(format!("`{id}` has no definition at {tip}"))
+    })?;
+    let item = format::parse_item(&bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if item.id != id {
+        return Err(IntegrationError::Invalid(format!(
+            "`{path}` is not the definition of `{id}`"
+        )));
+    }
+    Ok((item, bytes))
+}
+
+/// An agent's integration may only bring Work Items record bytes that are exactly the current
+/// definition on the record's own task branch. Existing records stay in place; an agent cannot
+/// forge or rewrite one through a conflict choice or a contribution commit.
+fn require_agent_work_record_provenance(
+    git: &Git,
+    candidate_tree: &str,
+    target_tree: &str,
+) -> Result<(), IntegrationError> {
+    let candidate = work_record_entries(git, candidate_tree)?;
+    let target = work_record_entries(git, target_tree)?;
+    let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+    let paths: std::collections::BTreeSet<&String> =
+        candidate.keys().chain(target.keys()).collect();
+    for path in paths {
+        let candidate_entry = candidate.get(path);
+        if candidate_entry == target.get(path) {
+            continue;
+        }
+        let Some(entry) = candidate_entry else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot delete Work Items record `{path}`"
+            )));
+        };
+        let Some(id) = work_record_id(path) else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot introduce Work Items record `{path}`"
+            )));
+        };
+        if !owning.contains_key(id) {
+            let reference = format!("refs/heads/task/{id}");
+            let Some(tip) = git.ref_target(&reference)? else {
+                return Err(IntegrationError::Invalid(format!(
+                    "automatic integration cannot introduce `{path}`; `{reference}` does not exist"
+                )));
+            };
+            owning.insert(id.into(), work_record_entries(git, &tip)?);
+        }
+        if owning[id].get(path) != Some(entry) {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The task topology an agent may integrate. A contribution goes only to the task it was copied
+/// from; a child ticket's task goes only to its parent goal; and a goal's task goes only to the
+/// delivery target the goal recorded, as a review-only candidate.
+fn require_agent_task_topology(
+    git: &Git,
+    source_ref: &str,
+    target_ref: &str,
+    source_tip: &str,
+    target_tip: &str,
+) -> Result<(), IntegrationError> {
+    let general = || {
+        IntegrationError::Invalid(
+            "an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal".into(),
+        )
+    };
+    if let Some(target_id) = target_ref.strip_prefix("refs/heads/task/") {
+        if target_id.is_empty()
+            || target_id.contains('/')
+            || format::safe_id(target_id).is_err()
+        {
+            return Err(general());
+        }
+        let contribution = format!("refs/heads/work/{target_id}/");
+        if let Some(branch) = source_ref.strip_prefix(&contribution)
+            && !branch.is_empty()
+            && !branch.contains('/')
+        {
+            return Ok(());
+        }
+        let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+            return Err(general());
+        };
+        if source_id.is_empty()
+            || source_id.contains('/')
+            || source_id == target_id
+            || format::safe_id(source_id).is_err()
+        {
+            return Err(general());
+        }
+        let (target_item, _) = item_definition(git, target_tip, target_id)?;
+        let (source_item, _) = item_definition(git, source_tip, source_id)?;
+        let is_child = source_item.kind == "ticket"
+            && source_item
+                .links
+                .iter()
+                .any(|link| link.rel == "parent" && link.id == target_id);
+        if target_item.kind != "goal" || !is_child {
+            return Err(general());
+        }
+        return Ok(());
+    }
+
+    let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    };
+    if source_id.is_empty() || source_id.contains('/') || format::safe_id(source_id).is_err() {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let (source_item, source_bytes) = item_definition(git, source_tip, source_id)?;
+    if source_item.kind != "goal" {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let recorded = super::kinds::goal(&source_bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?
+        .delivery_target;
+    if recorded.as_deref() != Some(target_ref) {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

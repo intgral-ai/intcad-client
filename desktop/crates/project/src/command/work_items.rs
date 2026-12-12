@@ -1126,6 +1126,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         let target = optional_text("target")?.ok_or_else(|| bad(ID, "missing `target`"))?;
         work_items::integrate::Integration::start(&root, source, target)
     }.map_err(|error| bad(ID, error.to_string()))?;
+    integration.bind_actor(&actor);
     integration.bind_review_item(item).map_err(|error| bad(ID, error.to_string()))?;
     let initial = integration.conflicts().map_err(|error| bad(ID, error.to_string()))?;
     for path in choices.keys() {
