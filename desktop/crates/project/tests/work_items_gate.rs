@@ -1081,6 +1081,36 @@ fn a_partial_clone_is_refused() {
 }
 
 #[test]
+fn a_shallow_or_promisor_repository_cannot_evaluate_evidence() {
+    let project = Project::new("incomplete-evidence");
+    let goal = goal_with(&[]);
+    let tip = project.task(GOAL, &project.base, &goal, human());
+    let report = gate::evaluate(&project.git, GOAL, &tip).unwrap();
+    assert!(report.satisfied, "{:?}", report.reasons());
+
+    std::fs::write(project.git.git_dir().join("shallow"), format!("{tip}\n")).unwrap();
+    let error = gate::evaluate(&project.git, GOAL, &tip).unwrap_err();
+    assert!(
+        error.to_string().contains("shallow"),
+        "a shallow repository has incomplete evidence: {error}"
+    );
+    std::fs::remove_file(project.git.git_dir().join("shallow")).unwrap();
+
+    let marker = project
+        .git
+        .git_dir()
+        .join("objects/pack/pack-unavailable.promisor");
+    std::fs::write(&marker, []).unwrap();
+    let error = gate::evaluate(&project.git, GOAL, &tip).unwrap_err();
+    assert!(
+        error.to_string().contains("promisor"),
+        "a promisor pack has incomplete evidence: {error}"
+    );
+    std::fs::remove_file(marker).unwrap();
+    assert!(gate::evaluate(&project.git, GOAL, &tip).unwrap().satisfied);
+}
+
+#[test]
 fn a_candidate_not_on_the_goal_branch_is_refused() {
     let project = Project::new("off-branch");
     let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));

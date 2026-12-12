@@ -1087,6 +1087,8 @@ pub fn close_goal(
         Some(format::event_bytes(&closure).map_err(WorkItemsError::Format)?),
     ));
     let message = format!("Work Items: close goal\n\n{}", actor.trailers());
+    #[cfg(any(test, feature = "test-support"))]
+    store::test_hooks::before_closure_commit();
     let commit = store::commit_reviewed(&git, &reference, &goal_tip, &changes, &message)?;
     Ok(GoalClosed {
         commit: commit.commit,

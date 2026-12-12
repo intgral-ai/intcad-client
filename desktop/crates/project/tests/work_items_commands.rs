@@ -4231,6 +4231,81 @@ fn an_agent_integrates_a_child_ticket_into_its_parent_goal_through_commands() {
 }
 
 #[test]
+fn an_agent_cannot_publish_a_review_a_person_froze() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let task = format!("refs/heads/task/{item}");
+    let base = git.resolve(&task).unwrap();
+    let work = format!(
+        "refs/heads/work/{item}/{}",
+        intcad_project::work_items::format::new_id()
+    );
+    let tree = git
+        .tree_from(Some(&base), &[("notes.txt".into(), Some(b"person\n".to_vec()))])
+        .unwrap();
+    let source = git
+        .commit_object(&tree, &[base.clone()], "person contribution\n")
+        .unwrap();
+    git.text(&["update-ref", &work, &source]).unwrap();
+    let review = command::execute(
+        &mut session,
+        &human,
+        "work_item.integrate",
+        &json!({"source": work, "target": task, "item": item}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        committed_actor(&git, review["commit"].as_str().unwrap()),
+        Some(human_actor("alice")),
+        "the frozen review belongs to the person"
+    );
+    let before = git.resolve(&task).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate_publish",
+        &json!({
+            "item": item, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("an agent can only publish a review it froze"),
+        "{refused}"
+    );
+    assert_eq!(git.resolve(&task).unwrap(), before, "nothing landed");
+    let published = command::execute(
+        &mut session,
+        &human,
+        "work_item.integrate_publish",
+        &json!({
+            "item": item, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(published["commit"], review["commit"]);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn integration_command_resumes_only_the_named_checkpoint() {
     let (path, mut session) = project();
     let host = signed_in("fixture");

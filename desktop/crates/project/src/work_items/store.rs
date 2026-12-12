@@ -2119,9 +2119,10 @@ pub mod test_hooks {
         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CLOSURE_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
-    /// Run once, after the command loaded an item and before it calls the store edit.
+    /// Run once, after a command loaded an item and before it calls the store edit.
     pub fn set_before_edit_load(hook: Box<dyn FnOnce()>) {
         BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
     }
@@ -2129,6 +2130,19 @@ pub mod test_hooks {
     #[allow(dead_code)]
     pub(crate) fn before_edit_load() {
         let hook = BEFORE_EDIT_LOAD.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run once, immediately before the gated goal closure commit.
+    pub fn set_before_closure_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CLOSURE_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn before_closure_commit() {
+        let hook = BEFORE_CLOSURE_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
             hook();
         }

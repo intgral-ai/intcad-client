@@ -1135,6 +1135,101 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
     );
 }
 
+#[test]
+fn a_promisor_pack_blocks_delivery_before_publication() {
+    let project = Project::new("delivery-promisor");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let main_before = project.git.ref_target("refs/heads/main").unwrap();
+    let marker = project
+        .git
+        .git_dir()
+        .join("objects/pack/pack-unavailable.promisor");
+    std::fs::write(&marker, []).unwrap();
+    let refused = deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("promisor"),
+        "delivery must fail closed on incomplete evidence: {refused}"
+    );
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        main_before,
+        "nothing is published before the evidence prerequisite holds"
+    );
+    std::fs::remove_file(marker).unwrap();
+    deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn closure_revalidates_its_inputs_under_the_writer_lock() {
+    let project = Project::new("closure-revalidate");
+    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let requirement_reference = WorkItems::task_ref_for(VOLUME);
+    let requirement_tip = project.git.resolve(&requirement_reference).unwrap();
+    let requirement_path = Item::path(VOLUME);
+    let root = project.root.clone();
+    intcad_project::work_items::set_test_before_closure_commit(Box::new(move || {
+        let git = Git::open(&root).unwrap();
+        let bytes = git
+            .blob(&requirement_tip, &requirement_path)
+            .unwrap()
+            .unwrap();
+        let mut item = format::parse_item(&bytes).unwrap();
+        item.title = "A concurrent person's revision".into();
+        let tree = git
+            .tree_from(
+                Some(&requirement_tip),
+                &[(requirement_path, Some(format::item_bytes(&item).unwrap()))],
+            )
+            .unwrap();
+        let moved = git
+            .commit_object(&tree, &[requirement_tip.clone()], "concurrent edit\n")
+            .unwrap();
+        git
+            .text(&["update-ref", &requirement_reference, &moved, &requirement_tip])
+            .unwrap();
+    }));
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("the Work Items evidence changed during closure"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        goal_tip,
+        "a refused closure records nothing"
+    );
+    assert!(
+        project
+            .store
+            .events_at(GOAL, &goal_tip)
+            .unwrap()
+            .iter()
+            .all(|event| event.kind != "goal_closure"),
+        "no closure claim lands"
+    );
+}
+
 mod check {
     pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
     pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
