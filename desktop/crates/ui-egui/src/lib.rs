@@ -873,6 +873,9 @@ pub struct SolveApp {
     pub dfm_review: dfm_review::State,
     /// The project's part tickets as last read, and what the tickets view was last told.
     pub tickets: tickets::State,
+    /// The one assistant conversation this window may bind to a goal and an editing copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_session: work_items_session::WindowWork,
     /// The folder the last project was made in, offered as the next one's location.
     pub(crate) last_project_folder: Option<String>,
     /// The 3D mouse: which device, its reading, and the calibration window.
@@ -1070,6 +1073,8 @@ impl SolveApp {
             dfm_chat: dfm_chat::State::default(),
             dfm_review: dfm_review::State::default(),
             tickets: tickets::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_session: work_items_session::WindowWork::default(),
             last_project_folder: None,
             space_mouse: Default::default(),
             file_load: file_load::FileLoad::default(),

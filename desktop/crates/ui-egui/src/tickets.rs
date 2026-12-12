@@ -424,6 +424,8 @@ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
     contribution::account_changed(&mut app.tickets);
     crate::save_job::clear_record_state(app);
+    // An explicit sign-out or switch moves the bound conversation's generation now.
+    crate::work_items_session::tick(app);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1535,6 +1537,9 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    // A change of account, project or checkout moves the window generation while a session
+    // waits, so the next admission sees it.
+    crate::work_items_session::tick(app);
     if let Some(paths) = app.tickets.reload_paths.take() {
         reload_after_delivery(app, &paths);
     }
