@@ -1276,30 +1276,31 @@ fn run_definition_protocol(
 }
 
 // Git commands spawned by the current thread, used by tests that bound an operation's cost.
-// Debug builds only: a release build has no counter and no per-spawn work.
-#[cfg(debug_assertions)]
+// Compiled only for the crate's unit tests and the `test-support` feature; an ordinary build
+// has no counter, no public test API and no per-spawn work.
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static GIT_SPAWN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The number of Git commands this thread spawned since the last reset.
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn git_spawn_count() -> usize {
     GIT_SPAWN_COUNT.with(std::cell::Cell::get)
 }
 
 /// Reset this thread's Git command counter.
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn reset_git_spawn_count() {
     GIT_SPAWN_COUNT.with(|count| count.set(0));
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 fn count_git_spawn() {
     GIT_SPAWN_COUNT.with(|count| count.set(count.get() + 1));
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn count_git_spawn() {}
 
 /// The installed Git version.

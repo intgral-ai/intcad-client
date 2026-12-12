@@ -21,6 +21,9 @@ const SET_DELIVERY_TARGET: &str = "only a person sets a goal's delivery target";
 /// The refusal for an agent changing a requirement that already limits the work.
 const CONFIRMED_REQUIREMENT: &str =
     "an agent cannot change a confirmed requirement; open a decision";
+/// The refusal for any actor turning a confirmed requirement back into a proposal.
+const CONFIRMED_TO_PENDING: &str =
+    "a confirmed requirement cannot become pending; remove it from the goal instead";
 /// The refusal for an agent removing a requirement from a goal.
 const REMOVE_GOAL_REQUIREMENT: &str = "only a person can remove a goal's requirement";
 /// The refusal for an agent detaching a ticket from its goal.
@@ -139,11 +142,39 @@ fn authorize_create(actor: &Actor, kind: &str, after: &[u8]) -> Result<(), Refus
 }
 
 fn authorize_edit(actor: &Actor, before: &[u8], after: &[u8]) -> Result<(), Refusal> {
+    refuse_confirmed_to_pending(before, after)?;
     if actor.is_agent() {
         authorize_agent_edit(before, after)
     } else {
         authorize_human_edit(before, after)
     }
+}
+
+/// A confirmed requirement is a standard, not a proposal. Turning it back into a pending one
+/// would silently remove its constraint for every goal that links it; a person must confirm it
+/// again instead.
+fn refuse_confirmed_to_pending(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
+    let Ok(before_item) = parse_item(before) else {
+        return Ok(());
+    };
+    let Ok(after_item) = parse_item(after) else {
+        return Ok(());
+    };
+    if before_item.kind != "requirement" || after_item.kind != "requirement" {
+        return Ok(());
+    }
+    let Ok(before_spec) = kinds::requirement(before) else {
+        return Ok(());
+    };
+    let Ok(after_spec) = kinds::requirement(after) else {
+        return Ok(());
+    };
+    if before_spec.state == RequirementState::Confirmed
+        && after_spec.state == RequirementState::Pending
+    {
+        return Err(refusal(CONFIRMED_TO_PENDING));
+    }
+    Ok(())
 }
 
 /// An agent may edit a pending requirement, add goal links, and refine an open decision, but it

@@ -1264,8 +1264,8 @@ fn a_small_goal_evaluation_stays_within_the_command_budget() {
         &second_ticket,
         &[item_change(&passing), item_change(&missing)],
     );
-    let decision = decision(&[SECOND], Some(waiver(&tree, &[SECOND])));
-    project.task(DECISION, &project.base, &decision, human());
+    let first_decision = decision(&[SECOND], Some(waiver(&tree, &[SECOND])));
+    project.task(DECISION, &project.base, &first_decision, human());
 
     intcad_project::work_items::git::reset_git_spawn_count();
     let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();

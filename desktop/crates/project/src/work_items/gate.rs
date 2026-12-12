@@ -101,24 +101,31 @@ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, Ch
             "`refs/heads/task/{goal}` does not exist; the goal has no branch to verify"
         )));
     };
-    let Some(tip_goal) = &goal_task.item else {
-        return Err(CheckError::Format(
-            "the goal branch definition cannot be read".into(),
-        ));
+    // An unreadable goal ref is reported through `unreadable_items`; it blocks the gate rather
+    // than turning the whole evaluation into an error. Its tip requires are unknown, so the
+    // dropped-requirement check has nothing to compare and the report stays unsatisfied.
+    let tip_requires = if goal_task.unreadable() {
+        BTreeSet::new()
+    } else {
+        let Some(tip_goal) = &goal_task.item else {
+            return Err(CheckError::Format(
+                "the goal branch definition cannot be read".into(),
+            ));
+        };
+        if tip_goal.kind != "goal" {
+            return Err(CheckError::Format(format!(
+                "`{goal}` is not a goal at its branch tip"
+            )));
+        }
+        requires_set(tip_goal)
     };
-    if tip_goal.kind != "goal" {
-        return Err(CheckError::Format(format!(
-            "`{goal}` is not a goal at its branch tip"
-        )));
-    }
-    if !is_ancestor(&git, &goal_task.tip, &candidate)? {
+    if !goal_task.unreadable() && !is_ancestor(&git, &goal_task.tip, &candidate)? {
         return Err(CheckError::Format(
             "the candidate is not on the goal branch".into(),
         ));
     }
 
     let candidate_requires = requires(&candidate_goal);
-    let tip_requires = requires_set(tip_goal);
     let unreadable_items: Vec<String> = tasks
         .iter()
         .filter(|task| task.unreadable())
@@ -225,7 +232,9 @@ impl GateReport {
             reasons.push(format!("decision {id} is open"));
         }
         for id in &self.unreadable_items {
-            reasons.push(format!("work item {id} cannot be read"));
+            reasons.push(format!(
+                "work item {id} cannot be read; repair or remove the branch task/{id}"
+            ));
         }
         if self.confirmed_requirements == 0 {
             reasons.push("the goal has no confirmed requirement".into());
@@ -244,18 +253,29 @@ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), C
     Ok((item, bytes))
 }
 
-/// Every local task ref, read exactly once. A missing or non-regular item file is kept as an
-/// unreadable entry rather than silently skipped.
+/// Every local Work Item ref, read exactly once. Only single-component, safe ids are items; a
+/// non-commit tip or a missing/non-regular item file is kept as an unreadable entry rather than
+/// silently skipped or returned as an error.
 fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
     let mut tasks = Vec::new();
     for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
         let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
             continue;
         };
-        if id.is_empty() {
+        if id.is_empty() || id.contains('/') || format::safe_id(&id).is_err() {
             continue;
         }
         let path = Item::path(&id);
+        if git.object_kind(&tip)?.as_deref() != Some("commit") {
+            tasks.push(LocalTask {
+                id,
+                tip,
+                blob: None,
+                bytes: None,
+                item: None,
+            });
+            continue;
+        }
         let Some((mode, blob)) = git.tree_entry(&tip, &path)? else {
             tasks.push(LocalTask {
                 id,
@@ -430,12 +450,7 @@ fn candidate_waivers(
             continue;
         }
         let path = Item::path(&task.id);
-        let Some(introducer) =
-            choice_introducer(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)?
-        else {
-            continue;
-        };
-        if store::commit_is_agent_authored(git, &introducer)? {
+        if !choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)? {
             continue;
         }
         for requirement in &waiver.requirements {
@@ -454,66 +469,163 @@ fn candidate_waivers(
     Ok(waivers)
 }
 
-/// Only the commits that changed the definition path, newest first, up to `limit + 1`. The extra
-/// entry distinguishes "at most limit" from "more history exists".
-fn path_history(
+/// One path-changing commit and the exact mode/blob after the change.
+struct PathVersion {
+    commit: String,
+    mode: String,
+    blob: String,
+}
+
+/// The commits that changed the definition path, from the plain path-limited log (never
+/// `--first-parent`). `--raw -m` gives each commit's resulting blob without a per-commit
+/// `ls-tree`, and shows a merge against every parent. At most `limit + 1` commits are returned so
+/// the caller can distinguish "at most limit" from "more history exists".
+fn path_versions(
     git: &Git,
     tip: &str,
     path: &str,
     limit: usize,
-) -> Result<Vec<String>, CheckError> {
+) -> Result<Vec<PathVersion>, CheckError> {
     let count = format!("--max-count={}", limit.saturating_add(1));
-    let log = git.text(&["log", "--no-show-signature", "--first-parent", "--format=%H", &count, tip, "--", path])?;
-    let mut commits = Vec::new();
-    for line in log.split_whitespace() {
-        if line.len() != tip.len() || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(CheckError::Format(
-                "the commit history has an invalid commit id".into(),
-            ));
+    let log = git.text(&[
+        "log",
+        "--no-show-signature",
+        "--no-abbrev",
+        "--raw",
+        "-m",
+        "--no-renames",
+        "--format=%H",
+        &count,
+        tip,
+        "--",
+        path,
+    ])?;
+    let mut versions = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current: Option<String> = None;
+    for line in log.lines() {
+        if line.starts_with(':') {
+            let Some(commit) = current.clone() else {
+                continue;
+            };
+            if !seen.insert(commit.clone()) {
+                continue;
+            }
+            let metadata = line.split('\t').next().unwrap_or("");
+            let fields: Vec<&str> = metadata.split_whitespace().collect();
+            if fields.len() < 5 {
+                return Err(CheckError::Format(
+                    "could not read the changed definition path".into(),
+                ));
+            }
+            let blob = fields[3];
+            if blob.len() != tip.len() || !blob.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(CheckError::Format(
+                    "the path history has an invalid blob id".into(),
+                ));
+            }
+            versions.push(PathVersion {
+                commit,
+                mode: fields[1].into(),
+                blob: blob.into(),
+            });
+        } else {
+            let line = line.trim();
+            if line.len() == tip.len() && line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                current = Some(line.to_string());
+            }
         }
-        commits.push(line.to_string());
     }
-    Ok(commits)
+    Ok(versions)
 }
 
-/// The commit that introduced the current choice on the decision's first-parent history. A later
-/// edit that keeps the same choice does not move the attribution back to the chooser.
-fn choice_introducer(
+fn zero_blob(blob: &str) -> bool {
+    !blob.is_empty() && blob.bytes().all(|byte| byte == b'0')
+}
+
+fn regular_mode(mode: &str) -> bool {
+    matches!(mode, "100644" | "100755")
+}
+
+/// Whether every path-changing commit whose decision choice equals the current choice is
+/// person-authored (or unattributed). A side-branch agent choice merged by a person is still an
+/// agent choice; the plain path-limited log keeps the side commit visible.
+fn choice_is_person_made(
     git: &Git,
     tip: &str,
     path: &str,
     decision: &str,
     choice: &kinds::Choice,
     limit: usize,
-) -> Result<Option<String>, CheckError> {
-    let commits = path_history(git, tip, path, limit)?;
-    if commits.is_empty() || commits.len() > limit {
-        return Ok(None);
+) -> Result<bool, CheckError> {
+    let versions = path_versions(git, tip, path, limit)?;
+    if versions.is_empty() || versions.len() > limit {
+        return Ok(false);
     }
-    let mut introducer = None;
-    for commit in commits {
-        let Some((mode, blob)) = git.tree_entry(&commit, path)? else {
-            break;
-        };
-        if !matches!(mode.as_str(), "100644" | "100755") {
-            break;
+    let mut matched = false;
+    for version in versions {
+        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
+            continue;
         }
-        let bytes = check::read_object(git, &blob)?;
+        let bytes = check::read_object(git, &version.blob)?;
         let Ok(item) = format::parse_item(&bytes) else {
-            break;
+            continue;
         };
         if item.id != decision || item.kind != "decision" {
-            break;
+            continue;
         }
         let Ok(spec) = kinds::decision(&bytes) else {
-            break;
+            continue;
         };
         if spec.choice.as_ref() != Some(choice) {
-            break;
+            continue;
         }
-        introducer = Some(commit);
+        matched = true;
+        if store::commit_is_agent_authored(git, &version.commit)? {
+            return Ok(false);
+        }
     }
-    Ok(introducer)
+    Ok(matched)
+}
+
+enum PriorConfirmation {
+    Never,
+    Confirmed,
+    TooLong,
+}
+
+/// Whether any version of a pending requirement on its path history was Confirmed. A requirement
+/// that a raw, legacy or forged commit flips from confirmed to pending must not silently stop
+/// constraining the goal.
+fn prior_confirmation(
+    git: &Git,
+    tip: &str,
+    path: &str,
+    limit: usize,
+) -> Result<PriorConfirmation, CheckError> {
+    let versions = path_versions(git, tip, path, limit)?;
+    if versions.len() > limit {
+        return Ok(PriorConfirmation::TooLong);
+    }
+    for version in versions {
+        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
+            continue;
+        }
+        let bytes = check::read_object(git, &version.blob)?;
+        let Ok(item) = format::parse_item(&bytes) else {
+            continue;
+        };
+        if item.kind != "requirement" {
+            continue;
+        }
+        let Ok(spec) = kinds::requirement(&bytes) else {
+            continue;
+        };
+        if spec.state == RequirementState::Confirmed {
+            return Ok(PriorConfirmation::Confirmed);
+        }
+    }
+    Ok(PriorConfirmation::Never)
 }
 
 enum OlderDefinition {
@@ -529,16 +641,16 @@ fn older_definition(
     path: &str,
     candidate_blob: &str,
 ) -> Result<OlderDefinition, CheckError> {
-    let commits = path_history(git, tip, path, MAX_HISTORY)?;
-    for commit in commits.iter().take(MAX_HISTORY) {
-        let Some((mode, blob)) = git.tree_entry(commit, path)? else {
-            continue;
-        };
-        if matches!(mode.as_str(), "100644" | "100755") && blob == candidate_blob {
+    let versions = path_versions(git, tip, path, MAX_HISTORY)?;
+    for version in versions.iter().take(MAX_HISTORY) {
+        if regular_mode(&version.mode)
+            && !zero_blob(&version.blob)
+            && version.blob == candidate_blob
+        {
             return Ok(OlderDefinition::Found);
         }
     }
-    if commits.len() > MAX_HISTORY {
+    if versions.len() > MAX_HISTORY {
         Ok(OlderDefinition::TooLong)
     } else {
         Ok(OlderDefinition::NotFound)
@@ -626,7 +738,17 @@ fn requirement_verdict(
     }
 
     if spec.state == RequirementState::Pending {
-        return Ok((RequirementVerdict::Pending, None));
+        let verdict = match prior_confirmation(git, &task.tip, &path, MAX_HISTORY)? {
+            PriorConfirmation::Never => RequirementVerdict::Pending,
+            PriorConfirmation::Confirmed => RequirementVerdict::Malformed(
+                "this requirement was confirmed and is now pending; a person must confirm it again"
+                    .into(),
+            ),
+            PriorConfirmation::TooLong => {
+                RequirementVerdict::Malformed("requirement history too long to verify".into())
+            }
+        };
+        return Ok((verdict, None));
     }
     let Some(introduced) = store::latest_definition_commit(git, &task.tip, &path)? else {
         return Ok((
@@ -748,15 +870,11 @@ mod tests {
                 .commit_object(&tree, std::slice::from_ref(&tip), "edit\n")
                 .unwrap();
         }
-        assert_eq!(
-            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
-            false,
+        assert!(
+            !choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
             "more path history than the limit must not count"
         );
-        assert_eq!(
-            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap(),
-            true
-        );
+        assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap());
         let _ = std::fs::remove_dir_all(root);
     }
 }
