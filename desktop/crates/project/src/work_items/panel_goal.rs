@@ -888,6 +888,7 @@ fn gate_event(report: &GateReport) -> Value {
                 RequirementVerdict::Uncovered(_) => ("uncovered", None),
                 RequirementVerdict::Pending => ("pending", None),
                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None),
+                RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None),
                 RequirementVerdict::Malformed(_) => ("malformed", None),
             };
             let mut object = json!({"id": id, "verdict": name});

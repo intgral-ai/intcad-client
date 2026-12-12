@@ -36,6 +36,10 @@ pub enum RequirementVerdict {
     Pending,
     /// The candidate does not carry the requirement definition at all.
     NotInCandidate,
+    /// The candidate carries the requirement, but no local `task/<requirement>` branch defines
+    /// it. Legacy embedded requirements were written onto the goal branch; they stay read-only
+    /// here until the migration makes their own branch.
+    MissingTaskBranch,
     /// The definition cannot be trusted: unreadable, malformed, shadowed or agent-written.
     Malformed(String),
 }
@@ -260,6 +264,9 @@ impl GateReport {
                 }
                 RequirementVerdict::NotInCandidate => {
                     reasons.push(format!("requirement {id} is not in the candidate"));
+                }
+                RequirementVerdict::MissingTaskBranch => {
+                    reasons.push(format!("requirement {id} has no task branch"));
                 }
                 RequirementVerdict::Malformed(text) => {
                     reasons.push(format!("requirement {id} is malformed: {text}"));
@@ -751,7 +758,7 @@ fn requirement_verdict(
     };
 
     let Some(task) = tasks.iter().find(|task| task.id == requirement) else {
-        return Ok((RequirementVerdict::NotInCandidate, None));
+        return Ok((RequirementVerdict::MissingTaskBranch, None));
     };
     if task.unreadable() {
         return Ok((
