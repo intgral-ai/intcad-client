@@ -385,8 +385,8 @@ impl DeliveryResultModelJob {
 }
 
 fn local_read(git: &Git) -> Result<Git> {
-    // The snapshot classifies every delivered file; its 30 s budget needs the command room of
-    // the old 512-command view scan (the goal review's 129-command cap is for a different job).
+    // The snapshot classifies every delivered file; its 60 s budget needs the wider command
+    // room (the goal review's command cap is for a different job).
     let git = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
     if git.is_partial_clone()? {
         return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
@@ -576,7 +576,7 @@ fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
 /// becomes reported_unverified for that row; the inventory and header keep
 /// their strict whole-view limits.
 fn evidence_row_git(git: &Git, limits: &EvidenceLimits) -> Git {
-    // No nested 5 s cap: a slow spawn must fail only at the whole view's 30 s deadline.
+    // No nested per-command cap: a slow spawn must fail only at the whole view's 60 s deadline.
     git.bounded_reads(limits.until, EVIDENCE_ROW_COMMANDS)
 }
 

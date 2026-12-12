@@ -214,6 +214,51 @@ pub struct DeliveryChangeConfirmCompletion {
     pub(super) _flight: Arc<()>,
 }
 
+/// One owner-admitted delivery change publication. It keeps the single delivery flight until the
+/// owner has reconciled its result, so no preview or second confirmation can start meanwhile.
+pub struct DeliveryChangePublicationJob {
+    pub(super) git: Git,
+    pub(super) request: Request,
+    pub(super) prepared: Option<Prepared>,
+    pub(super) flight: Arc<()>,
+}
+
+pub struct DeliveryChangePublicationCompletion {
+    pub(super) request: Request,
+    pub(super) result: DeliveryChangeOutcome,
+    pub(super) _flight: Arc<()>,
+}
+
+impl DeliveryChangePublicationJob {
+    pub(super) fn new(git: Git, request: Request, prepared: Prepared, flight: Arc<()>) -> Self {
+        Self { git, request, prepared: Some(prepared), flight }
+    }
+
+    pub fn run(mut self) -> DeliveryChangePublicationCompletion {
+        let prepared = self.prepared.take().expect("one admitted delivery publication");
+        DeliveryChangePublicationCompletion {
+            request: self.request,
+            result: publish(&self.git, prepared),
+            _flight: self.flight,
+        }
+    }
+
+    /// The worker stopped after admission. If it had a commit to publish, the ref or checkout may
+    /// have changed; report that as uncertain instead of a success or a safe retry.
+    pub fn unavailable(&self) -> DeliveryChangePublicationCompletion {
+        let target = self.request.target.clone();
+        let result = match self.prepared.as_ref().and_then(|prepared| prepared.commit.clone()) {
+            Some(commit) => DeliveryChangeOutcome::Uncertain {
+                target,
+                commit,
+                error: super::PageError::incomplete("the delivery publication worker stopped"),
+            },
+            None => DeliveryChangeOutcome::NoChange,
+        };
+        DeliveryChangePublicationCompletion { request: self.request.clone(), result, _flight: self.flight.clone() }
+    }
+}
+
 impl DeliveryChangeConfirmCompletion {
     /// The local branch this confirmation will publish to, for the owner's live guard.
     pub fn target(&self) -> &str {
@@ -846,6 +891,9 @@ fn publish_with_ack(
         return Ok(Stale);
     }
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+    // The publication below uses the caller's unbounded handle, not this bounded read handle.
+    // Its repository-fact cache may predate the lock, so clear it on the handle that publishes.
+    git.clear_facts();
     write_admission(&read, &request.target, until)?;
     let Some(commit) = commit else {
         return Ok(if unchanged(&read, view)? {
@@ -926,8 +974,10 @@ fn publish_with_ack(
                 Uncertain { target, commit, error: super::PageError::interrupted(error.to_string()) }
             }
         }
-        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
+        // A checked-out publication must prove its journal, index and work tree even when the
+        // ref already names the published commit; a `direct` ref alone is not success there.
         Ok(()) if checked_out => checked_out_outcome(git)?,
+        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
         Ok(()) if git.ref_published(&target, &commit).unwrap_or(false) => {
             Recorded { target, commit, paths: Vec::new() }
         }
@@ -985,6 +1035,7 @@ mod tests {
         };
         let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
         assert!(prepared.commit.is_some(), "the undo prepares a real commit");
+        super::super::git::reset_test_fact_clear_count();
         let outcome = publish_with_ack(&git, prepared, |actual| {
             actual.expect("the checked-out publication succeeded");
             // The ref is now the exact published commit, so a `direct` ref check is true. A file
@@ -992,6 +1043,8 @@ mod tests {
             std::fs::write(root.join("model.txt"), b"changed after publication\n").unwrap();
             Ok(())
         }).unwrap();
+        assert!(super::super::git::test_fact_clear_count() >= 2,
+            "the publication handle's repository facts were not cleared under the lock");
         assert!(
             matches!(outcome, DeliveryChangeOutcome::RecordedNeedsRecovery { .. }),
             "a checked-out publication skipped its checkout verification: {outcome:?}"

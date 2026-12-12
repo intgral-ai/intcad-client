@@ -230,6 +230,23 @@ fn note_budgeted_spawn() {
 }
 #[cfg(not(any(test, feature = "test-support")))]
 fn note_budgeted_spawn() {}
+
+// Repository-fact cache clears. A test can prove the handle that publishes had its cache
+// cleared, not only a split bounded-read handle.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FACT_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_test_fact_clear_count() {
+    TEST_FACT_CLEARS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_fact_clear_count() -> usize {
+    TEST_FACT_CLEARS.with(std::cell::Cell::get)
+}
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_test_spawn_cost(cost: Duration) {
@@ -439,6 +456,8 @@ impl Git {
     /// Drop every cached repository fact. Called when the writer lock is acquired, so no fact
     /// cached before a writer-lock release can be reused after it.
     pub(crate) fn clear_facts(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        TEST_FACT_CLEARS.with(|count| count.set(count.get() + 1));
         if let Ok(mut common) = self.facts.common_dir.lock() { *common = None; }
         if let Ok(mut partial) = self.facts.partial_clone.lock() { *partial = None; }
         if let Ok(mut shallow) = self.facts.shallow.lock() { *shallow = None; }

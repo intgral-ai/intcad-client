@@ -61,13 +61,15 @@ pub(super) fn contributions(
     let prefix = format!("refs/heads/work/{id}/");
     let task = WorkItems::task_ref_for(id);
     let git = store.git();
-    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
-    let task_tip = git.ref_target(&task).ok().flatten();
+    // This runs on the window thread while the selected item is read. Every Git read goes
+    // through one short bounded handle; the 60 s/2048 scan budget is only for off-thread jobs.
+    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+    let task_tip = bounded.ref_target(&task).ok().flatten();
     let design = task_tip
         .as_deref()
-        .and_then(|tip| super::contribution::primary_design(git, tip).ok());
-    let worktrees = git.worktrees().unwrap_or_default();
-    Ok(git.refs(&[prefix.trim_end_matches('/')])?.into_iter()
+        .and_then(|tip| super::contribution::primary_design(&bounded, tip).ok());
+    let worktrees = bounded.worktrees().unwrap_or_default();
+    Ok(bounded.refs(&[prefix.trim_end_matches('/')])?.into_iter()
         .filter(|(reference, _)| reference.starts_with(&prefix)
             && contribution_uuid(&reference[prefix.len()..]))
         .map(|(reference, tip)| {

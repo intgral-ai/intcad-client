@@ -121,6 +121,22 @@ pub struct GoalConfirmCompletion {
     pub(super) prepared: Result<PreparedClosure, GoalPublication>,
 }
 
+/// One owner-admitted publication. It owns the exact prepared closure and may publish once, on a
+/// worker; the owner has already revalidated the live checkout and account.
+pub struct GoalPublicationJob {
+    git: Git,
+    request: Request,
+    prepared: Option<PreparedClosure>,
+    flight: std::sync::Arc<()>,
+}
+
+/// A finished admitted publication, for the native owner's reconciliation.
+pub struct GoalPublicationCompletion {
+    pub(super) request: Request,
+    pub(super) result: GoalPublication,
+    pub(super) _flight: std::sync::Arc<()>,
+}
+
 pub(super) struct PreparedClosure {
     receipt: GoalReceipt,
     checkout: Checkout,
@@ -151,6 +167,35 @@ impl GoalConfirmJob {
                 error: super::PageError::unknown("the goal confirmation worker is unavailable"),
                 identity: false,
             }),
+        }
+    }
+}
+
+impl GoalPublicationJob {
+    pub(super) fn new(git: Git, request: Request, prepared: PreparedClosure, flight: std::sync::Arc<()>) -> Self {
+        Self { git, request, prepared: Some(prepared), flight }
+    }
+
+    pub fn run(mut self) -> GoalPublicationCompletion {
+        let prepared = self.prepared.take().expect("one admitted goal publication");
+        GoalPublicationCompletion {
+            request: self.request,
+            result: publish(&self.git, prepared),
+            _flight: self.flight,
+        }
+    }
+
+    /// The worker stopped without a result after admission. Publication may have happened, so
+    /// the owner must keep the propose-and-recover hold instead of showing a failure or success.
+    pub fn unavailable(&self) -> GoalPublicationCompletion {
+        let receipt = self.prepared.as_ref().expect("one admitted goal publication").receipt.clone();
+        GoalPublicationCompletion {
+            request: self.request.clone(),
+            result: GoalPublication::Uncertain {
+                receipt,
+                error: super::PageError::incomplete("the goal publication worker stopped"),
+            },
+            _flight: self.flight.clone(),
         }
     }
 }
@@ -797,7 +842,7 @@ fn publish_inner(
             receipt,
             error: super::PageError::interrupted(error.to_string()),
         },
-        Ok(()) if exact_ref(&read, reference, &receipt.commit).unwrap_or(false) => {
+        Ok(()) if exact_ref(&read.bounded_history(true), reference, &receipt.commit).unwrap_or(false) => {
             GoalPublication::Recorded { receipt }
         }
         Ok(()) => GoalPublication::Uncertain {

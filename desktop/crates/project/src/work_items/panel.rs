@@ -24,10 +24,10 @@ pub use super::panel_definition::{
 };
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
-pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
+pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
-    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
+    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryFile,
     DeliveryParent, DeliveryPathChange, DeliveryVersion,
 };
 pub use super::panel_history_snapshot::{
@@ -347,6 +347,8 @@ pub struct Panel {
     pending_goal: Option<panel_goal::Request>,
     pending_goal_confirmation: Option<panel_goal::Request>,
     goal_review: Option<panel_goal::Review>,
+    /// An owner-admitted publication holds this slot until its worker result is reconciled.
+    goal_publication_flight: Weak<()>,
     uncertain_goals: BTreeSet<String>,
     delivery_change_flight: Weak<()>,
     pending_delivery_preview: Option<delivery_change::Request>,
@@ -679,26 +681,49 @@ impl Panel {
     pub fn complete_delivery_change_confirmation(
         &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
     ) -> DeliveryChangeOutcome {
+        match self.begin_delivery_change_publication(host, completion) {
+            Ok(job) => self.complete_delivery_change_publication(job.run()),
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Admit the consumed delivery confirmation on the native owner, then publish on a worker.
+    /// The job keeps the single delivery flight until its completion is reconciled.
+    pub fn begin_delivery_change_publication(
+        &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
+    ) -> Result<DeliveryChangePublicationJob, DeliveryChangeOutcome> {
         let request = completion.request;
         if self.pending_delivery_confirmation.as_ref() != Some(&request) {
-            return DeliveryChangeOutcome::Stale;
+            return Err(DeliveryChangeOutcome::Stale);
         }
         self.pending_delivery_confirmation = None;
         if let Err(outcome) = self.delivery_change_live(host, &request) {
-            return outcome;
+            return Err(outcome);
         }
-        let Some(store) = &self.store else { return delivery_change::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable") };
-        let root = store.git().root().to_owned();
-        let result = match completion.result {
-            Ok(prepared) => delivery_change::publish(store.git(), prepared),
-            Err(outcome) => outcome,
+        let Some(store) = &self.store else {
+            return Err(delivery_change::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"));
         };
+        match completion.result {
+            Ok(prepared) => Ok(DeliveryChangePublicationJob::new(
+                store.git().operation(), request, prepared, completion._flight,
+            )),
+            Err(outcome) => Err(outcome),
+        }
+    }
+
+    /// Record an admitted delivery result on the owner, even after the page left the view.
+    pub fn complete_delivery_change_publication(
+        &mut self, completion: DeliveryChangePublicationCompletion,
+    ) -> DeliveryChangeOutcome {
+        let result = completion.result;
+        let request = completion.request;
         self.record_delivery_outcome(&request, &result);
         if matches!(
             result,
             DeliveryChangeOutcome::Uncertain { .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { .. }
-        ) {
-            self.uncertain_delivery_targets.insert((root, request.target));
+        ) && let Some(store) = &self.store
+        {
+            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), request.target));
         }
         result
     }
@@ -793,7 +818,9 @@ impl Panel {
         if self.uncertain_goals.contains(item) {
             return Err(PageError::interrupted("a goal confirmation may have been recorded; inspect local history before starting a new review"));
         }
-        if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some() {
+        if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some()
+            || self.goal_publication_flight.upgrade().is_some()
+        {
             return Err(PageError::refused(super::RefusalReason::WaitForOperation, "a goal review or confirmation is already running"));
         }
         let git = self.store.as_ref().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?.git();
@@ -831,6 +858,9 @@ impl Panel {
     #[allow(clippy::result_large_err)]
     pub fn begin_goal_confirmation(&mut self, host: &Host, context: &str, review_id: &str, item: &str, tip: &str, tree: &str) -> Result<GoalConfirmJob, GoalPublication> {
         use panel_goal::refused;
+        if self.goal_publication_flight.upgrade().is_some() {
+            return Err(refused(super::RefusalReason::WaitForOperation, "an admitted goal publication is still running"));
+        }
         self.goal_detail(context, item).map_err(|message| refused(super::RefusalReason::ItemUnavailable, message))?;
         if !self.goal_review.as_ref().is_some_and(|review| {
             let shown = &review.view;
@@ -870,31 +900,67 @@ impl Panel {
         &mut self, host: &Host, completion: GoalConfirmCompletion,
         publish: impl FnOnce(&Git, panel_goal::PreparedClosure) -> GoalPublication,
     ) -> GoalPublication {
+        match self.take_goal_publication(host, completion) {
+            Ok((request, prepared, git)) => {
+                let result = publish(&git, prepared);
+                if matches!(result, GoalPublication::Uncertain { .. }) {
+                    self.uncertain_goals.insert(request.item);
+                }
+                result
+            }
+            Err(result) => result,
+        }
+    }
+
+    /// Admit the consumed human decision on the native owner, then let a worker publish. The
+    /// returned job holds the single publication slot until its completion is reconciled.
+    #[allow(clippy::result_large_err)]
+    pub fn begin_goal_publication(
+        &mut self, host: &Host, completion: GoalConfirmCompletion,
+    ) -> Result<GoalPublicationJob, GoalPublication> {
+        let (request, prepared, git) = self.take_goal_publication(host, completion)?;
+        let flight = Arc::new(());
+        self.goal_publication_flight = Arc::downgrade(&flight);
+        Ok(GoalPublicationJob::new(git, request, prepared, flight))
+    }
+
+    /// Record an admitted publication's result on the owner. It is reconciled even when the page
+    /// has left the view; an uncertain result keeps its propose-and-recover hold.
+    pub fn complete_goal_publication(&mut self, completion: GoalPublicationCompletion) -> GoalPublication {
+        let result = completion.result;
+        if matches!(result, GoalPublication::Uncertain { .. }) {
+            self.uncertain_goals.insert(completion.request.item);
+        }
+        result
+    }
+
+    /// The owner-side live checkout and account gate shared by the synchronous test path and the
+    /// worker admission. It consumes the matching pending confirmation exactly once.
+    #[allow(clippy::result_large_err)]
+    fn take_goal_publication(
+        &mut self, host: &Host, completion: GoalConfirmCompletion,
+    ) -> Result<(panel_goal::Request, panel_goal::PreparedClosure, Git), GoalPublication> {
         use panel_goal::refused;
         if self.pending_goal_confirmation.as_ref() != Some(&completion.request) {
-            return refused(super::RefusalReason::CheckoutChanged, "the goal confirmation is no longer pending");
+            return Err(refused(super::RefusalReason::CheckoutChanged, "the goal confirmation is no longer pending"));
         }
         let request = self.pending_goal_confirmation.take().expect("matched pending goal confirmation");
         let detail = match self.goal_detail(&request.context, &request.item) {
             Ok(detail) => detail,
-            Err(error) => return refused(super::RefusalReason::ItemUnavailable, error),
+            Err(error) => return Err(refused(super::RefusalReason::ItemUnavailable, error)),
         };
         let reference = WorkItems::task_ref_for(&request.item);
         if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
-            return GoalPublication::Stale;
+            return Err(GoalPublication::Stale);
         }
         if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
-            return refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review");
+            return Err(refused(super::RefusalReason::SignIn, "the signed-in account changed; start a new goal review"));
         }
-        let Some(store) = &self.store else { return refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable") };
-        let result = match completion.prepared {
-            Ok(prepared) => publish(store.git(), prepared),
-            Err(result) => result,
-        };
-        if matches!(result, GoalPublication::Uncertain { .. }) {
-            self.uncertain_goals.insert(request.item);
+        let Some(store) = &self.store else { return Err(refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable")) };
+        match completion.prepared {
+            Ok(prepared) => Ok((request, prepared, store.git().operation())),
+            Err(result) => Err(result),
         }
-        result
     }
 
     /// Revoke pending review or confirmation authority. A worker already
@@ -1983,8 +2049,11 @@ fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> 
     let key = found_item.and_then(|found| found.key.clone());
     let label = match (item.as_deref(), branch.as_deref(), kind) {
         (Some(id), Some(reference), "contribution") => {
-            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
-            git.resolve(reference).ok().and_then(|tip| {
+            // The header's tip is one final local probe (1 s/1); label and author reads use the
+            // same short owner-thread budget as the contribution rows, never the off-thread scan.
+            let tip = git.bounded_history(true).resolve(reference).ok();
+            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+            tip.and_then(|tip| {
                 cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
             })
         }
