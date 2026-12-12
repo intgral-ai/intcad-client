@@ -1842,6 +1842,9 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
     if discard && open {
         app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, &request.path));
         reload_now(app, &request.path);
+        if request.missing {
+            settle_removed(app, &request.path);
+        }
     } else if open {
         // An explicit keep: the pending-reload guard ends here, with the person's decision.
         mark_reload_kept(app, &request.path);
@@ -1873,6 +1876,15 @@ pub(crate) fn reload_was_automatic(app: &SolveApp, path: &str) -> bool {
 /// A failed automatic load: treat the closed marker as ours and allow the one reopen attempt.
 pub(crate) fn clear_automatic_close(app: &mut SolveApp, path: &str) {
     app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+}
+
+/// The person explicitly discarded a removed design's edits: its absence is settled, not a
+/// failed reload of a present file.
+pub(crate) fn settle_removed(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
+    if !reload_was_closed(app, path) {
+        app.file_tree.reload_closed.insert(path.to_string());
+    }
 }
 
 /// The designs waiting for the reload question, for host tests.

@@ -224,10 +224,10 @@ pub struct FileLoad {
     #[cfg(feature = "test-support")]
     pub test_busy_path: Option<String>,
     /// Tests: the next load waits before this feature until cancelled.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub hold_at: Option<usize>,
     /// Tests: report the worker thread, then wait for the window's explicit release.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub worker_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
 }
 
@@ -258,6 +258,10 @@ impl FileLoad {
     }
     /// Signal cancellation, release the import slot and drop queued requests.
     pub fn cancel(&mut self) {
+        #[cfg(feature = "test-support")]
+        {
+            self.test_busy_path = None;
+        }
         if let Some(r) = &self.running {
             r.progress.cancel();
         }
@@ -564,10 +568,10 @@ fn start(app: &mut SolveApp) {
         partial_rx
     });
     let worker_finished = finished;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let worker_gate = app.file_load.worker_gate.take();
     let spawned = std::thread::Builder::new().name("file-load".into()).spawn(move || {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some((started, release)) = worker_gate {
             let _ = started.send(std::thread::current().id());
             if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
