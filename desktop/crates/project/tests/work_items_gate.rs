@@ -553,6 +553,48 @@ fn a_requirement_missing_from_the_candidate_is_reported() {
 }
 
 #[test]
+fn a_legacy_embedded_requirement_reports_a_missing_task_branch() {
+    let project = Project::new("legacy-embedded");
+    let mut requirement = Item::new(REQUIREMENT.into(), "requirement", "Volume limit".into());
+    requirement
+        .extra
+        .insert("volume_limit".into(), json!({"path": "Bracket.sc", "max_mm3": 24_000.0}));
+    let goal = goal_with(&[REQUIREMENT]);
+    // The legacy panel writer put both definitions on the goal branch and never made a
+    // requirement task branch. The gate must say exactly that instead of misreporting the
+    // requirement as absent from the candidate.
+    let tree = project
+        .git
+        .tree_from(
+            Some(&project.base),
+            &[item_change(&goal), item_change(&requirement)],
+        )
+        .unwrap();
+    let tip = project
+        .git
+        .commit_object(&tree, std::slice::from_ref(&project.base), "legacy goal candidate\n")
+        .unwrap();
+    project
+        .git
+        .text(&["update-ref", &format!("refs/heads/task/{GOAL}"), &tip])
+        .unwrap();
+
+    let report = gate::evaluate(&project.git, GOAL, &tip).unwrap();
+    let (_, verdict, check) = report_for(&report, REQUIREMENT);
+    assert_eq!(verdict, &gate::RequirementVerdict::MissingTaskBranch);
+    assert!(check.is_none());
+    assert_eq!(report.confirmed_requirements, 0);
+    assert!(!report.satisfied);
+    assert!(
+        report
+            .reasons()
+            .contains(&format!("requirement {REQUIREMENT} has no task branch")),
+        "{:?}",
+        report.reasons()
+    );
+}
+
+#[test]
 fn a_requirement_edited_only_on_the_goal_branch_is_refused() {
     let project = Project::new("shadow");
     let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
