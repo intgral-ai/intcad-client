@@ -15,7 +15,9 @@
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -548,6 +550,9 @@ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
 pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_running_owner(_app: &SolveApp) -> Option<std::path::PathBuf> { None }
+
+#[cfg(target_arch = "wasm32")]
 pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
 
 /// Stall the next recovery worker before it runs, for host tests.
@@ -606,14 +611,15 @@ pub fn test_goal_held_at(app: &SolveApp, root: &std::path::Path, item: &str) -> 
 
 /// Report the next real goal publication as unverifiable, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_force_next_goal_publication_uncertain() {
-    intcad_project::work_items::panel::test_force_next_goal_publication_uncertain();
+pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_goal_publication_uncertain(root);
 }
 
 /// Make the next admitted publication worker stop without a result, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_panic_next_publication_worker() {
-    goal::test_panic_next_publication();
+pub fn test_panic_next_publication_worker(root: &std::path::Path) {
+    let root = root.to_owned();
+    goal::test_panic_next_publication(&root);
 }
 
 /// Whether a reconciled publication is waiting for its queued design reload.

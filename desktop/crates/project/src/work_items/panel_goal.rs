@@ -799,7 +799,12 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
 pub(super) fn publish(git: &Git, prepared: PreparedClosure) -> GoalPublication {
     let result = publish_with_ack(git, prepared, |ack| ack);
     #[cfg(any(test, feature = "test-support"))]
-    if TEST_FORCE_UNCERTAIN.swap(false, std::sync::atomic::Ordering::Relaxed)
+    let forced = {
+        let mut slots = TEST_FORCE_UNCERTAIN.lock().expect("test force-uncertain roots");
+        slots.remove(git.root())
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    if forced
         && let GoalPublication::Recorded { receipt } = &result
     {
         return GoalPublication::Uncertain {
@@ -810,14 +815,15 @@ pub(super) fn publish(git: &Git, prepared: PreparedClosure) -> GoalPublication {
     result
 }
 
-/// Host tests: the next real publication records its commit but reports an unverifiable result,
-/// so the owner must keep the propose-and-recover hold.
+/// Host tests: the next real publication for this checkout records its commit but reports an
+/// unverifiable result, so the owner must keep the propose-and-recover hold.
 #[cfg(any(test, feature = "test-support"))]
-static TEST_FORCE_UNCERTAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEST_FORCE_UNCERTAIN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn test_force_next_uncertain() {
-    TEST_FORCE_UNCERTAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+pub(super) fn test_force_next_uncertain(root: &Path) {
+    TEST_FORCE_UNCERTAIN.lock().expect("test force-uncertain roots").insert(root.to_owned());
 }
 
 // This boundary also permits testing a lost acknowledgement after real Git has committed.

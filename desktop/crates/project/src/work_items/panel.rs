@@ -210,8 +210,8 @@ impl HistoryJob {
 
 /// Host tests: report the next real goal publication as unverifiable, keeping its hold.
 #[cfg(any(test, feature = "test-support"))]
-pub fn test_force_next_goal_publication_uncertain() {
-    super::panel_goal::test_force_next_uncertain();
+pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
+    super::panel_goal::test_force_next_uncertain(root);
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

@@ -22,18 +22,19 @@ const MAX_REQUESTS_PER_GENERATION: usize = 512;
 #[cfg(feature = "test-support")]
 static TEST_WORKER_GATES: std::sync::Mutex<Vec<mpsc::Receiver<()>>> = std::sync::Mutex::new(Vec::new());
 
-/// Host tests: make the next admitted publication worker stop without a result.
+/// Host tests: make the next admitted publication worker for this checkout stop without a result.
 #[cfg(feature = "test-support")]
-static TEST_PANIC_NEXT_PUBLICATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEST_PANIC_NEXT_PUBLICATION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 #[cfg(feature = "test-support")]
-pub(super) fn test_panic_next_publication() {
-    TEST_PANIC_NEXT_PUBLICATION.store(true, std::sync::atomic::Ordering::Relaxed);
+pub(super) fn test_panic_next_publication(root: &PathBuf) {
+    TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").insert(root.clone());
 }
 
 #[cfg(feature = "test-support")]
-fn take_test_panic_publication() -> bool {
-    TEST_PANIC_NEXT_PUBLICATION.swap(false, std::sync::atomic::Ordering::Relaxed)
+fn take_test_panic_publication(root: &PathBuf) -> bool {
+    TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").remove(root)
 }
 
 #[cfg(feature = "test-support")]
@@ -602,11 +603,13 @@ fn spawn_publication(
     let repaint = ctx.clone();
     #[cfg(feature = "test-support")]
     let gate = take_test_gate();
+    #[cfg(feature = "test-support")]
+    let panic_root = root.clone();
     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }
         #[cfg(feature = "test-support")]
-        if take_test_panic_publication() {
+        if take_test_panic_publication(&panic_root) {
             repaint.request_repaint();
             panic!("test publication worker stopped without a result");
         }

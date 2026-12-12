@@ -476,7 +476,7 @@ fn tickets_page_actions_wait_for_a_running_publication() {
 #[test]
 fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
     let mut goal = Goal::new();
-    ui::tickets::test_force_next_goal_publication_uncertain();
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
     goal.prepare_confirmation();
     let publish = ui::tickets::test_stall_next_tickets_worker();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -573,7 +573,7 @@ fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
     ui::documents::switch(&mut goal.app, 1);
     // Observe the switched project while the publication is still running.
     goal.web.logic(&mut goal.app, &goal.ctx);
-    ui::tickets::test_force_next_goal_publication_uncertain();
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
     let before_a = std::fs::read(goal.root.join("Box.sc")).unwrap();
     assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
         json!({"path": goal.root.join("Box.sc").to_string_lossy(), "overwrite": true})),
@@ -660,7 +660,7 @@ fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
 #[test]
 fn an_uncertain_publication_hold_survives_on_the_always_run_path() {
     let mut goal = Goal::new();
-    ui::tickets::test_force_next_goal_publication_uncertain();
+    ui::tickets::test_force_next_goal_publication_uncertain(&goal.root);
     let publish = goal.start_publication();
     goal.web.page = super::Page::Assistant;
     goal.app.home.open = true;
@@ -679,7 +679,7 @@ fn an_uncertain_publication_hold_survives_on_the_always_run_path() {
 #[test]
 fn a_disconnected_publication_worker_keeps_one_uncertain_hold() {
     let mut goal = Goal::new();
-    ui::tickets::test_panic_next_publication_worker();
+    ui::tickets::test_panic_next_publication_worker(&goal.root);
     let publish = goal.start_publication();
     goal.web.page = super::Page::Assistant;
     goal.app.home.open = true;
