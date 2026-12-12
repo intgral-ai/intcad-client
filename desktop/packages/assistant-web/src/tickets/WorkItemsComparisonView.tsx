@@ -7,9 +7,10 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, thirdEditor, thirdBusy, thirdRetained }: {
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained }: {
   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
+  checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
@@ -54,7 +55,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </Button>
         </div>
       </header>
-      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
+      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {error && <ErrorNotice error={error} words={words} context={context} retry={retryRead} />}
         {error && identity && <GitIdentity context={context} words={words} />}

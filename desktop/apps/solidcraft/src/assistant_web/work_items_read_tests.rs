@@ -115,6 +115,7 @@ impl ReadHost {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             self.app.logic(&self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
             if !ui::tickets::work_items_read_busy(&self.app) {
                 break;
             }

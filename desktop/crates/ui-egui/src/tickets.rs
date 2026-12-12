@@ -37,6 +37,8 @@ mod contribution;
 mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 mod work_items_record;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_read;
 
 /// The exact desktop process and arguments that open a started contribution copy. The design path
 /// is the only argument: a normal desktop window, not the restricted third-result editor.
@@ -155,6 +157,9 @@ pub struct State {
     work_items_contribution: contribution::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_snapshot: snapshot::State,
+    /// The open copy's header and the selected item's contribution rows, read on a worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_read: work_items_read::State,
     /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
     #[cfg(not(target_arch = "wasm32"))]
     work_items_record: work_items_record::State,
@@ -593,21 +598,21 @@ pub fn work_items_lock_busy(app: &SolveApp) -> bool {
 
 /// Whether a contribution/checkout read is running on a worker, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn work_items_read_busy(_app: &SolveApp) -> bool {
-    false
+pub fn work_items_read_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_read.busy()
 }
 
 /// Stall the next contribution read worker before it runs, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_stall_next_contribution_read(_root: &std::path::Path) -> std::sync::mpsc::Sender<()> {
-    let (send, receive) = std::sync::mpsc::channel();
-    std::mem::forget(receive);
-    send
+pub fn test_stall_next_contribution_read(root: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    work_items_read::test_gate(root)
 }
 
 /// Make the next contribution read worker report its typed read-only failure, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_fail_next_contribution_read(_root: &std::path::Path) {}
+pub fn test_fail_next_contribution_read(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_fail_next_contribution_read(root);
+}
 
 /// Record an uncertain goal decision for this checkout, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -685,6 +690,8 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
+    // The contribution/header read also finishes while Tickets is hidden.
+    work_items_read::poll(app, ctx);
     // An owner-admitted publication is reaped here even on the Assistant or Home page.
     goal::poll_protected(app, ctx);
     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
@@ -2639,6 +2646,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),
         _ => Err(format!("unknown action {kind}")),
     };
+    // Open, refresh and close have just changed the read request; start the latest one now.
+    work_items_read::poll(app, ctx);
     answer(app, (n, ask, done.is_ok() && app.tickets.error.is_none()));
     ctx.request_repaint();
     done
@@ -3097,8 +3106,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
         ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
         ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+        ("workItemsCopyReading", "ui.work_items_copy_reading"),
         ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
         ("workItemsContributionBy", "ui.work_items_contribution_by"),
+        ("workItemsContributionReading", "ui.work_items_contribution_reading"),
         ("workItemsContributionStart", "ui.work_items_contribution_start"),
         ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
         ("workItemsContributionLabel", "ui.work_items_contribution_label"),

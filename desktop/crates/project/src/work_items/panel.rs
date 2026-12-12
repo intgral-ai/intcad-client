@@ -1,6 +1,6 @@
 //! Local snapshots and native actions for the existing Tickets view.
 
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}};
 
 use serde::Serialize;
 
@@ -11,7 +11,7 @@ use super::contribution::{
     self, ContributionCopy, ContributionError, ContributionPlan, ContributionPlanJob,
     ContributionPlanRequest, ContributionStartJob, ContributionStartRequest, ContributionStarted,
 };
-use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, DeliveryTarget, cached_contribution, contribution_uuid, contributions};
+use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, DeliveryTarget, cached_contribution, contribution_uuid, contributions_bounded};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
@@ -92,10 +92,14 @@ pub struct Snapshot {
     history: Option<HistoryView>,
     /// The copy this window has open, independent of the selected Work Item.
     checkout: Option<Checkout>,
+    /// The header read is still on a worker. Known `checkout` data may stay, but it is not current.
+    checkout_pending: bool,
+    /// Why the header read failed or reached its budget. The page shows a read-only retry notice.
+    checkout_error: Option<PageError>,
 }
 
 /// The open copy's Git checkout, so the page can say which copy is being edited.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkout {
     root: String,
@@ -214,6 +218,29 @@ pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
     super::panel_goal::test_force_next_uncertain(root);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static TEST_READ_FAILURES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Host tests: make the next read of this checkout report a typed read limit.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_fail_next_contribution_read(root: &std::path::Path) {
+    TEST_READ_FAILURES.lock().unwrap().push(root.to_path_buf());
+}
+
+fn take_test_read_failure(root: &Path) -> Option<PageError> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let mut failures = TEST_READ_FAILURES.lock().unwrap();
+        if let Some(index) = failures.iter().position(|failed| failed == root) {
+            failures.remove(index);
+            return Some(PageError::new(Situation::Slow, "the contribution read reached its test limit"));
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = root;
+    None
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct HistoryTargetsRequest {
     context: String,
@@ -264,6 +291,97 @@ impl HistoryTargetsJob {
             Err(_) => HistoryTargets::Unavailable,
         };
         HistoryTargetsCompletion { request: self.request, targets }
+    }
+}
+
+/// The exact selection and pins a contribution scan was started for. A completion is applied only
+/// while this tuple still equals the panel's pending read.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkItemsReadRequest {
+    context: String,
+    generation: u64,
+    root: PathBuf,
+    selection: Option<WorkItemsReadSelection>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkItemsReadSelection {
+    id: String,
+    task: String,
+    pins: Vec<(String, String)>,
+}
+
+impl WorkItemsReadRequest {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn selection(&self) -> Option<&str> {
+        self.selection.as_ref().map(|selection| selection.id.as_str())
+    }
+
+    /// Preserve this correlation tuple when the scheduler or worker cannot run.
+    pub fn unavailable(self) -> WorkItemsReadCompletion {
+        let error = PageError::new(Situation::Unknown, "the Work Items read worker is unavailable");
+        WorkItemsReadCompletion {
+            contributions: self.selection.as_ref().map(|_| Err(error.clone())),
+            checkout: Err(error),
+            request: self,
+            cache: ContributionCache::default(),
+        }
+    }
+}
+
+/// A discovered item as the checkout read may name it. Only a discovered Work Item claims a
+/// branch, and only its own definition at a valid tip makes it one.
+#[derive(Clone)]
+struct CheckoutClaim {
+    id: String,
+    key: Option<String>,
+    valid: bool,
+}
+
+/// One off-thread scan for the open copy's header and the selected item's contribution rows.
+/// It owns its Git handle, pins, cache and one 60 s/2048 command budget; the panel keeps only the
+/// request until the completion is applied on the owner.
+pub struct WorkItemsReadJob {
+    git: Git,
+    request: WorkItemsReadRequest,
+    claims: Vec<CheckoutClaim>,
+    selection: Option<WorkItemsReadSelection>,
+    cache: ContributionCache,
+}
+
+pub struct WorkItemsReadCompletion {
+    request: WorkItemsReadRequest,
+    checkout: Result<Option<Checkout>, PageError>,
+    contributions: Option<Result<Vec<Contribution>, PageError>>,
+    cache: ContributionCache,
+}
+
+impl WorkItemsReadJob {
+    pub fn request(&self) -> &WorkItemsReadRequest {
+        &self.request
+    }
+
+    pub fn run(self) -> WorkItemsReadCompletion {
+        let WorkItemsReadJob { git, request, claims, selection, mut cache } = self;
+        if let Some(error) = take_test_read_failure(&request.root) {
+            return WorkItemsReadCompletion {
+                contributions: selection.as_ref().map(|_| Err(error.clone())),
+                checkout: Err(error),
+                request,
+                cache,
+            };
+        }
+        // One scan budget covers the checkout header, the selected item's rows and their labels.
+        let bounded = git.bounded_history(false);
+        let checkout = checkout_with(&bounded, &claims, &mut cache).map_err(|error| PageError::of_git_read(&error));
+        let contributions = selection.as_ref().map(|selection| {
+            contributions_bounded(&bounded, &selection.id, &mut cache)
+                .map_err(|error| PageError::of_integration_read(&error))
+        });
+        WorkItemsReadCompletion { request, checkout, contributions, cache }
     }
 }
 
@@ -335,6 +453,12 @@ struct Detail {
     events: Vec<Event>,
     locations: Vec<Location>,
     contributions: Vec<Contribution>,
+    /// The contribution scan is still on a worker; known rows may stay but are not current.
+    #[serde(rename = "contributionsPending")]
+    contributions_pending: bool,
+    /// Why the contribution scan failed or reached its budget, as a read-only retry notice.
+    #[serde(rename = "contributionsError")]
+    contributions_error: Option<PageError>,
     #[serde(rename = "deliveryTargets")]
     delivery_targets: Vec<DeliveryTarget>,
     #[serde(rename = "historyTargets")]
@@ -379,6 +503,11 @@ pub struct Panel {
     /// Labels and authors by `(reference, tip)`, so rows and the open-copy header do not run Git
     /// again on every snapshot refresh.
     contribution_cache: ContributionCache,
+    /// Bumped by every new read, navigation or refresh so an older completion cannot be applied.
+    read_generation: u64,
+    pending_read: Option<WorkItemsReadRequest>,
+    /// The latest job for the UI to run; taking it does not clear `pending_read`.
+    pending_read_job: Option<WorkItemsReadJob>,
 }
 
 /// A started copy this checkout may open in a new window.
@@ -1773,11 +1902,122 @@ impl Panel {
     /// Run the pending read synchronously in project tests, so the real job code is exercised.
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn test_read_now(&mut self) {}
+    pub fn test_read_now(&mut self) {
+        if let Some(job) = self.take_read_job() {
+            let completion = job.run();
+            assert!(self.complete_read(completion), "a test read completion did not match its request");
+        }
+    }
+
+    /// The latest read for the UI to run. Taking it leaves the request pending, so a stale or
+    /// unavailable completion is still recognised.
+    pub fn take_read_job(&mut self) -> Option<WorkItemsReadJob> {
+        self.pending_read_job.take()
+    }
+
+    /// The request a completion must still equal before the owner applies it.
+    pub fn pending_read_request(&self) -> Option<&WorkItemsReadRequest> {
+        self.pending_read.as_ref()
+    }
+
+    /// Start a new read generation. Its older worker results are dropped on arrival.
+    fn next_read(&mut self) {
+        self.read_generation = self.read_generation.wrapping_add(1);
+        self.pending_read = None;
+        self.pending_read_job = None;
+    }
+
+    /// Build one off-thread read for the current discovered items and selection.
+    fn schedule_read(&mut self, git: Git, selection: Option<&str>) -> bool {
+        let context = self.context.to_string();
+        let root = git.root().to_path_buf();
+        let claims = self.discovered.iter().map(|discovery| CheckoutClaim {
+            id: discovery.id.clone(),
+            key: (!discovery.divergent() && discovery.errors().is_empty())
+                .then(|| discovery.found.iter().find_map(|found| found.item.as_ref()))
+                .flatten().and_then(|item| item.key.clone()),
+            valid: !discovery.divergent() && discovery.errors().is_empty()
+                && discovery.found.iter().any(|found| found.item.is_some()),
+        }).collect();
+        let selection = selection.and_then(|id| {
+            let discovery = self.discovered.iter().find(|discovery| discovery.id == id)?;
+            Some(WorkItemsReadSelection {
+                id: id.to_string(),
+                task: WorkItems::task_ref_for(id),
+                pins: discovery.found.iter().map(|found| (found.ref_name.clone(), found.tip.clone())).collect(),
+            })
+        });
+        let request = WorkItemsReadRequest {
+            context,
+            generation: self.read_generation,
+            root,
+            selection: selection.clone(),
+        };
+        self.pending_read_job = Some(WorkItemsReadJob {
+            git,
+            request: request.clone(),
+            claims,
+            selection,
+            cache: self.contribution_cache.clone(),
+        });
+        self.pending_read = Some(request);
+        true
+    }
+
+    /// Apply one completion only while its root, generation, selection and pins still match.
+    pub fn complete_read(&mut self, completion: WorkItemsReadCompletion) -> bool {
+        if self.pending_read.as_ref() != Some(&completion.request) {
+            return false;
+        }
+        let Some(view) = self.snapshot.as_mut() else {
+            self.pending_read = None;
+            self.pending_read_job = None;
+            return false;
+        };
+        if view.context != completion.request.context {
+            self.pending_read = None;
+            self.pending_read_job = None;
+            return false;
+        }
+        self.pending_read = None;
+        self.pending_read_job = None;
+        match completion.checkout {
+            Ok(checkout) => {
+                view.checkout = checkout;
+                view.checkout_pending = false;
+                view.checkout_error = None;
+            }
+            Err(error) => {
+                view.checkout = None;
+                view.checkout_pending = false;
+                view.checkout_error = Some(error);
+            }
+        }
+        if let Some(result) = completion.contributions {
+            let selected = completion.request.selection.as_ref().map(|selection| selection.id.as_str());
+            if let Some(detail) = view.detail.as_mut().filter(|detail| Some(detail.id.as_str()) == selected) {
+                match result {
+                    Ok(rows) => {
+                        detail.contributions = rows;
+                        detail.contributions_error = None;
+                    }
+                    Err(error) => {
+                        detail.contributions.clear();
+                        detail.contributions_error = Some(error);
+                    }
+                }
+                detail.contributions_pending = false;
+            }
+        }
+        self.contribution_cache = completion.cache;
+        true
+    }
 
     pub fn open(&mut self, context: &str, id: &str) -> bool {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
-            return false;
+        let previous = match self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none()) {
+            Some(view) => view.detail.as_ref().filter(|detail| detail.id == id)
+                .map(|detail| detail.contributions.clone()).unwrap_or_default(),
+            None => return false,
         };
         self.delivery_results.clear();
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
@@ -1786,8 +2026,20 @@ impl Panel {
         if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
             self.started_contribution = None;
         }
-        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok(), &mut self.contribution_cache));
+        let mut next = detail(store, item, panel_definition::available(store.git()).is_ok());
+        next.contributions = previous;
+        next.contributions_pending = true;
+        let git = store.git().operation();
+        self.next_read();
+        let scheduled = self.schedule_read(git, Some(id));
+        if !scheduled {
+            next.contributions_pending = false;
+        }
+        let view = self.snapshot.as_mut().expect("the checked snapshot remains present");
+        view.detail = Some(next);
         view.history = None;
+        view.checkout_pending = scheduled;
+        view.checkout_error = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1867,6 +2119,10 @@ impl Panel {
         };
         view.detail = None;
         view.history = None;
+        // Closing revokes the selected item's read, including a header read it started. The open
+        // copy's known header stays; it is no longer marked as reading.
+        view.checkout_pending = false;
+        self.next_read();
         self.pending_contribution_plan = None;
         self.pending_contribution_start = None;
         self.started_contribution = None;
@@ -1879,12 +2135,17 @@ impl Panel {
     }
 
     fn read(&mut self, id: Option<&str>) {
+        self.next_read();
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
         self.clear_delivery_change();
         self.delivery_results.clear();
         self.store = None;
         self.discovered.clear();
+        let previous_checkout = self.snapshot.as_ref().and_then(|view| view.checkout.clone());
+        let previous_rows = id.and_then(|_| self.snapshot.as_ref().and_then(|view| view.detail.as_ref()))
+            .filter(|detail| Some(detail.id.as_str()) == id)
+            .map(|detail| detail.contributions.clone());
         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
             self.snapshot = None;
             return;
@@ -1896,7 +2157,7 @@ impl Panel {
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
             requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
             comparison: None, comparison_error: None, comparison_identity: false,
-            history: None, checkout: checkout(root, &[], &mut ContributionCache::default()),
+            history: None, checkout: previous_checkout, checkout_pending: false, checkout_error: None,
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -1919,17 +2180,35 @@ impl Panel {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
                         }
                         view.items = items.iter().map(Row::from).collect();
-                        // The header is computed from the open checkout and the items discovered
-                        // here: only a discovered Work Item may claim the header, and the open
-                        // contribution's label is cached for its row.
-                        view.checkout = checkout(root, &items, &mut self.contribution_cache);
-                        view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
-                            .map(|item| detail(&store, item, writable, &mut self.contribution_cache));
-                        self.store = Some(store);
+                        if let Some(detail) = id.and_then(|id| items.iter().find(|item| item.id == id))
+                            .map(|item| detail(&store, item, writable))
+                        {
+                            let mut detail = detail;
+                            if let Some(rows) = &previous_rows {
+                                detail.contributions = rows.clone();
+                            }
+                            view.detail = Some(detail);
+                        }
+                        // Only a discovered Work Item may claim the header, and one off-thread
+                        // scan reads its label and the selected item's rows under one budget.
+                        let git = store.git().operation();
                         self.discovered = items;
+                        let scheduled = self.schedule_read(git, id);
+                        view.checkout_pending = scheduled;
+                        if let Some(detail) = view.detail.as_mut() {
+                            detail.contributions_pending = scheduled;
+                        }
                     }
-                    Err(error) => view.error = Some(PageError::of_store_read(&error)),
+                    Err(error) => {
+                        view.error = Some(PageError::of_store_read(&error));
+                        // The item list failed, but the open copy's header is still readable.
+                        self.discovered.clear();
+                        let git = store.git().operation();
+                        let scheduled = self.schedule_read(git, None);
+                        view.checkout_pending = scheduled;
+                    }
                 }
+                self.store = Some(store);
             }
             Err(error) => view.error = Some(PageError::of_store_read(&error)),
         }
@@ -2078,41 +2357,42 @@ impl CommentPublication {
 /// checkout yields no header rather than failing the Work Items snapshot. Only an item the
 /// snapshot discovered is named: `task/notes`, `work/t01`, `work/t01/x/y` and
 /// `work/t01/feature` are someone else's branches, not Work Items.
-fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> Option<Checkout> {
-    let git = Git::open(root).ok()?;
-    let head = git.resolve("HEAD").ok()?;
-    let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
-        .filter(|name| name.starts_with("refs/heads/"));
+fn checkout_with(
+    git: &Git,
+    items: &[CheckoutClaim],
+    cache: &mut ContributionCache,
+) -> Result<Option<Checkout>, GitError> {
+    // An unborn repository has no open copy. Any other read failure is returned, not shown as
+    // an empty header.
+    if !git.has_head()? {
+        return Ok(None);
+    }
+    let head = git.resolve("HEAD")?;
+    let output = git.output(&["symbolic-ref", "--quiet", "HEAD"])?;
+    let branch = output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+    }).filter(|name| name.starts_with("refs/heads/"));
     let (mut kind, mut item, mut contribution) = branch.as_deref().map(branch_kind)
         .unwrap_or(("detached", None, None));
     // A branch name alone never claims a Work Item: the snapshot must have read its definition.
-    let found_item = item.as_deref()
-        .and_then(|id| items.iter().find(|entry| entry.id == id))
-        .filter(|entry| !entry.divergent() && entry.errors().is_empty())
-        .and_then(|entry| entry.found.iter().find_map(|found| found.item.as_ref()));
-    if found_item.is_none() {
+    let found = item.as_deref().and_then(|id| items.iter().find(|entry| entry.id == id && entry.valid));
+    if found.is_none() {
         kind = if kind == "detached" { "detached" } else { "other" };
         item = None;
         contribution = None;
     }
-    let key = found_item.and_then(|found| found.key.clone());
+    let key = found.and_then(|found| found.key.clone());
     let label = match (item.as_deref(), branch.as_deref(), kind) {
         (Some(id), Some(reference), "contribution") => {
-            // The header's tip is one final local probe (1 s/1); label and author reads use the
-            // same short owner-thread budget as the contribution rows, never the off-thread scan.
-            let tip = git.bounded_history(true).resolve(reference).ok();
-            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
-            tip.and_then(|tip| {
-                cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
-            })
+            // The header's tip and label use the same one scan budget as the rows.
+            let tip = git.resolve(reference)?;
+            cached_contribution(git, cache, reference, &tip, &WorkItems::task_ref_for(id))?.0
         }
         _ => None,
     };
-    Some(Checkout {
+    Ok(Some(Checkout {
         root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
-    })
+    }))
 }
 
 fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>) {
@@ -2151,12 +2431,13 @@ impl From<&Discovery> for Row {
     }
 }
 
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
     let mut view = Detail {
         id: discovery.id.clone(), definition: None, edit_target: None,
         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
         events: Vec::new(),
-        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
+        locations: locations(discovery), contributions: Vec::new(), contributions_pending: false,
+        contributions_error: None, delivery_targets: Vec::new(), error: None,
         history_targets: HistoryTargets::Idle,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
@@ -2188,9 +2469,9 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
         if writable {
             view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
         }
-        view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
-        let checked_out = store.git().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
-        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+        // These remain owner probes: each is one command under its own 1 s/1 budget.
+        let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
+        view.delivery_targets = store.git().final_probe().refs(&["refs/heads"]).unwrap_or_default().into_iter()
             .filter(|(reference, _)| is_panel_destination(reference))
             .map(|(reference, tip)| DeliveryTarget {
                 open: checked_out.as_deref() == Some(reference.as_str()),
@@ -2216,7 +2497,9 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::panel_compare::contributions;
     use crate::work_items::{Git, test_support::scratch_repo};
+    use std::time::Duration;
 
     /// The keys the page declares for one interface (optionally one nested
     /// field object), parsed from the same host.ts the Tickets page ships.
@@ -2274,7 +2557,7 @@ mod tests {
             baseline_missing: false, create_base: None, definition_admission_error: None,
             definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: Some(PageError::refused(crate::work_items::RefusalReason::SignIn, "identity")), comparison_identity: true,
-            history: None, checkout: None,
+            history: None, checkout: None, checkout_pending: false, checkout_error: None,
         });
         panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
         assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another root must not clear");
@@ -2319,6 +2602,8 @@ mod tests {
             }),
             events: vec![Event::new("comment", "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
+            contributions_pending: false,
+            contributions_error: None,
             contributions: vec![Contribution {
                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
                 label: Some("Alice".into()), author: Some("Alice Chen".into()), open: false,
@@ -2349,6 +2634,7 @@ mod tests {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
+            checkout_pending: false, checkout_error: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -2453,6 +2739,7 @@ mod tests {
             context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
             definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
             comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
+            checkout_pending: false, checkout_error: None,
         });
         assert!(panel.close("1"));
         assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
@@ -2757,11 +3044,43 @@ mod tests {
     }
 
     #[test]
+    fn panel_contribution_read_of_another_project_cannot_apply_here() {
+        let (first_root, first_git, first_task) = work_items_repo();
+        let (second_root, second_git, second_task) = work_items_repo();
+        let _ = contribution_branch(&first_git, &first_task, &format::new_id(), Some("Alice"));
+        let _ = contribution_branch(&second_git, &second_task, &format::new_id(), Some("Bob"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&first_root));
+        let first_job = panel.take_read_job().expect("the first project read");
+        panel.observe(Some(&second_root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let second_job = panel.take_read_job().expect("the second project read");
+        assert!(!panel.complete_read(first_job.run()), "a same-id item in another project was aliased");
+        assert!(panel.complete_read(second_job.run()));
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["detail"]["contributions"][0]["label"], "Bob", "{snapshot}");
+        assert_eq!(snapshot["checkout"]["root"].as_str().unwrap(),
+            std::fs::canonicalize(&second_root).unwrap().to_string_lossy());
+        std::fs::remove_dir_all(first_root).unwrap();
+        std::fs::remove_dir_all(second_root).unwrap();
+    }
+
+    #[test]
     fn panel_contribution_reads_report_a_limit_as_a_typed_notice_and_recover() {
         let (root, git, task) = work_items_repo();
         let _ = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
         let mut panel = Panel::default();
         panel.root = Some(root.clone());
+        panel.read(Some("t01"));
+        let job = panel.take_read_job().expect("a read job was scheduled");
+        crate::work_items::git::reset_test_budgeted_spawn_count();
+        let completion = job.run();
+        let spawns = crate::work_items::git::test_budgeted_spawn_count();
+        assert!(spawns > 0, "the scan did not exercise its bounded Git reads");
+        assert!(spawns <= 250, "a normal scan used {spawns} commands");
+        assert!(panel.complete_read(completion));
+
         // A real bounded command budget: the first charged spawn already exceeds its deadline.
         crate::work_items::git::set_test_spawn_cost(Duration::from_secs(61));
         panel.read(Some("t01"));
@@ -2809,7 +3128,8 @@ mod tests {
         let _ = git.text(&["worktree", "prune"]);
     }
 
-    fn checkout_of(panel: &Panel) -> serde_json::Value {
+    fn checkout_of(panel: &mut Panel) -> serde_json::Value {
+        panel.test_read_now();
         serde_json::to_value(panel.snapshot().unwrap()).unwrap()["checkout"].clone()
     }
 
@@ -2832,7 +3152,7 @@ mod tests {
 
         let mut panel = Panel::default();
         panel.observe(Some(&root));
-        let main = checkout_of(&panel);
+        let main = checkout_of(&mut panel);
         assert_eq!(main["kind"], "other");
         assert_eq!(main["branch"], "refs/heads/main");
         assert_eq!(main["item"], serde_json::Value::Null);
@@ -2842,7 +3162,7 @@ mod tests {
         assert_eq!(main["head"], git.resolve("HEAD").unwrap());
 
         panel.observe(Some(&contribution_path));
-        let contribution = checkout_of(&panel);
+        let contribution = checkout_of(&mut panel);
         assert_eq!(contribution["kind"], "contribution");
         assert_eq!(contribution["branch"], reference);
         assert_eq!(contribution["head"], tip);
@@ -2854,6 +3174,7 @@ mod tests {
 
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).expect("the open contribution is listed");
@@ -2868,6 +3189,7 @@ mod tests {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).expect("the registered copy is listed");
@@ -2876,7 +3198,7 @@ mod tests {
         assert_eq!(std::fs::canonicalize(&copy.directory).unwrap(), std::fs::canonicalize(&contribution_path).unwrap());
 
         panel.observe(Some(&task_path));
-        let task_view = checkout_of(&panel);
+        let task_view = checkout_of(&mut panel);
         assert_eq!(task_view["kind"], "task");
         assert_eq!(task_view["branch"], "refs/heads/task/t01");
         assert_eq!(task_view["item"], "t01");
@@ -2885,7 +3207,7 @@ mod tests {
         assert_eq!(task_view["label"], serde_json::Value::Null);
 
         panel.observe(Some(&detached_path));
-        let detached = checkout_of(&panel);
+        let detached = checkout_of(&mut panel);
         assert_eq!(detached["kind"], "detached");
         assert_eq!(detached["branch"], serde_json::Value::Null);
         assert_eq!(detached["head"], task);
@@ -2900,8 +3222,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_labels_require_one_clean_trailer_line() {
-        use super::super::panel_compare::contributions;
-        let (root, git, task) = work_items_repo();
+            let (root, git, task) = work_items_repo();
         let long = "x".repeat(65);
         let limit = "y".repeat(64);
         let cases = [
@@ -2933,8 +3254,7 @@ mod tests {
 
     #[test]
     fn panel_contribution_author_text_rejects_format_characters_and_is_capped() {
-        use super::super::panel_compare::contributions;
-        let (root, git, task) = work_items_repo();
+            let (root, git, task) = work_items_repo();
         let long = "x".repeat(80);
         let capped = "x".repeat(64);
         let cases = [
@@ -3078,8 +3398,7 @@ mod tests {
     #[test]
     fn contribution_scan_reads_every_git_command_through_one_bounded_handle() {
         use super::super::git::{reset_test_budgeted_spawn_count, reset_test_spawn_count, test_budgeted_spawn_count, test_spawn_count};
-        use super::super::panel_compare::contributions;
-        let (root, git, task) = work_items_repo();
+            let (root, git, task) = work_items_repo();
         for _ in 0..3 {
             contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
         }
@@ -3106,6 +3425,7 @@ mod tests {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
         let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
             account: "native-account".into(), name: "Pat".into(),
         }), ..Default::default() };
@@ -3121,6 +3441,7 @@ mod tests {
         let task_tip = git.resolve("refs/heads/task/t01").unwrap();
         assert_ne!(task_tip, task, "publishing advanced the task branch");
         assert!(git.text(&["merge-base", "--is-ancestor", &start, &task_tip]).is_ok(), "the task contains the start commit");
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).expect("the published contribution is still listed");
@@ -3141,6 +3462,7 @@ mod tests {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).expect("the registered copy is listed");
@@ -3153,6 +3475,7 @@ mod tests {
 
         std::fs::remove_file(path.join("Bracket.sc")).unwrap();
         panel.refresh(&context);
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).unwrap();
@@ -3174,6 +3497,7 @@ mod tests {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
         let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
         let row = detail["contributions"].as_array().unwrap().iter()
             .find(|row| row["reference"] == reference).expect("the checked-out contribution is listed");
@@ -3193,7 +3517,7 @@ mod tests {
             git.text(&["checkout", "-q", branch]).unwrap();
             let mut panel = Panel::default();
             panel.observe(Some(&root));
-            checkout_of(&panel)
+            checkout_of(&mut panel)
         };
         for branch in ["task/notes", "work/t01", "work/t01/x/y"] {
             git.text(&["update-ref", &format!("refs/heads/{branch}"), &task]).unwrap();
@@ -3261,27 +3585,27 @@ mod tests {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
-        let before = checkout_of(&panel);
+        let before = checkout_of(&mut panel);
         assert_eq!(before["kind"], "other");
 
         let job = panel.begin_history_targets(&context, "t01").unwrap();
         assert!(panel.complete_history_targets(job.run()));
-        assert_eq!(checkout_of(&panel), before);
+        assert_eq!(checkout_of(&mut panel), before);
         let job = panel.begin_history(&context, "t01", &WorkItems::task_ref_for("t01"), &task).unwrap();
-        assert_eq!(checkout_of(&panel), before);
+        assert_eq!(checkout_of(&mut panel), before);
         super::super::git::reset_test_spawn_count();
         let completed = panel.complete_history(job.run());
         let history_spawns = super::super::git::test_spawn_count();
         assert!(completed);
         assert!(history_spawns > 0 && history_spawns <= 9,
             "the delivery-history fixture spawn count grew: {history_spawns}");
-        assert_eq!(checkout_of(&panel), before);
+        assert_eq!(checkout_of(&mut panel), before);
 
         let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
             account: "native-account".into(), name: "Pat".into(),
         }), ..Default::default() };
         panel.start_comparison(&host, &context, &reference, &start).unwrap();
-        assert_eq!(checkout_of(&panel), before);
+        assert_eq!(checkout_of(&mut panel), before);
 
         drop(panel);
         std::fs::remove_dir_all(root).unwrap();

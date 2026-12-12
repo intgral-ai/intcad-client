@@ -125,6 +125,7 @@ impl Goal {
         let mut fixture = Self { app, web, ctx, root, git, tip, worktrees: Vec::new() };
         let snapshot = fixture.state();
         fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
+        fixture.settle_read();
         fixture
     }
 
@@ -151,6 +152,19 @@ impl Goal {
         while !ui::tickets::goal_completion_ready(&self.app) {
             assert!(Instant::now() < deadline, "the real Git Tickets review worker never completed");
             std::thread::yield_now();
+        }
+    }
+
+    fn settle_read(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.web.logic(&mut self.app, &self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            if !ui::tickets::work_items_read_busy(&self.app) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the contribution read worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -1764,6 +1778,7 @@ fn tickets_contribution_worktree_page_state_names_the_checkout_in_english_and_ch
     let mut goal = Goal::new();
     let (worktree, reference, start) = goal.contribution("Alice");
     goal.app.session.path = Some(worktree.join("Box.sc").to_string_lossy().into_owned());
+    goal.settle_read();
     let checkout = goal.state()["workItems"]["checkout"].clone();
     let contribution = reference.rsplit('/').next().unwrap().to_owned();
     assert_eq!(checkout["kind"], "contribution", "{checkout}");

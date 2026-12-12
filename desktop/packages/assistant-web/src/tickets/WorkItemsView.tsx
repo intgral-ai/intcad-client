@@ -336,6 +336,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   }, [view.comparison?.id]);
   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} checkout={view.checkout} context={context} words={words}
     canChoose={canComment} error={view.comparisonError} identity={view.comparisonIdentity}
+    checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
@@ -361,7 +362,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
         </Button>}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {view.checkout && <CheckoutNote checkout={view.checkout} words={words} className="mb-3" />}
+        <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
         {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
         {view.baselineMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
@@ -620,6 +621,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
               <GitIdentity context={context} words={words} />
             )}
             {started?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsContributionStale}</p>}
+            {detail.contributionsPending && (
+              <p role="status" className="text-sm">{words.workItemsContributionReading}</p>
+            )}
+            {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
             {canComment && !!detail.deliveryTargets?.length && (
               <div className="space-y-2 rounded-md border border-border p-2">
                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
@@ -661,7 +666,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                   {branch.open ? (
                     <button type="button" data-contribution-open={branch.reference}
                       className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
-                      disabled={!contributionPage || commentBlocksDefinition}
+                      disabled={!contributionPage || commentBlocksDefinition || detail.contributionsPending === true}
                       onClick={() => post({ type: 'ticket_work_items_contribution_open', context, item: detail.id,
                         reference: branch.reference, page: contributionPage ?? '' })}>
                       {words.workItemsContributionOpen}
@@ -673,7 +678,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                   ) : null}
                   <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
                     ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
-                    disabled={commentBlocksDefinition}
+                    disabled={commentBlocksDefinition || detail.contributionsPending === true}
                     onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
                     {words.workItemsCompare}
                   </button>

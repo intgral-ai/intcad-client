@@ -925,6 +925,7 @@ mod tests {
 
         let mut panel = Panel::default();
         panel.observe(Some(&plan.directory));
+        panel.test_read_now();
         let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
         assert_eq!(view["checkout"]["kind"], "contribution");
         assert_eq!(view["checkout"]["label"], "Alice Smith");

@@ -545,9 +545,9 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' 
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
 type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
-  | 'EditingBranch' | 'Detached'}`;
+  | 'EditingBranch' | 'Detached' | 'Reading'}`;
 
-type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow'}`;
+type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow' | 'Reading'}`;
 
 type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
   | 'Folder' | 'FolderHint' | 'Create' | 'Check' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
@@ -863,6 +863,10 @@ export interface WorkItemsSnapshot {
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
     contributions?: WorkItemsContribution[];
+    /** The contribution scan is still on a worker; known rows may stay but are not current. */
+    contributionsPending?: boolean;
+    /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */
+    contributionsError?: WorkItemsError | null;
     deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
     error: WorkItemsError | null;
@@ -878,6 +882,10 @@ export interface WorkItemsSnapshot {
   comparisonIdentity?: boolean;
   history?: WorkItemsHistory | null;
   checkout?: WorkItemsCheckout | null;
+  /** The open copy's header read is still on a worker. */
+  checkoutPending?: boolean;
+  /** Why the header read failed or reached its read budget. */
+  checkoutError?: WorkItemsError | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
