@@ -945,6 +945,91 @@ fn record_interrupted_adoption_journal_is_recovered_without_a_second_commit() {
 }
 
 #[test]
+fn a_read_retry_does_not_recover_a_journal_or_dismiss_a_pending_decision() {
+    let mut host = Host::new("read-retry-journal");
+    // A pending restore decision must survive every kind of read retry.
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "retryconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"retryconfirm"})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the fixture pins a decision");
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+
+    // The first scan was clean; a crashed record leaves a journal after it.
+    let journal_bytes = design_bytes(6.0);
+    let journal = adoption_journal(&host, "readretryjournal", &journal_bytes);
+    let head = host.head();
+    let count = host.count();
+    let published = std::fs::read(&host.design).unwrap();
+
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 {
+        host.app.logic(&host.ctx);
+    }
+    let state = host.state();
+    assert!(journal.exists(), "an accepted read retry recovered the journal: {state}");
+    assert_eq!(host.head(), head, "a read retry moved the recorded version");
+    assert_eq!(host.count(), count, "a read retry recorded a version");
+    assert_eq!(std::fs::read(&host.design).unwrap(), published, "a read retry changed the design");
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a read retry cleared an uncertain-goal hold");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a read retry dismissed a pending decision");
+
+    // A deferred scan runs after the save settles, and still does not recover.
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.app.logic(&host.ctx);
+    assert!(journal.exists(), "the retry ran recovery while a save was writing");
+    ui::save_job::end_test_save(&mut host.app);
+    for _ in 0..6 {
+        host.app.logic(&host.ctx);
+    }
+    assert!(journal.exists(), "the deferred read retry recovered once the save settled");
+    assert_eq!(host.head(), head);
+    assert_eq!(host.count(), count);
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"));
+
+    // An explicitly requested recovery is still admitted and resolves the journal.
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
+    assert!(!ui::tickets::test_goal_held(&host.app, "goal"), "the successful explicit recovery kept its hold");
+}
+
+#[test]
+fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
+    let mut host = Host::new("stale-read-retry");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "staleconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"staleconfirm"})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    let journal_bytes = design_bytes(6.0);
+    let journal = adoption_journal(&host, "stalejournal", &journal_bytes);
+    let head = host.head();
+    let count = host.count();
+    let published = std::fs::read(&host.design).unwrap();
+
+    let error = host.send(json!({"type":"ticket_work_items_refresh","context":"outdated"})).unwrap_err();
+    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
+    for _ in 0..3 {
+        host.app.logic(&host.ctx);
+    }
+    let state = host.state();
+    assert!(journal.exists(), "a rejected read retry recovered the journal: {state}");
+    assert_eq!(host.head(), head);
+    assert_eq!(host.count(), count);
+    assert_eq!(std::fs::read(&host.design).unwrap(), published);
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a rejected message cleared a hold");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a rejected message dismissed a decision");
+}
+
+#[test]
 fn record_third_result_editor_save_never_records() {
     let mut host = Host::new("third-editor");
     let base = host.count();
@@ -1471,6 +1556,27 @@ fn recovery_archive_restore_refuses_a_save_in_progress_and_a_held_lock() {
     drop(held);
 }
 
+/// Write a valid interrupted adoption journal for the open design, leaving the work tree bytes.
+fn adoption_journal(host: &Host, action: &str, bytes: &[u8]) -> PathBuf {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    std::fs::write(&host.design, bytes).unwrap();
+    let head = host.head();
+    let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
+    let object = git.write_blob(bytes).unwrap();
+    let journal = json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": head,
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": host.relative(), "new_sha256": sha256_hex(bytes), "old_exists": true,
+            "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    let path = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    path
+}
+
 fn design_bytes(diameter: f64) -> Vec<u8> {
     let mut session = Session::default();
     session.execute("solid.sphere", &json!({"diameter": diameter})).unwrap();
@@ -1672,11 +1778,10 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     missing.remove("Box.sc");
     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
-    // A rescan drops the stale confirmation; ask again and pin the digest it shows now.
+    // A read-only retry keeps a pending decision; the confirmation is revalidated, not discarded.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
-    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null(), "a rescan clears the pinned confirmation");
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
-    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
+    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array()
+        .expect("a read retry keeps the pending confirmation").clone();
     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
@@ -1880,9 +1985,22 @@ fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
 
     holder.0.kill().unwrap();
     holder.0.wait().unwrap();
+    // A read retry does not authorize retiring the dead writer's marker.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
     let state = host.state();
-    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the killed writer's marker is recovered on refresh: {state}");
+    assert!(state["workItemsUnrecorded"]["lock"].is_object(),
+        "a refresh is not permission to retire a dead writer's marker: {state}");
+    assert!(marker.is_file(), "the refreshed page keeps the interrupted marker");
+    // The explicit Recover action is separately admitted and retires it.
+    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the explicit lock recovery did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the explicit recovery left the lock notice: {state}");
     assert!(!marker.exists());
 }
 
