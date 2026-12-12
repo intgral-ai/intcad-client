@@ -18,6 +18,7 @@
 #![deny(unsafe_code)]
 
 mod account;
+mod account_credits;
 #[cfg(not(target_os = "macos"))]
 #[path = "../../../assets/icons/app/shared/source/app_icon.rs"]
 mod app_icon;
@@ -227,6 +228,13 @@ impl eframe::App for App {
         // old session's commit authority before the control queue is read below.
         if account::poll(&mut self.solve) {
             ctx.request_repaint();
+        }
+        // The sign-in may have completed while the browser had focus. Ask for attention once.
+        if account::take_signed_in_event(&mut self.solve) {
+            ctx.request_repaint();
+            if ctx.input(|input| input.viewport().focused) == Some(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
         }
         // Keep polling the cached restart result and pending login or cleanup at a bounded rate.
         if self.solve.account.startup_waiting() {
@@ -1417,6 +1425,8 @@ fn main() -> eframe::Result {
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
             if let Some((account_runtime, account_startup)) = account {
+                let account_context = cc.egui_ctx.clone();
+                let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
                 account::install(&mut app, account_runtime, account_startup);
             }
             if let Some(path) = third_file {

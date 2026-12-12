@@ -15,8 +15,10 @@
 //! ends the current attempt's authority immediately.
 
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use solidcraft_account_native::{
@@ -34,6 +36,8 @@ use solidcraft_ui_egui::SolveApp;
 use solidcraft_ui_egui::account::{
     AccountPort, AccountView, CommitAuthority, DeleteAccountGuide, DeviceCode, LifecycleEvent, OwnModelView, SignInState, State, Timestamp,
 };
+
+use crate::account_credits::{apply_credits, CreditSchedule, CreditSnapshot, SettlementReceipt, SettlementReporter};
 
 #[derive(Clone, Default)]
 struct RestartCancellation(Arc<AtomicBool>);
@@ -416,6 +420,7 @@ impl BrowserLauncher for SystemBrowserLauncher {
             command.arg(url);
             command
         };
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         command.spawn().map_err(|_| Refusal::new(RefusalCode::AuthUnavailable, "the system browser could not be started"))?;
         Ok(())
     }
@@ -451,16 +456,44 @@ enum LoginPhase {
     Failed(RefusalCode),
 }
 
+enum LoginStartError {
+    Busy(Refusal),
+    Refused(Refusal),
+}
+
+impl From<Refusal> for LoginStartError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
 struct LoginStatus {
     attempt: u64,
     phase: LoginPhase,
-    prompt: Option<DeviceCode>,
+    challenge: Option<LoginChallenge>,
+    challenge_received: bool,
     account: Option<String>,
+    binding: Option<RestartBinding>,
+}
+
+struct LoginChallenge {
+    prompt: DeviceCode,
+    received_at: Instant,
+    deadline: Instant,
 }
 
 impl Default for LoginStatus {
     fn default() -> Self {
-        Self { attempt: 0, phase: LoginPhase::Idle, prompt: None, account: None }
+        Self { attempt: 0, phase: LoginPhase::Idle, challenge: None, challenge_received: false, account: None, binding: None }
+    }
+}
+
+impl LoginStatus {
+    fn waiting_challenge(&self, attempt: u64) -> Result<&LoginChallenge, Refusal> {
+        self.challenge
+            .as_ref()
+            .filter(|_| self.attempt == attempt && self.phase == LoginPhase::Waiting)
+            .ok_or_else(|| Refusal::new(RefusalCode::AuthRequired, "no current sign-in verification address"))
     }
 }
 
@@ -525,6 +558,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
             return;
         }
     };
+    let received_at = Instant::now();
     if !trusted_browser_url(prompt.verification_uri(), &verification_origin)
         || prompt.verification_uri_complete().is_some_and(|url| !trusted_browser_url(url, &verification_origin))
     {
@@ -533,29 +567,33 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         finish(&status, attempt, LoginPhase::Failed(RefusalCode::AuthUnavailable), None);
         return;
     }
+    let Some(deadline) = received_at.checked_add(prompt.expires_in()) else {
+        finish(&status, attempt, LoginPhase::Expired, None);
+        return;
+    };
     let expires_at = Timestamp(unix_seconds().saturating_add(prompt.expires_in().as_secs()));
     let code = DeviceCode {
         user_code: prompt.user_code().to_owned(),
-        verification_uri: prompt.verification_uri_complete().unwrap_or_else(|| prompt.verification_uri()).to_owned(),
+        verification_uri: prompt.verification_uri().to_owned(),
+        verification_uri_complete: prompt.verification_uri_complete().map(str::to_owned),
         expires_at,
     };
-    if !publish(&status, attempt, LoginPhase::Waiting, Some(code)) {
+    if !publish_challenge(&status, attempt, LoginChallenge { prompt: code, received_at, deadline }) {
         return;
     }
 
-    let deadline = Instant::now().checked_add(prompt.expires_in());
     let mut interval = prompt.interval();
     loop {
         if !current(&status, attempt) {
             return;
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if Instant::now() >= deadline {
             finish(&status, attempt, LoginPhase::Expired, None);
             return;
         }
         let now = Instant::now();
         let interval_end = now.checked_add(interval).unwrap_or(now);
-        let wait_until = deadline.map_or(interval_end, |expires| expires.min(interval_end));
+        let wait_until = deadline.min(interval_end);
         let duration = wait_until.saturating_duration_since(now);
         let canceled = || !current(&status, attempt);
         if !wait(duration, wait_until, &canceled) {
@@ -564,7 +602,7 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
         if !current(&status, attempt) {
             return;
         }
-        if deadline.is_some_and(|expires| Instant::now() >= expires) {
+        if Instant::now() >= deadline {
             finish(&status, attempt, LoginPhase::Expired, None);
             return;
         }
@@ -671,12 +709,21 @@ fn run_login<T: DeviceCodeTransport>(task: LoginTask, transport: T, exchange: &d
                 unix_seconds(),
                 refresh.expires_at_unix_seconds(),
                 staged.session_binding(),
+                provider.email(),
                 || generation_current() && credentials.staged_login_is_current(&staged),
             );
             if adopted.is_ok()
                 && let Ok(login) = credentials.commit_staged_login(&staged, &generation_current)
             {
-                finish(&status, attempt, LoginPhase::Done, Some(login.account_id));
+                let binding = read_restart_binding(&credentials).filter(|binding| binding.scope.account().as_str() == login.account_id);
+                if let Ok(mut status) = status.lock()
+                    && status.attempt == attempt
+                {
+                    status.phase = LoginPhase::Done;
+                    status.challenge = None;
+                    status.account = Some(login.account_id);
+                    status.binding = binding;
+                }
             } else {
                 // A superseded worker must not write a logout marker or retire a newer pair.
                 let _ = identity.abort_staged_login(&credentials, staged);
@@ -697,13 +744,14 @@ fn current(status: &Arc<Mutex<LoginStatus>>, attempt: u64) -> bool {
     status.lock().map(|status| status.attempt == attempt).unwrap_or(false)
 }
 
-fn publish(status: &Arc<Mutex<LoginStatus>>, attempt: u64, phase: LoginPhase, prompt: Option<DeviceCode>) -> bool {
+fn publish_challenge(status: &Arc<Mutex<LoginStatus>>, attempt: u64, challenge: LoginChallenge) -> bool {
     let Ok(mut status) = status.lock() else { return false };
     if status.attempt != attempt {
         return false;
     }
-    status.phase = phase;
-    status.prompt = prompt;
+    status.phase = LoginPhase::Waiting;
+    status.challenge = Some(challenge);
+    status.challenge_received = true;
     true
 }
 
@@ -713,12 +761,17 @@ fn finish(status: &Arc<Mutex<LoginStatus>>, attempt: u64, phase: LoginPhase, acc
         return;
     }
     status.phase = phase;
-    status.prompt = None;
+    status.challenge = None;
     status.account = account;
 }
 
 fn unix_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
+}
+
+/// The one-time browser intent of a trusted press stays valid for fifteen seconds after it.
+fn auto_open_due(intent_at: Instant, received_at: Instant) -> bool {
+    received_at.checked_duration_since(intent_at).is_some_and(|elapsed| elapsed <= Duration::from_secs(15))
 }
 
 /// One operation's background renewal checkpoint. The window reads only a cached result.
@@ -898,6 +951,9 @@ pub struct AccountRuntime {
     budget: BudgetTable,
     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
     service: Option<Box<dyn AccountService + Send + Sync>>,
+    settled: SettlementReporter,
+    // The port must be Sync; only the logic thread reads this via exclusive access.
+    settlement_receipts: Mutex<Receiver<SettlementReceipt>>,
     /// UI-only signal from the current service's existing requests; the panel does not query HTTP.
     service_version_unsupported: Option<Arc<AtomicBool>>,
     /// The scope checked against the live credentials and its revocation generation.
@@ -1011,6 +1067,7 @@ impl AccountRuntime {
 
     fn new(credentials: CredentialSession, ledger: Option<FileOperationStore>, config: Option<DesktopAccountConfig>) -> Self {
         let ledger_root = ledger.as_ref().map(|store| store.root().to_owned());
+        let (settled, settlement_receipts) = SettlementReporter::channel();
         Self {
             credentials,
             identity: None,
@@ -1021,6 +1078,8 @@ impl AccountRuntime {
             budget: desktop_budget(),
             clock: Some(Arc::new(SystemMonotonicClock::new())),
             service: None,
+            settled,
+            settlement_receipts: Mutex::new(settlement_receipts),
             service_version_unsupported: None,
             service_proof: None,
             control_renewal: None,
@@ -1066,7 +1125,8 @@ impl AccountRuntime {
     }
 
     /// The host's authenticated account, installation and session binding, or `None`.
-    pub fn authenticated_scope(&self) -> Option<AuthenticatedHostScope> {
+    #[cfg(test)]
+    fn authenticated_scope(&self) -> Option<AuthenticatedHostScope> {
         self.credentials.authenticated_scope()
     }
 
@@ -1100,16 +1160,12 @@ impl AccountRuntime {
         if !secure_store || self.identity_root.is_none() || matches!(self.identity.as_ref()?.status(), IdentityStatus::SignedOut) {
             return None;
         }
-        let generation = self.credentials.authority_generation();
-        let scope = restorable_scope(&self.credentials)?;
-        if !WireCredentials::installation_bound(&self.credentials) {
-            return None;
-        }
-        let installation = WireCredentials::installation_credential(&self.credentials)?;
-        if self.credentials.authority_generation() != generation {
-            return None;
-        }
-        Some(RestartBinding { scope, installation, generation })
+        read_restart_binding(&self.credentials)
+    }
+
+    pub fn with_settlement_wake(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.settled.wake = Some(Arc::new(wake));
+        self
     }
 
     /// Collect the immutable pieces a bounded restart worker needs. A missing sign-in
@@ -1122,6 +1178,7 @@ impl AccountRuntime {
             credentials: self.credentials.clone(),
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
+            settled: self.settled.clone(),
         })
     }
 
@@ -1133,6 +1190,7 @@ impl AccountRuntime {
     /// Install the account service for the exact session a completed sign-in or a bounded online
     /// restart check proved. A locally readable pair, an unprovable scope or a scope that no
     /// longer matches the live credentials installs nothing.
+    #[cfg(test)]
     fn install_verified_service(&mut self) -> bool {
         let Some(scope) = self.authenticated_scope().filter(AuthenticatedHostScope::is_provable) else {
             return false;
@@ -1142,9 +1200,18 @@ impl AccountRuntime {
 
     /// Install the account service only when `scope` is provable and is still the live session's
     /// binding. A repeated call for the same scope keeps the installed service.
+    #[cfg(test)]
     fn install_verified_service_for(&mut self, scope: &AuthenticatedHostScope) -> bool {
         let generation = self.credentials.authority_generation();
-        if !scope.is_provable() || self.authenticated_scope().as_ref() != Some(scope) || self.credentials.authority_generation() != generation {
+        if self.authenticated_scope().as_ref() != Some(scope) {
+            return false;
+        }
+        self.install_proved_service(scope, generation)
+    }
+
+    /// Adopt a worker's proof using only the in-process revocation barrier.
+    fn install_proved_service(&mut self, scope: &AuthenticatedHostScope, generation: u64) -> bool {
+        if !scope.is_provable() || self.credentials.is_revoked() || self.credentials.authority_generation() != generation {
             return false;
         }
         if self.service.is_some() && self.service_proof.as_ref().is_some_and(|(proved, epoch)| proved == scope && *epoch == generation) {
@@ -1170,6 +1237,7 @@ impl AccountRuntime {
             identity_ready: Arc::clone(&self.identity_ready),
             ledger_root: self.ledger_root.clone(),
             version_unsupported: Arc::clone(&version_unsupported),
+            settled: self.settled.clone(),
         }));
         self.service_version_unsupported = Some(version_unsupported);
         self.service_proof = Some((scope.clone(), generation));
@@ -1239,6 +1307,7 @@ struct HttpSessionAccountService {
     identity_ready: Arc<AtomicBool>,
     ledger_root: Option<std::path::PathBuf>,
     version_unsupported: Arc<AtomicBool>,
+    settled: SettlementReporter,
 }
 
 impl HttpSessionAccountService {
@@ -1346,7 +1415,12 @@ impl AccountService for HttpSessionAccountService {
     }
 
     fn finalize(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
-        self.service().finalize(scope, operation, result)
+        let receipt = self.service().finalize(scope, operation, result);
+        let received_at = Instant::now();
+        if receipt.is_ok() && self.bridge_generation_matches(scope) {
+            self.settled.received(scope, self.generation, received_at);
+        }
+        receipt
     }
 
     fn operation(&self, scope: &AuthenticatedHostScope, operation: &OperationId) -> Result<OperationStatus, Refusal> {
@@ -1363,6 +1437,16 @@ fn restorable_scope(credentials: &CredentialSession) -> Option<AuthenticatedHost
     crate::startup::can_restore_account_session(true, credentials.product_session_active(), scope.is_provable()).then_some(scope)
 }
 
+fn read_restart_binding(credentials: &CredentialSession) -> Option<RestartBinding> {
+    let generation = credentials.authority_generation();
+    let scope = restorable_scope(credentials)?;
+    if !WireCredentials::installation_bound(credentials) {
+        return None;
+    }
+    let installation = WireCredentials::installation_credential(credentials)?;
+    (credentials.authority_generation() == generation).then_some(RestartBinding { scope, installation, generation })
+}
+
 fn account_unavailable(message: &'static str) -> Refusal {
     Refusal::new(RefusalCode::AuthUnavailable, message)
 }
@@ -1375,6 +1459,7 @@ struct RestartVerifier {
     credentials: CredentialSession,
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
+    settled: SettlementReporter,
 }
 
 impl RestartVerifier {
@@ -1392,7 +1477,7 @@ impl RestartVerifier {
         cancel: &RestartCancellation,
         trigger: IdentityTrigger,
         recheck: bool,
-    ) -> Result<AuthenticatedHostScope, IdentityError> {
+    ) -> Result<(AuthenticatedHostScope, u64), IdentityError> {
         if cancel.is_cancelled() {
             return Err(IdentityError::SessionChanged);
         }
@@ -1413,7 +1498,7 @@ impl RestartVerifier {
             if WireCredentials::product_session(&self.credentials).as_ref() != Some(lease.access_token()) {
                 self.credentials.update_product_session(&scope, lease.access_token()).map_err(|_| IdentityError::Storage)?;
             }
-            Ok(scope)
+            Ok((scope, lease.login_generation()))
         })?
     }
 
@@ -1483,8 +1568,12 @@ impl RestartVerifier {
             }
             attempts += 1;
             let receipt = service.finalize(&binding.scope, operation, result);
+            let received_at = Instant::now();
             if cancel.is_cancelled() || restart_binding_unchanged(&self.credentials, binding).is_none() {
                 break;
+            }
+            if receipt.is_ok() {
+                self.settled.received(&binding.scope, binding.generation, received_at);
             }
             if let Ok(status) = receipt
                 && status.is_terminal()
@@ -1590,6 +1679,14 @@ struct CleanupStatus {
 struct DesktopAccountPort {
     runtime: AccountRuntime,
     view: AccountView,
+    /// The last accepted `/v1/status` snapshot for [`Self::active_login`].
+    credits: Option<CreditSnapshot>,
+    /// The last fetch failed; the retained snapshot is shown as not updated.
+    credits_stale: bool,
+    credit_schedule: CreditSchedule,
+    /// The one fetch worker in flight. Its result is published only for the login that started it.
+    credit_job: Option<CreditJob>,
+    active_login: Option<ActiveLogin>,
     lifecycle: Option<LifecycleEvent>,
     restored: Option<AuthenticatedHostScope>,
     /// `true` until a reviewed sign-in path or confirmed cleanup has cleared a durable logout
@@ -1605,17 +1702,55 @@ struct DesktopAccountPort {
     /// The stable binding to maintain after restart or explicit login.
     identity_binding: Option<RestartBinding>,
     next_identity_poll: Instant,
-    authority_handed_off: bool,
+    authority_handed_off: Option<(AuthenticatedHostScope, u64)>,
     identity_expired: bool,
     workers: Vec<std::thread::JoinHandle<()>>,
     login_attempt: u64,
     login_status: Arc<Mutex<LoginStatus>>,
+    /// One trusted press asked to open the verified page of this exact attempt when the code
+    /// arrives. Consumed by that open, a cancel, a failure, expiry, sign-out or a newer attempt.
+    open_when_ready: Option<(u64, Instant)>,
+    /// The revoked Server account id of a switch attempt that has not finished yet.
+    switch_from: Option<(u64, String)>,
+    /// A switch attempt ended failed or expired. Keep its revoked Server account id so a retry
+    /// still shows the switch hint and reports the same account, until that retry finishes, is
+    /// canceled, signs out, or a new switch starts.
+    switch_retry: Option<String>,
+    /// A switch revoked successfully and starts its sign-in once the cleanup confirms.
+    switch_pending: Option<SwitchPending>,
     /// Held by the worker for staging, promotion and the final commit marker. Cancel and sign-out
     /// try-lock it: a cancel during promotion is refused without waiting on keyring IO.
     persist_gate: Arc<Mutex<()>>,
     login_workers: Vec<std::thread::JoinHandle<()>>,
     browser: Arc<dyn BrowserLauncher>,
     runner: LoginRunner,
+}
+
+/// One bounded credit fetch, tagged with the exact login it was started for.
+struct CreditJob {
+    login: LoginKey,
+    // The receiver is only polled via exclusive access; the mutex supplies Sync to the port.
+    result: Mutex<Receiver<Option<CreditSnapshot>>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LoginKey {
+    scope: AuthenticatedHostScope,
+    authority_generation: u64,
+    login_generation: u64,
+}
+
+struct ActiveLogin {
+    key: LoginKey,
+    email: Option<String>,
+}
+
+/// A **Switch account** press that revoked the old session and must start one new sign-in after
+/// the durable cleanup confirms. `account` is the revoked Server account id, never the email.
+/// `at` is the trusted press time that owns the one browser intent, or `None` for a plain press.
+struct SwitchPending {
+    account: Option<String>,
+    at: Option<Instant>,
 }
 
 impl DesktopAccountPort {
@@ -1630,6 +1765,11 @@ impl DesktopAccountPort {
         let mut port = Self {
             runtime,
             view,
+            credits: None,
+            credits_stale: false,
+            credit_schedule: CreditSchedule::new(),
+            credit_job: None,
+            active_login: None,
             lifecycle: None,
             restored: startup.restored.clone(),
             logout: startup.logout,
@@ -1639,11 +1779,15 @@ impl DesktopAccountPort {
             restart: None,
             identity_binding: startup.restart.clone(),
             next_identity_poll: Instant::now(),
-            authority_handed_off: false,
+            authority_handed_off: None,
             identity_expired: false,
             workers: Vec::new(),
             login_attempt: 0,
             login_status: Arc::new(Mutex::new(LoginStatus::default())),
+            open_when_ready: None,
+            switch_from: None,
+            switch_retry: None,
+            switch_pending: None,
             persist_gate: Arc::new(Mutex::new(())),
             login_workers: Vec::new(),
             browser: Arc::new(SystemBrowserLauncher),
@@ -1675,9 +1819,14 @@ impl DesktopAccountPort {
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
             let mut verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
-            if verified.is_ok() && trigger == IdentityTrigger::Resume && verifier.ledger_root.is_some() {
+            if let Ok((_, login_generation)) = &verified
+                && trigger == IdentityTrigger::Resume
+                && verifier.ledger_root.is_some()
+            {
                 verifier.recover_settlement(&binding, &worker_cancel);
-                verified = restart_binding_unchanged(&verifier.credentials, &binding).ok_or(IdentityError::SessionChanged);
+                verified = restart_binding_unchanged(&verifier.credentials, &binding)
+                    .map(|scope| (scope, *login_generation))
+                    .ok_or(IdentityError::SessionChanged);
             }
             let status = match &verified {
                 Ok(_) => verifier.identity.status(),
@@ -1688,8 +1837,7 @@ impl DesktopAccountPort {
                 },
             };
             let version_unsupported = matches!(&verified, Err(IdentityError::VersionUnsupported));
-            // Retirement already marks the shared result done and clears any cached account. A
-            // late reply is dropped instead of writing after that decision.
+            // A retired job no longer has a reader.
             if worker_cancel.is_cancelled() {
                 return;
             }
@@ -1699,7 +1847,11 @@ impl DesktopAccountPort {
             }
             shared.done = true;
             shared.version_unsupported = version_unsupported;
-            shared.scope = verified.ok().filter(|_| matches!(status, IdentityStatus::Active { .. }));
+            shared.scope = verified.ok().and_then(|(scope, generation)| {
+                matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
+                    if *login_generation == generation && account_id == scope.account().as_str()
+                ).then_some(scope)
+            });
             shared.status = Some(status);
         });
         match worker {
@@ -1711,33 +1863,164 @@ impl DesktopAccountPort {
         }
     }
 
-    /// Retire the restart check without waiting on its network request. The shared result is
-    /// marked done and its cached account cleared immediately; a reply that lands after this
-    /// retirement is dropped rather than publishing beside a newer explicit attempt.
+    /// Retire the restart check without waiting on its network request or shared result.
     fn cancel_restart(&mut self) {
-        if let Some(job) = self.restart.as_mut() {
+        if let Some(job) = self.restart.take() {
             job.cancel.cancel();
-            if let Ok(mut shared) = job.shared.lock() {
-                shared.scope = None;
-                shared.status = None;
-                shared.version_unsupported = false;
-                shared.done = true;
-            }
         }
-    }
-
-    fn verified_restart_scope(&self) -> Option<AuthenticatedHostScope> {
-        self.restart.as_ref()?.shared.lock().ok()?.scope.clone()
     }
 
     #[cfg(test)]
     fn verified_restart_account(&self) -> Option<String> {
-        self.verified_restart_scope().map(|scope| scope.account().as_str().to_owned())
+        let shared = self.restart.as_ref()?.shared.try_lock().ok()?;
+        Some(shared.scope.as_ref()?.account().as_str().to_owned())
+    }
+
+    /// Sign-out, an account switch and an identity sign-out all end the credit history: the
+    /// snapshot, the running fetch's result and the schedule belong to the login being retired.
+    fn clear_credits(&mut self) {
+        self.credits = None;
+        self.credits_stale = false;
+        self.credit_job = None;
+        self.credit_schedule.reset();
+        self.active_login = None;
+    }
+
+    fn login_is_current(&self, key: &LoginKey) -> bool {
+        !self.runtime.credentials.is_revoked() && self.runtime.credentials.authority_generation() == key.authority_generation
+    }
+
+    /// Decorate the adopted view with display data from its own verified login only.
+    fn decorated(&self, mut view: AccountView) -> AccountView {
+        if let Some(login) = self.active_login.as_ref().filter(|login| {
+            view.signed_in && view.account_label.as_deref() == Some(login.key.scope.account().as_str()) && self.login_is_current(&login.key)
+        }) {
+            view.account_email = login.email.clone();
+            let snapshot = self.credits.as_ref().filter(|snapshot| {
+                view.account_label.as_deref() == Some(snapshot.account.as_str()) && snapshot.login_generation == login.key.login_generation
+            });
+            view = apply_credits(view, snapshot, self.credits_stale, self.credit_schedule.pending());
+        }
+        self.with_version_notice(view)
+    }
+
+    /// A verified login became the active one. Credits belong to one login: drop the previous
+    /// snapshot and fetch once for this login. A background check of the unchanged login reports
+    /// the same pair, so it never refetches.
+    fn observe_active_login(&mut self, key: LoginKey, email: Option<String>) {
+        let changed = self.active_login.as_ref().is_none_or(|login| login.key != key);
+        if changed {
+            self.clear_credits();
+        }
+        self.active_login = Some(ActiveLogin { key, email });
+        let now = Instant::now();
+        if changed && self.credit_schedule.on_activation(now) {
+            self.start_credit_fetch(now);
+        }
+    }
+
+    /// Start the one bounded `/v1/status` read on its own worker. The window thread only spawns
+    /// and later reads the result; it never performs the request.
+    fn start_credit_fetch(&mut self, now: Instant) {
+        let Some(login) = self.active_login.as_ref().map(|login| login.key.clone()) else { return };
+        if !self.view.signed_in || !self.login_is_current(&login) || !self.runtime.identity_ready.load(Ordering::Acquire) {
+            return;
+        }
+        self.credit_schedule.started(now);
+        let Some((config, clock)) = self.runtime.config.as_ref().zip(self.runtime.clock.as_ref()) else {
+            self.finish_credit_fetch(None, now);
+            return;
+        };
+        let connection = config.product.clone();
+        let clock = SharedClock(Arc::clone(clock));
+        let transport = self.runtime.restart_transport.clone();
+        let credentials = self.runtime.credentials.clone();
+        let worker_login = login.clone();
+        let (published, result) = mpsc::channel();
+        self.reap_workers();
+        let worker = std::thread::Builder::new().name("intcad-account-credits".into()).spawn(move || {
+            let snapshot = (|| {
+                let bearer = credentials.bound_product_session(&worker_login.scope, worker_login.authority_generation)?;
+                let transport = match transport {
+                    Some(factory) => factory(),
+                    None => Box::new(UreqTransport::with_limits(PRODUCT_REQUEST_TIMEOUT, RESTART_STATUS_CONNECT_TIMEOUT)),
+                };
+                let service = HttpAccountService::with_transport(
+                    transport,
+                    connection,
+                    Box::new(FixedCredentials::none().with_product_session(bearer.expose_secret())),
+                    Box::new(credentials),
+                    Box::new(clock.clone()),
+                );
+                let (account, availability) = service.status_snapshot().ok()?;
+                let at = Timestamp(clock.wall_now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs()));
+                (account == worker_login.scope.account().as_str()).then_some(CreditSnapshot {
+                    account,
+                    login_generation: worker_login.login_generation,
+                    availability,
+                    at,
+                })
+            })();
+            let _ = published.send(snapshot);
+        });
+        match worker {
+            Ok(handle) => {
+                self.workers.push(handle);
+                self.credit_job = Some(CreditJob { login, result: Mutex::new(result) });
+            }
+            Err(_) => {
+                solidcraft_engine::note!("account: the credit fetch could not start");
+                self.finish_credit_fetch(None, now);
+            }
+        }
+    }
+
+    fn finish_credit_fetch(&mut self, snapshot: Option<CreditSnapshot>, now: Instant) {
+        self.credit_schedule.finished(snapshot.is_some(), now);
+        self.credits_stale = snapshot.is_none();
+        if snapshot.is_some() {
+            self.credits = snapshot;
+        }
+    }
+
+    /// Adopt a finished fetch, notice new settlement answers, and start a due fetch. Returns true
+    /// when the credit state changed, so the cached view is refreshed even without an identity
+    /// event. A result is published only for the login that started it.
+    fn poll_credits(&mut self) -> bool {
+        self.poll_credits_at(Instant::now())
+    }
+
+    fn poll_credits_at(&mut self, now: Instant) -> bool {
+        let Some(active) = self.active_login.as_ref() else { return false };
+        let mut changed = false;
+        if let Ok(receipts) = self.runtime.settlement_receipts.get_mut() {
+            for receipt in receipts.try_iter() {
+                if receipt.authority_generation == active.key.authority_generation && receipt.scope == active.key.scope {
+                    self.credit_schedule.on_settlement(receipt.at);
+                    changed = true;
+                }
+            }
+        }
+        let finished = self.credit_job.as_mut().and_then(|job| match job.result.get_mut().map(|receiver| receiver.try_recv()) {
+            Ok(Ok(snapshot)) => Some(snapshot),
+            Ok(Err(TryRecvError::Empty)) => None,
+            Ok(Err(TryRecvError::Disconnected)) | Err(_) => Some(None),
+        });
+        if let Some(snapshot) = finished && let Some(job) = self.credit_job.take() {
+            let snapshot = snapshot.filter(|_| active.key == job.login && self.login_is_current(&job.login));
+            self.finish_credit_fetch(snapshot, now);
+            changed = true;
+        }
+        if self.view.signed_in && self.runtime.identity_ready.load(Ordering::Acquire) && self.credit_schedule.due(now) {
+            self.start_credit_fetch(now);
+            changed = true;
+        }
+        changed
     }
 
     fn with_version_notice(&self, mut view: AccountView) -> AccountView {
         if self.runtime.service_version_unsupported.as_ref().is_some_and(|unsupported| unsupported.load(Ordering::Relaxed))
-            || self.restart.as_ref().is_some_and(|job| job.shared.lock().is_ok_and(|shared| shared.version_unsupported))
+            || self.restart.as_ref().is_some_and(|job| job.shared.try_lock().is_ok_and(|shared| shared.version_unsupported))
         {
             view.tool_blocked = Some(RefusalCode::VersionUnsupported);
         }
@@ -1745,7 +2028,11 @@ impl DesktopAccountPort {
     }
 
     fn restart_waiting(&self) -> bool {
-        self.restart.as_ref().is_some_and(|job| job.shared.lock().is_ok_and(|shared| !shared.done))
+        self.restart.as_ref().is_some_and(|job| match job.shared.try_lock() {
+            Ok(shared) => !shared.done,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Poisoned(_)) => false,
+        })
     }
 
     #[cfg(test)]
@@ -1781,24 +2068,33 @@ impl DesktopAccountPort {
     /// Advance the generation without taking the persistence gate, so cancel and retry never wait
     /// on a keyring write. A worker that already entered its final write observes the changed
     /// generation and removes its own attempt write off the window thread.
-    fn invalidate_login(&mut self) {
+    fn invalidate_login(&mut self, status: Option<&mut LoginStatus>) {
         self.login_attempt = self.login_attempt.wrapping_add(1);
-        if let Ok(mut status) = self.login_status.lock() {
+        if let Some(status) = status {
             *status = LoginStatus::default();
             status.attempt = self.login_attempt;
         }
+        self.open_when_ready = None;
+        self.switch_from = None;
+        self.switch_retry = None;
+        self.switch_pending = None;
         self.view.sign_in_state = SignInState::Idle;
         self.view.sign_in_prompt = None;
+        self.view.sign_in_challenge_received = false;
+        self.view.sign_in_browser_opened = false;
+        self.view.switch_account_pending = false;
+        self.view.same_account_returned = false;
         self.view.sign_in_error = None;
     }
 
     fn poll_login(&mut self) -> Option<AccountView> {
         self.reap_login_workers();
-        let mut status = self.login_status.lock().ok()?;
+        let status_slot = Arc::clone(&self.login_status);
+        let mut status = status_slot.try_lock().ok()?;
         if status.attempt != self.login_attempt {
             return None;
         }
-        let mut verified = false;
+        let mut verified = None;
         let mut cleared = false;
         let terminal = match status.phase {
             LoginPhase::Idle => return None,
@@ -1806,32 +2102,56 @@ impl DesktopAccountPort {
                 self.view.sign_in_state = SignInState::Starting;
                 self.view.sign_in_prompt = None;
                 self.view.sign_in_error = None;
+                self.view.switch_account_pending = self.switch_from.as_ref().is_some_and(|(attempt, _)| *attempt == status.attempt);
                 None
             }
             LoginPhase::Waiting => {
                 self.view.sign_in_state = SignInState::Waiting;
-                self.view.sign_in_prompt = status.prompt.clone();
+                self.view.sign_in_prompt = status.challenge.as_ref().map(|challenge| challenge.prompt.clone());
+                self.view.sign_in_challenge_received = status.challenge_received;
                 self.view.sign_in_error = None;
+                self.view.switch_account_pending = self.switch_from.as_ref().is_some_and(|(attempt, _)| *attempt == status.attempt);
                 None
             }
             LoginPhase::Done => {
                 let account = status.account.clone()?;
                 self.logout = StartupLogout::Clear;
-                verified = true;
-                self.view = signed_in_view(account);
+                self.clear_credits();
+                verified = Some(status.binding.take());
+                let same_account =
+                    self.switch_from.take().is_some_and(|(attempt, revoked)| attempt == status.attempt && account == revoked);
+                self.open_when_ready = None;
+                self.switch_retry = None;
+                self.view = signed_in_view(account, None);
+                self.view.same_account_returned = same_account;
                 Some(())
             }
             LoginPhase::Expired => {
                 cleared = true;
-                self.view = AccountView { sign_in_state: SignInState::Expired, ..AccountView::signed_out() };
+                self.open_when_ready = None;
+                self.switch_retry =
+                    self.switch_from.take().filter(|(attempt, _)| *attempt == status.attempt).map(|(_, account)| account);
+                self.view = AccountView {
+                    sign_in_state: SignInState::Expired,
+                    sign_in_challenge_received: status.challenge_received,
+                    ..AccountView::signed_out()
+                };
                 Some(())
             }
             LoginPhase::Failed(code) => {
                 cleared = true;
+                self.open_when_ready = None;
+                self.switch_retry =
+                    self.switch_from.take().filter(|(attempt, _)| *attempt == status.attempt).map(|(_, account)| account);
                 self.view = if self.runtime.credentials.is_revoked() {
                     AccountView { sign_out_error: Some(code), ..AccountView::unavailable() }
                 } else {
-                    AccountView { sign_in_state: SignInState::Failed, sign_in_error: Some(code), ..AccountView::signed_out() }
+                    AccountView {
+                        sign_in_state: SignInState::Failed,
+                        sign_in_error: Some(code),
+                        sign_in_challenge_received: status.challenge_received,
+                        ..AccountView::signed_out()
+                    }
                 };
                 Some(())
             }
@@ -1840,22 +2160,24 @@ impl DesktopAccountPort {
             // A terminal snapshot is adopted once. A later sign-out must not be resurrected by a
             // stale worker result.
             status.phase = LoginPhase::Idle;
-            status.prompt = None;
+            status.challenge = None;
             status.account = None;
         }
-        // Install only after releasing the sign-in status lock: the credential read for the
-        // proven scope must not run while another account action waits to publish a result.
+        // Service installation uses the binding captured by the sign-in worker.
         drop(status);
-        if verified {
-            // The exchange verified the product session and the installation bootstrap persisted a
-            // provable scope. Install the reviewed HTTP account service for the commit gate. Chat
-            // and model authority are not part of that service and stay refused until a reviewed
-            // chat adapter exists.
-            self.identity_binding = self.runtime.restart_binding(self.secure_store);
-            self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
-            self.runtime.identity_ready.store(self.identity_binding.is_some(), Ordering::Release);
-            if !self.runtime.install_verified_service() {
+        if let Some(binding) = verified {
+            self.identity_binding = binding;
+            let admitted = self
+                .identity_binding
+                .as_ref()
+                .is_some_and(|binding| self.runtime.install_proved_service(&binding.scope, binding.generation));
+            self.runtime.identity_ready.store(admitted, Ordering::Release);
+            if !admitted {
                 solidcraft_engine::note!("account: the verified sign-in produced no provable scope; commit authority stays closed");
+            }
+            if let Some(binding) = self.identity_binding.clone() {
+                self.start_identity_check(binding, IdentityTrigger::Background, false);
+                self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
             }
         } else if cleared {
             self.refuse_sign_in();
@@ -1865,7 +2187,7 @@ impl DesktopAccountPort {
 
     fn poll_cleanup(&mut self) -> Option<AccountView> {
         let (pending, error, completed) = {
-            let mut status = self.cleanup.lock().ok()?;
+            let mut status = self.cleanup.try_lock().ok()?;
             let completed = if status.pending.is_some() || status.error.is_some() {
                 false
             } else if status.completed {
@@ -1878,6 +2200,12 @@ impl DesktopAccountPort {
             };
             (status.pending.is_some(), status.error.as_ref().map(|refusal| refusal.code), completed)
         };
+        if error.is_some() {
+            // A failed revocation starts nothing. In particular it must not leave a deferred
+            // switch intent that a later Retry sign out would start with its old press time.
+            self.switch_pending = None;
+            self.switch_retry = None;
+        }
         if completed && self.secure_store {
             // The worker deleted the marker only after the old authority was gone. This is the one
             // place a readable startup tombstone becomes ordinary signed-out state.
@@ -1895,6 +2223,9 @@ impl DesktopAccountPort {
         } else {
             AccountView { sign_out_pending: pending, sign_out_error: error, ..AccountView::unavailable() }
         };
+        if completed {
+            self.start_switch_sign_in();
+        }
         Some(self.view.clone())
     }
 
@@ -1904,7 +2235,7 @@ impl DesktopAccountPort {
         if self.logout != StartupLogout::Clear {
             return Err(account_unavailable("a previous sign-out is not yet confirmed"));
         }
-        let status = self.cleanup.lock().map_err(|_| account_unavailable("the account cleanup state is unavailable"))?;
+        let status = self.cleanup.try_lock().map_err(|_| account_unavailable("the account cleanup state is unavailable"))?;
         if status.pending.is_some() {
             return Err(account_unavailable("the sign-out cleanup is still running"));
         }
@@ -1921,7 +2252,6 @@ impl DesktopAccountPort {
     /// worker. The worker's result is applied only for its own generation, so a late result from
     /// an older switch can never clear a newer cleanup state.
     fn revoke(&mut self, event: LifecycleEvent) -> Result<(), Refusal> {
-        self.identity_expired = false;
         if !self.secure_store || (self.runtime.config.is_some() && self.runtime.identity.is_none()) {
             return Err(account_unavailable("no secure credential store is available"));
         }
@@ -1940,14 +2270,17 @@ impl DesktopAccountPort {
         // barrier between generation publication and its own stale-result check. No keyring IO
         // happens while this lock is held.
         let cleanup = Arc::clone(&self.cleanup);
-        let mut status = match cleanup.lock() {
+        let mut status = match cleanup.try_lock() {
             Ok(status) => status,
-            Err(_) => {
+            Err(TryLockError::WouldBlock) => return Err(account_unavailable("the account cleanup state is busy")),
+            Err(TryLockError::Poisoned(_)) => {
+                self.identity_expired = false;
+                self.clear_credits();
                 self.runtime.credentials.revoke_in_process();
                 self.runtime.clear_account_service();
                 self.cancel_restart();
                 self.retire_control_renewal();
-                self.invalidate_login();
+                self.invalidate_login(None);
                 self.lifecycle = Some(event);
                 let error = account_unavailable("the account cleanup state is unavailable");
                 self.view = AccountView { sign_out_error: Some(error.code), ..AccountView::unavailable() };
@@ -1957,12 +2290,20 @@ impl DesktopAccountPort {
         if status.pending.is_some() {
             return Err(account_unavailable("a sign-out is already pending; wait for it to finish or try again"));
         }
+        let login_status = Arc::clone(&self.login_status);
+        let mut login = match login_status.try_lock() {
+            Ok(login) => Some(login),
+            Err(TryLockError::WouldBlock) => return Err(account_unavailable("the sign-in state is busy")),
+            Err(TryLockError::Poisoned(_)) => None,
+        };
         // Authority is revoked in this process now. The durable tombstone and delete run on one
         // worker; this action does not claim durable completion until that worker confirms its
         // own generation. No keyring write or delete happens on the window thread.
+        self.identity_expired = false;
+        self.clear_credits();
         self.runtime.credentials.revoke_in_process();
         self.runtime.clear_account_service();
-        self.authority_handed_off = false;
+        self.authority_handed_off = None;
         self.cancel_restart();
         self.identity_binding = None;
         self.retire_control_renewal();
@@ -1971,14 +2312,15 @@ impl DesktopAccountPort {
         status.pending = Some(generation);
         status.completed = false;
         status.error = None;
-        drop(status);
-        self.invalidate_login();
+        self.invalidate_login(login.as_deref_mut());
+        drop(login);
         drop(gate);
         self.lifecycle = Some(event);
         self.view = AccountView { sign_out_pending: true, ..AccountView::unavailable() };
 
         let credentials = self.runtime.credentials.clone();
         let identity = self.runtime.identity.clone();
+        let cleanup = Arc::clone(&cleanup);
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
             // Publish both barriers before deleting the product credentials. If the identity
             // barrier fails, leave the original credentials intact for a cleanup retry.
@@ -2017,11 +2359,9 @@ impl DesktopAccountPort {
                 let error = account_unavailable("the sign-out cleanup could not start");
                 self.view.sign_out_pending = false;
                 self.view.sign_out_error = Some(error.code);
-                if let Ok(mut status) = self.cleanup.lock() {
-                    status.pending = None;
-                    status.completed = false;
-                    status.error = Some(error.clone());
-                }
+                status.pending = None;
+                status.completed = false;
+                status.error = Some(error.clone());
                 Err(error)
             }
         }
@@ -2033,7 +2373,8 @@ impl DesktopAccountPort {
         // commit that was already inside the gate.
         let gate_holder = Arc::clone(&self.persist_gate);
         let gate = gate_holder.lock();
-        self.invalidate_login();
+        let status = Arc::clone(&self.login_status);
+        self.invalidate_login(status.lock().ok().as_deref_mut());
         drop(gate);
         let login_workers = std::mem::take(&mut self.login_workers);
         for worker in login_workers {
@@ -2058,18 +2399,33 @@ impl DesktopAccountPort {
 
     fn poll_identity(&mut self) -> Option<AccountView> {
         let result = self.restart.as_ref().and_then(|job| {
-            let mut shared = job.shared.lock().ok()?;
+            let mut shared = job.shared.try_lock().ok()?;
             Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported))
         });
         if let Some((status, scope, version_unsupported)) = result {
             self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
+            if let Some(login) = &mut self.active_login {
+                login.email = None;
+            }
             match (status, scope) {
-                (IdentityStatus::Active { account_id, .. }, Some(scope)) => {
-                    // Reuse already handed-off authority for an unchanged scope. Reinstalling it
-                    // would invalidate existing admissions and their operation/settlement state.
-                    let admitted = self.authority_handed_off || self.runtime.install_verified_service_for(&scope);
-                    self.runtime.identity_ready.store(admitted, Ordering::Release);
-                    self.view = if admitted { signed_in_view(account_id) } else { recovering_view(Some(account_id), false) };
+                (IdentityStatus::Active { account_id, login_generation, email, .. }, Some(scope)) => {
+                    let key = self.identity_binding.as_ref()
+                        .filter(|binding| binding.scope == scope && scope.account().as_str() == account_id)
+                        .map(|binding| LoginKey { scope, authority_generation: binding.generation, login_generation });
+                    let proved = key.filter(|key| {
+                        let handed_off = self.authority_handed_off.as_ref()
+                            .is_some_and(|(scope, generation)| scope == &key.scope && *generation == key.authority_generation);
+                        self.login_is_current(key) && (handed_off || self.runtime.install_proved_service(&key.scope, key.authority_generation))
+                    });
+                    self.runtime.identity_ready.store(proved.is_some(), Ordering::Release);
+                    if let Some(key) = proved {
+                        let same_account = self.view.same_account_returned;
+                        self.view = signed_in_view(account_id, None);
+                        self.view.same_account_returned = same_account;
+                        self.observe_active_login(key, email);
+                    } else {
+                        self.view = recovering_view(Some(account_id), false);
+                    }
                 }
                 (IdentityStatus::SignedOut, _) => {
                     if let Err(error) = self.revoke(LifecycleEvent::SignedOut) {
@@ -2097,7 +2453,7 @@ impl DesktopAccountPort {
             }
             return Some(self.view.clone());
         }
-        if !self.restart_waiting()
+        if !self.startup_waiting()
             && Instant::now() >= self.next_identity_poll
             && let Some(binding) = self.identity_binding.clone()
         {
@@ -2127,24 +2483,33 @@ fn recovering_view(account_label: Option<String>, pending: bool) -> AccountView 
     }
 }
 
-fn signed_in_view(account: String) -> AccountView {
+fn signed_in_view(account: String, email: Option<String>) -> AccountView {
     AccountView {
         signed_in: true,
         sign_in_visible: false,
         sign_in_state: SignInState::Idle,
         sign_in_prompt: None,
+        sign_in_challenge_received: false,
+        sign_in_browser_opened: false,
+        switch_account_pending: false,
+        same_account_returned: false,
         sign_in_error: None,
         sign_out_pending: false,
         sign_out_recovery: false,
         sign_out_error: None,
         account_label: Some(account),
+        account_email: email,
         available: None,
         held: 0,
         settling: false,
+        credits_at: None,
+        credits_stale: false,
+        credits_refreshing: false,
         // An authenticated account still needs an online status and a model to say chat is
-        // available; the commit-gate account service proves neither by itself.
+        // available; the commit-gate account service proves neither by itself. Unknown credits are
+        // neutral: no blocked tone until a snapshot names a refusal.
         chat_available: false,
-        tool_blocked: Some(RefusalCode::AuthUnavailable),
+        tool_blocked: None,
         own_model_label: None,
     }
 }
@@ -2163,7 +2528,7 @@ fn current_view(startup: &AccountStartup) -> AccountView {
         StartupLogout::Clear => {}
     }
     if let Some(scope) = startup.restored.as_ref() {
-        return signed_in_view(scope.account().as_str().to_owned());
+        return signed_in_view(scope.account().as_str().to_owned(), None);
     }
     if startup.identity_configured { AccountView::signed_out() } else { AccountView::unavailable() }
 }
@@ -2172,11 +2537,23 @@ fn current_view(startup: &AccountStartup) -> AccountView {
 /// on unrelated input to poll the worker. Ask the host to repaint after a bounded interval so a
 /// prompt, expiry, completion or confirmation reaches the screen; return `None` once idle.
 pub fn poll_repaint_after(view: &AccountView) -> Option<Duration> {
-    if view.sign_in_state.pending() || view.sign_in_state.recovering() || view.sign_out_pending {
+    if view.credits_refreshing || view.sign_in_state.pending() || view.sign_in_state.recovering() || view.sign_out_pending {
         Some(Duration::from_secs(1))
     } else {
         view.signed_in.then_some(IDENTITY_POLL_INTERVAL)
     }
+}
+
+/// The time left for the device code as `m:ss`, clamped to `"0:00"` at or after expiry. The
+/// waiting panel paints it in the theme's monospace family while the bounded poll ticks.
+#[cfg(test)]
+pub(crate) fn countdown(expires_at: Timestamp, now_unix: u64) -> String {
+    solidcraft_ui_egui::account::countdown(expires_at, now_unix)
+}
+
+/// Take the completed explicit sign-in once, so the host can request window attention.
+pub fn take_signed_in_event(app: &mut SolveApp) -> bool {
+    app.account.take_signed_in_event()
 }
 
 impl AccountPort for DesktopAccountPort {
@@ -2185,7 +2562,7 @@ impl AccountPort for DesktopAccountPort {
             return None;
         }
         let authority = self.runtime.take_commit_authority(self.restored.as_ref())?;
-        self.authority_handed_off = true;
+        self.authority_handed_off = Some((authority.0.clone(), self.runtime.credentials.authority_generation()));
         Some(authority)
     }
 
@@ -2254,9 +2631,20 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn view(&self) -> AccountView {
-        self.with_version_notice(
-            self.verified_restart_scope().map_or_else(|| self.view.clone(), |scope| signed_in_view(scope.account().as_str().to_owned())),
-        )
+        let pending = self.restart.as_ref().and_then(|job| {
+            let shared = job.shared.try_lock().ok()?;
+            match (shared.status.as_ref()?, &shared.scope) {
+                (IdentityStatus::Active { account_id, login_generation, .. }, Some(scope)) => {
+                    self.active_login.as_ref().is_none_or(|login| login.key.scope != *scope || login.key.login_generation != *login_generation)
+                        .then(|| signed_in_view(account_id.clone(), None))
+                }
+                _ => Some(recovering_view(self.view.account_label.clone(), false)),
+            }
+        });
+        match pending {
+            Some(view) => self.with_version_notice(view),
+            None => self.decorated(self.view.clone()),
+        }
     }
 
     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
@@ -2269,26 +2657,55 @@ impl AccountPort for DesktopAccountPort {
         Ok(self.view())
     }
 
+    fn panel_opened(&mut self) {
+        let now = Instant::now();
+        let _ = self.poll_credits();
+        if self.credit_schedule.on_panel_open(now) {
+            self.start_credit_fetch(now);
+        }
+    }
+
+    fn refresh_credits(&mut self) {
+        let now = Instant::now();
+        let _ = self.poll_credits();
+        if self.credit_schedule.on_refresh(now) {
+            self.start_credit_fetch(now);
+        }
+    }
+
     fn sign_in(&mut self) -> Result<(), Refusal> {
-        self.start_sign_in().inspect_err(|_| self.refuse_sign_in())
+        self.begin_sign_in(false)
+    }
+
+    fn sign_in_with_browser(&mut self, pressed_at: Instant) -> Result<(), Refusal> {
+        self.begin_sign_in(false)?;
+        // `begin_sign_in` advances the attempt fence before this press installs its intent.
+        self.open_when_ready = Some((self.login_attempt, pressed_at));
+        Ok(())
+    }
+
+    fn retry_sign_in(&mut self, pressed_at: Option<Instant>) -> Result<(), Refusal> {
+        // Only the panel's Try again reaches this call, so only it may carry a switch attempt's
+        // revoked account context. The intent still follows the trusted press.
+        self.begin_sign_in(true)?;
+        if let Some(pressed_at) = pressed_at {
+            self.open_when_ready = Some((self.login_attempt, pressed_at));
+        }
+        Ok(())
     }
 
     fn open_sign_in_browser(&mut self) -> Result<(), Refusal> {
-        let config = self.runtime.config.as_ref().ok_or_else(|| account_unavailable("no configured sign-in verification origin"))?;
-        let prompt = self.begin_device_code()?;
-        if prompt.expires_at.0 <= unix_seconds() {
-            return Err(Refusal::new(RefusalCode::AuthRequired, "the sign-in code expired"));
-        }
-        let url = prompt.verification_uri.as_str();
-        // Re-check the exact configured origin at the launch boundary, not only when the prompt
-        // was published.
-        if !trusted_browser_url(url, &config.verification_origin) {
-            return Err(Refusal::new(RefusalCode::AuthUnavailable, "the sign-in page is not the configured verification origin"));
-        }
-        self.browser.open(url, &config.verification_origin)
+        // Any manual launch attempt spends the attempt's one-time intent, even if it then fails.
+        self.open_when_ready = None;
+        let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        self.launch_sign_in_page(status.waiting_challenge(self.login_attempt)?)?;
+        self.view.sign_in_browser_opened = true;
+        Ok(())
     }
 
     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
+        // A cancel press withdraws permission to open the browser even if promotion refuses it.
+        self.open_when_ready = None;
         if self.view.sign_out_pending || self.view.sign_out_error.is_some() {
             return Err(account_unavailable("sign-out cleanup has not been confirmed"));
         }
@@ -2301,11 +2718,13 @@ impl AccountPort for DesktopAccountPort {
                 return Err(account_unavailable("the sign-in is completing; it can no longer be canceled"));
             }
         };
-        let completed = self.view.signed_in || self.login_status.lock().map(|status| status.phase == LoginPhase::Done).unwrap_or(false);
+        let status_slot = Arc::clone(&self.login_status);
+        let mut status = status_slot.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        let completed = self.view.signed_in || status.phase == LoginPhase::Done;
         if completed {
             return Err(account_unavailable("the sign-in has completed; sign out instead"));
         }
-        self.invalidate_login();
+        self.invalidate_login(Some(&mut status));
         self.view = if self.secure_store { AccountView::signed_out() } else { AccountView::unavailable() };
         drop(gate);
         Ok(())
@@ -2313,12 +2732,22 @@ impl AccountPort for DesktopAccountPort {
 
     fn poll(&mut self) -> Option<AccountView> {
         if let Some(view) = self.poll_login() {
-            return Some(view);
+            return Some(self.decorated(view));
         }
         if self.cleanup_confirmed().is_err() {
-            return self.poll_cleanup();
+            return self.poll_cleanup().map(|view| self.decorated(view));
         }
-        self.poll_cleanup().or_else(|| self.poll_identity()).map(|view| self.with_version_notice(view))
+        let view = self.poll_cleanup().or_else(|| self.poll_identity());
+        let credits_changed = self.poll_credits();
+        match view {
+            Some(view) => Some(self.decorated(view)),
+            None if credits_changed => Some(self.decorated(self.view.clone())),
+            None => None,
+        }
+    }
+
+    fn finish_actions(&mut self) -> Option<AccountView> {
+        self.open_due_sign_in_page().then(|| self.view())
     }
 
     fn sign_out(&mut self) -> Result<(), Refusal> {
@@ -2326,7 +2755,11 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn switch_account(&mut self) -> Result<(), Refusal> {
-        self.revoke(LifecycleEvent::AccountSwitched)
+        self.start_switch_account(None)
+    }
+
+    fn switch_account_with_browser(&mut self, pressed_at: Instant) -> Result<(), Refusal> {
+        self.start_switch_account(Some(pressed_at))
     }
 
     fn delete_account_guide(&self) -> DeleteAccountGuide {
@@ -2334,12 +2767,8 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
-        let status = self.login_status.lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
-        status
-            .prompt
-            .clone()
-            .filter(|_| status.attempt == self.login_attempt && status.phase == LoginPhase::Waiting)
-            .ok_or_else(|| Refusal::new(RefusalCode::AuthRequired, "no current sign-in verification address"))
+        let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+        Ok(status.waiting_challenge(self.login_attempt)?.prompt.clone())
     }
 
     fn own_model_view(&self) -> Option<OwnModelView> {
@@ -2351,7 +2780,11 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn startup_waiting(&self) -> bool {
-        self.restart_waiting()
+        self.restart.as_ref().is_some_and(|job| match job.shared.try_lock() {
+            Ok(shared) => !shared.done || shared.status.is_some(),
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Poisoned(_)) => false,
+        })
     }
 
     fn shutdown(&mut self) {
@@ -2368,56 +2801,161 @@ impl AccountPort for DesktopAccountPort {
 }
 
 impl DesktopAccountPort {
-    fn start_sign_in(&mut self) -> Result<(), Refusal> {
+    /// Launch the current provider-issued page through the same origin and expiry checks whether
+    /// a trusted press asked for it or the one-time intent opens it.
+    fn launch_sign_in_page(&self, challenge: &LoginChallenge) -> Result<(), Refusal> {
+        let config = self.runtime.config.as_ref().ok_or_else(|| account_unavailable("no configured sign-in verification origin"))?;
+        if Instant::now() >= challenge.deadline || challenge.prompt.expires_at.0 <= unix_seconds() {
+            return Err(Refusal::new(RefusalCode::AuthRequired, "the sign-in code expired"));
+        }
+        let url = challenge.prompt.verification_uri_complete.as_deref().unwrap_or(&challenge.prompt.verification_uri);
+        // Re-check the exact configured origin at the launch boundary, not only when the prompt
+        // was published.
+        if !trusted_browser_url(url, &config.verification_origin) {
+            return Err(Refusal::new(RefusalCode::AuthUnavailable, "the sign-in page is not the configured verification origin"));
+        }
+        self.browser.open(url, &config.verification_origin)
+    }
+
+    /// Consume the attempt's one-time intent and open its verified page. The intent is spent even
+    /// if the launch fails, so a later tick or a failed press can never open it a second time.
+    fn open_due_sign_in_page(&mut self) -> bool {
+        let Some((attempt, pressed_at)) = self.open_when_ready else { return false };
+        if attempt != self.login_attempt || self.view.sign_in_state != SignInState::Waiting || self.view.sign_in_browser_opened {
+            return false;
+        }
+        let Ok(status) = self.login_status.try_lock() else { return false };
+        let Ok(challenge) = status.waiting_challenge(attempt) else { return false };
+        if self.view.sign_in_prompt.as_ref() != Some(&challenge.prompt) {
+            return false;
+        }
+        // Hold the attempt fence across the launch so a terminal worker result cannot replace
+        // this challenge between the last check and the browser call.
+        self.open_when_ready = None;
+        if !auto_open_due(pressed_at, challenge.received_at) {
+            return false;
+        }
+        if self.launch_sign_in_page(challenge).is_ok() {
+            self.view.sign_in_browser_opened = true;
+            return true;
+        }
+        false
+    }
+
+    /// Revoke the signed-in account and remember the one switch attempt that must follow it.
+    /// `at` is `Some` only for a trusted platform activation that may open the browser.
+    fn start_switch_account(&mut self, at: Option<Instant>) -> Result<(), Refusal> {
+        let account = self.view.account_label.clone().filter(|label| !label.is_empty());
+        self.revoke(LifecycleEvent::AccountSwitched)?;
+        // The revocation is asynchronous. Keep the revoked Server account id and the press time
+        // so the same press starts one sign-in as soon as cleanup confirms, under the same
+        // fifteen-second browser-intent rule.
+        self.switch_pending = Some(SwitchPending { account, at });
+        Ok(())
+    }
+
+    /// Start the sign-in behind a **Switch account** press when adopting successful cleanup.
+    fn start_switch_sign_in(&mut self) {
+        let Some(pending) = self.switch_pending.take() else { return };
+        // A fresh switch carries its own revoked id and never adopts a retained retry context.
+        match self.start_sign_in(false) {
+            Ok(()) => {
+                if let Some(at) = pending.at {
+                    self.open_when_ready = Some((self.login_attempt, at));
+                }
+                if let Some(account) = pending.account {
+                    self.switch_from = Some((self.login_attempt, account));
+                }
+            }
+            Err(_) => {
+                solidcraft_engine::note!("account: the sign-in after an account switch did not start");
+            }
+        }
+    }
+
+    /// Map a start refusal the same way for a fresh press, a trusted press and the panel retry.
+    fn begin_sign_in(&mut self, retry: bool) -> Result<(), Refusal> {
+        match self.start_sign_in(retry) {
+            Ok(()) => Ok(()),
+            Err(LoginStartError::Busy(refusal)) => Err(refusal),
+            Err(LoginStartError::Refused(refusal)) => {
+                self.refuse_sign_in();
+                Err(refusal)
+            }
+        }
+    }
+
+    fn start_sign_in(&mut self, retry: bool) -> Result<(), LoginStartError> {
         if self.logout != StartupLogout::Clear {
-            return Err(account_unavailable("previous sign-out must be confirmed before signing in"));
+            return Err(account_unavailable("previous sign-out must be confirmed before signing in").into());
         }
         if self.restart_waiting() {
-            return Err(account_unavailable("the previous session is still being checked or settled"));
+            return Err(account_unavailable("the previous session is still being checked or settled").into());
         }
         if self.login_pending() {
-            return Err(account_unavailable("a sign-in is already in progress"));
+            return Err(account_unavailable("a sign-in is already in progress").into());
         }
         if self.view().signed_in {
             // Lifecycle rule: a new provider login never replaces an active account implicitly.
-            return Err(account_unavailable("sign out or switch account before signing in again"));
+            return Err(account_unavailable("sign out or switch account before signing in again").into());
         }
         if !self.secure_store {
-            return Err(account_unavailable("no secure credential store is available"));
+            return Err(account_unavailable("no secure credential store is available").into());
         }
-        if let Ok(mut status) = self.cleanup.lock() {
-            if status.pending.is_some() {
-                return Err(account_unavailable("the sign-out cleanup is still running"));
+        let cleanup = Arc::clone(&self.cleanup);
+        let mut cleanup = cleanup.try_lock().map_err(|error| {
+            let refusal = account_unavailable("the account cleanup state is unavailable");
+            match error {
+                TryLockError::WouldBlock => LoginStartError::Busy(refusal),
+                TryLockError::Poisoned(_) => LoginStartError::Refused(refusal),
             }
-            if let Some(error) = &status.error {
-                return Err(error.clone());
-            }
-            // A new attempt supersedes an unadopted cleanup confirmation, so the later poll can
-            // never overwrite the signed-in view with the previous sign-out.
-            status.completed = false;
-        } else {
-            return Err(account_unavailable("the account cleanup state is unavailable"));
+        })?;
+        if cleanup.pending.is_some() {
+            return Err(account_unavailable("the sign-out cleanup is still running").into());
+        }
+        if let Some(error) = &cleanup.error {
+            return Err(error.clone().into());
         }
         if self.runtime.credentials.is_revoked() {
-            return Err(account_unavailable("the account authority is revoked"));
+            return Err(account_unavailable("the account authority is revoked").into());
         }
         let config = self.runtime.config.clone().ok_or_else(|| account_unavailable("no configured product-session verification origin"))?;
         let identity = self.runtime.identity.clone().ok_or_else(|| account_unavailable("no durable identity lifecycle is configured"))?;
+        let login = Arc::clone(&self.login_status);
+        let mut login = login.try_lock().map_err(|error| {
+            let refusal = account_unavailable("the sign-in state is unavailable");
+            match error {
+                TryLockError::WouldBlock => LoginStartError::Busy(refusal),
+                TryLockError::Poisoned(_) => LoginStartError::Refused(refusal),
+            }
+        })?;
         if self.retired_login_workers() >= MAX_LOGIN_WORKERS {
-            return Err(account_unavailable("previous sign-in workers are still finishing"));
+            return Err(account_unavailable("previous sign-in workers are still finishing").into());
         }
 
+        // A new attempt supersedes an unadopted cleanup confirmation and any restart check.
+        // Commit those changes only after both status guards have been acquired.
+        cleanup.completed = false;
         self.cancel_restart();
         self.identity_binding = None;
         self.login_attempt = self.login_attempt.wrapping_add(1);
         let attempt = self.login_attempt;
-        match self.login_status.lock() {
-            Ok(mut status) => {
-                *status = LoginStatus { attempt, phase: LoginPhase::Starting, prompt: None, account: None };
-            }
-            Err(_) => return Err(account_unavailable("the sign-in state is unavailable")),
-        }
+        // A newer attempt ends the old attempt's browser intent and any unstarted switch press.
+        // Only the panel's retry may adopt a failed or expired switch attempt's revoked Server
+        // account id; every other start clears it.
+        let switch_account = if retry {
+            self.switch_retry.take()
+        } else {
+            self.switch_retry = None;
+            None
+        };
+        self.open_when_ready = None;
+        self.switch_pending = None;
+        self.switch_from = switch_account.clone().map(|account| (attempt, account));
+        *login = LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() };
         self.view = AccountView { sign_in_state: SignInState::Starting, ..AccountView::signed_out() };
+        drop(login);
+        drop(cleanup);
 
         let task = LoginTask {
             attempt,
@@ -2437,9 +2975,17 @@ impl DesktopAccountPort {
             }
             Err(error) => {
                 // A failed spawn is not a pending login and must not leave the menu in Starting.
-                self.invalidate_login();
-                self.view = AccountView::signed_out();
-                Err(error)
+                self.invalidate_login(None);
+                // A retry that never started did not consume the switch context: the next Try
+                // again still has it, and this failed start set no browser intent. Keep a
+                // retryable state so that button is actually offered.
+                self.view = if let Some(account) = switch_account {
+                    self.switch_retry = Some(account);
+                    AccountView { sign_in_state: SignInState::Failed, sign_in_error: Some(error.code), ..AccountView::signed_out() }
+                } else {
+                    AccountView::signed_out()
+                };
+                Err(error.into())
             }
         }
     }
@@ -2584,6 +3130,7 @@ mod tests {
                 refresh_token: Secret::new("rotated_refresh"),
                 provider_account_id: "provider_account".to_owned(),
                 expires_in: Some(Duration::from_secs(600)),
+                email: None,
             })
         }
     }
@@ -2623,6 +3170,10 @@ mod tests {
     }
 
     fn seed_identity(identity: &IdentityLifecycle, scope: &AuthenticatedHostScope, bearer: Secret) {
+        seed_identity_with_email(identity, scope, bearer, None);
+    }
+
+    fn seed_identity_with_email(identity: &IdentityLifecycle, scope: &AuthenticatedHostScope, bearer: Secret, email: Option<&str>) {
         let now = unix_seconds();
         identity
             .adopt_verified_login(
@@ -2633,6 +3184,7 @@ mod tests {
                 now,
                 now + 600,
                 scope.session_binding().as_str(),
+                email,
             )
             .unwrap();
     }
@@ -2665,6 +3217,8 @@ mod tests {
         fail_value: Arc<Mutex<Option<(String, String)>>>,
         persistent: Arc<AtomicBool>,
         get_calls: Arc<AtomicUsize>,
+        forbidden_get_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+        forbidden_gets: Arc<AtomicUsize>,
         set_calls: Arc<AtomicUsize>,
         delete_calls: Arc<AtomicUsize>,
         delete_waiting: Arc<AtomicUsize>,
@@ -2687,6 +3241,8 @@ mod tests {
                 fail_value: Arc::new(Mutex::new(None)),
                 persistent: Arc::new(AtomicBool::new(true)),
                 get_calls: Arc::new(AtomicUsize::new(0)),
+                forbidden_get_thread: Arc::default(),
+                forbidden_gets: Arc::default(),
                 set_calls: Arc::new(AtomicUsize::new(0)),
                 delete_calls: Arc::new(AtomicUsize::new(0)),
                 delete_waiting: Arc::new(AtomicUsize::new(0)),
@@ -2742,6 +3298,9 @@ mod tests {
 
     impl CredentialStore for TestStore {
         fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            if *self.forbidden_get_thread.lock().unwrap() == Some(std::thread::current().id()) {
+                self.forbidden_gets.fetch_add(1, Ordering::SeqCst);
+            }
             self.get_calls.fetch_add(1, Ordering::SeqCst);
             let gate = self.block_get.lock().unwrap().take();
             if let Some(gate) = gate {
@@ -2850,7 +3409,7 @@ mod tests {
     }
 
     fn wait_for_restart(port: &DesktopAccountPort) {
-        wait_until("the bounded restart check", || !port.startup_waiting());
+        wait_until("the bounded restart check", || !port.restart_waiting());
     }
 
     fn account_config() -> SignInConfig {
@@ -2883,6 +3442,12 @@ mod tests {
             "expires_in": 600,
             "authentication_method": "Password"
         })
+    }
+
+    fn token_body_with_email(email: &str) -> serde_json::Value {
+        let mut body = token_body();
+        body["user"]["email"] = json!(email);
+        body
     }
 
     fn status_body_for(account: &str) -> serde_json::Value {
@@ -3123,6 +3688,22 @@ mod tests {
         )
     }
 
+    /// A verified restart runtime whose stored identity carries a display email.
+    fn verified_restart_runtime_with_email(session: CredentialSession, email: &str) -> AccountRuntime {
+        let opener = RecordingOpener::default();
+        let runtime = harness_runtime(
+            session,
+            ScriptedDevice::default(),
+            ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]),
+            Arc::new(VirtualTiming::default()),
+            &opener,
+        );
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity_with_email(runtime.identity.as_ref().unwrap(), &scope, bearer, Some(email));
+        }
+        runtime
+    }
+
     fn run_drive(
         device: ScriptedDevice,
         product: ScriptedProduct,
@@ -3203,6 +3784,72 @@ mod tests {
     }
 
     #[test]
+    fn active_status_carries_the_stored_email() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let scratch = IdentityScratch::new();
+        let identity = identity_fixture(&test_config(), &store, &scratch.0, ScriptedProduct::default());
+        seed_identity_with_email(&identity, &scope, Secret::new("fixture_bearer"), Some("name@example.com"));
+        let status = identity.status();
+        assert!(
+            matches!(&status, IdentityStatus::Active { email: Some(email), .. } if email == "name@example.com"),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn signed_in_view_carries_the_email() {
+        let view = signed_in_view("acct_desktop_0001".into(), Some("name@example.com".into()));
+        assert!(view.signed_in);
+        assert_eq!(view.account_label.as_deref(), Some("acct_desktop_0001"), "the label stays the Server account ID");
+        assert_eq!(view.account_email, Some("name@example.com".to_owned()));
+        assert_eq!(view.credits_at, None);
+        assert!(!view.credits_stale);
+        assert!(!view.credits_refreshing);
+        assert_eq!(view.tool_blocked, None, "unknown credits are neutral");
+        assert!(!view.chat_available);
+        assert_eq!(signed_in_view("acct_desktop_0001".into(), None).account_email, None);
+    }
+
+    #[test]
+    fn the_account_view_debug_never_prints_the_email() {
+        let debug = format!("{:?}", signed_in_view("acct_desktop_0001".into(), Some("name@example.com".into())));
+        assert!(!debug.contains("name@example.com"), "the email must never appear in Debug output");
+        assert!(debug.contains("account_email: Some(\"<redacted>\")"), "{debug}");
+    }
+
+    #[test]
+    fn poll_identity_publishes_the_email() {
+        let runtime = verified_restart_runtime_with_email(active_session(), "name@example.com");
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.view().account_email.is_none(), "the email waits for adoption of its login");
+        let view = port.poll().expect("the verified restart is adopted once");
+        assert!(view.signed_in);
+        assert_eq!(view.account_email, Some("name@example.com".to_owned()));
+        assert_eq!(port.view().account_email, Some("name@example.com".to_owned()), "the cached view keeps the email");
+        port.shutdown();
+    }
+
+    #[test]
+    fn sign_out_clears_the_email() {
+        let runtime = verified_restart_runtime_with_email(active_session(), "name@example.com");
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.poll().expect("the verified restart is adopted once").signed_in);
+        assert_eq!(port.view().account_email, Some("name@example.com".to_owned()));
+
+        port.sign_out().unwrap();
+        assert_eq!(port.view().account_email, None, "a sign-out clears the display email at once");
+        wait_for_cleanup(&port);
+        assert_eq!(port.view().account_email, None);
+        port.shutdown();
+    }
+
+    #[test]
     fn desktop_identity_refresh_status_runs_one_bounded_read_and_keeps_label_while_recovering() {
         let product = ScriptedProduct::scripted(vec![
             Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes())),
@@ -3213,6 +3860,12 @@ mod tests {
         let mut port = DesktopAccountPort::new(runtime, &startup);
         wait_for_restart(&port);
         assert!(port.poll().unwrap().signed_in);
+        // The verified restart starts the activation credit fetch (the second scripted reply).
+        // Wait for its request so the explicit status read below is deterministically the third.
+        wait_until("the activation credit fetch", || {
+            let _ = port.poll();
+            status_reads(&product) >= 2
+        });
         let (_, service, _) = port.take_commit_authority().unwrap();
         let scope = port.runtime.authenticated_scope().unwrap();
         port.refresh_status().unwrap();
@@ -3224,7 +3877,7 @@ mod tests {
         let mut service = service;
         assert_eq!(service.authorize(&scope, Capability::Control).unwrap_err().code, RefusalCode::AuthUnavailable);
         let requests = product.requests();
-        assert_eq!(requests.len(), 2, "one Resume and one explicit status read");
+        assert_eq!(requests.len(), 3, "one Resume, one activation credit read, and one explicit status read");
         assert_eq!(requests[1].url(), "https://api.example/v1/status");
         assert!(poll_repaint_after(&view).is_some());
         port.shutdown();
@@ -3256,6 +3909,7 @@ mod tests {
                 now - 600,
                 now - 1,
                 scope.session_binding().as_str(),
+                None,
             )
             .unwrap();
         runtime.identity = Some(identity);
@@ -3464,6 +4118,7 @@ mod tests {
                     now - 600,
                     now - 1,
                     "binding",
+                    None,
                 )
                 .unwrap();
             let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
@@ -3546,6 +4201,7 @@ mod tests {
                 now,
                 now + 600,
                 staged.session_binding(),
+                None,
                 current,
             )
         };
@@ -3602,6 +4258,7 @@ mod tests {
                     unix_seconds(),
                     refresh.expires_at_unix_seconds(),
                     staged.session_binding(),
+                    None,
                 )
                 .unwrap();
             if committed {
@@ -3875,7 +4532,7 @@ mod tests {
         drop(session);
 
         for (reply, expected, local_state) in [
-            (Some(Err(TransportFailure::Timeout)), 2, OperationStatus::Pending),
+            (Some(Err(TransportFailure::Timeout)), 3, OperationStatus::Pending),
             (
                 Some(Ok(WireResponse::new(
                     200,
@@ -3886,13 +4543,15 @@ mod tests {
                     .to_string()
                     .into_bytes(),
                 ))),
-                2,
+                3,
                 OperationStatus::Charged,
             ),
-            (None, 1, OperationStatus::Charged),
+            (None, 2, OperationStatus::Charged),
         ] {
             let mut responses = vec![Ok(WireResponse::new(200, status_body_for(scope.account().as_str()).to_string().into_bytes()))];
             responses.extend(reply);
+            // The activation credit fetch reads one more status after the restart worker finishes.
+            responses.push(Ok(WireResponse::new(200, status_body_for(scope.account().as_str()).to_string().into_bytes())));
             let product = ScriptedProduct::scripted(responses);
             let opener = RecordingOpener::default();
             let mut runtime = restart_runtime(CredentialSession::new(Box::new(store.clone())), product.clone(), &opener);
@@ -3901,21 +4560,23 @@ mod tests {
             assert!(startup.restored.is_none());
             let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
             install(&mut app, runtime, startup);
-            wait_until("verified startup", || {
+            wait_until("verified startup", || poll(&mut app));
+            wait_until("the activation credit snapshot", || {
                 app.account.process_actions();
-                app.account.view().signed_in
+                app.account.view().available == Some(10)
             });
             let requests = product.requests();
             assert_eq!(requests.len(), expected);
             assert_eq!(requests[0].method(), "GET");
             assert_eq!(requests[0].url(), "https://api.example/v1/status");
-            if let Some(request) = requests.get(1) {
-                assert_eq!(request.method(), "POST");
+            if let Some(request) = requests.iter().find(|request| request.method() == "POST") {
                 assert_eq!(request.url(), format!("https://api.example/v1/operations/{}/finalize", original.as_str()));
                 assert_eq!(request.header("X-Settlement-Credential"), Some("fixture_settlement"));
                 assert_eq!(request.header("Authorization"), None);
                 assert_eq!(request.header("X-Execution-Session-Proof"), None);
                 assert_eq!(serde_json::from_slice::<serde_json::Value>(request.body().unwrap()).unwrap(), json!({"result":"SUCCEEDED"}));
+            } else {
+                assert_eq!(expected, 2, "only the no-recovery case has no finalize");
             }
             let ledger = FileOperationStore::open(&scratch.0).unwrap();
             assert_eq!(ledger.load(&original).unwrap().unwrap().status, local_state);
@@ -3926,6 +4587,586 @@ mod tests {
             assert!(opener.urls().is_empty());
             app.account.shutdown();
         }
+    }
+
+    /// One `FinalizeReceipt` accepted by the HTTP adapter: a charged terminal settlement.
+    fn finalize_receipt_body(operation: &OperationId) -> Vec<u8> {
+        json!({
+            "operation_id": operation.as_str(), "state":"CHARGED", "result":"SUCCEEDED", "terminal":true,
+            "finalized_at":"2026-01-01T00:00:30Z", "settlement_deadline":"2026-01-01T00:11:00Z"
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn finalize_answer_bumps_the_counter() {
+        let operation = OperationId::parse("op_credit_counter_0001").unwrap();
+        let mut session = active_session();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new("fixture_settlement")).unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&operation)))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(session, product, &opener);
+        let scope = runtime.authenticated_scope().unwrap();
+        assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "nothing has settled before the first answer");
+        let status = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap();
+        assert_eq!(status, OperationStatus::Charged);
+        let receipt = runtime.settlement_receipts.get_mut().unwrap().try_recv().unwrap();
+        assert_eq!(receipt.scope, scope);
+        assert_eq!(receipt.authority_generation, runtime.credentials.authority_generation());
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "the response produces exactly one receipt");
+    }
+
+    #[test]
+    fn refused_finalize_does_not_bump() {
+        let operation = OperationId::parse("op_credit_counter_0002").unwrap();
+        let mut session = active_session();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new("fixture_settlement")).unwrap();
+        // The Server contract's frozen ErrorResponse body on a non-2xx finalize.
+        let body = br#"{"error":{"code":"OPERATION_FINALIZED","message":"the operation already has a different terminal result","retryable":false,"request_id":"req_example_0002"}}"#;
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(409, body.to_vec()))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(session, product, &opener);
+        let scope = runtime.authenticated_scope().unwrap();
+        assert!(runtime.install_verified_service_for(&scope), "the proved scope installs the service");
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err());
+        let refusal = runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap_err();
+        assert_eq!(refusal.code, RefusalCode::OperationFinalized);
+        assert!(runtime.settlement_receipts.get_mut().unwrap().try_recv().is_err(), "a refused finalize is not a settlement answer");
+    }
+
+    const FRESH_ACCOUNT: &str = "acct_desktop0001";
+
+    fn ok_status(account: &str) -> Result<WireResponse, TransportFailure> {
+        Ok(WireResponse::new(200, status_body_for(account).to_string().into_bytes()))
+    }
+
+    fn ok_status_with_balance(account: &str, balance: u64) -> Result<WireResponse, TransportFailure> {
+        let mut body = status_body_for(account);
+        body["balance"] = json!(balance);
+        body["available"] = json!(balance);
+        Ok(WireResponse::new(200, body.to_string().into_bytes()))
+    }
+
+    fn status_reads(product: &ScriptedProduct) -> usize {
+        product.requests().iter().filter(|request| request.method() == "GET" && request.url().ends_with("/v1/status")).count()
+    }
+
+    fn login_port_with_product(browser: RecordingBrowser, runner: LoginRunner, store: &TestStore, product: ScriptedProduct) -> DesktopAccountPort {
+        let transport_product = product.clone();
+        let mut runtime = fixture_runtime(CredentialSession::new(Box::new(store.clone())), test_config(), &TestStore::default(), product);
+        // The same scripted service answers identity verification and the credit fetch.
+        runtime.restart_transport = Some(Arc::new(move || Box::new(transport_product.clone())));
+        let startup = runtime.startup();
+        DesktopAccountPort::new(runtime, &startup).with_seams(Arc::new(browser), runner)
+    }
+
+    /// A fresh explicit sign-in over a scripted product service. The login exchange itself uses the
+    /// in-process scripted exchange, so every product request belongs to identity verification or
+    /// the credit fetch.
+    fn fresh_login_port(product: ScriptedProduct) -> DesktopAccountPort {
+        let store = TestStore::default();
+        let (runner, _) = sequence_runner(
+            vec![ScriptedDeviceTransport::default(), ScriptedDeviceTransport::default()],
+            ScriptedExchange::accepting(),
+        );
+        login_port_with_product(RecordingBrowser::default(), runner, &store, product)
+    }
+
+    fn sign_in_and_fetch_credits(port: &mut DesktopAccountPort, product: &ScriptedProduct) {
+        port.sign_in().unwrap();
+        wait_for_login(port, true);
+        wait_until("the activation credit snapshot", || {
+            let _ = port.poll();
+            port.view().available == Some(10)
+        });
+        assert_eq!(status_reads(product), 1, "exactly one credit fetch after the verified sign-in");
+    }
+
+    #[test]
+    fn activation_fetches_credits_once() {
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status(FRESH_ACCOUNT)]);
+        let mut port = fresh_login_port(product.clone());
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+        assert_eq!(port.view().tool_blocked, None, "unknown credits are neutral, never a blocked tone");
+        assert!(!port.view().chat_available, "a verified account alone never authorizes chat");
+        assert_eq!(port.view().available, None);
+        wait_until("the activation credit snapshot", || {
+            let _ = port.poll();
+            port.view().available == Some(10)
+        });
+        assert!(port.view().credits_at.is_some(), "the snapshot carries its observation time");
+        assert!(!port.view().credits_stale);
+        assert_eq!(status_reads(&product), 1, "exactly one credit fetch beyond the activation requests");
+        // A later logic tick with no trigger does not fetch again.
+        let _ = port.poll();
+        assert_eq!(status_reads(&product), 1);
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_fresh_sign_in_keeps_the_host_wake_pending() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT)]);
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        product.on_send(move || {
+            let _ = gate.lock().unwrap().recv();
+        });
+        let mut port = fresh_login_port(product);
+        port.sign_in().unwrap();
+        let mut state = State::with_port(Box::new(port));
+        wait_until("the sign-in adoption tick", || {
+            state.process_actions();
+            state.view().signed_in
+        });
+        let pending = state.startup_waiting();
+        drop(release);
+        state.shutdown();
+        assert!(pending, "the host must use its pending-work wake on the sign-in adoption tick");
+    }
+
+    #[test]
+    fn review_wrong_account_credit_response_is_discarded() {
+        let product = ScriptedProduct::scripted(vec![ok_status_with_balance("acct_other0001", 900)]);
+        let mut port = fresh_login_port(product.clone());
+        port.sign_in().unwrap();
+        wait_until("the wrong-account credit request", || {
+            let _ = port.poll();
+            status_reads(&product) == 1 && !port.view().credits_refreshing
+        });
+        assert!(port.view().signed_in);
+        assert_eq!(port.view().available, None);
+        assert_eq!(port.view().tool_blocked, None);
+    }
+
+    #[test]
+    fn review_credit_fetch_does_not_read_the_store_on_the_window_thread() {
+        let store = TestStore::default();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::default(), ScriptedExchange::accepting());
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let mut port = login_port_with_product(RecordingBrowser::default(), runner, &store, product.clone());
+        *store.forbidden_get_thread.lock().unwrap() = Some(std::thread::current().id());
+        sign_in_and_fetch_credits(&mut port, &product);
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        wait_until("the refreshed balance", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        assert_eq!(store.forbidden_gets.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn review_disconnected_credit_worker_leaves_the_previous_value_stale() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let calls = AtomicUsize::new(0);
+        product.on_send(move || assert_ne!(calls.fetch_add(1, Ordering::SeqCst), 1, "injected worker failure"));
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        port.join_workers();
+        let _ = port.poll();
+        assert!(!port.view().credits_refreshing);
+        assert!(port.view().credits_stale);
+        assert_eq!(port.view().available, Some(10));
+        port.panel_opened();
+        wait_until("the next panel-triggered fetch", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+    }
+
+    #[test]
+    fn review_snapshot_time_is_the_workers_observation_time() {
+        use std::sync::atomic::AtomicU64;
+
+        struct Clock(Arc<AtomicU64>);
+        impl MonotonicClock for Clock {
+            fn now(&self) -> MonotonicInstant {
+                MonotonicInstant::from_millis(0)
+            }
+
+            fn wall_now(&self) -> SystemTime {
+                UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::SeqCst))
+            }
+        }
+
+        let wall = Arc::new(AtomicU64::new(100));
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT)]);
+        let mut port = fresh_login_port(product);
+        port.runtime.clock = Some(Arc::new(Clock(Arc::clone(&wall))));
+        port.sign_in().unwrap();
+        wait_until("the initial identity check starts the credit fetch", || {
+            let _ = port.poll_login().or_else(|| port.poll_identity());
+            port.credit_job.is_some()
+        });
+        wait_until("the credit worker has published without a window poll", || port.workers.iter().all(|worker| worker.is_finished()));
+        wall.store(500, Ordering::SeqCst);
+        let _ = port.poll();
+        assert_eq!(port.view().credits_at, Some(Timestamp(100)));
+    }
+
+    #[test]
+    fn review_switch_account_clears_email_and_credits_immediately() {
+        let mut runtime = verified_restart_runtime_with_email(active_session(), "first@example.com");
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001"), ok_status("acct_desktop_0001")]);
+        runtime.restart_transport = Some(Arc::new(move || Box::new(product.clone())));
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the first login's balance", || {
+            let _ = port.poll();
+            port.view().available == Some(10)
+        });
+        assert!(port.view().account_email.is_some());
+
+        let scope = AuthenticatedHostScope::new(
+            AccountId::new("acct_other0001"), InstallationId::new("inst_other"), HostSessionBinding::new("binding_other"),
+        );
+        let job = port.restart.as_ref().unwrap();
+        {
+            let mut shared = job.shared.lock().unwrap();
+            shared.scope = Some(scope);
+            shared.status = Some(IdentityStatus::Active {
+                account_id: "acct_other0001".into(),
+                login_generation: 99,
+                email: None,
+                token_generation: 1,
+                expires_at_unix: u64::MAX,
+            });
+        }
+        let view = port.view();
+        assert_eq!(view.account_label.as_deref(), Some("acct_other0001"));
+        assert!(view.account_email.is_none());
+        assert_eq!(view.available, None);
+        {
+            let mut shared = job.shared.lock().unwrap();
+            shared.scope = None;
+            shared.status = None;
+        }
+        assert!(port.view().account_email.is_some());
+        assert_eq!(port.view().available, Some(10));
+
+        port.switch_account().unwrap();
+        assert!(port.view().account_email.is_none());
+        assert_eq!(port.view().available, None);
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_busy_sign_out_preserves_the_session_until_retry() {
+        assert_busy_revoke_preserves_session(DesktopAccountPort::sign_out, LifecycleEvent::SignedOut);
+    }
+
+    #[test]
+    fn review_busy_switch_account_preserves_the_session_until_retry() {
+        assert_busy_revoke_preserves_session(DesktopAccountPort::switch_account, LifecycleEvent::AccountSwitched);
+    }
+
+    fn assert_busy_revoke_preserves_session(action: fn(&mut DesktopAccountPort) -> Result<(), Refusal>, event: LifecycleEvent) {
+        let mut runtime = verified_restart_runtime_with_email(active_session(), "first@example.com");
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        runtime.restart_transport = Some(Arc::new(move || Box::new(product.clone())));
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the first login's balance", || {
+            let _ = port.poll();
+            port.view().available == Some(10)
+        });
+
+        let before = port.view();
+        assert!(before.account_email.is_some());
+        let generation = port.runtime.credentials.authority_generation();
+        let cleanup = Arc::clone(&port.cleanup);
+        let login = Arc::clone(&port.login_status);
+        let persist_gate = Arc::clone(&port.persist_gate);
+        {
+            let _held = cleanup.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "cleanup contention must leave the signed-in view intact");
+        }
+        {
+            let _held = login.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "login-status contention must leave the signed-in view intact");
+        }
+        {
+            let _held = persist_gate.lock().unwrap();
+            assert_eq!(action(&mut port).unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before, "promotion contention must leave the signed-in view intact");
+        }
+        assert_eq!(port.runtime.credentials.authority_generation(), generation);
+        assert!(port.take_lifecycle_event().is_none());
+        assert!(port.take_commit_authority().is_some());
+
+        action(&mut port).unwrap();
+        assert_eq!(port.take_lifecycle_event(), Some(event));
+        assert_ne!(port.runtime.credentials.authority_generation(), generation);
+        assert!(port.view().account_email.is_none());
+        assert_eq!(port.view().available, None);
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_busy_sign_in_preserves_the_recovery_binding_for_retry() {
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001"), ok_status("acct_desktop_0001")]);
+        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
+        // Make adoption fail locally without putting Server status reads in a retry cooldown.
+        let clock = runtime.clock.take();
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_for_restart(&port);
+        assert!(port.poll().unwrap().sign_in_state.recovering());
+        port.runtime.clock = clock;
+        let before = port.view();
+        let attempt = port.login_attempt;
+
+        let login = Arc::clone(&port.login_status);
+        {
+            let _held = login.lock().unwrap();
+            assert_eq!(port.sign_in().unwrap_err().code, RefusalCode::AuthUnavailable);
+            assert_eq!(port.view(), before);
+        }
+        assert_eq!(port.login_attempt, attempt);
+        assert!(port.take_lifecycle_event().is_none(), "a busy sign-in must not retire the session");
+
+        port.refresh_status().unwrap();
+        wait_for_restart(&port);
+        assert_eq!(status_reads(&product), 2, "the original binding can still be checked");
+        assert!(port.poll().unwrap().signed_in);
+        port.shutdown();
+    }
+
+    #[test]
+    fn refresh_press_is_rate_limited() {
+        let product = ScriptedProduct::scripted(vec![
+            ok_status(FRESH_ACCOUNT),
+            ok_status_with_balance(FRESH_ACCOUNT, 20),
+            ok_status_with_balance(FRESH_ACCOUNT, 30),
+        ]);
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        let baseline = status_reads(&product);
+        // The schedule's own unit test covers the wall-clock gap; this host test starts from a
+        // schedule with no recent start so both presses are judged on their own.
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        port.refresh_credits();
+        wait_until("the refreshed credit snapshot", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        assert_eq!(status_reads(&product), baseline + 1, "two presses start only one fetch");
+        port.refresh_credits();
+        let _ = port.poll();
+        assert_eq!(status_reads(&product), baseline + 1, "the refresh gap blocks a third press");
+        port.shutdown();
+    }
+
+    #[test]
+    fn failed_fetch_keeps_the_last_value_stale() {
+        let product =
+            ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), Ok(WireResponse::new(503, b"{}".to_vec()))]);
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        let baseline = status_reads(&product);
+        port.credit_schedule.reset();
+        port.refresh_credits();
+        wait_until("the failed refresh", || {
+            let _ = port.poll();
+            port.view().credits_stale
+        });
+        assert_eq!(port.view().available, Some(10), "a failed fetch keeps the last snapshot");
+        assert_eq!(status_reads(&product), baseline + 1);
+        port.shutdown();
+    }
+
+    #[test]
+    fn snapshot_for_a_previous_login_of_the_same_account_is_dropped() {
+        let mut product = ScriptedProduct::scripted(vec![ok_status_with_balance(FRESH_ACCOUNT, 20), ok_status_with_balance(FRESH_ACCOUNT, 90)]);
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let release = Mutex::new(release_rx);
+        let sends = AtomicUsize::new(0);
+        product.on_send(move || {
+            // The credit fetch is this service's only request after sign-in; hold it until the
+            // test signs out.
+            if sends.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered_tx.send(()).unwrap();
+                let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        });
+        let mut port = fresh_login_port(product);
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+        let mut entered = false;
+        wait_until("the in-flight credit fetch", || {
+            let _ = port.poll();
+            entered = entered || entered_rx.try_recv().is_ok();
+            entered
+        });
+        let first = port.active_login.as_ref().unwrap().key.clone();
+        port.sign_out().unwrap();
+        wait_for_cleanup(&port);
+        let _ = port.poll();
+        port.sign_in().unwrap();
+        wait_until("the new login's credit snapshot", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        let second = &port.active_login.as_ref().unwrap().key;
+        assert_eq!(first.scope.account(), second.scope.account());
+        assert_ne!(first.login_generation, second.login_generation);
+
+        release_tx.send(()).unwrap();
+        port.join_workers();
+        let _ = port.poll();
+        assert!(port.view().signed_in);
+        assert_eq!(port.view().available, Some(20), "the retired response cannot replace the new login's snapshot");
+        assert!(port.credit_job.is_none());
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_settlement_triggers_one_fetch_from_receipt_time() {
+        let operation = OperationId::parse("op_credit_receipt_0001").unwrap();
+        let product = ScriptedProduct::scripted(vec![
+            ok_status(FRESH_ACCOUNT),
+            Ok(WireResponse::new(200, finalize_receipt_body(&operation))),
+            ok_status_with_balance(FRESH_ACCOUNT, 20),
+        ]);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_counter = Arc::clone(&wakes);
+        let mut port = fresh_login_port(product.clone());
+        port.runtime = port.runtime.with_settlement_wake(move || {
+            wake_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        sign_in_and_fetch_credits(&mut port, &product);
+        CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let scope = port.active_login.as_ref().unwrap().key.scope.clone();
+        let before = Instant::now();
+        let status = port.runtime.service.as_mut().unwrap().finalize(&scope, &operation, BillingResult::Succeeded).unwrap();
+        let after = Instant::now();
+        assert_eq!(status, OperationStatus::Charged);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "the receipt wakes the host even when it is idle");
+
+        port.poll_credits_at(before + Duration::from_millis(1_900));
+        assert!(port.credit_job.is_none(), "the quiet period has not passed");
+        assert!(port.view().credits_refreshing);
+        let due = after + crate::account_credits::SETTLE_DEBOUNCE;
+        port.poll_credits_at(due);
+        assert!(port.credit_job.is_some(), "the deadline is measured from the response, not the first poll");
+        wait_until("the settled credit snapshot", || {
+            port.poll_credits_at(due);
+            port.view().available == Some(20)
+        });
+        port.poll_credits_at(due + Duration::from_secs(5));
+        assert!(port.credit_job.is_none());
+        assert_eq!(status_reads(&product), 2, "one settlement answer schedules one fetch");
+        port.shutdown();
+    }
+
+    #[test]
+    fn review_late_receipt_from_a_retired_login_does_not_refresh_the_new_login() {
+        let operation = OperationId::parse("op_retired_receipt_0001").unwrap();
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let scope = port.active_login.as_ref().unwrap().key.scope.clone();
+
+        let (entered, in_flight) = channel();
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut finalize = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&operation)))]);
+        finalize.on_send(move || {
+            entered.send(()).unwrap();
+            let _ = gate.lock().unwrap().recv();
+        });
+        port.runtime.service.take();
+        let original_transport = port.runtime.restart_transport.replace(Arc::new(move || Box::new(finalize.clone())));
+        assert!(port.runtime.install_verified_service_for(&scope));
+        port.runtime.restart_transport = original_transport;
+        let mut service = port.runtime.service.take().unwrap();
+        let worker = std::thread::spawn(move || service.finalize(&scope, &operation, BillingResult::Succeeded));
+        in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        port.switch_account().unwrap();
+        wait_for_cleanup(&port);
+        wait_until("the new login's balance", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        release.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), OperationStatus::Charged);
+        let now = Instant::now();
+        port.poll_credits_at(now);
+        assert!(!port.view().credits_refreshing);
+        port.poll_credits_at(now + Duration::from_secs(5));
+        assert!(!port.view().credits_refreshing);
+        assert_eq!(status_reads(&product), 2);
+    }
+
+    #[test]
+    fn panel_open_fetches_only_when_stale() {
+        use crate::account_credits::PANEL_STALE_AFTER;
+
+        let product = ScriptedProduct::scripted(vec![ok_status(FRESH_ACCOUNT), ok_status_with_balance(FRESH_ACCOUNT, 20)]);
+        let mut port = fresh_login_port(product.clone());
+        sign_in_and_fetch_credits(&mut port, &product);
+        let baseline = status_reads(&product);
+        port.panel_opened();
+        let _ = port.poll();
+        assert_eq!(status_reads(&product), baseline, "a fresh snapshot is not refetched");
+        port.credit_schedule.age_last_success(PANEL_STALE_AFTER + Duration::from_secs(1));
+        port.panel_opened();
+        wait_until("the stale panel fetch", || {
+            let _ = port.poll();
+            port.view().available == Some(20)
+        });
+        assert_eq!(status_reads(&product), baseline + 1);
+        port.shutdown();
+    }
+
+    #[test]
+    fn startup_recovery_bumps_after_a_receipt() {
+        use intcad_entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("intcad-recovery-counter-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&path).unwrap();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(path);
+
+        let store = TestStore::default();
+        let mut session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let mut ledger = FileOperationStore::open(&scratch.0).unwrap();
+        let row = ledger
+            .persist_intent(&scope, &TransportCorrelation::new("settlement_counter"), Capability::Review, EntryCategory::ReviewPanel)
+            .unwrap();
+        ledger.record_settlement_intent(&row.operation, SettlementIntent::Commit(BillingResult::Succeeded)).unwrap();
+        CredentialHandoff::settlement_credential(&mut session, &row.operation, Secret::new("fixture_settlement")).unwrap();
+        drop(ledger);
+        drop(session);
+
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, finalize_receipt_body(&row.operation)))]);
+        let opener = RecordingOpener::default();
+        let mut runtime = restart_runtime(CredentialSession::new(Box::new(store)), product, &opener);
+        runtime.ledger = Some(FileOperationStore::open(&scratch.0).unwrap());
+        let binding = runtime.startup().restart.expect("the persisted pair is a restart candidate");
+        let verifier = runtime.restart_verifier().expect("the configured runtime supplies a verifier");
+        verifier.recover_settlement(&binding, &RestartCancellation::default());
+        let receipt = runtime.settlement_receipts.get_mut().unwrap().try_recv().unwrap();
+        assert_eq!(receipt.scope, binding.scope);
+        assert_eq!(receipt.authority_generation, binding.generation);
     }
 
     #[test]
@@ -4004,15 +5245,18 @@ mod tests {
                 assert_eq!(requests[0].url(), "https://api.example/v1/status");
                 assert_eq!(cursor_after, cursor_before, "overlapping startup must not move the cursor");
             }
-            wait_until("startup settlement completes", || {
+            wait_until("verified startup", || poll(&mut app));
+            wait_until("the activation credit read", || {
                 app.account.process_actions();
-                app.account.view().signed_in
+                !app.account.view().credits_refreshing
             });
+            assert!(app.account.view().signed_in);
             app.account.shutdown();
             let requests = product.requests();
-            assert_eq!(requests.len(), 5, "one status read plus four finalize attempts");
+            assert_eq!(requests.len(), 6, "one status read, four finalize attempts, and the activation credit read");
             assert_eq!(requests[0].url(), "https://api.example/v1/status");
-            for (request, index) in requests[1..].iter().zip(expected) {
+            assert_eq!(requests[5].url(), "https://api.example/v1/status");
+            for (request, index) in requests[1..5].iter().zip(expected) {
                 assert_eq!(request.method(), "POST");
                 assert_eq!(
                     request.url(),
@@ -4347,9 +5591,13 @@ mod tests {
         let mut product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
         let worker_entered = Arc::clone(&entered);
         let worker_gate = Arc::clone(&gate);
+        let sends = AtomicUsize::new(0);
         product.on_send(move || {
             worker_entered.fetch_add(1, Ordering::SeqCst);
-            let _ = worker_gate.lock().unwrap().recv();
+            // Hold only the restart check; the activation credit read is allowed to finish.
+            if sends.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = worker_gate.lock().unwrap().recv();
+            }
         });
         let opener = RecordingOpener::default();
         let runtime = restart_runtime(active_session(), product.clone(), &opener);
@@ -4372,12 +5620,19 @@ mod tests {
         wait_until("the gated restart authority", || poll(&mut app));
         assert_eq!(app.account.view().account_label.as_deref(), Some("acct_desktop_0001"));
         assert!(!app.account.startup_waiting(), "a finished check stops the bounded wake");
-        assert_eq!(product.requests().len(), 1, "one status read and no bootstrap or replay");
-        assert_eq!(product.requests()[0].method(), "GET");
-        assert_eq!(product.requests()[0].url(), "https://api.example/v1/status");
-        assert!(opener.urls().is_empty(), "the restart check never opens a browser");
+        wait_until("the activation credit read", || {
+            app.account.process_actions();
+            product.requests().len() == 2
+        });
         app.end_controlled_session();
         app.account.shutdown();
+        let requests = product.requests();
+        assert_eq!(requests.len(), 2, "one restart status read plus the activation credit fetch");
+        assert_eq!(requests[0].method(), "GET");
+        assert_eq!(requests[0].url(), "https://api.example/v1/status");
+        assert_eq!(requests[1].method(), "GET");
+        assert_eq!(requests[1].url(), "https://api.example/v1/status");
+        assert!(opener.urls().is_empty(), "the restart check never opens a browser");
     }
 
     #[test]
@@ -4632,7 +5887,7 @@ mod tests {
     #[test]
     fn poll_repaint_is_bounded_to_pending_worker_states() {
         assert_eq!(poll_repaint_after(&AccountView::signed_out()), None, "an idle window must not schedule frames");
-        assert_eq!(poll_repaint_after(&signed_in_view("alice".into())), Some(IDENTITY_POLL_INTERVAL));
+        assert_eq!(poll_repaint_after(&signed_in_view("alice".into(), None)), Some(IDENTITY_POLL_INTERVAL));
         assert_eq!(poll_repaint_after(&AccountView { sign_in_state: SignInState::Expired, ..AccountView::signed_out() }), None);
         assert_eq!(poll_repaint_after(&AccountView { sign_in_state: SignInState::Failed, ..AccountView::signed_out() }), None);
         for state in [SignInState::Starting, SignInState::Waiting] {
@@ -4643,6 +5898,87 @@ mod tests {
         assert_eq!(poll_repaint_after(&pending), Some(Duration::from_secs(1)), "sign-out completion needs a bounded poll");
         let recovery = AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
         assert_eq!(poll_repaint_after(&recovery), None, "recovery waits for a person, not a worker");
+        let refreshing = AccountView { credits_refreshing: true, ..signed_in_view("alice".into(), None) };
+        assert_eq!(poll_repaint_after(&refreshing), Some(Duration::from_secs(1)), "a credit refresh needs a bounded poll");
+    }
+
+    #[test]
+    fn countdown_formats_minutes_and_seconds() {
+        assert_eq!(countdown(Timestamp(272), 0), "4:32");
+        assert_eq!(countdown(Timestamp(271), 0), "4:31");
+        assert_eq!(countdown(Timestamp(3_600), 0), "60:00");
+        assert_eq!(countdown(Timestamp(9), 9), "0:00", "the countdown stops at zero at expiry");
+        assert_eq!(countdown(Timestamp(9), 10), "0:00", "a late tick never counts below zero");
+    }
+
+    /// A port whose view the test moves; every poll republishes the current state.
+    struct MovablePort {
+        view: Arc<Mutex<AccountView>>,
+    }
+
+    impl AccountPort for MovablePort {
+        fn view(&self) -> AccountView {
+            self.view.lock().unwrap().clone()
+        }
+
+        fn poll(&mut self) -> Option<AccountView> {
+            Some(self.view())
+        }
+
+        fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+            Ok(self.view())
+        }
+
+        fn sign_in(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn sign_out(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn switch_account(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn delete_account_guide(&self) -> DeleteAccountGuide {
+            DeleteAccountGuide { help_url: "", steps: &[] }
+        }
+
+        fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
+            Err(account_unavailable("no device code in this test"))
+        }
+
+        fn own_model_view(&self) -> Option<OwnModelView> {
+            None
+        }
+    }
+
+    fn movable_account_app() -> (SolveApp, Arc<Mutex<AccountView>>) {
+        let view = Arc::new(Mutex::new(AccountView::signed_out()));
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), solidcraft_ui_egui::Services::default());
+        app.account = State::with_port(Box::new(MovablePort { view: view.clone() }));
+        (app, view)
+    }
+
+    fn complete_sign_in(view: &mut AccountView) {
+        view.signed_in = true;
+        view.sign_in_visible = false;
+        view.account_email = Some("name@example.com".into());
+        view.available = Some(128);
+        view.tool_blocked = None;
+    }
+
+    #[test]
+    fn signed_in_event_fires_once() {
+        let (mut app, view) = movable_account_app();
+        app.account.process_actions();
+        assert!(!take_signed_in_event(&mut app), "a signed-out start reports no event");
+        complete_sign_in(&mut view.lock().unwrap());
+        app.account.process_actions();
+        assert!(app.account.view().signed_in, "the completed view is adopted");
+        assert!(take_signed_in_event(&mut app), "a completed sign-in reports one event");
+        assert!(!take_signed_in_event(&mut app), "the completed sign-in is reported only once");
     }
 
     #[test]
@@ -5573,6 +6909,38 @@ mod tests {
     }
 
     #[test]
+    fn sign_in_stores_the_provider_email() {
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body_with_email("name@example.com"))]);
+        let runtime =
+            harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &RecordingOpener::default());
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+
+        let IdentityStatus::Active { email, .. } = port.runtime.identity.as_ref().unwrap().status() else {
+            panic!("the completed sign-in must leave an active identity");
+        };
+        assert_eq!(email, Some("name@example.com".to_owned()));
+    }
+
+    #[test]
+    fn sign_in_without_an_email_stores_none() {
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let runtime =
+            harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &RecordingOpener::default());
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in().unwrap();
+        wait_for_login(&mut port, true);
+
+        let IdentityStatus::Active { email, .. } = port.runtime.identity.as_ref().unwrap().status() else {
+            panic!("the completed sign-in must leave an active identity");
+        };
+        assert_eq!(email, None);
+    }
+
+    #[test]
     fn a_verified_sign_in_installs_the_commit_authority() {
         let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
         let product = ScriptedProduct::scripted(vec![
@@ -5734,7 +7102,11 @@ mod tests {
     #[test]
     fn session_end_clears_the_apps_commit_authority() {
         for action in [Some(Action::SignOut), Some(Action::SwitchAccount), None] {
-            let port = verified_sign_in_port();
+            let mut port = verified_sign_in_port();
+            wait_until("the activation fetch has released its clock", || {
+                let _ = port.poll();
+                port.active_login.is_some() && port.credit_job.is_none() && port.workers.iter().all(|worker| worker.is_finished())
+            });
             // The runtime and installed service share this clock. The handover gives the app
             // a separate handle to the same clock, and teardown drops the service and that handle.
             let runtime_clock = port.runtime.clock.clone().unwrap();
@@ -5827,7 +7199,11 @@ mod tests {
     #[test]
     fn proved_restart_passes_both_review_and_control_bound_gates() {
         let status = status_body_for("acct_desktop_0001").to_string().into_bytes();
-        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status.clone())), Ok(WireResponse::new(200, status))]);
+        let product = ScriptedProduct::scripted(vec![
+            Ok(WireResponse::new(200, status.clone())),
+            Ok(WireResponse::new(200, status.clone())),
+            Ok(WireResponse::new(200, status)),
+        ]);
         let runtime = restart_runtime(active_session(), product, &RecordingOpener::default());
         let startup = runtime.startup();
         let mut app = solidcraft_ui_egui::SolveApp::new(solidcraft_engine::Session::default(), solidcraft_ui_egui::Services::default());
@@ -6139,6 +7515,8 @@ mod tests {
         port.sign_in().unwrap();
         wait_for_login(&mut port, false);
         assert_eq!(port.view().sign_in_state, SignInState::Expired);
+        assert!(port.view().sign_in_challenge_received);
+        assert!(port.view().sign_in_prompt.is_none());
 
         // A second explicit click starts a fresh attempt instead of replaying the old one.
         port.sign_in().unwrap();
@@ -6174,6 +7552,611 @@ mod tests {
     }
 
     #[test]
+    fn auto_open_expires_after_15_s() {
+        let intent_at = Instant::now();
+        assert!(auto_open_due(intent_at, intent_at), "an intent is due at the trusted press");
+        assert!(auto_open_due(intent_at, intent_at + Duration::from_secs(15)), "the window includes 15 seconds");
+        assert!(!auto_open_due(intent_at, intent_at + Duration::from_millis(15_001)), "the window closes after 15 seconds");
+        assert!(!auto_open_due(intent_at, intent_at + Duration::from_secs(60)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn account_browser_launcher_suppresses_child_diagnostics() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const CHILD: &str = "INTCAD_TEST_BROWSER_LAUNCH_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            SystemBrowserLauncher.open("https://auth.example/device?user_code=TEST-CODE", "https://auth.example").unwrap();
+            return;
+        }
+
+        let scratch = IdentityScratch::new();
+        let opener = scratch.0.join("xdg-open");
+        fs::write(
+            &opener,
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$1\"\n\
+             printf '%s\\n' \"$1\" >&2\n\
+             if [ /proc/self/fd/0 -ef /dev/null ]; then : > stdin-null; fi\n\
+             : > launched\n",
+        )
+        .unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "account::tests::account_browser_launcher_suppresses_child_diagnostics", "--nocapture"])
+            .current_dir(&scratch.0)
+            .env("PATH", &scratch.0)
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        wait_until("the launcher fixture ran", || scratch.0.join("launched").is_file());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("TEST-CODE"), "launcher stdout must not carry the code");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("TEST-CODE"), "launcher stderr must not carry the code");
+        assert!(scratch.0.join("stdin-null").is_file(), "the launcher cannot read the app's stdin");
+    }
+
+    #[test]
+    fn account_browser_window_uses_code_arrival_even_when_polling_is_late() {
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let mut port = login_port(browser.clone(), runner, &store);
+        let pressed_at = Instant::now() - Duration::from_millis(15_400);
+        port.sign_in_with_browser(pressed_at).unwrap();
+        wait_until("worker published the challenge", || port.login_status.lock().unwrap().phase == LoginPhase::Waiting);
+        port.login_status.lock().unwrap().challenge.as_mut().unwrap().received_at = pressed_at + Duration::from_millis(14_500);
+        port.poll();
+        port.finish_actions();
+        port.finish_actions();
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        port.shutdown();
+        assert_eq!(opened, 1, "a challenge received within the press window can open after the observation deadline");
+    }
+
+    #[test]
+    fn account_browser_rejects_a_waiting_challenge_past_the_worker_deadline() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body_until(2)), (200, token_body())]);
+        let (release, gate) = channel();
+        device.hold_token_success(gate);
+        let runtime = harness_runtime(installed_session(), device.clone(), ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &opener);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_for_counter(&device.authorized_waiting, 1);
+        // Model a wall clock that still reports the challenge as valid while the worker is
+        // blocked in a provider poll. Wait past the lifetime without retiring the challenge.
+        let deadline = {
+            let mut status = port.login_status.lock().unwrap();
+            let challenge = status.challenge.as_mut().unwrap();
+            challenge.prompt.expires_at = Timestamp(unix_seconds() + 300);
+            challenge.deadline
+        };
+        wait_until("the worker deadline elapsed", || Instant::now() >= deadline);
+        port.poll();
+        assert_eq!(port.view().sign_in_state, SignInState::Waiting);
+        port.finish_actions();
+        assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired);
+        let opened = opener.urls().len();
+        port.cancel_sign_in().unwrap();
+        drop(release);
+        port.shutdown();
+        assert_eq!(opened, 0, "the monotonic expiry wins even when the wall-clock timestamp is still in the future");
+    }
+
+    #[test]
+    fn account_browser_window_starts_at_press_even_if_dispatch_is_delayed() {
+        use solidcraft_ui_egui::account::{Action, State};
+
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let port = login_port(browser.clone(), runner, &store);
+        let worker_status = Arc::clone(&port.login_status);
+        let mut state = State::with_port(Box::new(port));
+        let pressed_at = Instant::now() - Duration::from_secs(16);
+        state.request(Action::SignInWithBrowser { pressed_at });
+        state.process_actions();
+        wait_until("worker published the challenge", || worker_status.lock().unwrap().phase == LoginPhase::Waiting);
+        state.process_actions();
+        assert_eq!(state.view().sign_in_state, SignInState::Waiting, "the delayed dispatch still starts sign-in");
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        state.shutdown();
+        assert_eq!(opened, 0, "the provider responded after the press window had closed");
+    }
+
+    #[test]
+    fn account_cancel_queued_as_the_code_arrives_prevents_auto_open() {
+        use solidcraft_ui_egui::account::{Action, State};
+
+        let store = TestStore::default();
+        let browser = RecordingBrowser::default();
+        let (release, gate) = channel();
+        let (runner, _) = test_runner(ScriptedDeviceTransport::blocked(gate), ScriptedExchange::accepting());
+        let mut port = login_port(browser.clone(), runner, &store);
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_until("worker published the challenge", || port.login_status.lock().unwrap().phase == LoginPhase::Waiting);
+        let mut state = State::with_port(Box::new(port));
+        state.request(Action::CancelSignIn);
+        state.process_actions();
+        let opened = browser.opened.lock().unwrap().len();
+        drop(release);
+        state.shutdown();
+        assert_eq!(opened, 0, "the queued cancel spends the attempt before it can launch");
+        assert_eq!(state.view().sign_in_state, SignInState::Idle);
+    }
+
+    #[test]
+    fn account_switch_starts_when_cleanup_completes_after_pending_check() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            port.poll();
+            port.view().signed_in
+        });
+        port.switch_account().unwrap();
+        wait_for_cleanup(&port);
+        // Reproduce the early-return path in poll: it already saw cleanup as pending when the
+        // completion arrived, so its only action this tick is to adopt that cleanup.
+        let view = port.poll_cleanup().unwrap();
+        drop(release);
+        port.shutdown();
+        assert_eq!(view.sign_in_state, SignInState::Starting);
+    }
+
+    #[test]
+    fn trusted_sign_in_opens_the_browser_once_when_the_code_arrives() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let runtime = harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &opener);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_until("the provider code", || {
+            let _ = AccountPort::poll(&mut port);
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
+        });
+        let urls = opener.urls();
+        assert_eq!(urls.len(), 1, "one trusted press opens the browser once");
+        assert_eq!(urls[0], "https://auth.example/device?user_code=BCDF-GHJK", "the opened page carries the code");
+        assert!(port.view().sign_in_browser_opened, "the waiting panel can say Open page again");
+        let _ = AccountPort::poll(&mut port);
+        let _ = port.finish_actions();
+        assert_eq!(opener.urls().len(), 1, "later ticks do not open the page again");
+
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        port.shutdown();
+    }
+
+    #[test]
+    fn plain_sign_in_never_opens_the_browser() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let runtime = harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &opener);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+
+        port.sign_in().unwrap();
+        wait_until("the provider code", || {
+            let _ = AccountPort::poll(&mut port);
+            port.view().sign_in_prompt.is_some()
+        });
+        let _ = AccountPort::poll(&mut port);
+        assert!(opener.urls().is_empty(), "a plain sign-in carries no browser intent");
+        assert!(!port.view().sign_in_browser_opened);
+
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        port.shutdown();
+    }
+
+    #[test]
+    fn cancelled_attempt_does_not_open() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let runtime = harness_runtime(installed_session(), device, ScriptedProduct::ok(), Arc::new(VirtualTiming::default()), &opener);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+
+        port.sign_in_with_browser(Instant::now()).unwrap();
+        wait_until("the provider code", || matches!(port.login_status.lock().unwrap().phase, LoginPhase::Waiting));
+        AccountPort::cancel_sign_in(&mut port).unwrap();
+        let _ = AccountPort::poll(&mut port);
+        assert!(opener.urls().is_empty(), "a cancelled attempt has no browser intent");
+        assert!(!port.view().sign_in_browser_opened);
+
+        drop(release);
+        port.shutdown();
+    }
+
+    #[test]
+    fn switch_account_revokes_and_starts_sign_in() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![
+            ok_status("acct_desktop_0001"),
+            ok_status("acct_desktop_0001"),
+            Ok(WireResponse::new(201, installation_body().to_string().into_bytes())),
+            ok_status("acct_desktop_0001"),
+        ]);
+        let runtime = harness_runtime(active_session(), device, product, Arc::new(VirtualTiming::default()), &opener);
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+        }
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+        assert_eq!(port.login_attempt, 0, "a restored session has no explicit sign-in attempt");
+        let revoked = port.view().account_label.clone();
+
+        port.switch_account_with_browser(Instant::now()).unwrap();
+        assert_eq!(port.take_lifecycle_event(), Some(LifecycleEvent::AccountSwitched));
+        wait_for_cleanup(&port);
+        wait_until("the switch sign-in attempt", || {
+            let _ = port.poll();
+            port.login_attempt > 0
+        });
+        wait_until("the switch sign-in code", || {
+            let _ = port.poll();
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
+        });
+        assert!(port.view().switch_account_pending, "the waiting panel shows the switch hint");
+        assert!(port.view().sign_in_browser_opened, "the switch press carries the same browser intent");
+        let urls = opener.urls();
+        assert_eq!(urls.len(), 1, "the switch opens the verified page once");
+        assert_eq!(urls[0], "https://auth.example/device?user_code=BCDF-GHJK", "the switched page carries the code");
+
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        assert_eq!(port.view().account_label, revoked, "the scripted provider returned the revoked account");
+        assert!(port.view().same_account_returned, "the panel can later say Still signed in as …");
+        port.shutdown();
+    }
+
+    #[test]
+    fn plain_switch_account_opens_no_browser() {
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let runtime = harness_runtime(active_session(), device, product, Arc::new(VirtualTiming::default()), &opener);
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+        }
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        port.switch_account().unwrap();
+        wait_for_cleanup(&port);
+        wait_until("the plain switch sign-in", || {
+            let _ = port.poll();
+            port.view().sign_in_prompt.is_some()
+        });
+        assert!(opener.urls().is_empty(), "a plain switch press starts no browser intent");
+        assert!(!port.view().sign_in_browser_opened);
+        AccountPort::cancel_sign_in(&mut port).unwrap();
+        drop(release);
+        port.shutdown();
+    }
+
+    #[test]
+    fn sign_out_during_a_pending_switch_drops_it() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        port.switch_account_with_browser(Instant::now()).unwrap();
+        wait_for_cleanup(&port);
+        assert!(port.view().sign_out_pending, "the switch cleanup still owns the view");
+        // `sign_out` is the same port path the panel's Retry sign out uses.
+        port.sign_out().unwrap();
+        let before = port.login_attempt;
+        wait_for_cleanup(&port);
+        for _ in 0..3 {
+            let _ = port.poll();
+        }
+        assert_eq!(port.login_attempt, before, "a sign-out retires the pending switch");
+        assert!(opener.urls().is_empty(), "the retired switch opens no page");
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_failed_switch_cleanup_starts_nothing_after_retry_sign_out() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![(200, device_body()), (200, token_body())]);
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        store.fail_delete.store(true, Ordering::SeqCst);
+        port.switch_account_with_browser(Instant::now()).unwrap();
+        wait_until("the failed cleanup", || {
+            let _ = port.poll();
+            port.cleanup.lock().unwrap().error.is_some()
+        });
+        assert!(port.view().sign_out_error.is_some(), "the panel offers Retry sign out");
+        assert!(opener.urls().is_empty(), "the failed revocation opened no page");
+
+        store.fail_delete.store(false, Ordering::SeqCst);
+        port.sign_out().unwrap();
+        let before = port.login_attempt;
+        wait_for_cleanup(&port);
+        for _ in 0..3 {
+            let _ = port.poll();
+        }
+        assert_eq!(port.login_attempt, before, "Retry sign out starts no sign-in");
+        assert!(opener.urls().is_empty(), "a stale switch intent never opens the browser");
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_switch_retry_keeps_the_same_account_context() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![
+            (200, device_body()),
+            (400, json!({"error": "expired_token"})),
+            (200, device_body()),
+            (200, token_body()),
+        ]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![
+            ok_status("acct_desktop_0001"),
+            ok_status("acct_desktop_0001"),
+            Ok(WireResponse::new(201, installation_body().to_string().into_bytes())),
+            ok_status("acct_desktop_0001"),
+        ]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+        let revoked = port.view().account_label.clone();
+
+        port.switch_account_with_browser(Instant::now()).unwrap();
+        wait_for_cleanup(&port);
+        wait_until("the expired switch attempt", || {
+            let _ = port.poll();
+            port.login_attempt > 0 && port.view().sign_in_state == SignInState::Expired
+        });
+        let opened_before = opener.urls().len();
+
+        // The panel's Try again is the explicit retry path.
+        port.retry_sign_in(Some(Instant::now())).unwrap();
+        wait_until("the retried switch prompt", || {
+            let _ = port.poll();
+            let _ = port.finish_actions();
+            port.view().sign_in_browser_opened
+        });
+        assert!(port.view().switch_account_pending, "the retry keeps the switch hint");
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        assert_eq!(port.view().account_label, revoked, "the provider returned the revoked account");
+        assert!(port.view().same_account_returned, "the retry still exposes the same-account flag");
+        assert!(opener.urls().len() > opened_before, "the retry press opens the page");
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_prompt_sign_in_after_a_failed_switch_does_not_adopt_the_context() {
+        for with_browser in [false, true] {
+            let store = TestStore::default();
+            let opener = RecordingOpener::default();
+            let device = ScriptedDevice::scripted(vec![
+                (200, device_body()),
+                (400, json!({"error": "expired_token"})),
+                (200, device_body()),
+                (200, token_body()),
+            ]);
+            let (release, gate) = channel::<()>();
+            device.hold_token_success(gate);
+            let product = ScriptedProduct::scripted(vec![
+                ok_status("acct_desktop_0001"),
+                ok_status("acct_desktop_0001"),
+                Ok(WireResponse::new(201, installation_body().to_string().into_bytes())),
+                ok_status("acct_desktop_0001"),
+            ]);
+            let mut port = signed_in_switch_port(&store, device, product, &opener);
+            wait_until("the restored account", || {
+                let _ = port.poll();
+                port.view().signed_in
+            });
+            let revoked = port.view().account_label.clone();
+
+            port.switch_account_with_browser(Instant::now()).unwrap();
+            wait_for_cleanup(&port);
+            wait_until("the expired switch attempt", || {
+                let _ = port.poll();
+                port.login_attempt > 0 && port.view().sign_in_state == SignInState::Expired
+            });
+            let opened_before = opener.urls().len();
+
+            // A Chat/Review prompt press is a fresh start, not the panel's Try again.
+            if with_browser {
+                port.sign_in_with_browser(Instant::now()).unwrap();
+            } else {
+                port.sign_in().unwrap();
+            }
+            wait_until("the prompt-style sign-in code", || {
+                let _ = port.poll();
+                let _ = port.finish_actions();
+                let view = port.view();
+                view.sign_in_prompt.is_some() && (!with_browser || view.sign_in_browser_opened)
+            });
+            assert!(
+                !port.view().switch_account_pending,
+                "a prompt-style start shows no switch hint (browser={with_browser})"
+            );
+            assert!(
+                port.switch_retry.is_none() && port.switch_from.is_none(),
+                "a prompt-style start consumes or drops the switch context"
+            );
+
+            release.send(()).unwrap();
+            wait_for_login(&mut port, true);
+            assert_eq!(port.view().account_label, revoked);
+            assert!(
+                !port.view().same_account_returned,
+                "a prompt-style start does not claim the switch confirmation (browser={with_browser})"
+            );
+            if with_browser {
+                assert!(opener.urls().len() > opened_before, "the trusted prompt press opens the page");
+            } else {
+                assert_eq!(opener.urls().len(), opened_before, "a plain prompt press opens nothing");
+            }
+            port.shutdown();
+        }
+    }
+
+    #[test]
+    fn a_failed_retry_spawn_keeps_the_switch_context() {
+        let store = TestStore::default();
+        let opener = RecordingOpener::default();
+        let device = ScriptedDevice::scripted(vec![
+            (200, device_body()),
+            (400, json!({"error": "expired_token"})),
+            (200, device_body()),
+            (200, token_body()),
+        ]);
+        let (release, gate) = channel::<()>();
+        device.hold_token_success(gate);
+        let product = ScriptedProduct::scripted(vec![
+            ok_status("acct_desktop_0001"),
+            ok_status("acct_desktop_0001"),
+            Ok(WireResponse::new(201, installation_body().to_string().into_bytes())),
+            ok_status("acct_desktop_0001"),
+        ]);
+        let mut port = signed_in_switch_port(&store, device, product, &opener);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+        let revoked = port.view().account_label.clone();
+
+        port.switch_account_with_browser(Instant::now()).unwrap();
+        wait_for_cleanup(&port);
+        wait_until("the expired switch attempt", || {
+            let _ = port.poll();
+            port.login_attempt > 0 && port.view().sign_in_state == SignInState::Expired
+        });
+
+        // The first retry's worker cannot start; the context must survive for the next Try again.
+        let working = Arc::clone(&port.runner);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        port.runner = Arc::new(move |task| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(account_unavailable("the test sign-in worker could not start"))
+            } else {
+                working(task)
+            }
+        });
+        let error = port.retry_sign_in(Some(Instant::now())).unwrap_err();
+        assert_eq!(error.code, RefusalCode::AuthUnavailable);
+        assert!(port.view().sign_in_state == SignInState::Failed, "the panel still offers Try again");
+        assert_eq!(port.switch_retry, revoked, "the failed retry keeps the revoked account id");
+        assert!(port.open_when_ready.is_none(), "a failed retry leaves no browser intent");
+
+        port.retry_sign_in(Some(Instant::now())).unwrap();
+        wait_until("the retried switch prompt", || {
+            let _ = port.poll();
+            port.view().sign_in_prompt.is_some()
+        });
+        assert!(port.view().switch_account_pending, "the next Try again keeps the switch hint");
+        release.send(()).unwrap();
+        wait_for_login(&mut port, true);
+        assert!(port.view().same_account_returned, "the completed retry reports the same account");
+        port.shutdown();
+    }
+
+    fn signed_in_switch_port(
+        store: &TestStore,
+        device: ScriptedDevice,
+        product: ScriptedProduct,
+        opener: &RecordingOpener,
+    ) -> DesktopAccountPort {
+        let runtime = harness_runtime(activate_session(store), device, product, Arc::new(VirtualTiming::default()), opener);
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+        }
+        let startup = runtime.startup();
+        DesktopAccountPort::new(runtime, &startup)
+    }
+
+    #[test]
+    fn failed_switch_revocation_opens_nothing() {
+        let opener = RecordingOpener::default();
+        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+        let runtime = harness_runtime(active_session(), ScriptedDevice::default(), product, Arc::new(VirtualTiming::default()), &opener);
+        if let Some((scope, bearer)) = runtime.authenticated_scope().zip(WireCredentials::product_session(&runtime.credentials)) {
+            seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+        }
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the restored account", || {
+            let _ = port.poll();
+            port.view().signed_in
+        });
+
+        let cleanup = Arc::clone(&port.cleanup);
+        {
+            let _held = cleanup.lock().unwrap();
+            let error = port.switch_account().unwrap_err();
+            assert_eq!(error.code, RefusalCode::AuthUnavailable);
+        }
+        let _ = port.poll();
+        assert_eq!(port.login_attempt, 0, "a failed revocation starts no sign-in");
+        assert!(opener.urls().is_empty(), "a failed revocation starts nothing that could open a browser");
+        assert!(port.view().signed_in, "the existing failed-switch flow keeps the session");
+        port.shutdown();
+    }
+
+    #[test]
     fn cancel_after_commit_is_refused_and_sign_out_remains_the_lifecycle_transition() {
         let store = TestStore::default();
         let browser = RecordingBrowser::default();
@@ -6203,7 +8186,7 @@ mod tests {
             verification_origin: config.verification_origin.clone(),
             credentials: CredentialSession::new(Box::new(store.clone())),
             identity: identity_fixture(config, store, root, ScriptedProduct::default()),
-            status: Arc::new(Mutex::new(LoginStatus { attempt, phase: LoginPhase::Starting, prompt: None, account: None })),
+            status: Arc::new(Mutex::new(LoginStatus { attempt, phase: LoginPhase::Starting, ..LoginStatus::default() })),
             persist_gate: Arc::new(Mutex::new(())),
             bootstrap_transport: Some(Box::new(fixture_bootstrap())),
         }
@@ -6256,6 +8239,7 @@ mod tests {
         wait_for_login(&mut port, false);
         assert_eq!(port.view().sign_in_state, SignInState::Failed);
         assert!(port.view().sign_in_prompt.is_none(), "a foreign provider origin reached the UI");
+        assert!(!port.view().sign_in_challenge_received);
         assert!(browser.opened.lock().unwrap().is_empty());
         assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired);
     }
@@ -6583,7 +8567,7 @@ mod tests {
         let scope = port.runtime.credentials.authenticated_scope().expect("the verified sign-in bound one installation");
         assert_eq!(scope.account().as_str(), "acct_product_0001");
         assert_eq!(scope.installation().as_str(), "inst_product_0001");
-        assert_eq!(port.view().tool_blocked, Some(RefusalCode::AuthUnavailable), "no account service is installed");
+        assert_eq!(port.view().tool_blocked, None, "unknown credits are neutral, not a blocked tone");
         assert_eq!(product.requests().len(), 2, "the product service verifies the token and then issues one installation");
         assert_eq!(port.begin_device_code().unwrap_err().code, RefusalCode::AuthRequired, "a completed flow retires its prompt");
         assert!(opener.urls().len() == 1, "only the explicit action opened the browser");
@@ -6596,28 +8580,67 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_verification_origin_reports_an_in_place_refusal_and_never_opens_a_browser() {
-        let mut body = device_body();
-        body["verification_uri"] = json!("https://untrusted.example/device");
-        body["verification_uri_complete"] = json!("https://untrusted.example/device?user_code=BCDF-GHJK");
-        let device = ScriptedDevice::scripted(vec![(200, body)]);
-        let product = ScriptedProduct::ok();
-        let timing = Arc::new(VirtualTiming::default());
-        let opener = RecordingOpener::default();
-        let runtime = harness_runtime(installed_session(), device.clone(), product.clone(), timing, &opener);
-        let startup = runtime.startup();
-        let mut port = DesktopAccountPort::new(runtime, &startup);
+    fn device_code_keeps_the_provider_base_address_even_with_a_complete_address() {
+        let base = "https://auth.example/other-device?screen=manual#start";
+        for complete in [Some("https://auth.example/device?user_code=BCDF-GHJK"), Some("https://auth.example/verify/BCDF-GHJK"), None] {
+            let mut body = device_body();
+            body["verification_uri"] = json!(base);
+            body["verification_uri_complete"] = complete.map_or(json!(null), |url| json!(url));
+            let device = ScriptedDevice::scripted(vec![(200, body), (200, token_body())]);
+            let (gate_tx, gate_rx) = channel();
+            device.hold_token_success(gate_rx);
+            let product = ScriptedProduct::ok();
+            let timing = Arc::new(VirtualTiming::default());
+            let opener = RecordingOpener::default();
+            let runtime = harness_runtime(installed_session(), device.clone(), product.clone(), timing, &opener);
+            let startup = runtime.startup();
+            let mut port = DesktopAccountPort::new(runtime, &startup);
 
-        port.sign_in().unwrap();
-        wait_until("the origin refusal", || matches!(port.login_status.lock().unwrap().phase, LoginPhase::Failed(_)));
-        assert!(!port.view().signed_in);
-        assert!(opener.urls().is_empty(), "an untrusted origin is never opened");
-        assert_eq!(port.begin_device_code().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow keeps no prompt");
-        assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow opens no browser");
-        assert!(opener.urls().is_empty());
-        assert_eq!(device.requests().len(), 1, "only the authorization request is sent");
-        assert_eq!(device.requests()[0], solidcraft_account_native::WORKOS_DEVICE_AUTHORIZATION_URL);
-        port.shutdown();
+            port.sign_in().unwrap();
+            wait_until("the device prompt", || port.begin_device_code().is_ok());
+            let prompt = port.begin_device_code().unwrap();
+            assert_eq!(prompt.verification_uri, base, "the prompt retains the provider's base verification address");
+            port.open_sign_in_browser().unwrap();
+            assert_eq!(opener.urls(), [complete.unwrap_or(base)], "only launch prefers the complete address");
+            assert!(!format!("{prompt:?}").contains("BCDF-GHJK"), "the sign-in code never appears in Debug output: {prompt:?}");
+            assert!(!format!("{prompt:?}").contains("https://"), "verification addresses never appear in Debug output");
+            gate_tx.send(()).unwrap();
+            wait_for_login(&mut port, true);
+            port.shutdown();
+        }
+    }
+
+    #[test]
+    fn an_untrusted_verification_origin_reports_an_in_place_refusal_and_never_opens_a_browser() {
+        for foreign in ["verification_uri", "verification_uri_complete"] {
+            let mut body = device_body();
+            body[foreign] = json!("https://untrusted.example/device");
+            let device = ScriptedDevice::scripted(vec![(200, body)]);
+            let opener = RecordingOpener::default();
+            let runtime = harness_runtime(
+                installed_session(),
+                device.clone(),
+                ScriptedProduct::ok(),
+                Arc::new(VirtualTiming::default()),
+                &opener,
+            );
+            let startup = runtime.startup();
+            let mut port = DesktopAccountPort::new(runtime, &startup);
+
+            port.sign_in_with_browser(Instant::now()).unwrap();
+            wait_until("the origin refusal", || {
+                port.poll();
+                port.finish_actions();
+                port.view().sign_in_state == SignInState::Failed
+            });
+            assert!(!port.view().signed_in);
+            assert!(!port.view().sign_in_challenge_received);
+            assert_eq!(port.begin_device_code().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow keeps no prompt");
+            assert_eq!(port.open_sign_in_browser().unwrap_err().code, RefusalCode::AuthRequired, "a refused flow opens no browser");
+            assert!(opener.urls().is_empty(), "neither verification address may have a foreign origin");
+            assert_eq!(device.requests(), [solidcraft_account_native::WORKOS_DEVICE_AUTHORIZATION_URL]);
+            port.shutdown();
+        }
     }
 
     #[test]
