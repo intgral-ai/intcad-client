@@ -1700,6 +1700,17 @@ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
 /// delete can remove the originals without losing work. Each design's tab follows its copy.
 /// Answers the copies made, or the failures that stopped the delete.
 pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize, String> {
+    // A publication or recovery owns this checkout: do not write a stale dirty design beside it.
+    if let Some(owner) = crate::tickets::work_items_running_owner(app)
+        && crate::documents::open_sessions(app).into_iter().any(|session| {
+            session.is_dirty()
+                && session.path.as_deref().is_some_and(|path| {
+                    intcad_project::path::relative_within(std::path::Path::new(path), &owner).is_some()
+                })
+        })
+    {
+        return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+    }
     let mut copies = Vec::new();
     for session in crate::documents::open_sessions(app) {
         if !session.is_dirty() {

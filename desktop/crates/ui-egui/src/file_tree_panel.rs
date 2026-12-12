@@ -313,9 +313,17 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, height: f32) {
             Edited::Commit => {
                 edit_finished = true;
                 app.file_tree.editing = edit.take();
-                let open = app.file_tree.commit_edit();
-                if let Some(path) = open {
-                    crate::file_tree::open_path(app, &path);
+                if crate::tickets::work_items_edit_blocked(app) {
+                    // A publication or recovery owns this checkout; creating or renaming a design
+                    // file would race its installed bytes. The draft stays for another try.
+                    let mut draft = app.file_tree.editing.take().expect("committed edit draft");
+                    draft.error = Some(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+                    app.file_tree.editing = Some(draft);
+                } else {
+                    let open = app.file_tree.commit_edit();
+                    if let Some(path) = open {
+                        crate::file_tree::open_path(app, &path);
+                    }
                 }
             }
             Edited::Cancel => {

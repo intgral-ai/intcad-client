@@ -499,6 +499,41 @@ fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
 }
 
 #[test]
+fn a_direct_file_tree_design_copy_waits_for_a_publication() {
+    let mut goal = Goal::new();
+    let publish = goal.start_publication();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
+        .expect_err("the direct file-tree save copy wrote a dirty design during publication");
+    assert!(error.contains("recording") || error.contains("Wait"), "{error}");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn the_always_run_path_never_admits_a_hidden_preparation() {
+    let mut goal = Goal::new();
+    let gate = ui::tickets::test_stall_next_tickets_worker();
+    let review = goal.request("review", "hidden-review");
+    goal.post(review);
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_completion_ready(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the review worker did not finish");
+        std::thread::yield_now();
+    }
+    // The worker is finished but unadmitted: the always-run path must leave it alone.
+    ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+    assert!(ui::tickets::goal_busy(&goal.app),
+        "the always-run path admitted or dropped a hidden preparation");
+    goal.web.page = super::Page::Tickets;
+    goal.settle();
+}
+
+#[test]
 fn a_real_file_save_handler_waits_for_a_publication() {
     let mut goal = Goal::new();
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();

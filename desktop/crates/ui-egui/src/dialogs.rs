@@ -614,6 +614,11 @@ fn adopt_dialog(app: &mut SolveApp, prepared: solidcraft_engine::ComputedCommand
     if app.file_load.busy() || app.file_picker_busy() {
         return Err("a file operation is in progress".into());
     }
+    // A dialog may already be computing when a publication or recovery takes the checkout.
+    // Never apply its commands onto the design meanwhile; the person can press OK again after.
+    if crate::tickets::work_items_edit_blocked(app) {
+        return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+    }
     let replies = app.session.accept_commands(prepared).map_err(|e| e.to_string())?;
     app.big_operation = true;
     for (id, reply) in replies {

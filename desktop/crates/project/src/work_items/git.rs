@@ -507,6 +507,11 @@ impl Git {
         self.bounded_reads_with_command_time(until, commands, until.saturating_duration_since(Instant::now()))
     }
 
+    /// One final, bounded owner-thread probe: a 1 s deadline and a single Git command.
+    pub fn final_probe(&self) -> Self {
+        self.bounded_history(true)
+    }
+
     fn bounded_reads_with_command_time(&self, until: Instant, commands: usize, command_time: Duration) -> Self {
         let mut git = self.operation().exact_local_objects();
         git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {

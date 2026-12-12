@@ -95,9 +95,9 @@ impl State {
         self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
     }
 
-    /// The checkout the page observed, for the owner's save/publication exclusion.
-    pub(super) fn checkout(&self) -> Option<PathBuf> {
-        self.checkout.clone()
+    /// The checkout an owner-admitted publication owns, fixed at admission.
+    pub(super) fn publishing_root(&self) -> Option<PathBuf> {
+        self.worker.as_ref().filter(|worker| worker.protected).and_then(|worker| worker.root.clone())
     }
 
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
@@ -181,6 +181,8 @@ struct Worker {
     request: Request,
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
     protected: bool,
+    /// The checkout admitted with a protected publication; later observation cannot change it.
+    root: Option<PathBuf>,
     unavailable: Option<Completion>,
 }
 
@@ -330,6 +332,21 @@ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
     }
 }
 
+/// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
+/// preparations are never completed here: they belong to the visible page's own frame.
+pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
+        return;
+    };
+    if !worker.thread.is_finished() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+        return;
+    }
+    let worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
+    complete_publication(app, worker);
+    ctx.request_repaint();
+}
+
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && app.tickets.work_items_goal.reply.is_some() {
@@ -391,6 +408,15 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     };
     // A save, load or dirty edit may have started after the request was admitted; check the
     // owner's live window again right before this deferred publication admission.
+    if matches!(&completion, Completion::DeliveryConfirm(_))
+        && super::work_items_record::owner_operation_busy(app)
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::refused(RefusalReason::WaitForOperation,
+                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])),
+        } });
+        return;
+    }
     if let Completion::DeliveryConfirm(completion) = &completion
         && let Some(root) = app.tickets.work_items_goal.checkout.clone()
         && let Some(blocker) = super::session_update_blocker_error(app, &root, completion.target())
@@ -467,12 +493,14 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             super::work_items_record::changed(app);
         }
         Admitted::Goal(job) => {
+            let root = job.root().to_owned();
             let unavailable = Completion::Publish(job.unavailable());
-            spawn_publication(app, ctx, worker.request, move || Completion::Publish(job.run()), unavailable);
+            spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable);
         }
         Admitted::Delivery(job) => {
+            let root = job.root().to_owned();
             let unavailable = Completion::DeliveryPublish(job.unavailable());
-            spawn_publication(app, ctx, worker.request, move || Completion::DeliveryPublish(job.run()), unavailable);
+            spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable);
         }
     }
 }
@@ -553,7 +581,7 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, request, protected: false, unavailable: None,
+            thread, result, epoch, request, protected: false, root: None, unavailable: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -567,7 +595,7 @@ fn spawn(
 /// Start the owner-admitted publication. Its result is reconciled on a later frame even when the
 /// page is hidden; a thread that cannot start is reported through the same reconciliation.
 fn spawn_publication(
-    app: &mut SolveApp, ctx: &egui::Context, request: Request,
+    app: &mut SolveApp, ctx: &egui::Context, request: Request, root: PathBuf,
     run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
 ) {
     let (send, result) = mpsc::channel();
@@ -589,7 +617,7 @@ fn spawn_publication(
     app.tickets.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, request, protected: true, unavailable: Some(unavailable),
+            thread, result, epoch, request, protected: true, root: Some(root), unavailable: Some(unavailable),
         }),
         Err(_) => apply_publication(app, request, unavailable),
     }

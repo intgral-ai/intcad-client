@@ -233,6 +233,11 @@ pub struct DeliveryChangePublicationCompletion {
 }
 
 impl DeliveryChangePublicationJob {
+    /// The checkout admitted with this publication.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub(super) fn new(git: Git, request: Request, prepared: Prepared, flight: Arc<()>) -> Self {
         let root = git.root().to_owned();
         Self { git, request, prepared: Some(prepared), flight, root }

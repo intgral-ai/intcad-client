@@ -24,7 +24,8 @@
     "ui.work_items_recovery_running": "Checking unfinished work…",
     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
-    "ui.work_items_session_edit_busy": "Finish the current design change before recording."
+    "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+    "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design."
   },
   "zh": {
     "ui.work_items_record_recording": "正在本地记录…",
@@ -51,6 +52,7 @@
     "ui.work_items_recovery_running": "正在检查未完成的工作…",
     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
-    "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。"
+    "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+    "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。"
   }
 }

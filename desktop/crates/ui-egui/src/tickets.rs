@@ -485,33 +485,67 @@ pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::Path
     work_items_record::recovery_owner_root(app)
 }
 
-/// Whether a save would write a design that a publication or recovery worker owns.
+/// The checkout of a running publication or recovery worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_running_owner(app: &SolveApp) -> Option<std::path::PathBuf> {
+    if let Some(root) = work_items_recovery_root(app) {
+        Some(root)
+    } else {
+        app.tickets.work_items_goal.publishing_root()
+    }
+}
+
+/// Whether a save would write a design that a publication, recovery or its queued reload owns.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
-    let root = if let Some(root) = work_items_recovery_root(app) {
-        root
-    } else if work_items_publication_busy(app) {
-        match app.tickets.work_items_goal.checkout() {
-            Some(root) => root,
-            None => return false,
-        }
-    } else {
-        return false;
-    };
     let target = if command == "file.save_as" {
         params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
     } else {
         app.session.path.as_deref().map(std::path::PathBuf::from)
     };
-    match target {
-        Some(path) => intcad_project::path::relative_within(&path, &root).is_some(),
-        // An unsaved design in this project would be written into the same checkout.
-        None => app.tickets.root.as_ref().is_some_and(|project| {
-            intcad_project::path::relative_within(project, &root).is_some()
-                || intcad_project::path::relative_within(&root, project).is_some()
-        }),
+    if let Some(root) = work_items_running_owner(app) {
+        return match &target {
+            Some(path) => intcad_project::path::relative_within(path, &root).is_some(),
+            // An unsaved design in this project would be written into the same checkout.
+            None => app.tickets.root.as_ref().is_some_and(|project| {
+                intcad_project::path::relative_within(project, &root).is_some()
+                    || intcad_project::path::relative_within(&root, project).is_some()
+            }),
+        };
     }
+    // A reconciled publication has installed bytes but the design is still the stale model until
+    // its queued reload runs. A save must not write that model back over the published bytes.
+    pending_reload_owns(app, target.as_deref())
 }
+
+/// Whether a queued design reload covers the project this save would write.
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+    let Some(paths) = app.tickets.reload_paths.as_ref() else { return false };
+    let project = |path: &std::path::Path| {
+        intcad_project::project::Project::locate(path)
+            .or_else(|| path.parent().map(std::path::Path::to_path_buf))
+    };
+    let target_project = target.and_then(project).or_else(|| app.tickets.root.clone());
+    let Some(target_project) = target_project else { return false };
+    paths.iter().filter_map(|path| project(std::path::Path::new(path))).any(|root| {
+        intcad_project::path::relative_within(&target_project, &root).is_some()
+            || intcad_project::path::relative_within(&root, &target_project).is_some()
+    })
+}
+
+/// Whether a direct UI model edit would change a design that a running publication or recovery
+/// owns. Background navigation and discard actions are never blocked by this.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+    let Some(root) = work_items_running_owner(app) else { return false };
+    app.session.path.as_deref().is_some_and(|path| {
+        intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
 
 #[cfg(target_arch = "wasm32")]
 pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
@@ -588,6 +622,12 @@ pub fn test_reload_pending(app: &SolveApp) -> bool {
     app.tickets.reload_paths.is_some()
 }
 
+/// Run the file tree's direct dirty-design copy route, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_file_tree_save_copies(app: &mut SolveApp, paths: &[std::path::PathBuf]) -> Result<usize, String> {
+    crate::file_tree::save_copies(app, paths)
+}
+
 /// Stall the next Tickets goal or publication worker before it runs, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_stall_next_tickets_worker() -> std::sync::mpsc::Sender<()> {
@@ -621,6 +661,8 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
+    // An owner-admitted publication is reaped here even on the Assistant or Home page.
+    goal::poll_protected(app, ctx);
     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
         && !app.tickets.work_items_contribution.busy()
     {
@@ -1595,12 +1637,32 @@ pub(crate) fn session_update_blocker_error(
     target: &str,
 ) -> Option<intcad_project::work_items::PageError> {
     use intcad_project::work_items::{PageError, RefusalReason};
-    let git = intcad_project::work_items::Git::open(root).ok()?;
-    let current = git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let git = match intcad_project::work_items::Git::open(root) {
+        Ok(git) => git,
+        // A probe that could not run is not evidence that the target is unrelated.
+        Err(error) => return Some(PageError::of_git_read(&error)),
+    };
+    // One bounded final probe (1 s / 1 command): a limited read must refuse, not mention "None".
+    let read = git.final_probe();
+    let output = match read.output(&["symbolic-ref", "--quiet", "HEAD"]) {
+        Ok(output) => output,
+        Err(error) => return Some(PageError::of_git_read(&error)),
+    };
+    match output.status.code() {
+        Some(0) => {}
+        // Detached or unborn checkout: no file of the target is checked out here.
+        Some(1) => return None,
+        _ => return Some(PageError::new(
+            intcad_project::work_items::Situation::Slow,
+            "the checkout could not be read; try again",
+        )),
+    }
+    let current = String::from_utf8_lossy(&output.stdout).trim_end().to_string();
     if current != target {
         return None;
     }
     if crate::save_job::save_in_progress_within(app, root)
+        || crate::save_job::record_busy(app)
         || app.file_load.busy_paths().any(|path| {
             intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
         })
