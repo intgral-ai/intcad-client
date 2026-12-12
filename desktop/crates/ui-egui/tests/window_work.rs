@@ -310,7 +310,27 @@ fn window_work_old_binding_cannot_end_after_rebind() {
         BindError::StaleBinding,
         "an old binding cannot end the rebound session"
     );
+    let another = linked_copy(&window, "old-end-another");
+    assert_eq!(
+        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&another)).unwrap_err(),
+        BindError::StaleBinding,
+        "an old binding cannot redirect the rebound session"
+    );
     window_work::end(&mut window.app, &rebound).unwrap();
+}
+
+#[test]
+fn window_work_end_remains_available_after_a_live_change() {
+    let mut window = Window::new("end-after-change");
+    let binding = bind(&mut window, "g01");
+    assert!(window_work::admit(&mut window.app, &binding).is_ok());
+    window.sign_in(None);
+    let _ = window_work::context(&mut window.app);
+    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::SignedOut);
+    window_work::end(&mut window.app, &binding)
+        .expect("the current binding frees the slot even after a live change");
+    window.sign_in(Some("alice"));
+    assert!(window_work::bind(&mut window.app, "g02").is_ok());
 }
 
 #[test]
