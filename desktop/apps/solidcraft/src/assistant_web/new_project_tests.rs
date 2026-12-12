@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{CreateDraft, WorkItems};
+use intcad_project::work_items::{CreateDraft, PageError, WorkItems};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui as ui;
@@ -110,6 +110,38 @@ fn copied_text(output: &egui::FullOutput) -> Option<String> {
         egui::OutputCommand::CopyText(text) => Some(text.clone()),
         _ => None,
     })
+}
+
+/// No sentence may name Recover, a control this dialog does not offer.
+fn no_recover(output: &egui::FullOutput) {
+    let texts = accessible_texts(output);
+    assert!(
+        !texts.iter().any(|text| text.contains("Recover") || text.contains("恢复")),
+        "the dialog names a control it does not offer: {texts:?}"
+    );
+}
+
+/// The label or value of the widget that currently owns the keyboard focus.
+fn focused_text(output: &egui::FullOutput) -> Option<String> {
+    let tree = output.platform_output.accesskit_update.as_ref()?;
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus)?;
+    node.label().map(str::to_owned).or_else(|| node.value().map(str::to_owned))
+}
+
+/// Press Tab until the focused control's label is `wanted`, as a keyboard-only person would.
+fn tab_until(host: &mut Host, language: &str, size: egui::Vec2, wanted: &str) -> egui::FullOutput {
+    let mut output = host.dialog_frame(language, size, Vec::new());
+    for _ in 0..160 {
+        output = host.dialog_frame(language, size, vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)]);
+        if focused_text(&output).as_deref() == Some(wanted) {
+            return output;
+        }
+    }
+    panic!("Tab never reached {wanted:?}; the focus ended on {:?}", focused_text(&output));
+}
+
+fn activate(host: &mut Host, language: &str, size: egui::Vec2) -> egui::FullOutput {
+    host.dialog_frame(language, size, vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)])
 }
 
 fn pointer_event(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -713,10 +745,20 @@ fn new_project_identity_write_failure_child() {
         return;
     }
     for language in ["en", "zh"] {
-        let (summary, next) = if language == "zh" {
-            ("此操作可能只完成了一部分。", "请先使用“恢复”检查，再重试。")
+        let (summary, next, check, not_saved) = if language == "zh" {
+            (
+                "此操作可能只完成了一部分。",
+                "请选择“检查”查看已写入的内容，然后再重试。",
+                "检查",
+                "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
+            )
         } else {
-            ("This may have been only partly done.", "Use Recover to check before trying again.")
+            (
+                "This may have been only partly done.",
+                "Check again to see what was written before trying again.",
+                "Check again",
+                "Your name and email were not saved. Review the form, then choose “Save name and email”.",
+            )
         };
         let mut host = Host::new();
         host.app.preferences.language = language.into();
@@ -742,19 +784,33 @@ fn new_project_identity_write_failure_child() {
         let output = settle_dialog(&mut host, language, size);
         assert!(says(&output, summary), "{language}: the identity write failure is explained in plain words: {:?}", accessible_texts(&output));
         assert!(says(&output, next), "{language}: the next step is shown: {:?}", accessible_texts(&output));
+        assert!(says(&output, check), "{language}: the next step names the Check again control");
+        assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: a write-uncertain failure offers a readback");
+        no_recover(&output);
+        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Save is disabled while the write may have happened");
         let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
         assert!(failed.confirm_error.is_some(), "{language}: the failure is kept");
         assert_eq!(failed.name, "Local Person", "{language}: the typed name is kept");
         assert_eq!(failed.email, "local@example.invalid", "{language}: the typed email is kept");
         assert_eq!(failed.root, root, "{language}: the chosen folder is kept");
-        assert!(failed.ready(), "{language}: the form can be tried again");
-        assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: a write-uncertain failure offers a readback");
+        assert!(!failed.ready(), "{language}: the stale form cannot be confirmed");
 
         let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "could not lock config file");
         assert!(raw.contains("could not lock config file"), "{language}: the folded details keep Git's own text: {raw}");
 
+        // Checking again reads the current identity: it was not saved, so the form stays and Save
+        // becomes usable. Checking writes nothing.
         std::fs::remove_file(root.join(".git").join("config.lock")).unwrap();
-        settle_dialog(&mut host, language, size);
+        assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: no identity before the check");
+        click_dialog(&mut host, language, size, "dialog:check_again");
+        let checked = settle_dialog(&mut host, language, size);
+        assert!(says(&checked, not_saved), "{language}: checking again says the identity was not saved: {:?}", accessible_texts(&checked));
+        no_recover(&checked);
+        assert!(host.app.new_project_baseline.is_some(), "{language}: the form stays for another try");
+        assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
+        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Save is usable once");
+        assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: checking again wrote no identity");
+
         click_dialog(&mut host, language, size, "dialog:ok");
         settle_dialog(&mut host, language, size);
         assert!(host.app.new_project_baseline.is_none(), "{language}: a saved identity closes the form");
@@ -824,10 +880,20 @@ fn new_project_read_after_applied_init_child() {
     }
     let marker = PathBuf::from(std::env::var_os("INTCAD_FAIL_BRANCH_READ").expect("the parent names the failure marker"));
     for language in ["en", "zh"] {
-        let (summary, next, applied_text) = if language == "zh" {
-            ("此操作可能只完成了一部分。", "请先使用“恢复”检查，再重试。", "版本历史已就绪。")
+        let (summary, next, check, applied_text) = if language == "zh" {
+            (
+                "版本历史已创建，但无法确认。",
+                "请选择“检查”以确认；不会写入其他内容。",
+                "检查",
+                "版本历史已就绪。",
+            )
         } else {
-            ("This may have been only partly done.", "Use Recover to check before trying again.", "Version history is ready.")
+            (
+                "Version history was created, but it could not be confirmed.",
+                "Check again to confirm it. Nothing else will be written.",
+                "Check again",
+                "Version history is ready.",
+            )
         };
         let mut host = Host::new();
         host.app.preferences.language = language.into();
@@ -844,8 +910,12 @@ fn new_project_read_after_applied_init_child() {
         settle_dialog(&mut host, language, size);
         click_dialog(&mut host, language, size, "dialog:ok");
         let output = settle_dialog(&mut host, language, size);
-        assert!(says(&output, summary), "{language}: a read after an applied init does not claim nothing changed: {:?}", accessible_texts(&output));
+        assert!(says(&output, summary), "{language}: the created baseline is named, not guessed: {:?}", accessible_texts(&output));
         assert!(says(&output, next), "{language}: the next step offers the check-again path: {:?}", accessible_texts(&output));
+        assert!(says(&output, check), "{language}: the next step names the Check again control");
+        assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: the readback action is offered");
+        no_recover(&output);
+        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create is disabled while the plan is unsettled");
         let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
         assert!(failed.confirm_error.is_some(), "{language}: the failure is kept");
         assert_eq!(failed.name, "Kept Person", "{language}: the typed identity is kept");
@@ -853,13 +923,24 @@ fn new_project_read_after_applied_init_child() {
         assert_eq!(failed.root, root, "{language}: the chosen folder is kept");
         assert!(root.join(".git").is_dir(), "{language}: the repository was created before the read failed");
         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: the baseline commit was written before the read failed");
-        assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: the readback action is offered");
+        assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: a written baseline does not mark the page failed");
+
+        // The primary action cannot replay the stale plan: it is disabled and does nothing.
+        click_dialog(&mut host, language, size, "dialog:ok");
+        settle_dialog(&mut host, language, size);
+        assert!(host.app.new_project_baseline.as_ref().unwrap().applied.is_none(), "{language}: Create did not replay a stale plan");
+        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: Create did not initialize a second time");
+        assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: Create did not mark the page failed");
 
         let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "detached HEAD");
         assert!(raw.contains("detached HEAD"), "{language}: the folded details keep the read's own text: {raw}");
 
+        // A page failure that was set earlier is cleared through the existing success hand-off.
+        let failure = host.app.new_project_baseline.as_ref().unwrap().confirm_error.clone().unwrap();
+        ui::tickets::work_items_setup_changed(&mut host.app, Some(failure));
+        assert!(host.state()["workItemsSetupError"].is_object(), "{language}: the page starts from a failure");
+
         std::fs::remove_file(&marker).unwrap();
-        settle_dialog(&mut host, language, size);
         click_dialog(&mut host, language, size, "dialog:check_again");
         let checked = settle_dialog(&mut host, language, size);
         let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("checking again finds the applied baseline");
@@ -867,6 +948,8 @@ fn new_project_read_after_applied_init_child() {
         assert_eq!(applied.branch, "main", "{language}");
         assert_eq!(applied.commit.len(), 40, "{language}: the readback names the commit");
         assert!(says(&checked, applied_text), "{language}: the dialog says version history is ready: {:?}", accessible_texts(&checked));
+        no_recover(&checked);
+        assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: checking again clears the page's setup failure");
         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: checking again writes nothing and makes no duplicate");
     }
 }
@@ -910,22 +993,30 @@ fn new_project_missing_git_child() {
     assert!(baseline.plan.is_none());
     assert!(!root.join(".git").exists());
 
-    for (language, summary, install) in [
+    for (language, summary, install, next, close) in [
         (
             "en",
             "Something went wrong and this was not completed. Nothing was changed.",
             "Git is not installed. Install Git, then reopen this step to create version history.",
+            "Fix the cause, then choose Close and reopen this step to check again.",
+            "Close",
         ),
         (
             "zh",
             "出了问题，此操作未完成。没有更改任何内容。",
             "未安装 Git。请先安装 Git，再重新打开此步骤以创建版本历史。",
+            "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
+            "关闭",
         ),
     ] {
         host.app.new_project_baseline = Some(ui::new_project_baseline::Baseline::new(&root));
         let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
         assert!(says(&output, summary), "{language}: the failure is explained in plain words: {:?}", accessible_texts(&output));
         assert!(says(&output, install), "{language}: the dedicated Git install guidance stays visible: {:?}", accessible_texts(&output));
+        assert!(says(&output, next), "{language}: the next step says how to retry in this dialog: {:?}", accessible_texts(&output));
+        assert!(says(&output, close), "{language}: the next step names the Close control");
+        assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
+        no_recover(&output);
         let raw = check_folded_details(&mut host, language, "baseline_error", "could not run");
         assert!(raw.contains("git"), "{language}: the folded details keep Git's own probe text: {raw}");
         host.app.new_project_baseline = None;
@@ -938,10 +1029,18 @@ fn new_project_missing_git_child() {
 }
 
 fn assert_preview_failure_is_plain(language: &str) {
-    let (summary, next) = if language == "zh" {
-        ("此项目无法用于工作项。", "请检查项目的版本设置或配置，然后重试。")
+    let (summary, next, close) = if language == "zh" {
+        (
+            "此项目无法用于工作项。",
+            "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
+            "关闭",
+        )
     } else {
-        ("This project cannot be used for Work Items.", "Check the project's version setup or settings, then try again.")
+        (
+            "This project cannot be used for Work Items.",
+            "Fix the cause, then choose Close and reopen this step to check again.",
+            "Close",
+        )
     };
     let mut host = Host::new();
     host.app.preferences.language = language.into();
@@ -957,7 +1056,10 @@ fn assert_preview_failure_is_plain(language: &str) {
 
     let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
     assert!(says(&output, summary), "{language}: the preview failure is explained in plain words: {:?}", accessible_texts(&output));
-    assert!(says(&output, next), "{language}: the next step is shown: {:?}", accessible_texts(&output));
+    assert!(says(&output, next), "{language}: the next step tells the person what to do in this dialog: {:?}", accessible_texts(&output));
+    assert!(says(&output, close), "{language}: the next step names the Close control the dialog offers");
+    assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
+    no_recover(&output);
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled when the preview fails");
 
     let raw = check_folded_details(&mut host, language, "baseline_error", "inside another Git repository");
@@ -972,10 +1074,22 @@ fn new_project_preview_failure_is_plain_in_english_and_chinese() {
 }
 
 fn assert_failed_init_is_plain_and_retries(language: &str) {
-    let (summary, next) = if language == "zh" {
-        ("另一个程序正在使用此项目。没有丢失任何内容。", "请稍等片刻，然后重试。")
+    let (summary, next, check, not_found, action) = if language == "zh" {
+        (
+            "另一个程序正在使用此项目。没有丢失任何内容。",
+            "请选择“检查”查看已写入的内容，然后再重试。",
+            "检查",
+            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+            "创建仓库和基线",
+        )
     } else {
-        ("Another program is using this project. Nothing was lost.", "Wait a moment, then try again.")
+        (
+            "Another program is using this project. Nothing was lost.",
+            "Check again to see what was written before trying again.",
+            "Check again",
+            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+            "Create repository and baseline",
+        )
     };
     let mut host = Host::new();
     host.app.preferences.language = language.into();
@@ -995,18 +1109,42 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
     let output = settle_dialog(&mut host, language, size);
     assert!(says(&output, summary), "{language}: the failed write is explained in plain words: {:?}", accessible_texts(&output));
     assert!(says(&output, next), "{language}: the next step is shown: {:?}", accessible_texts(&output));
+    assert!(says(&output, check), "{language}: the next step names the Check again control");
+    assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again is on screen");
+    no_recover(&output);
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create is disabled while a write may have happened");
     let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
     assert!(failed.confirm_error.is_some(), "{language}: the failure is kept");
     assert_eq!(failed.name, "Kept Person", "{language}: the typed identity is kept");
     assert_eq!(failed.email, "kept@example.invalid", "{language}: the typed email is kept");
     assert_eq!(failed.root, root, "{language}: the chosen folder is kept");
+    assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: the page keeps the failure");
+
+    // The primary action cannot replay the stale plan: it is disabled and writes nothing.
+    click_dialog(&mut host, language, size, "dialog:ok");
+    settle_dialog(&mut host, language, size);
+    assert!(host.app.new_project_baseline.as_ref().unwrap().applied.is_none(), "{language}: Create did not apply a stale plan");
+    assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: Create did not write a baseline");
+    assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: Create did not mark the page unusable");
 
     let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "is not a directory");
     assert!(raw.contains("intcad-work-items") || raw.contains("lock"), "{language}: the folded details keep the original reason: {raw}");
 
-    // Fixing the cause and confirming again succeeds once: no duplicate repository or commit.
+    // Fixing the cause and checking again reports that nothing was written, keeps a fresh preview
+    // and makes Create usable once; checking itself writes nothing.
     std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
-    settle_dialog(&mut host, language, size);
+    let status_before = git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout;
+    click_dialog(&mut host, language, size, "dialog:check_again");
+    let checked = settle_dialog(&mut host, language, size);
+    assert!(says(&checked, not_found), "{language}: checking again says nothing was written: {:?}", accessible_texts(&checked));
+    assert!(says(&checked, action), "{language}: the result names the Create control");
+    no_recover(&checked);
+    assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
+    assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+    assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: checking again created no baseline");
+    assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: checking again changed no files");
+
     click_dialog(&mut host, language, size, "dialog:ok");
     settle_dialog(&mut host, language, size);
     let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("the retry applies the baseline");
@@ -1018,6 +1156,156 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
 fn new_project_failed_init_is_plain_and_retries_once_in_english_and_chinese() {
     for language in ["en", "zh"] {
         assert_failed_init_is_plain_and_retries(language);
+    }
+}
+
+fn assert_check_again_unreadable(language: &str) {
+    let (still, not_found, check, action) = if language == "zh" {
+        (
+            "仍然无法检查。请解决问题后再次选择“检查”。",
+            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+            "检查",
+            "创建仓库和基线",
+        )
+    } else {
+        (
+            "It still could not be checked. Check again after fixing the cause.",
+            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+            "Check again",
+            "Create repository and baseline",
+        )
+    };
+    let mut host = Host::new();
+    host.app.preferences.language = language.into();
+    let root = host.project("UnreadableCheck");
+    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut baseline);
+    host.app.new_project_baseline = Some(baseline);
+    let size = egui::vec2(1400.0, 1000.0);
+    settle_dialog(&mut host, language, size);
+    click_dialog(&mut host, language, size, "dialog:ok");
+    settle_dialog(&mut host, language, size);
+    assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: the page keeps the failure");
+
+    // Make the next read fail too: the project folder disappears from under the dialog.
+    let away = host.root.join("projects").join(format!("UnreadableCheckAway{}", if language == "zh" { "Zh" } else { "En" }));
+    std::fs::rename(&root, &away).unwrap();
+    let status_before = git(&away, &["status", "--porcelain", "--untracked-files=all"]).stdout;
+    click_dialog(&mut host, language, size, "dialog:check_again");
+    let output = settle_dialog(&mut host, language, size);
+    assert!(says(&output, still), "{language}: a still-unreadable check says so: {:?}", accessible_texts(&output));
+    assert!(says(&output, check), "{language}: the still-unreadable step names Check again");
+    assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again stays offered");
+    no_recover(&output);
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled while unchecked");
+    assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: the page keeps the failure");
+    assert!(!git(&away, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: the unreadable check wrote no baseline");
+    assert_eq!(git(&away, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: the unreadable check changed no files");
+
+    // The cause goes away and a deliberate retry reports the fresh outcome.
+    std::fs::rename(&away, &root).unwrap();
+    click_dialog(&mut host, language, size, "dialog:check_again");
+    let checked = settle_dialog(&mut host, language, size);
+    assert!(says(&checked, not_found), "{language}: the next check reports no version history was created: {:?}", accessible_texts(&checked));
+    assert!(says(&checked, action), "{language}: the result names the Create control");
+    no_recover(&checked);
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+    assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+    assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: checking again changed no files");
+}
+
+#[test]
+fn new_project_check_again_reports_still_unreadable_and_recovers_in_english_and_chinese() {
+    for language in ["en", "zh"] {
+        assert_check_again_unreadable(language);
+    }
+}
+
+#[test]
+fn new_project_failure_controls_work_from_the_keyboard_only() {
+    let language = "en";
+    let details = ui::i18n::tr("ui.work_items_technical_details");
+    let mut host = Host::new();
+    host.app.preferences.language = language.into();
+    let root = host.project("KeyboardOnly");
+    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut baseline);
+    host.app.new_project_baseline = Some(baseline);
+    let size = egui::vec2(1400.0, 1000.0);
+    settle_dialog(&mut host, language, size);
+    click_dialog(&mut host, language, size, "dialog:ok");
+    settle_dialog(&mut host, language, size);
+
+    // Tab to the details disclosure and open it with Enter.
+    tab_until(&mut host, language, size, details);
+    activate(&mut host, language, size);
+    let opened = settle_dialog(&mut host, language, size);
+    assert!(ui::scenario::rect_of("dialog:details_text:baseline_confirm_error").is_some(), "Enter opens the technical details");
+    assert!(text_saying(&opened, "is not a directory").is_some(), "the opened details show the raw text");
+
+    // Tab to Copy and put the raw text on the clipboard with Enter.
+    tab_until(&mut host, language, size, "Copy");
+    let copied = activate(&mut host, language, size);
+    let raw = text_saying(&opened, "is not a directory").unwrap();
+    assert_eq!(copied_text(&copied).as_deref(), Some(raw.as_str()), "Enter on Copy copies the raw text");
+
+    // Fix the cause, then Tab to Check again and read the real outcome with Enter.
+    std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
+    tab_until(&mut host, language, size, "Check again");
+    activate(&mut host, language, size);
+    let checked = settle_dialog(&mut host, language, size);
+    assert!(
+        says(&checked, "No version history was created. Review the current preview, then choose “Create repository and baseline”."),
+        "Enter on Check again reports the readback: {:?}",
+        accessible_texts(&checked)
+    );
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "Create is usable after the keyboard readback");
+}
+
+#[test]
+fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
+    let mut host = Host::new();
+    let root = host.project("LongDetails");
+    let long = format!(
+        "{}{}",
+        "The baseline could not be read because the project changed on disk.\n".repeat(40),
+        "a final line of technical detail\n".repeat(20)
+    );
+    assert!(long.chars().count() >= 2_000, "the fixture is long enough: {}", long.chars().count());
+    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut baseline);
+    baseline.confirm_error = Some(PageError::incomplete(long));
+    host.app.new_project_baseline = Some(baseline);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    host.dialog_frame("en", screen.size(), Vec::new());
+    host.dialog_frame("en", screen.size(), Vec::new());
+    for (name, rect) in [
+        ("window", ui::scenario::rect_of("dialog:window")),
+        ("failure text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+        ("next step", ui::scenario::rect_of("dialog:report:baseline_confirm_error_next")),
+    ] {
+        let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
+        assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
+    }
+    for handle in ["dialog:ok", "dialog:cancel", "dialog:details:baseline_confirm_error"] {
+        let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} has no visible handle"));
+        assert!(screen.contains(at), "{handle} must be clickable at 1024x720: {at:?}");
+    }
+
+    click_dialog(&mut host, "en", screen.size(), "dialog:details:baseline_confirm_error");
+    settle_dialog(&mut host, "en", screen.size());
+    let viewport = ui::scenario::rect_of("dialog:details:baseline_confirm_error:viewport").expect("the details scroll area is laid out");
+    assert!(screen.contains_rect(viewport), "the details viewport fits the 1024x720 screen: {viewport:?}");
+    let content = ui::scenario::count_of("dialog:details:baseline_confirm_error:content_height").expect("the details content is measured");
+    assert!(content > f64::from(viewport.height()), "the long raw text scrolls inside its bounded area: {content} in {viewport:?}");
+    for handle in ["dialog:ok", "dialog:cancel", "dialog:details:baseline_confirm_error"] {
+        let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} has no handle with the details open"));
+        assert!(screen.contains(at), "{handle} stays clickable at 1024x720: {at:?}");
     }
 }
 
