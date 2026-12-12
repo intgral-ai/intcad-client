@@ -161,30 +161,27 @@ pub fn deliver(
                 .into(),
         ));
     }
-    deliver_with_review(root, confirm, actor, decision, None, None)
+    deliver_with_review(root, confirm, actor, decision, None)
 }
 
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryError> {
     policy::authorize(actor, &Change::LegacyDeliver)
         .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
-    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
+    deliver_with_review(root, confirm, actor, "approved", Some(shown))
 }
 
-/// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
-/// branch advanced by exactly one event-only closure commit after the review froze; every other
-/// caller leaves the frozen source pin in force.
+/// Start publication using the original frozen source pin.
 fn deliver_with_review(
     root: &Path,
     confirm: &Confirm,
     actor: &Actor,
     decision: &str,
     shown: Option<&FrozenReview>,
-    source_tip: Option<&str>,
 ) -> Result<Delivery, DeliveryError> {
     let git = Git::open(root)?.exact_local_objects();
     require_delivery_evidence(&git)?;
     let lock = Lock::acquire(&git)?;
-    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip, None)
+    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, None)
 }
 
 fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
@@ -195,6 +192,13 @@ fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
     })
 }
 
+/// A gated delivery may accept one event-only closure commit after the review froze.
+/// Its source and the task refs that proved its evidence stay pinned through publication.
+struct GoalDeliveryPins<'a> {
+    source_tip: &'a str,
+    task_refs: &'a [(String, String)],
+}
+
 fn deliver_with_review_held(
     git: &Git,
     _lock: &Lock,
@@ -202,8 +206,7 @@ fn deliver_with_review_held(
     actor: &Actor,
     decision: &str,
     shown: Option<&FrozenReview>,
-    source_tip: Option<&str>,
-    task_refs: Option<&[(String, String)]>,
+    goal_pins: Option<GoalDeliveryPins<'_>>,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if !matches!(decision, "approved" | "evidence") {
@@ -246,7 +249,7 @@ fn deliver_with_review_held(
             }
         }
     }
-    let accepted_source = source_tip.unwrap_or(frozen.source.as_str());
+    let accepted_source = goal_pins.as_ref().map_or(frozen.source.as_str(), |pins| pins.source_tip);
     let current_source = git.ref_target(&frozen.source_ref)?;
     if current_source.as_deref() != Some(accepted_source) {
         return Err(DeliveryError::Stale {
@@ -321,7 +324,7 @@ fn deliver_with_review_held(
         (&frozen.source_ref, accepted_source),
         (&candidate_ref, &frozen.commit),
     ];
-    if let Some(task_refs) = task_refs {
+    if let Some(GoalDeliveryPins { task_refs, .. }) = goal_pins {
         if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
             return Err(DeliveryError::Invalid(
                 "the Work Items evidence changed during delivery; review the goal again".into(),
@@ -454,7 +457,8 @@ pub fn deliver_goal(
             "the Work Items evidence changed during review; review the goal again",
         ));
     }
-    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip), Some(&task_refs_before))
+    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before };
+    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins))
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that
@@ -1221,7 +1225,7 @@ mod delivery_tests {
             candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
             review: env("INTCAD_TEST_DELIVERY_REVIEW"),
         };
-        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, &Actor::human("reported-actor").unwrap(), "approved", None, None).unwrap();
+        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, &Actor::human("reported-actor").unwrap(), "approved", None).unwrap();
     }
 
     #[test]
