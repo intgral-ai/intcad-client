@@ -2594,18 +2594,29 @@ fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
     let mut goal = Goal::with_branches(&[]);
     let a_path = goal.root.join("Box.sc");
     let a_rel = a_path.to_string_lossy().into_owned();
-    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
-        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
-        .expect("A is open");
-    ui::documents::close(&mut goal.app, a_index, true);
-    ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_rel));
-    let install2 = write_changed_box(&goal, 14, 8, 4);
+    // Install 1's real reload closes A's tab itself and its read computes before the window
+    // receives it. The close is therefore an automatic one, not a deliberate person's close.
+    let install1 = write_changed_box(&goal, 12, 7, 3);
+    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
     ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
         intcad_project::work_items::Recovery::PublicationCompleted {
-            action: "closed-a-install".into(), paths: vec!["Box.sc".into()],
+            action: "closed-a-install-1".into(), paths: vec!["Box.sc".into()],
         },
     ]);
-    ui::tickets::test_file_load_busy(&mut goal.app, None);
+    ui::tickets::tick(&mut goal.app);
+    a_computed.recv_timeout(Duration::from_secs(10))
+        .expect("A's real install-1 read did not compute");
+    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
+        "A's closed tab load is not the actual busy path");
+    // Install 2 changes A again while the pre-install read is held; its admission supersedes it.
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    assert_ne!(install1, install2);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-a-install-2".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    a_release.send(()).unwrap();
     let until = Instant::now() + Duration::from_secs(20);
     while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
         || goal.app.file_load.busy()
