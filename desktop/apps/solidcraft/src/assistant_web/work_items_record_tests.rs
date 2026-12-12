@@ -253,6 +253,34 @@ fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path
 }
 
 #[test]
+fn inspect_reads_the_reported_blobs_on_a_worker() {
+    let mut host = Host::new("inspect-worker");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(),
+        "the fixture did not report an unrecorded change");
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app),
+        "Inspect ran on the window thread instead of a worker");
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
+        "the page must show its reading state while Inspect runs: {state}");
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the inspect worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["inspect"].as_array().is_some_and(|entries| !entries.is_empty()),
+        "Inspect did not show the reported blobs: {state}");
+}
+
+#[test]
 fn a_save_waits_for_a_recovery_that_owns_the_checkout() {
     let mut host = Host::new("save-during-recovery");
     host.change_design();
@@ -263,7 +291,7 @@ fn a_save_waits_for_a_recovery_that_owns_the_checkout() {
     assert!(ui::tickets::work_items_recovery_busy(&host.app));
     assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})),
         "a save started while recovery owned the design");
-    assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| !*error && !text.is_empty()),
+    assert!(host.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
         "the refused save must show a plain wait status");
     assert_eq!(std::fs::read(&host.design).unwrap(), published,
         "the refused save changed the design file during recovery");
@@ -283,7 +311,8 @@ fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
     assert!(ui::tickets::work_items_recovery_busy(&host.app));
     let duplicate = host.send(json!({"type":"ticket_work_items_recovery_run","context":context}));
     assert!(duplicate.is_err(), "a visible running recovery refuses a second submission");
-    assert!(duplicate.unwrap_err().contains("already running"));
+    assert!(duplicate.unwrap_err().contains("Wait"),
+        "one owner-operation refusal covers a second recovery");
     let error = host.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
     assert!(error.contains("file operation is in progress"), "recovery must gate design edits: {error}");
     host.app.preferences.right_rail_open.clear();
@@ -696,6 +725,12 @@ fn record_reopen_banner_lists_saved_changes_and_record_now_commits() {
 
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the inspect worker did not finish");
+        std::thread::yield_now();
+    }
     let state = host.state();
     let entry = &state["workItemsUnrecorded"]["inspect"][0];
     assert_eq!(entry["path"], host.relative());
@@ -1612,7 +1647,15 @@ fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
     assert_eq!(lock["pid"], holder.0.id());
     assert!(marker.is_file(), "the live lock marker stays");
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the lock recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    let error = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default().to_string();
     assert!(error.contains("another writer") || error.contains("holds the project lock"), "{error}");
     assert!(marker.is_file(), "the Recover action never steals a live lock");
 

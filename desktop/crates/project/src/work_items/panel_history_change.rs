@@ -221,17 +221,21 @@ pub struct DeliveryChangePublicationJob {
     pub(super) request: Request,
     pub(super) prepared: Option<Prepared>,
     pub(super) flight: Arc<()>,
+    /// The checkout that admitted this publication, carried to completion for its hold.
+    pub(super) root: PathBuf,
 }
 
 pub struct DeliveryChangePublicationCompletion {
     pub(super) request: Request,
     pub(super) result: DeliveryChangeOutcome,
+    pub(super) root: PathBuf,
     pub(super) _flight: Arc<()>,
 }
 
 impl DeliveryChangePublicationJob {
     pub(super) fn new(git: Git, request: Request, prepared: Prepared, flight: Arc<()>) -> Self {
-        Self { git, request, prepared: Some(prepared), flight }
+        let root = git.root().to_owned();
+        Self { git, request, prepared: Some(prepared), flight, root }
     }
 
     pub fn run(mut self) -> DeliveryChangePublicationCompletion {
@@ -239,6 +243,7 @@ impl DeliveryChangePublicationJob {
         DeliveryChangePublicationCompletion {
             request: self.request,
             result: publish(&self.git, prepared),
+            root: self.root,
             _flight: self.flight,
         }
     }
@@ -255,7 +260,9 @@ impl DeliveryChangePublicationJob {
             },
             None => DeliveryChangeOutcome::NoChange,
         };
-        DeliveryChangePublicationCompletion { request: self.request.clone(), result, _flight: self.flight.clone() }
+        DeliveryChangePublicationCompletion {
+            request: self.request.clone(), result, root: self.root.clone(), _flight: self.flight.clone(),
+        }
     }
 }
 
@@ -263,6 +270,13 @@ impl DeliveryChangeConfirmCompletion {
     /// The local branch this confirmation will publish to, for the owner's live guard.
     pub fn target(&self) -> &str {
         &self.request.target
+    }
+}
+
+impl DeliveryChangePublicationCompletion {
+    /// The checkout that admitted this publication, for the owner's hold and reload.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 }
 

@@ -168,6 +168,13 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         app.set_status(error, true);
         return false;
     }
+    // While a publication or recovery worker owns this checkout, a save would race the
+    // publication's bytes and could land after its verification. Refuse every save entry point.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tickets::work_items_save_blocked(app, command, &params) {
+        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+        return false;
+    }
     // An assembly reading its links for a part edited in place takes them up when the read is
     // done: a save before then would record a design that is about to change as saved.
     if let Some(name) = crate::edit_in_place::refreshing_assembly(app) {

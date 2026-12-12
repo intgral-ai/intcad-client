@@ -128,12 +128,16 @@ pub struct GoalPublicationJob {
     request: Request,
     prepared: Option<PreparedClosure>,
     flight: std::sync::Arc<()>,
+    /// The checkout that admitted this publication, carried to completion so its hold is keyed
+    /// by the admitted root even if the window switches projects meanwhile.
+    root: PathBuf,
 }
 
 /// A finished admitted publication, for the native owner's reconciliation.
 pub struct GoalPublicationCompletion {
     pub(super) request: Request,
     pub(super) result: GoalPublication,
+    pub(super) root: PathBuf,
     pub(super) _flight: std::sync::Arc<()>,
 }
 
@@ -173,7 +177,8 @@ impl GoalConfirmJob {
 
 impl GoalPublicationJob {
     pub(super) fn new(git: Git, request: Request, prepared: PreparedClosure, flight: std::sync::Arc<()>) -> Self {
-        Self { git, request, prepared: Some(prepared), flight }
+        let root = git.root().to_owned();
+        Self { git, request, prepared: Some(prepared), flight, root }
     }
 
     pub fn run(mut self) -> GoalPublicationCompletion {
@@ -181,6 +186,7 @@ impl GoalPublicationJob {
         GoalPublicationCompletion {
             request: self.request,
             result: publish(&self.git, prepared),
+            root: self.root,
             _flight: self.flight,
         }
     }
@@ -195,8 +201,16 @@ impl GoalPublicationJob {
                 receipt,
                 error: super::PageError::incomplete("the goal publication worker stopped"),
             },
+            root: self.root.clone(),
             _flight: self.flight.clone(),
         }
+    }
+}
+
+impl GoalPublicationCompletion {
+    /// The checkout that admitted this publication, for the owner's hold and reload.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 }
 
@@ -264,11 +278,13 @@ impl GoalReviewJob {
     }
 }
 
+/// Whether a ref points exactly at `tip`, checked directly with one `rev-parse --verify` probe
+/// instead of listing every local branch. The caller's bounded handle supplies the command budget,
+/// so the final probe remains one command (and 1 s in the post-publication check).
 fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
-    Ok(git
-        .direct_history_branches(reference)?
-        .iter()
-        .any(|(name, object)| name == reference && object == tip))
+    let output = git.output(&["rev-parse", "--verify", "--quiet", reference])?;
+    Ok(output.status.success()
+        && String::from_utf8_lossy(&output.stdout).trim_end() == tip)
 }
 
 fn complete_local(git: &Git) -> Result<(), GitError> {

@@ -467,10 +467,50 @@ pub fn goal_publishing(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.publishing()
 }
 
+/// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_record_background(app: &mut SolveApp) {
+    work_items_record::poll_background(app);
+}
+
 /// Whether the page's Recover action is running on a worker, for the host and tests.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
     app.tickets.work_items_record.recovering.is_some()
+}
+
+/// The checkout a recovery or lock-recovery worker owns, if one is running.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {
+    work_items_record::recovery_owner_root(app)
+}
+
+/// Whether a save would write a design that a publication or recovery worker owns.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    let root = if let Some(root) = work_items_recovery_root(app) {
+        root
+    } else if work_items_publication_busy(app) {
+        match app.tickets.work_items_goal.checkout() {
+            Some(root) => root,
+            None => return false,
+        }
+    } else {
+        return false;
+    };
+    let target = if command == "file.save_as" {
+        params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+    } else {
+        app.session.path.as_deref().map(std::path::PathBuf::from)
+    };
+    match target {
+        Some(path) => intcad_project::path::relative_within(&path, &root).is_some(),
+        // An unsaved design in this project would be written into the same checkout.
+        None => app.tickets.root.as_ref().is_some_and(|project| {
+            intcad_project::path::relative_within(project, &root).is_some()
+                || intcad_project::path::relative_within(&root, project).is_some()
+        }),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -486,6 +526,24 @@ pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_fail_next_recovery_worker() {
     work_items_record::test_fail_next();
+}
+
+/// Stall the next Inspect worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_inspect_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_inspect_gate()
+}
+
+/// Whether the page's Inspect action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_inspect_busy(app: &SolveApp) -> bool {
+    work_items_record::inspect_busy(app)
+}
+
+/// Whether the page's lock Recover action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_lock_busy(app: &SolveApp) -> bool {
+    work_items_record::lock_busy(app)
 }
 
 /// Record an uncertain goal decision for this checkout, for host tests.
@@ -2369,7 +2427,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         | "ticket_work_items_recovery_force"
         | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => {
-            work_items_record::receive(app, kind, &action)
+            work_items_record::receive(app, ctx, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();

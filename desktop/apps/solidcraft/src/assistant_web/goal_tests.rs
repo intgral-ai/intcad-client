@@ -397,7 +397,7 @@ fn a_save_waits_while_an_admitted_publication_owns_the_checkout() {
     let published = std::fs::read(goal.root.join("Box.sc")).unwrap();
     assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
         "a save started while a publication owned the design");
-    assert!(goal.app.status.as_ref().is_some_and(|(text, _, error)| !*error && !text.is_empty()),
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
         "the refused save must show a plain wait status");
     assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), published,
         "the save changed the design file during publication");
@@ -411,9 +411,20 @@ fn a_save_waits_while_an_admitted_publication_owns_the_checkout() {
 #[test]
 fn a_save_in_flight_refuses_a_goal_publication_admission() {
     let mut goal = Goal::new();
+    let review = goal.request("review", "review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = ready["tree"].clone();
+    // Prepare the confirmation, then let a save start before the owner admits publication.
+    let prepare = ui::tickets::test_stall_next_tickets_worker();
+    goal.post(confirm);
     let uid = goal.app.session.uid;
     ui::save_job::begin_test_save(&mut goal.app, uid);
-    goal.prepare_confirmation();
+    prepare.send(()).unwrap();
+    goal.ready();
     goal.web.logic(&mut goal.app, &goal.ctx);
     goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
     assert!(!ui::tickets::goal_publishing(&goal.app),

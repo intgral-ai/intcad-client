@@ -81,6 +81,11 @@ impl State {
         self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
     }
 
+    /// The checkout the page observed, for the owner's save/publication exclusion.
+    pub(super) fn checkout(&self) -> Option<PathBuf> {
+        self.checkout.clone()
+    }
+
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
         let item = snapshot.get("detail")?.get("id")?.as_str()?;
         self.hold(item)
@@ -381,6 +386,20 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         } });
         return;
     }
+    // A goal confirmation admitted earlier must also wait for a save that started meanwhile,
+    // and for any publication or recovery worker that now owns the checkout.
+    if matches!(&completion, Completion::Confirm(_))
+        && let Some(blocker) = super::work_items_record::owner_operation_busy(app)
+            .then(|| PageError::refused(RefusalReason::WaitForOperation,
+                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+            .or_else(|| app.tickets.work_items_goal.checkout.clone()
+                .and_then(|root| super::work_items_record::save_or_edit_busy(app, &root)))
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: blocker,
+        } });
+        return;
+    }
     enum Admitted {
         Reply(Outcome),
         Goal(GoalPublicationJob),
@@ -399,7 +418,9 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             Completion::Confirm(result) => match state.work_items.begin_goal_publication(&host, result) {
                 Ok(job) => Admitted::Goal(job),
                 Err(publication) => {
-                    record_goal_publication(state, &worker.request.item, &publication);
+                    if let Some(root) = state.work_items_goal.checkout.clone() {
+                        record_goal_publication(state, &worker.request.item, &publication, &root);
+                    }
                     // Refresh is a separate Tickets action. It must never turn
                     // history, reachability, or an uncertain write into a receipt.
                     Admitted::Reply(Outcome::Publication { publication })
@@ -417,7 +438,9 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             Completion::DeliveryConfirm(completion) => match state.work_items.begin_delivery_change_publication(&host, completion) {
                 Ok(job) => Admitted::Delivery(job),
                 Err(result) => {
-                    record_delivery_publication(state, &result);
+                    if let Some(root) = state.work_items_goal.checkout.clone() {
+                        record_delivery_publication(state, &result, &root);
+                    }
                     Admitted::Reply(Outcome::DeliveryResult { result })
                 }
             },
@@ -456,13 +479,15 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
     let state = &mut app.tickets;
     let outcome = match completion {
         Completion::Publish(result) => {
+            let root = result.root().to_owned();
             let publication = state.work_items.complete_goal_publication(result);
-            record_goal_publication(state, &request.item, &publication);
+            record_goal_publication(state, &request.item, &publication, &root);
             Outcome::Publication { publication }
         }
         Completion::DeliveryPublish(result) => {
+            let root = result.root().to_owned();
             let result = state.work_items.complete_delivery_change_publication(result);
-            record_delivery_publication(state, &result);
+            record_delivery_publication(state, &result, &root);
             Outcome::DeliveryResult { result }
         }
         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
@@ -475,26 +500,22 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
     super::work_items_record::changed(app);
 }
 
-fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication) {
-    if let GoalPublication::Uncertain { receipt, error } = publication
-        && let Some(root) = &state.work_items_goal.checkout
-    {
-        state.work_items_goal.uncertain.insert((root.clone(), item.to_owned()), Uncertain {
+fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
+    if let GoalPublication::Uncertain { receipt, error } = publication {
+        state.work_items_goal.uncertain.insert((root.to_owned(), item.to_owned()), Uncertain {
             receipt: receipt.clone(), error: error.clone(),
         });
     }
 }
 
-fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome) {
+fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &std::path::Path) {
     match result {
         DeliveryChangeOutcome::Recorded { paths, .. } if !paths.is_empty() => {
             state.reload_paths = Some(paths.clone());
         }
         DeliveryChangeOutcome::Uncertain { target, .. }
         | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } => {
-            if let Some(root) = &state.work_items_goal.checkout {
-                state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
-            }
+            state.work_items_goal.delivery_holds.insert((root.to_owned(), target.clone()), result.clone());
         }
         _ => {}
     }
@@ -584,7 +605,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
     }
-    let blocked = if matches!(operation, DeliveryPreview | DeliveryConfirm) {
+    let blocked = if matches!(operation, Confirm | DeliveryConfirm)
+        && super::work_items_record::owner_operation_busy(app)
+    {
+        Some(PageError::refused(RefusalReason::WaitForOperation,
+            crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+    } else if matches!(operation, DeliveryPreview | DeliveryConfirm) {
         let target = if operation == DeliveryConfirm {
             app.tickets.work_items.delivery_change_target(field("context"), field("generation"))
                 .unwrap_or_else(|| field("target").to_string())
@@ -592,6 +618,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             field("target").to_string()
         };
         super::root(app).and_then(|root| super::session_update_blocker_error(app, &root, &target))
+    } else if operation == Confirm {
+        // A confirmation may not be admitted while a save or queued edit still writes that design.
+        super::root(app).and_then(|root| super::work_items_record::save_or_edit_busy(app, &root))
     } else {
         None
     };

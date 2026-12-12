@@ -353,7 +353,9 @@ pub struct Panel {
     discovered: Vec<Discovery>,
     store: Option<WorkItems>,
     comment_receipts: VecDeque<CommentReply>,
-    uncertain_items: BTreeMap<String, CommentReply>,
+    /// Comment decisions keyed by the admitted checkout and item, so a failed or other-root
+    /// recovery cannot release a hold for this checkout.
+    uncertain_items: BTreeMap<(PathBuf, String), CommentReply>,
     definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
     requirement_receipts: BTreeMap<String, ([u8; 32], RequirementReceipt)>,
     pending_goal: Option<panel_goal::Request>,
@@ -361,7 +363,8 @@ pub struct Panel {
     goal_review: Option<panel_goal::Review>,
     /// An owner-admitted publication holds this slot until its worker result is reconciled.
     goal_publication_flight: Weak<()>,
-    uncertain_goals: BTreeSet<String>,
+    /// Goal decisions keyed by the admitted checkout and item.
+    uncertain_goals: BTreeSet<(PathBuf, String)>,
     delivery_change_flight: Weak<()>,
     pending_delivery_preview: Option<delivery_change::Request>,
     delivery_change_review: Option<delivery_change::Review>,
@@ -731,9 +734,8 @@ impl Panel {
         if matches!(
             result,
             DeliveryChangeOutcome::Uncertain { .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { .. }
-        ) && let Some(store) = &self.store
-        {
-            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), request.target));
+        ) {
+            self.uncertain_delivery_targets.insert((completion.root, request.target));
         }
         result
     }
@@ -786,23 +788,31 @@ impl Panel {
         self.delivery_history(context, generation).map(|history| history.request.target.clone())
     }
 
-    /// A recovery finished for `root`: earlier uncertain/needs-recovery outcomes may be retried.
+    /// A recovery finished for `root`: release only that checkout's holds, never another project's.
     pub fn clear_recovery_holds(&mut self, root: &std::path::Path) {
         self.uncertain_delivery_targets.retain(|(at, _)| at != root);
-        self.uncertain_goals.clear();
-        self.uncertain_items.clear();
+        self.uncertain_goals.retain(|(at, _)| at != root);
+        self.uncertain_items.retain(|key, _| key.0.as_path() != root);
+    }
+
+    /// A checkout's exact root, for keying a hold at admission time.
+    fn checkout_root(&self) -> Option<PathBuf> {
+        self.store.as_ref().map(|store| store.git().root().to_owned())
+            .or_else(|| self.root.clone())
     }
 
     /// Host tests: record an uncertain goal decision for this checkout without a real Git write.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_mark_goal_uncertain(&mut self, item: &str) {
-        self.uncertain_goals.insert(item.to_owned());
+        if let Some(root) = self.checkout_root() {
+            self.uncertain_goals.insert((root, item.to_owned()));
+        }
     }
 
     /// Host tests: whether an uncertain goal decision still holds for this checkout.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_goal_held(&self, item: &str) -> bool {
-        self.uncertain_goals.contains(item)
+        self.checkout_root().is_some_and(|root| self.uncertain_goals.contains(&(root, item.to_owned())))
     }
 
     fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
@@ -837,7 +847,8 @@ impl Panel {
         if !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == tip && entry.error.is_none()) {
             return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "choose the displayed canonical local goal revision"));
         }
-        if self.uncertain_goals.contains(item) {
+        let root = self.checkout_root().ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?;
+        if self.uncertain_goals.contains(&(root, item.to_owned())) {
             return Err(PageError::interrupted("a goal confirmation may have been recorded; inspect local history before starting a new review"));
         }
         if self.pending_goal.is_some() || self.pending_goal_confirmation.is_some()
@@ -926,7 +937,7 @@ impl Panel {
             Ok((request, prepared, git)) => {
                 let result = publish(&git, prepared);
                 if matches!(result, GoalPublication::Uncertain { .. }) {
-                    self.uncertain_goals.insert(request.item);
+                    self.uncertain_goals.insert((git.root().to_owned(), request.item));
                 }
                 result
             }
@@ -951,7 +962,7 @@ impl Panel {
     pub fn complete_goal_publication(&mut self, completion: GoalPublicationCompletion) -> GoalPublication {
         let result = completion.result;
         if matches!(result, GoalPublication::Uncertain { .. }) {
-            self.uncertain_goals.insert(completion.request.item);
+            self.uncertain_goals.insert((completion.root, completion.request.item));
         }
         result
     }
@@ -1656,6 +1667,7 @@ impl Panel {
     /// This port is for the trusted native Tickets host only. The request
     /// cannot choose an actor, a repository, a branch, or an event path.
     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+        let root = self.checkout_root();
         let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
             return;
@@ -1671,7 +1683,8 @@ impl Panel {
             return;
         }
         let refuse = |reason, error: &str| CommentResult::Refused { error: PageError::refused(reason, error), identity: false };
-        let result = if let Some(pending) = self.uncertain_items.get(id) {
+        let held = root.as_ref().and_then(|root| self.uncertain_items.get(&(root.clone(), id.to_owned()))).cloned();
+        let result = if let Some(pending) = held {
             pending.result.clone()
         } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
@@ -1691,8 +1704,10 @@ impl Panel {
             refuse(super::RefusalReason::SignIn, "sign in to submit a Work Items comment")
         };
         let reply = CommentReply { request: request.into(), item: id.into(), result };
-        if matches!(reply.result, CommentResult::Uncertain { .. }) {
-            self.uncertain_items.entry(id.into()).or_insert_with(|| reply.clone());
+        if matches!(reply.result, CommentResult::Uncertain { .. })
+            && let Some(root) = root
+        {
+            self.uncertain_items.entry((root, id.into())).or_insert_with(|| reply.clone());
         }
         if matches!(reply.result, CommentResult::Recorded { .. }) {
             self.read(Some(id));
@@ -1714,7 +1729,8 @@ impl Panel {
         }
         self.discard_open_comparison();
         self.clear_goal_review();
-        self.uncertain_goals.clear();
+        // Goal and comment holds are kept per admitted checkout: switching to another project
+        // must neither release them nor let a same-id item there inherit them.
         self.delivery_results.clear();
         self.delivery_result.clear();
         self.pending_contribution_plan = None;
@@ -1725,7 +1741,6 @@ impl Panel {
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
         self.comment_receipts.clear();
-        self.uncertain_items.clear();
         self.definition_receipts.clear();
         self.requirement_receipts.clear();
         self.read(None);
@@ -1798,7 +1813,8 @@ impl Panel {
             }
         }
         if let Some(id) = item_to_recheck
-            && let Some(mut reply) = self.uncertain_items.get(&id).cloned()
+            && let Some(mut reply) = self.checkout_root()
+                .and_then(|root| self.uncertain_items.get(&(root, id.clone())).cloned())
         {
             if let Some(active) = active {
                 reply.request = active.request;
@@ -1816,7 +1832,9 @@ impl Panel {
                     BranchEvidence::Unknown => None,
                 };
                 if let Some(next) = next {
-                    self.uncertain_items.remove(&id);
+                    if let Some(root) = self.checkout_root() {
+                        self.uncertain_items.remove(&(root, id.clone()));
+                    }
                     for cached in self.comment_receipts.iter_mut().filter(|cached| cached.item == id
                         && matches!(cached.result, CommentResult::Uncertain { .. }))
                     {
@@ -2684,7 +2702,7 @@ mod tests {
         });
         assert!(matches!(result, CommentResult::Uncertain { .. }));
         let pending = CommentReply { item: "t01".into(), request: "original".into(), result };
-        panel.uncertain_items.insert(pending.item.clone(), pending.clone());
+        panel.uncertain_items.insert((root.clone(), pending.item.clone()), pending.clone());
         panel.comment_receipts.push_back(pending.clone());
         panel.snapshot.as_mut().unwrap().comment = Some(pending);
         assert!(panel.refresh(&context));
@@ -2912,20 +2930,56 @@ mod tests {
         let root_b = scratch_repo();
         let mut panel = Panel::default();
         panel.observe(Some(&root_a));
-        panel.uncertain_goals.insert("goal".into());
+        panel.uncertain_goals.insert((root_a.clone(), "goal".into()));
         panel.uncertain_delivery_targets.insert((root_a.clone(), "refs/heads/main".into()));
         panel.observe(Some(&root_b));
-        assert!(panel.uncertain_goals.contains("goal"),
+        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
             "switching to another project dropped root A's uncertain goal hold");
         assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
         // A recovery of B may only clear B's holds.
         panel.clear_recovery_holds(&root_b);
-        assert!(panel.uncertain_goals.contains("goal"),
+        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
             "a recovery of another project cleared root A's uncertain goal hold");
         assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
         panel.clear_recovery_holds(&root_a);
-        assert!(!panel.uncertain_goals.contains("goal"));
+        assert!(!panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())));
         assert!(panel.uncertain_delivery_targets.is_empty());
+        std::fs::remove_dir_all(root_a).unwrap();
+        std::fs::remove_dir_all(root_b).unwrap();
+    }
+
+    #[test]
+    fn a_goal_publication_hold_uses_the_admitted_root_not_the_current_project() {
+        use std::sync::Arc;
+        let root_a = scratch_repo();
+        let root_b = scratch_repo();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root_b));
+        let request = super::panel_goal::Request {
+            id: "id".into(), context: "context".into(), item: "goal".into(),
+            tip: "tip".into(), actor: "actor".into(),
+        };
+        let receipt = GoalReceipt {
+            commit: "commit".into(), reference: "refs/heads/task/goal".into(),
+            check_path: "check".into(), closure_path: "closure".into(),
+        };
+        let completion = GoalPublicationCompletion {
+            request,
+            result: GoalPublication::Uncertain {
+                receipt,
+                error: PageError::interrupted("unverifiable"),
+            },
+            root: root_a.clone(),
+            _flight: Arc::new(()),
+        };
+        let result = panel.complete_goal_publication(completion);
+        assert!(matches!(result, GoalPublication::Uncertain { .. }));
+        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
+            "the hold was not keyed by the admitted checkout");
+        assert!(!panel.uncertain_goals.contains(&(root_b.clone(), "goal".into())),
+            "the current project inherited a hold from another checkout");
+        panel.clear_recovery_holds(&root_a);
+        assert!(panel.uncertain_goals.is_empty());
         std::fs::remove_dir_all(root_a).unwrap();
         std::fs::remove_dir_all(root_b).unwrap();
     }
