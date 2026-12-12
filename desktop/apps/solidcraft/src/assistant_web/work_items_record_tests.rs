@@ -753,7 +753,7 @@ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     assert!(error.contains("unknown") || error.contains("not"), "{error}");
     assert!(intcad_project::command::find("ticket_work_items_recovery_force").is_none());
     let signed_out_context = signed_out.context();
-    for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep"] {
+    for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard"] {
         let error = signed_out.send(json!({"type":route,"context":signed_out_context,"action":"test"})).unwrap_err();
         assert!(error.contains("sign in"), "{route}: {error}");
         let message = json!({"type":route,"context":"1","action":"test"}).to_string();
@@ -820,6 +820,80 @@ fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8],
     assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
         .any(|archive| archive["action"] == action), "{state}");
 }
+
+fn publication_archive(host: &mut Host, action: &str) -> String {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let old = git.resolve("HEAD").unwrap();
+    let path = ".intcad/work-items/abc/item.json".to_string();
+    let item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+    let tree = git.tree_from(Some(&old), &[(path.clone(), Some(item.to_vec()))]).unwrap();
+    let new = git.commit_object(&tree, &[old.clone()], "candidate\n").unwrap();
+    git.text(&["read-tree", &new]).unwrap();
+    std::fs::create_dir_all(host.root.join(".intcad/work-items/abc")).unwrap();
+    std::fs::write(host.root.join(&path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+    let journal = json!({
+        "kind": "install",
+        "action": action,
+        "branch": "main",
+        "base": old,
+        "commit": new,
+        "tree": tree,
+        "paths": [{
+            "path": path,
+            "new_sha256": sha256_hex(item),
+            "old_exists": false,
+            "old_symlink": false,
+            "new_symlink": false,
+        }],
+        "publication": {"reference": "refs/heads/main", "old": old, "new": new, "verify": []},
+        "started_unix_nanos": 0,
+    });
+    let manifest = json!({
+        "action": action,
+        "files": [{"path": path, "sha256": sha256_hex(item), "mode": "100644", "kind": "install", "label": "new"}],
+        "journal": journal,
+    });
+    let directory = git.private(&format!("recovery/{action}")).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("action.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+    path
+}
+
+#[test]
+fn publication_archive_can_be_discarded_only_after_confirmation() {
+    let mut host = Host::new("discard-publication");
+    let path = publication_archive(&mut host, "pubstuck");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck"})).unwrap();
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["discardConfirm"]["action"], "pubstuck", "{state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"]["paths"].as_array().unwrap()
+        .iter().any(|entry| entry == &json!(path)), "{state}");
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck","confirm":true})).unwrap();
+    let state = host.state();
+    assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "pubstuck"), "{state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_null(), "{state}");
+    assert!(!host.root.join(&path).exists(), "the discarded checkout still holds the delivered file");
+    assert_eq!(host.git_text(&["write-tree"]), host.git_text(&["rev-parse", "HEAD^{tree}"]), "the index was not reset");
+    assert!(host.root.join(".git/intcad-work-items/recovery/resolved/pubstuck").is_dir());
+}
+
+#[test]
+fn publication_archive_discard_refuses_bytes_that_are_neither_version() {
+    let mut host = Host::new("discard-publication-external");
+    let path = publication_archive(&mut host, "pubexternal");
+    std::fs::write(host.root.join(&path), b"someone else's bytes\n").unwrap();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubexternal","confirm":true})).unwrap_err();
+    assert!(error.contains(&path), "{error}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/pubexternal").is_dir(), "the archive was retired after a refusal");
+    assert_eq!(std::fs::read(host.root.join(&path)).unwrap(), b"someone else's bytes\n");
+}
+
 
 #[test]
 fn recovery_archive_manual_only_names_the_file_and_reason() {

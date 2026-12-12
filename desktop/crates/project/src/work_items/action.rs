@@ -5108,6 +5108,97 @@ pub(super) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn archived_publication_fixture(label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>) {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let old_bytes = b"old design bytes\n".to_vec();
+        let new_bytes = b"new design bytes\n".to_vec();
+        std::fs::write(root.join("Box.sc"), &old_bytes).unwrap();
+        git.text(&["add", "Box.sc"]).unwrap();
+        git.text(&["commit", "-qm", "old design"]).unwrap();
+        let old = git.resolve("HEAD").unwrap();
+        let path = ".intcad/work-items/abc/item.json";
+        let item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+        let tree = git.tree_from(Some(&old), &[
+            (path.into(), Some(item.to_vec())),
+            ("Box.sc".into(), Some(new_bytes.clone())),
+        ]).unwrap();
+        let new = git.commit_object(&tree, &[old.clone()], "candidate").unwrap();
+        git.text(&["read-tree", &new]).unwrap();
+        std::fs::create_dir_all(root.join(".intcad/work-items/abc")).unwrap();
+        std::fs::write(root.join(path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+        std::fs::write(root.join("Box.sc"), &new_bytes).unwrap();
+        let action = format!("stuck{}", if move_ref { "moved" } else { "old" });
+        let journal = Journal {
+            kind: JournalKind::Install,
+            action: action.clone(),
+            branch: "main".into(),
+            base: old.clone(),
+            commit: Some(new.clone()),
+            tree: Some(tree.clone()),
+            paths: vec![
+                JournalPath {
+                    path: path.into(), new_sha256: sha256(item), old_sha256: None,
+                    old_exists: false, old_symlink: false, new_symlink: false,
+                    object: None, old_object: None, old_mode: None,
+                },
+                JournalPath {
+                    path: "Box.sc".into(), new_sha256: sha256(&new_bytes), old_sha256: Some(sha256(&old_bytes)),
+                    old_exists: true, old_symlink: false, new_symlink: false,
+                    object: None, old_object: None, old_mode: None,
+                },
+            ],
+            import_refs: None,
+            publication: Some(PublicationGuard {
+                reference: "refs/heads/main".into(), old: old.clone(), new: new.clone(), verify: vec![],
+            }),
+            started_unix_nanos: 0,
+        };
+        let journal_path = git.private("journal").unwrap().join(format!("{action}.json"));
+        std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+        let backups = git.private(&format!("backups/{action}")).unwrap();
+        let staging = git.private(&format!("staging/{action}")).unwrap();
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(backups.join("Box.sc"), &old_bytes).unwrap();
+        std::fs::create_dir_all(staging.join(".intcad/work-items/abc")).unwrap();
+        std::fs::write(staging.join(path), item).unwrap();
+        std::fs::write(staging.join("Box.sc"), &new_bytes).unwrap();
+        let recovery = git.private(&format!("recovery/{action}")).unwrap();
+        archive_action(&git, &journal, &journal_path, &backups, &staging, &recovery).unwrap();
+        if move_ref {
+            git.text(&["update-ref", "refs/heads/main", &new, &old]).unwrap();
+        }
+        (root, git, action, old_bytes, new_bytes)
+    }
+
+    #[test]
+    fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
+        for move_ref in [false, true] {
+            let (root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
+            let item = ".intcad/work-items/abc/item.json";
+            let expected_item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+            let outcomes = recover(&git).unwrap();
+            if move_ref {
+                assert!(matches!(outcomes.as_slice(), [Recovery::PublicationCompleted { action: found, .. }] if *found == action), "{outcomes:?}");
+                assert_eq!(git.resolve("HEAD").unwrap(), git.resolve("refs/heads/main").unwrap());
+                assert_eq!(std::fs::read(root.join(item)).unwrap(), expected_item, "the completed checkout is byte-identical to the blob");
+            } else {
+                assert!(matches!(outcomes.as_slice(), [Recovery::PublicationRestored { action: found, .. }] if *found == action), "{outcomes:?}");
+                assert_eq!(git.resolve("HEAD").unwrap(), git.resolve("refs/heads/main").unwrap());
+                assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), old_bytes, "the rolled-back design is the old version");
+                assert!(!root.join(item).exists(), "the rolled-back checkout no longer has the delivered item");
+                assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap());
+                assert!(git.status().unwrap().is_empty(), "the rollback left the checkout dirty");
+            }
+            assert!(outcomes.iter().any(|outcome| matches!(outcome, Recovery::PublicationCompleted { .. } | Recovery::PublicationRestored { .. })));
+            assert!(!root.join(".git/intcad-work-items/recovery").join(&action).exists(), "the resolved archive was left in place");
+            assert!(root.join(".git/intcad-work-items/recovery/resolved").join(&action).exists(), "the archive was not moved to resolved");
+            let _ = new_bytes;
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn checked_out_publication_verification_does_not_run_a_late_index_hook() {
