@@ -164,9 +164,10 @@ pub fn deliver(
     deliver_with_review(root, confirm, actor, decision, None, None)
 }
 
-pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
-    let actor = Actor::human(actor).map_err(|reason| DeliveryError::Invalid(reason.into()))?;
-    deliver_with_review(root, confirm, &actor, "approved", Some(shown), None)
+pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryError> {
+    policy::authorize(actor, &Change::LegacyDeliver)
+        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
+    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
 }
 
 /// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal

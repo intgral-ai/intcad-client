@@ -161,17 +161,38 @@ pub struct TaskPublication {
 }
 
 /// Apply a frozen integration without recording a formal delivery or pushing a remote.
-pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, expected_target, None)
+pub fn publish_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, expected_target, None)
 }
 
 /// Apply the desktop comparison only if all of its trusted pins match the
 /// on-disk review while holding the writer lock.
-pub(super) fn publish_panel_task(root: &Path, item: &str, review_id: &str, shown: &FrozenReview) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, &shown.target, Some(shown))
+pub(super) fn publish_panel_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    shown: &FrozenReview,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown))
 }
 
-fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_target: &str, shown: Option<&FrozenReview>) -> Result<TaskPublication, IntegrationError> {
+fn publish_task_with_review(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+    shown: Option<&FrozenReview>,
+) -> Result<TaskPublication, IntegrationError> {
+    super::policy::authorize(actor, &super::policy::Change::PublishTask)
+        .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
     format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
@@ -635,6 +656,8 @@ impl Integration {
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
     pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        super::policy::authorize(actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
         let item = self.item.as_deref();

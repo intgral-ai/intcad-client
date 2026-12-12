@@ -70,6 +70,14 @@ pub enum Change<'a> {
     LegacyDeliver,
     /// Record a caller's project commit with these paths.
     Commit { paths: &'a [String] },
+    /// Start a contribution copy.
+    StartContribution,
+    /// Integrate a contribution into a candidate.
+    Integrate,
+    /// Publish a frozen contribution onto its task.
+    PublishTask,
+    /// Comment on an item.
+    Comment,
     /// Restore a file from the recovery area.
     RestoreFile,
     /// Resolve an interrupted recovery.
@@ -125,6 +133,9 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
             }
         }
         Change::Commit { paths } => authorize_commit(actor, paths),
+        Change::StartContribution | Change::Integrate | Change::PublishTask | Change::Comment => {
+            Ok(())
+        }
         Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
             require_person(actor)
         }
@@ -865,6 +876,20 @@ mod tests {
         }
         allowed(authorize(&agent(), &Change::Commit { paths: &model }));
         allowed(authorize(&human(), &Change::Commit { paths: &model }));
+    }
+
+    #[test]
+    fn the_native_shared_routes_allow_both_actors() {
+        for actor in [human(), agent()] {
+            for change in [
+                Change::StartContribution,
+                Change::Integrate,
+                Change::PublishTask,
+                Change::Comment,
+            ] {
+                allowed(authorize(&actor, &change));
+            }
+        }
     }
 
     #[test]

@@ -708,6 +708,11 @@ pub(super) fn record_requirement(
     let mut rule = Item::new(requirement.clone(), "requirement", draft.title.trim().into());
     rule.extra.insert("volume_limit".into(), json!({"path": draft.path, "max_mm3": draft.max_mm3}));
     let requirement_bytes = format::item_bytes(&rule)?;
+    super::policy::authorize(
+        actor,
+        &super::policy::Change::Create { kind: "requirement", after: &requirement_bytes },
+    )
+    .map_err(|refusal| refused(refusal.to_string()))?;
     let tree = git.record_tree(parent, &[(&goal_path, &goal_bytes), (&requirement_path, &requirement_bytes)])?;
     let message = format!("Work Items: add volume requirement\n\n{}", actor.trailers());
     let commit = git.definition_commit(&tree, parent, &message)?;
@@ -758,7 +763,10 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
             let mut item = Item::new(id.clone(), kind, title.into());
             item.key = Some(format::next_key(kind, &keys));
             item.description = description.into();
-            (id, format::item_bytes(&item)?, true, "create")
+            let bytes = format::item_bytes(&item)?;
+            super::policy::authorize(actor, &super::policy::Change::Create { kind, after: &bytes })
+                .map_err(|refusal| refused(refusal.to_string()))?;
+            (id, bytes, true, "create")
         }
         Request::Edit(draft) => {
             let canonical = WorkItems::task_ref_for(&draft.item);
@@ -776,7 +784,15 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
             if target.as_ref() != Some(pin) {
                 return Err(refused("select an unchecked-out local Work Item without conflicting versions or aliases"));
             }
+            let before = git
+                .blob(parent, &Item::path(&draft.item))?
+                .ok_or_else(|| refused("the definition could not be read"))?;
             let bytes = edit_bytes(git, &draft.item, parent, &Item::path(&draft.item), title, description)?;
+            super::policy::authorize(
+                actor,
+                &super::policy::Change::Edit { before: &before, after: &bytes },
+            )
+            .map_err(|refusal| refused(refusal.to_string()))?;
             (draft.item.clone(), bytes, false, "edit")
         }
     };

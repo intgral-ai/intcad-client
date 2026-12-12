@@ -605,6 +605,14 @@ impl Panel {
     ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
         use delivery_change::refused;
         let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let work_actor = crate::work_items::actor::actor(host)
+            .map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let change = match &operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&work_actor, &change)
+            .map_err(|refusal| refused(refusal.to_string()))?;
         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
             .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
@@ -617,6 +625,7 @@ impl Panel {
         }
         let request = delivery_change::Request {
             id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
+            trailers: work_actor.trailers(),
             item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
             commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
             receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
@@ -753,6 +762,14 @@ impl Panel {
         if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
             return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
         }
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| delivery_change::refused("sign in to review or confirm a delivery change"))?;
+        let change = match &request.operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&actor, &change)
+            .map_err(|refusal| delivery_change::refused(refusal.to_string()))?;
         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
                 && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
@@ -833,6 +850,12 @@ impl Panel {
         if !review.view.can_confirm {
             return Err(refused("the reviewed goal does not have a supported passing check"));
         }
+        let gate = super::policy::GateSummary {
+            satisfied: review.view.can_confirm,
+            confirmed_requirements: usize::from(review.view.check.is_some()),
+        };
+        super::policy::authorize(&actor, &super::policy::Change::CloseGoal { gate: &gate })
+            .map_err(|refusal| refused(refusal.to_string()))?;
         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
         let request = panel_goal::Request {
             id: review.view.id.clone(), context: context.into(), item: item.into(),
@@ -915,6 +938,10 @@ impl Panel {
         request: &str,
     ) -> Result<ContributionPlanJob, String> {
         contribution_actor(host)?;
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| "sign in to start a contribution".to_string())?;
+        super::policy::authorize(&actor, &super::policy::Change::StartContribution)
+            .map_err(|refusal| refusal.to_string())?;
         contribution_request_id(request)?;
         format::safe_id(item).map_err(|error| error.to_string())?;
         let detail = self.contribution_detail(context, item)?;
@@ -1320,10 +1347,12 @@ impl Panel {
 
     /// The typed form the native page uses: a missing identity is marked, never parsed from text.
     pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
-            .prepare(&root, actor).map_err(ComparisonFailure::from_integration)
+            .prepare(&root, &actor).map_err(ComparisonFailure::from_integration)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
@@ -1332,10 +1361,12 @@ impl Panel {
     }
 
     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::LegacyDeliver)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
-            .confirm_delivery(&root, target_tip, tree, actor)
+            .confirm_delivery(&root, target_tip, tree, &actor)
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
@@ -1344,10 +1375,12 @@ impl Panel {
     }
 
     pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
-        comparison_authorized(host).map_err(ComparisonFailure::message)?;
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::PublishTask)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
-            .publish(&root, shown_commit).map_err(ComparisonFailure::from_integration)
+            .publish(&root, shown_commit, &actor).map_err(ComparisonFailure::from_integration)
     }
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
@@ -1852,7 +1885,16 @@ fn comparison_account(host: &Host) -> Result<&str, String> {
         .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
 }
 
+fn comparison_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    comparison_account(host)?;
+    crate::work_items::actor::actor(host)
+        .map_err(|_| "sign in to prepare a local comparison".to_string())
+}
+
 fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
+    if let Err(refusal) = super::policy::authorize(actor, &super::policy::Change::Comment) {
+        return CommentResult::Refused { error: refusal.to_string(), identity: false };
+    }
     let git = store.git();
     let write = || -> Result<CommentResult, super::ActionError> {
         let text = text.trim();
@@ -2247,7 +2289,7 @@ mod tests {
             id: "id".into(), context: context.clone(), generation: "1".into(), item: "t01".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
@@ -2265,7 +2307,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for outcome in [
             DeliveryChangeOutcome::NoChange,
@@ -2294,7 +2336,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         let recorded = DeliveryChangeOutcome::Recorded {
             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
@@ -2326,7 +2368,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for index in 0..MAX_DELIVERY_RESULTS + 4 {
             panel.retain_delivery_result(

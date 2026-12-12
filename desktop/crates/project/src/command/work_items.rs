@@ -1169,10 +1169,10 @@ fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_publish";
     let root = root(s, host, p, ID)?;
     only(p, ID, &["item", "review", "expectedTarget", "path"])?;
-    let _actor = actor_for(host, ID)?;
+    let actor = actor_for(host, ID)?;
     let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
     let result = work_items::integrate::publish_task(
-        &root, required("item")?, required("review")?, required("expectedTarget")?,
+        &root, &actor, required("item")?, required("review")?, required("expectedTarget")?,
     ).map_err(|error| bad(ID, error.to_string()))?;
     reply(json!({
         "ref": result.reference, "previous": result.previous, "commit": result.commit, "tree": result.tree, "recorded": true

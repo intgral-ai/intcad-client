@@ -435,7 +435,7 @@ impl Comparison {
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self, root: &Path, actor: &str) -> Result<(), IntegrationError> {
+    pub(super) fn prepare(&mut self, root: &Path, actor: &super::Actor) -> Result<(), IntegrationError> {
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
         }
@@ -444,8 +444,6 @@ impl Comparison {
         if !unresolved.is_empty() {
             return Err(IntegrationError::Unresolved(unresolved));
         }
-        let work_actor = super::Actor::human(actor)
-            .map_err(|reason| IntegrationError::Invalid(reason.into()))?;
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
         self.choices_locked = true;
@@ -464,13 +462,13 @@ impl Comparison {
                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
                 }
             }
-            integration.finish_review(Some(&self.item), &work_actor, "Work Items: prepare a comparison result\n")
+            integration.finish_review(Some(&self.item), actor, "Work Items: prepare a comparison result\n")
         })();
         match result {
             Ok(result) => {
                 self.checkpoint = None;
                 let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
-                    parents: result.parents, reviewer: actor.into(), files: None, models: None };
+                    parents: result.parents, reviewer: actor.label(), files: None, models: None };
                 if self.formal_delivery {
                     let validation = (|| {
                         let git = Git::open(root)?.exact_local_objects();
@@ -492,7 +490,7 @@ impl Comparison {
         }
     }
 
-    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
+    pub(super) fn publish(&mut self, root: &Path, seen: &str, actor: &super::Actor) -> Result<(), IntegrationError> {
         if self.formal_delivery {
             return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
         }
@@ -503,7 +501,7 @@ impl Comparison {
             return Ok(());
         }
         let shown = self.review(candidate);
-        publish_panel_task(root, &self.item, &candidate.review, &shown)?;
+        publish_panel_task(root, actor, &self.item, &candidate.review, &shown)?;
         self.published = true;
         Ok(())
     }
@@ -517,11 +515,11 @@ impl Comparison {
         }
     }
 
-    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), super::panel::ComparisonFailure> {
+    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &super::Actor) -> Result<(), super::panel::ComparisonFailure> {
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
             .ok_or_else(|| super::panel::ComparisonFailure::message("confirm only a validated frozen delivery and the target version shown in this comparison"))?;
-        if candidate.reviewer != actor {
+        if candidate.reviewer != actor.label() {
             return Err(super::panel::ComparisonFailure::message("sign in with the account that prepared this delivery review"));
         }
         if self.delivery.is_some() {

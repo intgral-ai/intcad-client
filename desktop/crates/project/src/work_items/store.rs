@@ -1129,6 +1129,7 @@ impl WorkItems {
         text: &str,
         action: Option<&str>,
     ) -> Result<Commit, StoreError> {
+        super::policy::authorize(actor, &super::policy::Change::Comment)?;
         format::safe_id(id)?;
         let ref_name = task_ref(id);
         let Some(tip) = self.git.ref_target(&ref_name)? else {

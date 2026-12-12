@@ -51,6 +51,8 @@ pub(super) struct Request {
     #[serde(skip)]
     pub receipt_undone: bool,
     pub actor: String,
+    #[serde(skip)]
+    pub trailers: String,
     #[serde(flatten)]
     pub operation: DeliveryChange,
 }
@@ -532,8 +534,10 @@ fn prepare(
                 return Err(scratch.revert_error(&output)?);
             }
             format!(
-                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
-                request.commit, request.commit
+                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n{}",
+                request.commit,
+                request.commit,
+                request.trailers
             )
         }
         DeliveryChange::Restore { .. } => {
@@ -553,10 +557,11 @@ fn prepare(
                 "copy the pinned file entry into the private index",
             )?;
             format!(
-                "Work Items: restore one file from {}\n",
+                "Work Items: restore one file from {}\n\n{}",
                 view.source_commit
                     .as_deref()
-                    .expect("restore pins a source")
+                    .expect("restore pins a source"),
+                request.trailers
             )
         }
     };
@@ -904,6 +909,7 @@ mod tests {
             receipt_parent: String::new(),
             receipt_undone: false,
             actor: "reviewer".into(),
+            trailers: crate::work_items::Actor::human("reviewer").unwrap().trailers(),
             operation: DeliveryChange::Undo,
         };
         let view = DeliveryChangePreview {
