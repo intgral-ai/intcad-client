@@ -119,7 +119,7 @@ fn create_commits_a_definition_and_its_task_ref() {
     let (repo, git) = project("create");
     let store = open_store(&git);
     let created = store
-        .create(item_draft("ticket", "Revise the bracket"))
+        .create_as(&human(), item_draft("ticket", "Revise the bracket"))
         .unwrap();
     let id = created.item.id.clone();
     assert_eq!(created.branch, format!("refs/heads/task/{id}"));
@@ -408,13 +408,13 @@ fn existing_create_still_bases_on_head_for_the_panel() {
     repo.write("later.txt", b"later work\n");
     let head = repo.commit_all("later work");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Panel ticket")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Panel ticket")).unwrap();
     assert_eq!(git.parents(&created.commit).unwrap(), vec![head]);
     let message = message(&git, &created.commit);
     assert_eq!(
         actor_of_commit(&message),
-        None,
-        "the legacy panel path keeps its unattributed message"
+        Some(human()),
+        "the attributed create path names the actor"
     );
 }
 
@@ -422,7 +422,7 @@ fn existing_create_still_bases_on_head_for_the_panel() {
 fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
     let (_repo, git) = project("discover");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Same title")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Same title")).unwrap();
     let id = created.item.id.clone();
     let remote_ref = format!("refs/remotes/origin/task/{id}");
     // A second definition with the same id at a different tip.
@@ -759,19 +759,19 @@ fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
     let store = open_store(&git);
     let mut draft = item_draft("ticket", "T01");
     draft.extra.insert("future".into(), json!({"kept": true}));
-    let created = store.create(draft).unwrap();
+    let created = store.create_as(&human(), draft).unwrap();
     let id = created.item.id.clone();
     let mut item = store.load(&id).unwrap().item.unwrap();
     item.title = "T01 revised".into();
     let seen = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
     let commit = store
-        .edit(&item, Some(&seen), Some("the hole moved"))
+        .edit_as(&human(), &item, Some(&seen), Some("the hole moved"))
         .unwrap();
     assert!(commit.recorded);
     let read = store.load(&id).unwrap().item.unwrap();
     assert_eq!(read.title, "T01 revised");
     assert_eq!(read.extra["future"]["kept"], json!(true));
-    let error = store.edit(&read, Some(&seen), None).unwrap_err();
+    let error = store.edit_as(&human(), &read, Some(&seen), None).unwrap_err();
     assert!(
         matches!(error, store::StoreError::Conflict { .. }),
         "{error}"
@@ -782,7 +782,7 @@ fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
 fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
     let (_repo, git) = project("comment");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Comment")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Comment")).unwrap();
     let id = created.item.id.clone();
     let action = format::new_id();
     let first = store
@@ -2808,7 +2808,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let base_notes = "hole: 10\nwall: 4\nheight: 20\nwidth: 30\nfinish: raw\n";
     repo.write("notes.txt", base_notes.as_bytes());
     repo.commit_all("project notes");
-    let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
+    let task = open_store(&git).create_as(&human(), item_draft("ticket", "Deliver the bracket")).unwrap();
     repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
     repo.write("record.json", b"{\"hole\": 12}\n");
     let delivered_notes = base_notes.replace("hole: 10", "hole: 12");
@@ -2981,7 +2981,7 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
     let git = store.git();
     assert!(git.has_head().unwrap());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
-    let created = store.create(item_draft("goal", "First round")).unwrap();
+    let created = store.create_as(&human(), item_draft("goal", "First round")).unwrap();
     assert!(git.ref_target(&created.branch).unwrap().is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -3021,7 +3021,7 @@ fn initialization_commits_the_pending_project_files_on_existing_history() {
     }
     assert!(git.blob(&head, "README.md").unwrap().is_some(), "earlier history is kept");
     assert!(git.blocking_status().unwrap().is_empty());
-    store.create(item_draft("ticket", "Record after attach")).unwrap();
+    store.create_as(&human(), item_draft("ticket", "Record after attach")).unwrap();
 }
 
 #[test]
@@ -3324,7 +3324,7 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     let (repo, git) = project("check");
     let store = open_store(&git);
     let created = store
-        .create(item_draft("ticket", "Check the bracket"))
+        .create_as(&human(), item_draft("ticket", "Check the bracket"))
         .unwrap();
     let id = created.item.id.clone();
     let inputs = work_items::Inputs {
@@ -3373,7 +3373,7 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
 fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
     let (repo, git) = project("transport");
     let store = open_store(&git);
-    let created = store.create(item_draft("ticket", "Portable")).unwrap();
+    let created = store.create_as(&human(), item_draft("ticket", "Portable")).unwrap();
     let id = created.item.id.clone();
     let remote = std::env::temp_dir().join(format!(
         "intcad-wi-remote-{}-{}",

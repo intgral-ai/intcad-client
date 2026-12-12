@@ -76,9 +76,12 @@ impl Contribution {
         git.text(&["add", "-A"]).unwrap();
         git.text(&["commit", "-qm", "checkout"]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let created = store.create(CreateDraft {
-            kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
-        }).unwrap();
+        let created = store.create_as(
+            &intcad_project::work_items::Actor::human("test").unwrap(),
+            CreateDraft {
+                kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
+            },
+        ).unwrap();
         let item = created.item.id;
         let task_tip = created.commit;
 
@@ -261,7 +264,7 @@ fn contribution_plan_start_open_use_the_exact_page_payloads() {
     assert_eq!(host.git.commit_tree(&commit).unwrap(), host.git.commit_tree(&host.task_tip).unwrap());
     assert_eq!(
         host.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &commit]).unwrap(),
-        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith"
+        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith\nWork-Items-Actor: alice"
     );
     let design = format!("{}/Box.sc", directory.trim_end_matches('/'));
     let branch = host.git.text(&["-C", &directory, "branch", "--show-current"]).unwrap();

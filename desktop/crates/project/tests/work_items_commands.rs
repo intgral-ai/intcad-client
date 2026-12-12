@@ -3567,10 +3567,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     assert_eq!(git.resolve(target).unwrap(), old);
     let agent = Host { agent: Some("claude".into()), ..host.clone() };
     let error = panel.confirm_delivery(&agent, &context, cmp, &old, c).unwrap_err();
-    assert!(
-        error.contains("an agent delivers a goal through deliver_goal"),
-        "{error}"
-    );
+    assert!(error.contains("only a person can do this"), "{error}");
     let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
         account: "another-account".into(), name: "Pat".into(),
     }), ..Default::default() };
@@ -5180,43 +5177,118 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
 }
 
 #[test]
-fn an_agent_may_start_a_contribution_like_a_person() {
+fn an_agent_starts_a_contribution_only_under_its_own_name() {
+    use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
     let (root, git, mut panel, item) = history_panel();
     let task = format!("refs/heads/task/{item}");
     let tip = git.resolve(&task).unwrap();
-    let folder = root.parent().unwrap().join(format!("agent-contrib-{}", format::new_id()));
     let context = panel.context();
     let agent = agent_host("fixture", "claude");
+    let refused_folder = root.parent().unwrap().join(format!("agent-refused-{}", format::new_id()));
+    let refused = panel
+        .begin_contribution_start(
+            &agent,
+            &context,
+            &item,
+            "agent work",
+            refused_folder.to_str().unwrap(),
+            &tip,
+            "agent-refused",
+        )
+        .err()
+        .expect("the wrong label must be refused");
     assert!(
-        panel
-            .begin_contribution_start(
-                &agent,
-                &context,
-                &item,
-                "agent work",
-                folder.to_str().unwrap(),
-                &tip,
-                "agent-start",
-            )
-            .is_ok(),
-        "the policy allows an agent to start a contribution"
+        refused.contains("an agent starts a contribution under its own name"),
+        "{refused}"
     );
-    assert!(panel.cancel_contribution(&context));
+    assert!(!refused_folder.exists());
+    assert!(!git
+        .text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"])
+        .unwrap()
+        .contains("agent-refused"));
+
+    let plan = contribution::plan_contribution(
+        &git,
+        &item,
+        "agent work",
+        Some(&refused_folder),
+    )
+    .unwrap();
+    let inner = contribution::start_contribution(
+        &git,
+        &agent_actor("fixture", "claude"),
+        &plan,
+    )
+    .unwrap_err();
+    assert!(
+        inner.to_string().contains("an agent starts a contribution under its own name"),
+        "{inner}"
+    );
+    assert!(!refused_folder.exists());
+    assert!(!git
+        .text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"])
+        .unwrap()
+        .contains(&plan.reference));
+
+    let agent_folder = root.parent().unwrap().join(format!("agent-own-{}", format::new_id()));
+    let job = panel
+        .begin_contribution_start(
+            &agent,
+            &context,
+            &item,
+            "claude",
+            agent_folder.to_str().unwrap(),
+            &tip,
+            "agent-own",
+        )
+        .unwrap();
+    let ContributionStartOutcome::Started { started, .. } =
+        panel.complete_contribution_start(job.run())
+    else {
+        panic!("an agent starts a contribution under its own name")
+    };
+    let message = git
+        .text(&["show", "-s", "--format=%B", &started.start_commit])
+        .unwrap();
+    assert!(
+        message.contains("IntCAD-Contribution-Label: claude"),
+        "{message}"
+    );
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(agent_actor("fixture", "claude"))
+    );
+    git.worktree_remove(&agent_folder).unwrap();
+
+    let person_folder = root.parent().unwrap().join(format!("person-any-{}", format::new_id()));
     let person = signed_in("fixture");
+    let job = panel
+        .begin_contribution_start(
+            &person,
+            &context,
+            &item,
+            "person work",
+            person_folder.to_str().unwrap(),
+            &tip,
+            "person-any",
+        )
+        .unwrap();
+    let ContributionStartOutcome::Started { started, .. } =
+        panel.complete_contribution_start(job.run())
+    else {
+        panic!("a person may choose any contribution label")
+    };
+    let message = git
+        .text(&["show", "-s", "--format=%B", &started.start_commit])
+        .unwrap();
     assert!(
-        panel
-            .begin_contribution_start(
-                &person,
-                &context,
-                &item,
-                "person work",
-                folder.to_str().unwrap(),
-                &tip,
-                "person-start",
-            )
-            .is_ok(),
-        "a person may still start a contribution"
+        message.contains("IntCAD-Contribution-Label: person work"),
+        "{message}"
     );
-    assert!(panel.cancel_contribution(&context));
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(human_actor("fixture"))
+    );
+    git.worktree_remove(&person_folder).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

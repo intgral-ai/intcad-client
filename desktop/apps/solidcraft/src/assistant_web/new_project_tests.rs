@@ -316,7 +316,7 @@ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
     assert_eq!(git_text(&root, &["rev-parse", "HEAD~1"]), prior, "the earlier history is the parent");
 
     let store = WorkItems::open(&root).unwrap();
-    store.create(CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
+    store.create_as(&intcad_project::work_items::Actor::human("test").unwrap(), CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
 }
 
 #[test]
@@ -522,7 +522,10 @@ fn new_project_identity_existing_baseline_child() {
     assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid");
     assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
     WorkItems::open(&root).unwrap()
-        .create(CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() })
+        .create_as(
+            &intcad_project::work_items::Actor::human("test").unwrap(),
+            CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() },
+        )
         .unwrap();
 }
 

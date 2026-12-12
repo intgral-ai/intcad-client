@@ -845,7 +845,7 @@ fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
 }
 
 #[test]
-fn an_agent_closes_a_satisfied_legacy_goal_and_is_attributed() {
+fn an_agent_cannot_close_a_legacy_goal_through_the_panel() {
     let repo = Project::new(24.0);
     let mut panel = repo.panel();
     let agent = Host {
@@ -858,15 +858,9 @@ fn an_agent_closes_a_satisfied_legacy_goal_and_is_attributed() {
         .unwrap();
     let review = panel.complete_goal_review(&agent, job.run()).unwrap();
     assert!(review.can_confirm);
-    let GoalPublication::Recorded { receipt } = confirm(&mut panel, &agent, &review) else {
-        panic!("an agent may close a satisfied legacy goal")
+    let refused = confirm(&mut panel, &agent, &review);
+    let GoalPublication::Refused { error, .. } = refused else {
+        panic!("an agent must not close a legacy goal through the panel: {refused:?}")
     };
-    let message = repo
-        .git
-        .text(&["show", "-s", "--format=%B", &receipt.commit])
-        .unwrap();
-    assert_eq!(
-        actor_of_commit(&message),
-        Some(Actor::agent("alice", "claude").unwrap())
-    );
+    assert!(error.contains("only a person can do this"), "{error}");
 }
