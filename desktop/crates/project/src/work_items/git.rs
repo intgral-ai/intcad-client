@@ -1241,18 +1241,30 @@ mod tests {
         let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
         git.text(&["branch", "other"]).unwrap();
         let update = RefUpdate { name: "refs/heads/task/new".into(), new: next.clone(), old: "0".repeat(base.len()) };
+        // Assert only after publish_definition_ref has waited for the Git child.
+        let mut attempts = None;
         let external_result = git.publish_definition_ref(&update, &base, || {
-            assert!(git.text(&["symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
-            assert!(git.text(&["update-ref", reference, &next, &base]).is_err());
+            attempts = Some((
+                git.output(&["symbolic-ref", "HEAD", "refs/heads/other"]),
+                git.output(&["update-ref", reference, &next, &base]),
+            ));
             // Refuse after prepare: closing without commit must discard the update.
             Err(GitError::Repository("simulated refusal before commit".into()))
         });
+        let (switch, advance) = attempts.expect("the transaction prepared");
+        assert!(!switch.unwrap().status.success(), "Git switched the locked HEAD");
+        assert!(!advance.unwrap().status.success(), "Git advanced the locked base");
         assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
         assert_eq!(git.ref_target(&update.name).unwrap(), None);
         assert_eq!(git.resolve(reference).unwrap(), base);
         git.text(&["update-ref", reference, &next, &base]).unwrap();
-        assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
-            Err(DefinitionRefError::BeforeCommit(_))));
+        let mut prepared = false;
+        let moved_result = git.publish_definition_ref(&update, &base, || {
+            prepared = true;
+            Err(GitError::Repository("unexpected prepare after base moved".into()))
+        });
+        assert!(!prepared, "a moved base must not prepare");
+        assert!(matches!(moved_result, Err(DefinitionRefError::BeforeCommit(_))));
         assert_eq!(git.ref_target(&update.name).unwrap(), None);
     }
 
