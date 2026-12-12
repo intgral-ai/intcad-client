@@ -421,6 +421,110 @@ fn an_agent_closes_and_delivers_when_everything_passes() {
         project.git.ref_target("refs/heads/main").unwrap().unwrap(),
         delivery.commit
     );
+
+    // The typed evidence reader returns the exact frozen candidate the person or agent closed
+    // and delivered, with the recorded actor, verdicts, blockers and measurements.
+    let evidence = intcad_project::work_items::panel::read_closure_evidence(
+        &project.root,
+        GOAL,
+        &closed.commit,
+    )
+    .unwrap();
+    assert_eq!(evidence.len(), 1);
+    let record = &evidence[0];
+    assert_eq!(
+        record.status,
+        intcad_project::work_items::panel::ClosureEvidenceStatus::Verified,
+        "{record:?}"
+    );
+    assert_eq!(record.commit, closed.commit);
+    assert_eq!(record.candidate, candidate.commit);
+    assert_eq!(record.candidate_tree, candidate.tree);
+    assert_eq!(record.review, candidate.review);
+    assert_eq!(record.actor, "agent claude for alice");
+    assert_eq!(record.actor_provenance, "agent_reported_unverified");
+    assert!(record.blockers.is_empty(), "{record:?}");
+    assert_eq!(record.verdicts.len(), 2);
+    assert!(
+        record
+            .verdicts
+            .iter()
+            .all(|verdict| verdict.verdict == "pass"),
+        "{record:?}"
+    );
+    assert_eq!(record.measurements.len(), 2);
+    assert!(
+        record
+            .measurements
+            .iter()
+            .any(|check| check.inputs.method == check::VOLUME_METHOD),
+        "{record:?}"
+    );
+    assert!(
+        record
+            .measurements
+            .iter()
+            .any(|check| check.inputs.method == check::ENVELOPE_METHOD),
+        "{record:?}"
+    );
+}
+
+#[test]
+fn closure_evidence_distinguishes_malformed_and_stale_records() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let project = Project::new("closure-evidence-status");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &closed.commit).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].status, ClosureEvidenceStatus::Verified);
+
+    // A closure event without the gate or verification fields is malformed, never verified.
+    let malformed = Event::new("goal_closure", "alice".into(), None);
+    let bytes = format::event_bytes(&malformed).unwrap();
+    project.advance(
+        GOAL,
+        &[(Item::event_path(GOAL, "malformed-closure"), Some(bytes))],
+        "Work Items: comment on goal-1",
+        human(),
+    );
+    let tip = project
+        .git
+        .ref_target(&WorkItems::task_ref_for(GOAL))
+        .unwrap()
+        .unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &tip).unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert!(
+        matches!(
+            evidence[1].status,
+            ClosureEvidenceStatus::Malformed(ref reason) if reason.contains("gate")
+        ),
+        "{evidence:?}"
+    );
+
+    // A frozen review that no longer matches its candidate ref is stale, not verified.
+    let stale = Project::new("closure-evidence-stale");
+    let (_, stale_candidate) = build_passing(&stale, "refs/heads/main", false);
+    let stale_closed = close_goal(&stale.root, &agent_actor(), GOAL, &stale_candidate.review).unwrap();
+    stale
+        .git
+        .text(&[
+            "update-ref",
+            "-d",
+            &format!("refs/intcad/candidates/{}", stale_candidate.review),
+        ])
+        .unwrap();
+    let evidence = read_closure_evidence(&stale.root, GOAL, &stale_closed.commit).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert!(
+        matches!(
+            evidence[0].status,
+            ClosureEvidenceStatus::Stale(ref reason) if reason.contains("frozen review") || reason.contains("candidate")
+        ),
+        "{evidence:?}"
+    );
 }
 
 #[test]
