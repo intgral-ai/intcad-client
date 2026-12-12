@@ -220,6 +220,11 @@ pub fn tick(app: &mut SolveApp) {
     }) {
         state.restore_confirm = None;
     }
+    if state.discard_confirm.as_ref().is_some_and(|confirm| {
+        !state.archives.iter().any(|archive| archive.action == confirm.action)
+    }) {
+        state.discard_confirm = None;
+    }
     state.paths = unrecorded_changes(git);
     if !reload_paths.is_empty() {
         app.tickets.reload_paths = Some(reload_paths);
