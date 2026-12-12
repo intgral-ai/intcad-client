@@ -1104,7 +1104,20 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
         assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), create), Some(false));
         assert!(git(&root, &["checkout", "feature"]).status.success());
         assert_dialog_step(&mut host, language, size, note, Some("dialog:refresh_preview"));
+
+        // If the branch is restored before checking the failed write, the fresh preview can be
+        // confirmed. Existing history must not be described as never having been created.
+        assert!(git(&root, &["checkout", "--detach"]).status.success());
         click_dialog(&mut host, language, size, "dialog:ok");
+        assert!(git(&root, &["checkout", "feature"]).status.success());
+        assert_dialog_step(&mut host, language, size, uncertain, Some("dialog:check_again"));
+        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original_head);
+        let retry = if language == "zh" {
+            "项目文件未保存到版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
+        } else {
+            "The project files were not saved to version history. Review the current preview, then choose “Create repository and baseline”."
+        };
+        assert_dialog_step(&mut host, language, size, retry, Some("dialog:ok"));
         settle_dialog(&mut host, language, size);
         let applied = host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).expect("the project files commit applies");
         assert_eq!(applied.branch, "feature", "{language}");
@@ -1505,12 +1518,20 @@ fn new_project_check_again_with_missing_git_says_so_and_recovers() {
     let git = bin.join("git");
     std::fs::write(&git, "#!/bin/sh\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n").unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let global = base.join("gitconfig");
+    std::fs::write(&global, "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "assistant_web::new_project_tests::new_project_check_again_git_missing_child", "--nocapture", "--test-threads=1"])
         .env("INTCAD_CHECK_GIT_MISSING_CHILD", "1")
         .env("INTCAD_GIT_DIR", &bin)
         .env("INTCAD_REAL_GIT", real_git())
         .env("PATH", &bin)
+        .env("GIT_CONFIG_GLOBAL", global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
         .output()
         .unwrap();
     assert!(
@@ -1577,6 +1598,35 @@ fn new_project_check_again_git_missing_child() {
         assert!(initial.app.new_project_baseline.is_none());
         assert!(!initial_root.join(".git").exists());
         std::fs::rename(&hidden_git, &git_path).unwrap();
+
+        for explicit_form in [false, true] {
+            let mut identity = Host::new();
+            let root = identity.project("GitGoneBeforeSave");
+            assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+            assert!(git(&root, &["add", "--all"]).status.success());
+            assert!(
+                git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"])
+                    .status.success()
+            );
+            if explicit_form {
+                ui::new_project_baseline::open_identity(&mut identity.app, &root);
+            } else {
+                ui::new_project_baseline::open(&mut identity.app, &root);
+            }
+            let baseline = identity.app.new_project_baseline.as_mut().unwrap();
+            assert!(baseline.identity_only());
+            enter_identity(baseline);
+            settle_dialog(&mut identity, language, size);
+            std::fs::rename(&git_path, &hidden_git).unwrap();
+            click_dialog(&mut identity, language, size, "dialog:ok");
+            let output = settle_dialog(&mut identity, language, size);
+            assert!(says(&output, summary));
+            assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
+            assert_dialog_step(&mut identity, language, size, install, Some("dialog:cancel"));
+            assert!(identity.app.new_project_baseline.is_none());
+            std::fs::rename(&hidden_git, &git_path).unwrap();
+            assert!(!git(&root, &["config", "--local", "user.name"]).status.success());
+        }
 
         let mut host = Host::new();
         host.app.preferences.language = language.into();
@@ -2068,6 +2118,10 @@ fn new_project_direct_confirm_refuses_a_stale_plan_after_a_real_failure() {
     std::fs::remove_file(blocker).unwrap();
     let baseline = host.app.new_project_baseline.as_mut().unwrap();
     assert!(baseline.plan.is_some());
+    assert!(baseline.confirm().unwrap_err().details().contains("check again"));
+    // The guard also applies when the write was known to land. This assignment isolates the
+    // direct API guard; the separate, real applied-unread dialog fixture needs a Git wrapper.
+    baseline.confirm_state = ui::new_project_baseline::ConfirmState::AppliedUnread;
     assert!(baseline.confirm().unwrap_err().details().contains("check again"));
     assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
 }
