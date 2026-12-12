@@ -1698,19 +1698,15 @@ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
 /// The same saved-modification list, but a failed status or HEAD read is reported instead of
 /// silently becoming an empty banner. Read-only callers use this.
 pub fn try_unrecorded_changes(git: &Git) -> Result<Vec<String>, GitError> {
-    Ok(unrecorded_changes_inner(git))
+    unrecorded_changes_inner(git)
 }
 
-fn unrecorded_changes_inner(git: &Git) -> Vec<String> {
+fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
     if active_journal_exists(git) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(entries) = git.blocking_status() else {
-        return Vec::new();
-    };
-    let Ok(head) = git.resolve("HEAD") else {
-        return Vec::new();
-    };
+    let entries = git.blocking_status()?;
+    let head = git.resolve("HEAD")?;
     let manifest_json = head_manifest_json_designs(git, &head);
     let limit = solidcraft_io::limits::Kind::Design.limit();
     let mut paths = std::collections::BTreeSet::new();
@@ -1726,10 +1722,9 @@ fn unrecorded_changes_inner(git: &Git) -> Vec<String> {
         if !solidcraft_io::is_design_container_path(Path::new(&entry.path)) && !is_json_design {
             continue;
         }
-        let regular = match git.tree_entry(&head, &entry.path) {
-            Ok(Some((mode, _))) => matches!(mode.as_str(), "100644" | "100755"),
-            Ok(None) => false,
-            Err(_) => false,
+        let regular = match git.tree_entry(&head, &entry.path)? {
+            Some((mode, _)) => matches!(mode.as_str(), "100644" | "100755"),
+            None => false,
         };
         if !regular {
             continue;
@@ -1745,7 +1740,7 @@ fn unrecorded_changes_inner(git: &Git) -> Vec<String> {
             paths.insert(entry.path);
         }
     }
-    paths.into_iter().collect()
+    Ok(paths.into_iter().collect())
 }
 
 /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is

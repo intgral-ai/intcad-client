@@ -321,6 +321,8 @@ pub(crate) struct FileTree {
     pub(crate) modal: Option<Modal>,
     /// Designs waiting for the discard-and-reload question, oldest first.
     pub(crate) reloads: VecDeque<ReloadRequest>,
+    /// Designs whose person chose to keep their edits when asked about a reload.
+    pub(crate) reload_kept: BTreeSet<String>,
     pub(crate) report: Option<Report>,
     /// A line under the tree: what just happened, or why something could not be done.
     pub(crate) notice: Option<(String, bool)>,
@@ -508,6 +510,7 @@ impl FileTree {
             clip: None,
             modal: None,
             reloads: VecDeque::new(),
+            reload_kept: BTreeSet::new(),
             report: None,
             notice: None,
             notice_reveal: None,
@@ -575,10 +578,9 @@ impl FileTree {
             );
         }
         self.root = root;
-        self.reloads.clear();
-        if matches!(self.modal, Some(Modal::DiscardReload)) {
-            self.modal = None;
-        }
+        // Pending reload questions belong to their designs, not to the folder now browsed: a
+        // project switch must not discard them.
+
         self.root_started = self.root.as_ref().map(|_| std::time::Instant::now());
         self.root_ms = None;
         self.dirs.clear();
@@ -1770,6 +1772,17 @@ fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
     show_next_reload(app);
 }
 
+/// Whether the person explicitly kept this design's edits instead of reloading.
+pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
+}
+
+fn mark_reload_kept(app: &mut SolveApp, path: &str) {
+    if !reload_kept(app, path) {
+        app.file_tree.reload_kept.insert(path.to_string());
+    }
+}
+
 fn show_next_reload(app: &mut SolveApp) {
     if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
         app.file_tree.modal = Some(Modal::DiscardReload);
@@ -1785,7 +1798,11 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
         session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
     });
     if discard && open {
+        app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, &request.path));
         reload_now(app, &request.path);
+    } else if open {
+        // An explicit keep: the pending-reload guard ends here, with the person's decision.
+        mark_reload_kept(app, &request.path);
     }
     show_next_reload(app);
 }
@@ -1793,6 +1810,7 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
 /// A tab closed: its queued reload must not reopen it, and its question must go.
 pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
     app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
+    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
         app.file_tree.modal = None;
     }
@@ -1805,6 +1823,7 @@ pub(crate) fn reload_queue(app: &SolveApp) -> Vec<ReloadRequest> {
 }
 
 pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
     if let Some(index) = crate::documents::index_at(app, path) {
         crate::documents::close(app, index, true);
     }

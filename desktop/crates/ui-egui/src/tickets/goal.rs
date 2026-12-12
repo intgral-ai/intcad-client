@@ -520,6 +520,7 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
 /// request; reconciliation does not depend on the view still showing it.
 fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
     let state = &mut app.tickets;
+    let mut reload = None;
     let outcome = match completion {
         Completion::Publish(result) => {
             let root = result.root().to_owned();
@@ -530,6 +531,11 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
         Completion::DeliveryPublish(result) => {
             let root = result.root().to_owned();
             let result = state.work_items.complete_delivery_change_publication(result);
+            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                && !paths.is_empty()
+            {
+                reload = Some((root.clone(), paths.clone()));
+            }
             record_delivery_publication(state, &result, &root);
             Outcome::DeliveryResult { result }
         }
@@ -538,6 +544,9 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
     };
     if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
         state.work_items_goal.reply = Some(Reply { request, outcome });
+    }
+    if let Some((root, paths)) = reload {
+        crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
     super::work_items_record::changed(app);
@@ -553,9 +562,7 @@ fn record_goal_publication(state: &mut super::State, item: &str, publication: &G
 
 fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &std::path::Path) {
     match result {
-        DeliveryChangeOutcome::Recorded { paths, .. } if !paths.is_empty() => {
-            state.reload_paths = Some(paths.clone());
-        }
+        DeliveryChangeOutcome::Recorded { .. } => {}
         DeliveryChangeOutcome::Uncertain { target, .. }
         | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } => {
             state.work_items_goal.delivery_holds.insert((root.to_owned(), target.clone()), result.clone());

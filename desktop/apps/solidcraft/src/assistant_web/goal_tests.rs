@@ -600,8 +600,13 @@ fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
         assert!(Instant::now() < until, "A's queued reload did not finish and settle");
         std::thread::yield_now();
     }
-    assert_eq!(solidcraft_engine::io::write_design(&fixture.app.session.doc), published,
-        "A's open model was not reloaded from the published bytes");
+    let a_index = ui::documents::open_sessions(&fixture.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(root_a.join("Box.sc").to_string_lossy().as_ref()))
+        .expect("A's reloaded design is open");
+    ui::documents::switch(&mut fixture.app, a_index);
+    assert!(!fixture.app.session.is_dirty() && !fixture.app.session.disk_changed(),
+        "A's open model does not match the installed bytes after its reload");
+    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
     assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a));
     assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
         "a save after A's reload was still refused");
@@ -633,6 +638,31 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
         std::thread::yield_now();
     }
     std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guard() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dirty-reload".into(), paths: vec![path.clone()],
+        },
+    ]);
+    ui::tickets::tick(&mut goal.app);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "a dirty design's pending reload was dropped without an answer");
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "the discard question is shown");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an explicit keep did not release the pending-reload guard");
+    assert!(goal.app.session.is_dirty(), "the kept edits remain unsaved");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "an explicit keep left the design unsavable");
+    ui::save_job::tick(&mut goal.app, true);
 }
 
 #[test]

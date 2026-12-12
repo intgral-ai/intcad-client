@@ -364,6 +364,31 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
 }
 
 #[test]
+fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
+    let mut host = Host::new("lock-late-root");
+    let root_a = host.root.clone();
+    ui::tickets::test_set_lock_worker_outcomes(&root_a, vec![
+        intcad_project::work_items::Recovery::PublicationRestored {
+            action: "late-lock".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::test_start_lock_worker(&mut host.app, &host.ctx).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the late lock recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
+        "A's lock-recovery path install was discarded when B was current");
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
 fn inspect_reads_the_reported_blobs_on_a_worker() {
     let mut host = Host::new("inspect-worker");
     host.change_design();

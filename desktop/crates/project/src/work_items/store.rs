@@ -247,6 +247,14 @@ impl WorkItems {
         Ok(Self { git })
     }
 
+    /// Open a project and give every later read one bounded Git handle. Background readers use
+    /// this so a hung command ends with a typed error instead of holding the owner slot forever.
+    pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
+        let store = Self::open(root)?;
+        let git = store.git.bounded_reads(until, commands);
+        Ok(Self { git })
+    }
+
     /// The repository this store reads.
     pub fn git(&self) -> &Git {
         &self.git
