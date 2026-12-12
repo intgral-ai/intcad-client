@@ -200,6 +200,40 @@ impl Host {
 }
 
 #[test]
+fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
+    let mut state = json!({
+        "error": {
+            "situation": "refused",
+            "refusal": "save_or_discard_changes",
+            "details": "raw git -c core.hooksPath=/tmp/x add -- Box.sc",
+            "summary": "forged summary",
+            "next": "forged next",
+            "action": "recover",
+            "file": "C:\\x\\evil\u{202E}.sc"
+        }
+    });
+    ui::tickets::localize_for_test(&mut state, "en");
+    let error = &state["error"];
+    assert_eq!(error["summary"], "Your changes to \u{2068}evil.sc\u{2069} have not been saved.");
+    assert_eq!(error["next"], "Save or discard them, then try again.");
+    assert_eq!(error["action"], "none");
+    assert_eq!(error["file"], "evil.sc");
+    assert!(!error["summary"].as_str().unwrap().contains("forged"), "{error}");
+}
+
+#[test]
+fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
+    let mut host = Host::new("notice-actions");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    app.agent_chat.open = false;
+    ui::tickets::receive(&mut app, &egui::Context::default(), r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
+    assert!(app.agent_chat.open, "the notice Sign in action opens the Assistant account entry");
+}
+
+#[test]
 fn tickets_copy_message_reaches_the_clipboard() {
     let mut app = ui::SolveApp::new(Session::default(), Default::default());
     let ctx = egui::Context::default();

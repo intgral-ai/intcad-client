@@ -931,7 +931,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": {"situation": "refused", "refusal": "close_comparison",
+        "error": {"situation": "refused", "refusal": "close_comparison", "action": "none",
             "details": "close the open comparison before submitting a comment"}, "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);

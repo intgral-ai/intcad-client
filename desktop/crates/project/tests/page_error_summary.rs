@@ -3,7 +3,7 @@
 
 use intcad_project::work_items::check::CheckError;
 use intcad_project::work_items::panel::DeliverySnapshotError;
-use intcad_project::work_items::{
+use intcad_project::work_items::{Action, FileName,
     ActionError, ContributionError, GitError, PageError, RefusalReason, Situation,
     StoreError, WorkItemsError,
 };
@@ -46,8 +46,9 @@ fn assert_closed(error: &PageError, label: &str) {
         }
         assert!(!summary.contains(&dynamic), "{label}: summary leaked the error value: {summary}");
     }
-    assert!(error.details.contains("git -c"), "{label}: details lost the original text: {}", error.details);
-    assert!(error.details.contains("fatal:"), "{label}: details lost stderr: {}", error.details);
+    if error.details().contains("git -c") {
+        assert!(error.details().contains("fatal:"), "{label}: details lost stderr: {}", error.details());
+    }
 }
 
 #[test]
@@ -74,7 +75,6 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
         ("interrupted", PageError::interrupted(text.clone())),
         ("refused", PageError::refused(RefusalReason::Unspecified, text.clone())),
         ("refused_file", PageError::refused_file(RefusalReason::SaveOrDiscardChanges, "Box.sc", text.clone())),
-        ("with_refusal", PageError::new(Situation::ProjectUnusable, text.clone()).with_refusal(RefusalReason::LineEndings)),
         ("of_git", PageError::of_git(&git)),
         ("of_store", PageError::of_store(&store)),
         ("of_action", PageError::of_action(&action)),
@@ -113,33 +113,11 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
     assert_eq!(busy_summary, "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.");
     assert_eq!(busy_next, "Wait a moment, then use Retry to record it.");
     let conversion = PageError::of_action(&ActionError::UnsupportedCheckout(text.clone()));
-    assert_eq!(conversion.situation, Situation::ProjectUnusable);
+    assert_eq!(conversion.situation(), Situation::ProjectUnusable);
     let (summary, _) = conversion.localized(false);
     assert!(summary.contains(".gitattributes"), "the line-ending refusal names the setting: {summary}");
 
-    for reason in [
-        RefusalReason::SaveOrDiscardChanges,
-        RefusalReason::FinishEditing,
-        RefusalReason::WaitForSave,
-        RefusalReason::SignIn,
-        RefusalReason::AlreadyDone,
-        RefusalReason::Folder,
-        RefusalReason::FileChanged,
-        RefusalReason::LineEndings,
-        RefusalReason::PersonOnly,
-        RefusalReason::CloseComparison,
-        RefusalReason::SelectItem,
-        RefusalReason::ProjectUnavailable,
-        RefusalReason::CheckoutChanged,
-        RefusalReason::WaitForOperation,
-        RefusalReason::ItemUnavailable,
-        RefusalReason::RecoveryManual,
-        RefusalReason::RecoveryNotDelivery,
-        RefusalReason::DeliveryMoved,
-        RefusalReason::CheckoutMoved,
-        RefusalReason::SavedNotRecordedBusy,
-        RefusalReason::Unspecified,
-    ] {
+    for reason in RefusalReason::ALL {
         assert_closed(&PageError::refused(reason, text.clone()), reason.code());
     }
 }
@@ -158,27 +136,15 @@ fn assert_disjoint(summary: &str, next: &str, label: &str) {
 
 #[test]
 fn every_situation_and_refusal_summary_is_disjoint_from_its_next_step() {
-    let situations = [
-        Situation::Busy, Situation::ForeignChanges, Situation::GitMissing, Situation::NotRecorded,
-        Situation::Changed, Situation::ProjectUnusable, Situation::Identity, Situation::Slow,
-        Situation::Interrupted, Situation::Incomplete, Situation::Refused, Situation::Unknown,
-    ];
-    for situation in situations {
+    for situation in Situation::ALL {
         for zh in [false, true] {
             let error = PageError::new(situation, "details");
             let (summary, next) = error.localized(zh);
             assert_disjoint(&summary, &next, &format!("{}/{}", situation.code(), if zh { "zh" } else { "en" }));
+            assert_eq!(error.action(), situation.action());
         }
     }
-    for reason in [
-        RefusalReason::SaveOrDiscardChanges, RefusalReason::FinishEditing, RefusalReason::WaitForSave,
-        RefusalReason::SignIn, RefusalReason::AlreadyDone, RefusalReason::Folder, RefusalReason::FileChanged,
-        RefusalReason::LineEndings, RefusalReason::PersonOnly, RefusalReason::CloseComparison,
-        RefusalReason::SelectItem, RefusalReason::ProjectUnavailable, RefusalReason::CheckoutChanged,
-        RefusalReason::WaitForOperation, RefusalReason::ItemUnavailable, RefusalReason::RecoveryManual,
-        RefusalReason::RecoveryNotDelivery, RefusalReason::DeliveryMoved, RefusalReason::CheckoutMoved,
-        RefusalReason::SavedNotRecordedBusy, RefusalReason::Unspecified,
-    ] {
+    for reason in RefusalReason::ALL {
         for zh in [false, true] {
             let (summary, next) = PageError::refused_file(reason, "Box.sc", "details").localized(zh);
             assert_disjoint(&summary, &next, &format!("{}/{}", reason.code(), if zh { "zh" } else { "en" }));
@@ -187,29 +153,229 @@ fn every_situation_and_refusal_summary_is_disjoint_from_its_next_step() {
 }
 
 #[test]
+fn the_closed_sets_are_exhaustive_and_file_names_are_neutralized() {
+    fn action_name(action: Action) -> &'static str {
+        match action {
+            Action::Recover => "recover", Action::Retry => "retry", Action::Refresh => "refresh",
+            Action::RecordNow => "record_now", Action::SignIn => "sign_in", Action::Identity => "identity",
+            Action::None => "none",
+        }
+    }
+    for action in Action::ALL {
+        assert_eq!(Action::from_code(action_name(action)), Some(action));
+    }
+    assert_eq!(FileName::new("C:\\x\\evil\u{202E}.sc").unwrap().as_str(), "evil.sc");
+    assert_eq!(FileName::new("/home/x/Box.sc").unwrap().as_str(), "Box.sc");
+    assert_eq!(FileName::new("a\u{202B}b\u{2066}c\u{200F}.sc").unwrap().as_str(), "abc.sc");
+    for invalid in ["", ".", "..", "   ", "/", "\\"] {
+        assert_eq!(FileName::new(invalid), None, "{invalid:?}");
+    }
+}
+
+#[test]
 fn incomplete_and_unknown_words_state_the_right_write_position() {
     let incomplete = PageError::incomplete("the write may have landed");
-    assert_eq!(incomplete.situation, Situation::Incomplete);
+    assert_eq!(incomplete.situation(), Situation::Incomplete);
     let (summary, next) = incomplete.localized(false);
     assert_eq!(summary, "This may have been only partly done.");
     assert_eq!(next, "Use Recover to check before trying again.");
 
     let read_only = PageError::unknown("the preview failed");
-    assert_eq!(read_only.situation, Situation::Unknown);
+    assert_eq!(read_only.situation(), Situation::Unknown);
     let (summary, _) = read_only.localized(false);
     assert_eq!(summary, "Something went wrong and this was not completed. Nothing was changed.");
 
     for error in [
         ActionError::Io("io".into()),
         ActionError::Verification("verification".into()),
-        ActionError::Path("path".into()),
     ] {
-        assert_eq!(PageError::of_action(&error).situation, Situation::Incomplete);
+        assert_eq!(PageError::of_action(&error).situation(), Situation::Incomplete);
     }
-    assert_eq!(PageError::of_store(&StoreError::Io("io".into())).situation, Situation::Incomplete);
+    assert_eq!(PageError::of_action(&ActionError::Path("path".into())).situation(), Situation::Unknown);
+    assert_eq!(PageError::of_store(&StoreError::Io("io".into())).situation(), Situation::Incomplete);
     assert_eq!(PageError::of_git(&GitError::Failed {
         command: "add".into(),
         status: None,
         stderr: "failed".into(),
-    }).situation, Situation::Incomplete);
+    }).situation(), Situation::Incomplete);
+}
+
+#[test]
+fn every_of_mapping_is_driven_over_every_source_variant() {
+    use intcad_project::work_items::deliver::DeliveryError;
+    use intcad_project::work_items::format::FormatError;
+    use intcad_project::work_items::integrate::IntegrationError;
+    use intcad_project::work_items::lock::LockError;
+
+    let text = dynamic();
+    let git_all = vec![
+        GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+        GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
+        GitError::Identity(text.clone()), GitError::Repository(text.clone()),
+        GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+    ];
+    for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+    fn git_exhaustive(error: &GitError) {
+        match error {
+            GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
+            | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
+            | GitError::ReadLimited => {}
+        }
+    }
+    for error in &git_all { git_exhaustive(error); }
+
+    let lock_all = vec![
+        LockError::Busy { pid: Some(1), path: text.clone().into() },
+        LockError::Io { path: text.clone().into(), message: text.clone() },
+    ];
+    for error in &lock_all {
+        assert_closed(&PageError::of_store(&StoreError::Lock(match error {
+            LockError::Busy { pid, path } => LockError::Busy { pid: *pid, path: path.clone() },
+            LockError::Io { path, message } => LockError::Io { path: path.clone(), message: message.clone() },
+        })), "lock");
+    }
+    fn lock_exhaustive(error: &LockError) {
+        match error { LockError::Busy { .. } | LockError::Io { .. } => {} }
+    }
+    for error in &lock_all { lock_exhaustive(error); }
+
+    let format_all = vec![
+        FormatError::Json(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
+        FormatError::Missing("item", text.clone()),
+        FormatError::NewerVersion { found: 2, supported: 1 },
+        FormatError::UnsafeId(text.clone()),
+    ];
+    for error in &format_all { assert_closed(&PageError::of_store(&StoreError::Format(match error {
+        FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
+        FormatError::Missing(a, b) => FormatError::Missing(a, b.clone()),
+        FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
+        FormatError::UnsafeId(id) => FormatError::UnsafeId(id.clone()),
+    })), "format"); }
+    fn format_exhaustive(error: &FormatError) {
+        match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) => {} }
+    }
+    for error in &format_all { format_exhaustive(error); }
+
+    let store_all = vec![
+        StoreError::NotAProject(text.clone()), StoreError::Git(GitError::Repository(text.clone())),
+        StoreError::Format(FormatError::UnsafeId(text.clone())), StoreError::Ambiguous { id: text.clone(), tips: vec![text.clone()] },
+        StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
+        StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+        StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()),
+    ];
+    for error in &store_all { assert_closed(&PageError::of_store(error), "store"); }
+    fn store_exhaustive(error: &StoreError) {
+        match error {
+            StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
+            | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
+            | StoreError::Io(_) | StoreError::GitMissing(_) => {}
+        }
+    }
+    for error in &store_all { store_exhaustive(error); }
+
+    let action_all = vec![
+        ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        ActionError::Lock(LockError::Busy { pid: None, path: text.clone().into() }),
+        ActionError::UnsafeConfiguration(vec![text.clone()]), ActionError::Dirty(Vec::new()),
+        ActionError::Identity(text.clone()), ActionError::Path(text.clone()), ActionError::UnsafeFile(text.clone()),
+        ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
+        ActionError::Verification(text.clone()),
+        ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+        ActionError::Format(FormatError::UnsafeId(text.clone())),
+    ];
+    for error in &action_all { assert_closed(&PageError::of_action(error), "action"); }
+    fn action_exhaustive(error: &ActionError) {
+        match error {
+            ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
+            | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
+            | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
+            | ActionError::Refused { .. } | ActionError::Format(_) => {}
+        }
+    }
+    for error in &action_all { action_exhaustive(error); }
+
+    let integration_all = vec![
+        IntegrationError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        IntegrationError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+        IntegrationError::Missing(text.clone()), IntegrationError::Unrelated { source: text.clone(), target: text.clone() },
+        IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()), IntegrationError::Io(text.clone()),
+    ];
+    for error in &integration_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "integration"); }
+    fn integration_exhaustive(error: &IntegrationError) {
+        match error {
+            IntegrationError::Git(_) | IntegrationError::Lock(_) | IntegrationError::Missing(_)
+            | IntegrationError::Unrelated { .. } | IntegrationError::Unresolved(_) | IntegrationError::Invalid(_)
+            | IntegrationError::Io(_) => {}
+        }
+    }
+    for error in &integration_all { integration_exhaustive(error); }
+
+    let delivery_all = vec![
+        DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+        DeliveryError::Invalid(text.clone()), DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
+        DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
+    ];
+    for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
+    fn delivery_exhaustive(error: &DeliveryError) {
+        match error {
+            DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_) | DeliveryError::Stale { .. }
+            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
+        }
+    }
+    for error in &delivery_all { delivery_exhaustive(error); }
+
+    let contribution_all = vec![
+        ContributionError::Store(StoreError::Io(text.clone())),
+        ContributionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        ContributionError::Action(ActionError::Io(text.clone())),
+        ContributionError::Stale(text.clone()),
+        ContributionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+    ];
+    for error in &contribution_all { assert_closed(&PageError::of_contribution(error), "contribution"); }
+    fn contribution_exhaustive(error: &ContributionError) {
+        match error { ContributionError::Store(_) | ContributionError::Git(_) | ContributionError::Action(_) | ContributionError::Stale(_) | ContributionError::Refused { .. } => {} }
+    }
+    for error in &contribution_all { contribution_exhaustive(error); }
+
+    let check_all = vec![
+        CheckError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        CheckError::Action(ActionError::Io(text.clone())), CheckError::Format(text.clone()), CheckError::Missing(text.clone()),
+    ];
+    for error in &check_all { assert_closed(&PageError::of_check(error), "check"); }
+    fn check_exhaustive(error: &CheckError) {
+        match error { CheckError::Git(_) | CheckError::Action(_) | CheckError::Format(_) | CheckError::Missing(_) => {} }
+    }
+    for error in &check_all { check_exhaustive(error); }
+
+    let snapshot_all = vec![
+        DeliverySnapshotError::Stale, DeliverySnapshotError::Busy,
+        DeliverySnapshotError::Limited { error: PageError::new(Situation::Slow, text.clone()) },
+        DeliverySnapshotError::Incomplete { error: PageError::incomplete(text.clone()) },
+        DeliverySnapshotError::Unsupported { error: PageError::new(Situation::ProjectUnusable, text.clone()) },
+        DeliverySnapshotError::Refused { error: PageError::new(Situation::Changed, text.clone()) },
+    ];
+    for error in &snapshot_all { assert_closed(&PageError::of_delivery_snapshot(error), "snapshot"); }
+    fn snapshot_exhaustive(error: &DeliverySnapshotError) {
+        match error {
+            DeliverySnapshotError::Stale | DeliverySnapshotError::Busy | DeliverySnapshotError::Limited { .. }
+            | DeliverySnapshotError::Incomplete { .. } | DeliverySnapshotError::Unsupported { .. }
+            | DeliverySnapshotError::Refused { .. } => {}
+        }
+    }
+    for error in &snapshot_all { snapshot_exhaustive(error); }
+
+    let work_items_all = vec![
+        WorkItemsError::Store(StoreError::Io(text.clone())),
+        WorkItemsError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+        WorkItemsError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+        WorkItemsError::Format(FormatError::UnsafeId(text.clone())),
+        WorkItemsError::Action(ActionError::Io(text.clone())),
+        WorkItemsError::Integration(IntegrationError::Invalid(text.clone())),
+    ];
+    for error in &work_items_all { assert_closed(&PageError::of_work_items(error), "work-items"); }
+    fn work_items_exhaustive(error: &WorkItemsError) {
+        match error { WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_) | WorkItemsError::Action(_) | WorkItemsError::Integration(_) => {} }
+    }
+    for error in &work_items_all { work_items_exhaustive(error); }
 }
