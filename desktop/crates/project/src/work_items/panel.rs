@@ -1312,6 +1312,9 @@ impl Panel {
         reference: &str,
     ) -> Result<ContributionCopy, String> {
         let detail = self.contribution_detail(context, item)?;
+        if detail.contributions_pending {
+            return Err("the contribution list is still being read; try again shortly".into());
+        }
         if !detail.contributions.iter().any(|row| row.reference == reference) {
             return Err("choose a listed contribution to open".into());
         }
@@ -1517,6 +1520,12 @@ impl Panel {
             return Err(PageError::refused(super::RefusalReason::CloseComparison, "close the open comparison first"));
         }
         let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "open a local Work Item first"))?;
+        if detail.contributions_pending {
+            return Err(PageError::refused(
+                super::RefusalReason::NotReady,
+                "the contribution list is still being read; choose it after the refresh finishes",
+            ));
+        }
         let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
             .ok_or_else(|| PageError::refused(super::RefusalReason::SelectItem, "choose a listed local contribution"))?;
         let branch = Branch { reference: branch.reference.clone(), tip: branch.tip.clone() };
@@ -2013,6 +2022,30 @@ impl Panel {
         true
     }
 
+    /// Verify the open copy's header again without refreshing the item list or closing a
+    /// comparison. The retry is one bounded read worker; the open review is left untouched.
+    pub fn retry_read(&mut self, context: &str) -> Result<(), PageError> {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+            return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"));
+        }
+        let git = self.store.as_ref()
+            .ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?
+            .git().operation();
+        self.next_read();
+        let scheduled = self.schedule_read(git, None);
+        let view = self.snapshot.as_mut().expect("the checked snapshot remains present");
+        view.checkout_pending = scheduled;
+        if scheduled {
+            view.checkout_error = None;
+            Ok(())
+        } else {
+            view.checkout = None;
+            let error = PageError::new(Situation::Unknown, "the open copy could not be read again");
+            view.checkout_error = Some(error.clone());
+            Err(error)
+        }
+    }
+
     pub fn open(&mut self, context: &str, id: &str) -> bool {
         let previous = match self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none()) {
             Some(view) => view.detail.as_ref().filter(|detail| detail.id == id)
@@ -2114,18 +2147,33 @@ impl Panel {
     }
 
     pub fn close(&mut self, context: &str) -> bool {
-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
-            return false;
+        let header_pending = match self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none()) {
+            Some(view) => view.checkout_pending,
+            None => return false,
         };
-        view.detail = None;
-        view.history = None;
-        // Closing revokes the selected item's read, including a header read it started. The open
-        // copy's known header stays; it is no longer marked as reading.
-        view.checkout_pending = false;
+        if let Some(view) = self.snapshot.as_mut() {
+            view.detail = None;
+            view.history = None;
+        }
         self.next_read();
         self.pending_contribution_plan = None;
         self.pending_contribution_start = None;
         self.started_contribution = None;
+        // Leaving the item revokes its read. If that read was also refreshing the open copy's
+        // header, the last header is not current: verify it with a fresh header-only read, or
+        // show it as unavailable. An already verified header stays as it was.
+        let git = self.store.as_ref().map(|store| store.git().operation());
+        let scheduled = header_pending && git.is_some_and(|git| self.schedule_read(git, None));
+        if let Some(view) = self.snapshot.as_mut() {
+            view.checkout_pending = scheduled;
+            if header_pending && !scheduled {
+                view.checkout = None;
+                view.checkout_error = Some(PageError::new(
+                    Situation::Unknown,
+                    "the open copy could not be verified after leaving the Work Item",
+                ));
+            }
+        }
         self.clear_goal_review();
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -2210,7 +2258,14 @@ impl Panel {
                 }
                 self.store = Some(store);
             }
-            Err(error) => view.error = Some(PageError::of_store_read(&error)),
+            Err(error) => {
+                view.error = Some(PageError::of_store_read(&error));
+                // The store could not be read, so the previously verified header is not current.
+                // Show the store failure rather than the last label as if it were still true.
+                view.checkout = None;
+                view.checkout_pending = false;
+                view.checkout_error = None;
+            }
         }
         self.snapshot = Some(view);
     }

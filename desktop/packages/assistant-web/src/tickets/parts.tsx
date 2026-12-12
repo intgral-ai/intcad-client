@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { TicketAttachment, TicketEvent, TicketsState, WorkItemsCheckout, WorkItemsError } from '../host';
 import { ask, pictureUrl } from '../host';
-import { ErrorNotice } from './ErrorNotice';
+import { ErrorNotice, type ErrorRetry } from './ErrorNotice';
 import { fill, goalWord, MAX_REASON, moment, stateWord } from './shared';
 import type { Words } from './shared';
 import { AttachmentCard } from '@/ds/components/AttachmentCard';
@@ -45,18 +45,20 @@ export function Filled({ text, values }: { text: string; values: Record<string, 
 }
 
 /** The open copy's header, in every Tickets view: list, detail, comparison and history. */
-export function CheckoutNote({ checkout, words, className = '', pending = false, error = null, context }: {
+export function CheckoutNote({ checkout, words, className = '', pending = false, error = null, context, retry }: {
   checkout?: WorkItemsCheckout | null; words: TicketsState['strings']; className?: string;
   /** The header read is still on a worker; known data may stay but is not current. */
   pending?: boolean;
   /** The header read failed or reached its budget: a typed read-only notice, not an empty header. */
   error?: WorkItemsError | null;
   context?: string;
+  /** An exact read retry for this view; omitted means the generic Work Items refresh. */
+  retry?: ErrorRetry | null;
 }) {
   if (error) {
     return <section aria-label={words.workItemsCopyRegion} data-work-items-copy
       className={`rounded-md border border-border bg-card px-3 py-2 ${className}`}>
-      <ErrorNotice error={error} words={words} context={context} />
+      <ErrorNotice error={error} words={words} context={context} retry={retry} />
     </section>;
   }
   if (!checkout) {

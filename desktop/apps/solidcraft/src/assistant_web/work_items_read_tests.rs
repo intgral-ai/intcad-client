@@ -262,17 +262,17 @@ fn tickets_a_legitimately_empty_contribution_list_is_successful() {
 #[test]
 fn tickets_closing_detail_during_a_header_refresh_never_promotes_the_last_copy() {
     let mut host = ReadHost::new();
-    ui::tickets::test_reset_work_items_read_starts();
+    ui::tickets::test_reset_work_items_read_starts(&host.canonical_root());
     let gate = ui::tickets::test_stall_next_contribution_read(&host.canonical_root());
     let context = host.context();
     host.post(json!({"type":"ticket_work_items_refresh", "context":context}));
     assert!(ui::tickets::work_items_read_busy(&host.app));
-    assert_eq!(ui::tickets::test_work_items_read_starts(), 1, "one refresh started one read");
+    assert_eq!(ui::tickets::test_work_items_read_starts(&host.canonical_root()), 1, "one refresh started one read");
     for _ in 0..50 {
         host.app.logic(&host.ctx);
         ui::tickets::poll_background(&mut host.app, &host.ctx);
     }
-    assert_eq!(ui::tickets::test_work_items_read_starts(), 1,
+    assert_eq!(ui::tickets::test_work_items_read_starts(&host.canonical_root()), 1,
         "idle frames started a stream of duplicate reads while one was paused");
 
     let context = host.context();
@@ -281,12 +281,12 @@ fn tickets_closing_detail_during_a_header_refresh_never_promotes_the_last_copy()
     assert_eq!(closed["workItems"]["detail"], Value::Null, "{closed}");
     assert_eq!(closed["workItems"]["checkoutPending"], true,
         "leaving detail presented the last header as current while its read was outstanding: {closed}");
-    assert_eq!(ui::tickets::test_work_items_read_starts(), 1,
+    assert_eq!(ui::tickets::test_work_items_read_starts(&host.canonical_root()), 1,
         "close started a second worker while the first still occupied the slot");
 
     gate.send(()).unwrap();
     host.settle_read();
-    assert_eq!(ui::tickets::test_work_items_read_starts(), 2,
+    assert_eq!(ui::tickets::test_work_items_read_starts(&host.canonical_root()), 2,
         "the close's header-only verification never started");
     for _ in 0..50 {
         host.app.logic(&host.ctx);
@@ -296,7 +296,7 @@ fn tickets_closing_detail_during_a_header_refresh_never_promotes_the_last_copy()
     assert_eq!(done["workItems"]["checkoutPending"], false, "{done}");
     assert!(done["workItems"]["checkout"].is_object(), "{done}");
     assert_eq!(done["workItems"]["checkout"]["branch"], "refs/heads/main", "{done}");
-    assert_eq!(ui::tickets::test_work_items_read_starts(), 2,
+    assert_eq!(ui::tickets::test_work_items_read_starts(&host.canonical_root()), 2,
         "idle frames started more header reads after the verification completed");
 }
 

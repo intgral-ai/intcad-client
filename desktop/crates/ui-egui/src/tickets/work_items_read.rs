@@ -65,11 +65,13 @@ fn spawn(app: &mut SolveApp, ctx: &egui::Context, job: WorkItemsReadJob, request
     let unavailable = request.clone().unavailable();
     #[cfg(any(test, feature = "test-support"))]
     let root = request.root().to_path_buf();
+    #[cfg(any(test, feature = "test-support"))]
+    let gate_root = root.clone();
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
     match thread::Builder::new().name("work-items-read".into()).spawn(move || {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(gate) = take_test_gate(&root) {
+        if let Some(gate) = take_test_gate(&gate_root) {
             let _ = gate.recv();
         }
         let completion = job.run();
@@ -77,12 +79,38 @@ fn spawn(app: &mut SolveApp, ctx: &egui::Context, job: WorkItemsReadJob, request
         repaint.request_repaint();
     }) {
         Ok(thread) => {
+            #[cfg(any(test, feature = "test-support"))]
+            note_start(&root);
             app.tickets.work_items_read.worker = Some(Worker { thread, result, unavailable });
         }
         Err(_) => {
             app.tickets.work_items.complete_read(unavailable);
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_STARTS: std::sync::Mutex<Vec<(std::path::PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_reset_starts(root: &std::path::Path) {
+    let mut starts = TEST_STARTS.lock().unwrap();
+    starts.retain(|(known, _)| known != root);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_starts(root: &std::path::Path) -> usize {
+    TEST_STARTS.lock().unwrap().iter().find(|(known, _)| known == root).map_or(0, |(_, count)| *count)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_start(root: &std::path::Path) {
+    let mut starts = TEST_STARTS.lock().unwrap();
+    if let Some((_, count)) = starts.iter_mut().find(|(known, _)| known == root) {
+        *count += 1;
+    } else {
+        starts.push((root.to_path_buf(), 1));
     }
 }
 

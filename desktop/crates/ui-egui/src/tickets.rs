@@ -707,14 +707,16 @@ pub fn test_fail_next_contribution_read(root: &std::path::Path) {
     intcad_project::work_items::panel::test_fail_next_contribution_read(root);
 }
 
-/// Reset the test count of started Work Items read workers.
+/// Reset the test count of started Work Items read workers for this checkout.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_reset_work_items_read_starts() {}
+pub fn test_reset_work_items_read_starts(root: &std::path::Path) {
+    work_items_read::test_reset_starts(root);
+}
 
-/// How many Work Items read workers this process has started, for host tests.
+/// How many Work Items read workers this checkout has started, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_work_items_read_starts() -> usize {
-    0
+pub fn test_work_items_read_starts(root: &std::path::Path) -> usize {
+    work_items_read::test_starts(root)
 }
 
 /// Record an uncertain goal decision for this checkout, for host tests.
@@ -2802,6 +2804,10 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 _ => app.tickets.work_items.close(context),
             };
             accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
+        }
+        "ticket_work_items_read_retry" => {
+            let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+            app.tickets.work_items.retry_read(context).map_err(|error| error.details().to_string())
         }
         _ if app.tickets.work_items.snapshot().is_some() => Err("the Work Items view is read-only".into()),
         _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),

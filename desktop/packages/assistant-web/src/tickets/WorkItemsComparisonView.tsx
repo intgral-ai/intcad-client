@@ -30,6 +30,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     return () => window.removeEventListener('keydown', escape);
   }, [context, comparison, thirdEditor]);
   const retryRead = { run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
+  const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context }) };
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
@@ -55,7 +56,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </Button>
         </div>
       </header>
-      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} /></div>
+      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {error && <ErrorNotice error={error} words={words} context={context} retry={retryRead} />}
         {error && identity && <GitIdentity context={context} words={words} />}
