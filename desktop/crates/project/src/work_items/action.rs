@@ -1707,7 +1707,7 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
     }
     let entries = git.blocking_status()?;
     let head = git.resolve("HEAD")?;
-    let manifest_json = head_manifest_json_designs(git, &head);
+    let manifest_json = head_manifest_json_designs(git, &head)?;
     let limit = solidcraft_io::limits::Kind::Design.limit();
     let mut paths = std::collections::BTreeSet::new();
     for entry in entries {
@@ -1745,38 +1745,36 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
 
 /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
 /// never read here: what Record now offers is what the committed project declared.
-fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
-    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-    // Check the object size before loading it. The manifest only decides which tracked JSON
-    // designs Record now may list; an oversized one lists nothing.
-    let spec = format!("{head}:.intcad/project.toml");
-    let size = git.output(&["cat-file", "-s", &spec]).ok().filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok());
-    let Some(size) = size else {
-        return std::collections::BTreeSet::new();
+fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections::BTreeSet<String>, GitError> {
+    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+    const MANIFEST: &str = ".intcad/project.toml";
+    // `tree_entry` distinguishes an absent manifest (no JSON designs by declaration) from a
+    // failed read, which must stay a typed error rather than look like “none”.
+    let Some((_mode, _blob)) = git.tree_entry(head, MANIFEST)? else {
+        return Ok(std::collections::BTreeSet::new());
     };
-    if size > MAX_MANIFEST_BYTES {
+    let Some(bytes) = git.blob(head, MANIFEST)? else {
+        return Err(GitError::Repository(
+            "the committed project manifest could not be read".into(),
+        ));
+    };
+    if bytes.len() > MAX_MANIFEST_BYTES {
         eprintln!(
-            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {size} bytes is over the 1 MiB manifest limit"
+            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {} bytes is over the 1 MiB manifest limit",
+            bytes.len()
         );
-        return std::collections::BTreeSet::new();
-    }
-    let Ok(Some(bytes)) = git.blob(head, ".intcad/project.toml") else {
-        return std::collections::BTreeSet::new();
-    };
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     }
     let Ok(text) = std::str::from_utf8(&bytes) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
     let Some(designs) = value.get("designs").and_then(toml::Value::as_array) else {
-        return std::collections::BTreeSet::new();
+        return Ok(std::collections::BTreeSet::new());
     };
-    designs
+    Ok(designs
         .iter()
         .filter_map(toml::Value::as_str)
         .filter(|path| safe_path(path).is_ok())
@@ -1785,7 +1783,7 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeS
                 .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
         })
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 /// Adopt the current bytes of exactly these paths through the same path as [`record_saved`].
@@ -7194,7 +7192,7 @@ pub(super) mod tests {
         git.text(&["commit", "-qm", "oversized manifest"]).unwrap();
         let head = git.resolve("HEAD").unwrap();
         assert!(
-            head_manifest_json_designs(&git, &head).is_empty(),
+            head_manifest_json_designs(&git, &head).unwrap().is_empty(),
             "an oversized manifest is refused before its blob is loaded"
         );
         std::fs::remove_dir_all(parent).unwrap();

@@ -250,8 +250,9 @@ impl WorkItems {
     /// Open a project and give every later read one bounded Git handle. Background readers use
     /// this so a hung command ends with a typed error instead of holding the owner slot forever.
     pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
-        let store = Self::open(root)?;
-        let git = store.git.bounded_reads(until, commands);
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let git = Git::open_bounded(project.root(), until, commands)?;
         Ok(Self { git })
     }
 

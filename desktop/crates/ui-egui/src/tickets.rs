@@ -520,14 +520,18 @@ fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// A checkout's installed files and the session identities that must reload before a save may
 /// trust those designs again.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone)]
 pub(crate) struct PendingReload {
     pub(crate) paths: Vec<String>,
     /// Path to the open session's uid when the write was admitted.
     pub(crate) sessions: BTreeMap<String, u64>,
+    /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
+    pub(crate) attempted: std::collections::BTreeSet<String>,
 }
 
 impl State {
-    /// Queue a checkout's installed files for a reload, coalescing with an earlier delivery.
+    /// Queue a checkout's installed files for a reload, replacing the sessions that predate
+    /// this install and clearing an earlier Keep for the same checkout.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn queue_reload_paths(
         &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
@@ -535,9 +539,12 @@ impl State {
         let root = canonical_root(root);
         let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
             paths: Vec::new(),
-            sessions,
+            sessions: BTreeMap::new(),
+            attempted: std::collections::BTreeSet::new(),
         });
+        entry.sessions = sessions;
         for path in paths {
+            entry.attempted.remove(&path);
             if !entry.paths.contains(&path) {
                 entry.paths.push(path);
             }
@@ -552,6 +559,7 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
     if paths.is_empty() {
         return;
     }
+    crate::file_tree::admit_reload_install(app, root);
     let sessions = crate::documents::open_sessions(app).into_iter().filter_map(|session| {
         let path = session.path.clone()?;
         intcad_project::path::relative_within(std::path::Path::new(&path), root)
@@ -592,7 +600,9 @@ fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool
         intcad_project::project::Project::locate(path)
             .or_else(|| path.parent().map(std::path::Path::to_path_buf))
     };
-    let target_project = target.and_then(project).or_else(|| app.tickets.root.clone());
+    let target_project = target.and_then(project)
+        .or_else(|| app.tickets.root.clone())
+        .or_else(|| app.file_tree.root.clone());
     let Some(target_project) = target_project else { return false };
     let target_project = canonical_root(&target_project);
     app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
@@ -610,12 +620,24 @@ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
 /// Whether an edit or file write at this exact destination is under an owner or pending reload.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
-    let Some(root) = work_items_running_owner(app) else { return false };
-    intcad_project::path::relative_within(path, &root).is_some()
+    if let Some(root) = work_items_running_owner(app)
+        && intcad_project::path::relative_within(path, &root).is_some()
+    {
+        return true;
+    }
+    pending_reload_owns(app, Some(path))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked_path(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_save_blocked(
+    _app: &SolveApp, _command: &str, _params: &serde_json::Value,
+) -> bool { false }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn work_items_running_owner(_app: &SolveApp) -> Option<std::path::PathBuf> { None }
@@ -1779,27 +1801,13 @@ pub(crate) fn session_update_blocker_error(
     target: &str,
 ) -> Option<intcad_project::work_items::PageError> {
     use intcad_project::work_items::{PageError, RefusalReason};
-    let git = match intcad_project::work_items::Git::open(root) {
-        Ok(git) => git,
-        // A probe that could not run is not evidence that the target is unrelated.
+    // One root-pinned command under a one-second deadline. A failed read is not evidence that
+    // the target is unrelated; detached or unborn HEAD is.
+    let current = match intcad_project::work_items::Git::checkout_symbolic_ref(root) {
+        Ok(Some(current)) => current,
+        Ok(None) => return None,
         Err(error) => return Some(PageError::of_git_read(&error)),
     };
-    // One bounded final probe (1 s / 1 command): a limited read must refuse, not mention "None".
-    let read = git.final_probe();
-    let output = match read.output(&["symbolic-ref", "--quiet", "HEAD"]) {
-        Ok(output) => output,
-        Err(error) => return Some(PageError::of_git_read(&error)),
-    };
-    match output.status.code() {
-        Some(0) => {}
-        // Detached or unborn checkout: no file of the target is checked out here.
-        Some(1) => return None,
-        _ => return Some(PageError::new(
-            intcad_project::work_items::Situation::Slow,
-            "the checkout could not be read; try again",
-        )),
-    }
-    let current = String::from_utf8_lossy(&output.stdout).trim_end().to_string();
     if current != target {
         return None;
     }
@@ -1830,28 +1838,37 @@ pub(crate) fn session_update_blocker_error(
     None
 }
 
-/// Reload open designs whose files a checked-out delivery installed, for the checkout that
-/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
 #[cfg(not(target_arch = "wasm32"))]
-fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _paths: &[String]) {
+fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
     let edit_pending = edit_in_flight(app);
     let editing = app.session.path.clone();
-    let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
+    let open: Vec<(String, bool, u64)> = crate::documents::open_sessions(app)
         .into_iter()
         .filter_map(|session| session.path.clone().map(|path| {
             let pending_edit = edit_pending && editing.as_deref()
                 .is_some_and(|editing| crate::documents::same_path(editing, &path));
-            (path, session.is_dirty() || pending_edit)
+            (path, session.is_dirty() || pending_edit, session.uid)
         }))
         .collect();
-    for (path, dirty) in open {
+    let mut still_open = std::collections::BTreeSet::new();
+    for (path, dirty, uid) in open {
         if intcad_project::path::relative_within(std::path::Path::new(&path), root).is_none() {
             continue;
         }
+        still_open.insert(path.clone());
         if crate::file_tree::reload_kept(app, &path)
             || crate::file_tree::reload_queued(app, &path)
             || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
         {
+            continue;
+        }
+        // Only the session admitted with this install needs a reload. A clean sibling that
+        // already got its new uid must not be closed and reopened on every tick.
+        if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
+            continue;
+        }
+        if entry.sessions.get(&path).is_none() {
+            // Opened after the install: it already read the installed bytes.
             continue;
         }
         if std::path::Path::new(&path).is_file() {
@@ -1862,6 +1879,38 @@ fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _p
             crate::documents::close_paths(app, std::slice::from_ref(&path));
         }
     }
+    // A tab the reload closed disappeared. If the person did not close it, try once to reopen
+    // the installed file; a second failure keeps the guard and asks for an explicit reopen.
+    for path in entry.paths.clone() {
+        if !entry.sessions.contains_key(&path)
+            || still_open.contains(&path)
+            || crate::file_tree::reload_kept(app, &path)
+            || crate::file_tree::reload_was_closed(app, &path)
+            || crate::file_tree::reload_queued(app, &path)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
+            || !std::path::Path::new(&path).is_file()
+        {
+            continue;
+        }
+        if entry.attempted.contains(&path) {
+            continue;
+        }
+        entry.attempted.insert(path.clone());
+        app.set_status(crate::i18n::format("ui.work_items_reload_failed", &[]), true);
+        crate::file_load::begin(app, &path, false);
+    }
+}
+
+/// Reload open designs whose files a checked-out delivery installed, for the checkout that
+/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, paths: &[String]) {
+    let mut entry = PendingReload {
+        paths: paths.to_vec(),
+        sessions: BTreeMap::new(),
+        attempted: std::collections::BTreeSet::new(),
+    };
+    reload_after_delivery_entry(app, root, &mut entry);
 }
 
 /// Whether every open design in `root` already reflects the installed bytes, or its person
@@ -1873,26 +1922,26 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
     }) {
         return false;
     }
-    crate::documents::open_sessions(app).into_iter().all(|session| {
-        let Some(path) = session.path.as_deref() else { return true };
-        if intcad_project::path::relative_within(std::path::Path::new(path), root).is_none() {
-            return true;
+    let open: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| {
+            let path = session.path.clone()?;
+            intcad_project::path::relative_within(std::path::Path::new(&path), root)
+                .map(|_| (path, session.uid))
+        })
+        .collect();
+    for (path, admitted_uid) in &entry.sessions {
+        if crate::file_tree::reload_kept(app, path) || crate::file_tree::reload_was_closed(app, path) {
+            continue;
         }
-        if crate::file_tree::reload_kept(app, path) {
-            return true;
+        match open.get(path) {
+            Some(uid) if uid == admitted_uid => return false,
+            Some(_) => {}
+            // Absence is not success: a reload that closed the tab and failed stays guarded
+            // until the person explicitly closes or reopens the design.
+            None => return false,
         }
-        let Some(admitted_uid) = entry.sessions.get(path) else {
-            // Opened after the install, so its bytes already came from the installed file.
-            return true;
-        };
-        if session.uid == *admitted_uid {
-            // The model that existed when the install was admitted has not reloaded yet.
-            return false;
-        }
-        std::path::Path::new(path).is_file()
-            && !crate::file_tree::reload_queued(app, path)
-            && !app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, path))
-    })
+    }
+    true
 }
 
 /// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
@@ -1901,7 +1950,7 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
 fn settle_pending_reloads(app: &mut SolveApp) {
     let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
         .map(|(root, entry)| (root.clone(), PendingReload {
-            paths: entry.paths.clone(), sessions: entry.sessions.clone(),
+            paths: entry.paths.clone(), sessions: entry.sessions.clone(), attempted: entry.attempted.clone(),
         }))
         .collect();
     for (root, entry) in roots {
@@ -1958,6 +2007,19 @@ pub fn test_open_design(app: &mut SolveApp, path: &std::path::Path) {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
     work_items_edit_blocked_path(app, path)
+}
+
+/// Whether the save gate would refuse this command, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    work_items_save_blocked(app, command, params)
+}
+
+/// Session, cached project, file-tree folder and pending reload roots, for host diagnostics.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_diagnostic(app: &SolveApp) -> (Option<String>, Option<std::path::PathBuf>, Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    (app.session.path.clone(), app.tickets.root.clone(), app.file_tree.root.clone(),
+        app.tickets.pending_reloads.keys().cloned().collect())
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -2035,8 +2097,11 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
 pub fn tick(app: &mut SolveApp) {
     if let Some(root) = root(app) {
         let key = canonical_root(&root);
-        if let Some(paths) = app.tickets.pending_reloads.get(&key).map(|entry| entry.paths.clone()) {
-            reload_after_delivery_for_root(app, &key, &paths);
+        if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+            reload_after_delivery_entry(app, &key, &mut entry);
+            if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+                current.attempted = entry.attempted;
+            }
         }
     }
     settle_pending_reloads(app);

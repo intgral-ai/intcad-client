@@ -312,8 +312,11 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, height: f32) {
         match editing_row(ui, draft, depth) {
             Edited::Commit => {
                 edit_finished = true;
+                let target = draft.parent.join(&draft.name);
+                let blocked = draft.kind != crate::file_tree::EditKind::Folder
+                    && crate::tickets::work_items_edit_blocked_path(app, &target);
                 app.file_tree.editing = edit.take();
-                if crate::tickets::work_items_edit_blocked(app) {
+                if blocked {
                     // A publication or recovery owns this checkout; creating or renaming a design
                     // file would race its installed bytes. The draft stays for another try.
                     let mut draft = app.file_tree.editing.take().expect("committed edit draft");

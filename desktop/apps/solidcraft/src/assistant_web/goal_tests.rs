@@ -754,6 +754,12 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec![path.clone()] },
     ]);
+    // The tab opened between installs is explicitly closed by the person; that explicit
+    // decision must settle its side while Box's install-2 prompt still requires an answer.
+    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(goal.root.join("Other.sc").to_string_lossy().as_ref()))
+        .expect("the intervening tab is open");
+    ui::documents::close(&mut goal.app, other_index, true);
     ui::tickets::tick(&mut goal.app);
     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
         "install 2 was not guarded after install 1's Keep");
@@ -782,7 +788,14 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
     let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
+    // Measure the inactive clean sibling; dirty the active Box tab instead.
+    ui::documents::switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let sibling = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
+        .expect("the clean sibling is open");
+    assert!(!sibling.is_dirty(), "the measured sibling must start clean");
     write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec![path.clone()] },
@@ -794,6 +807,8 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
         assert!(Instant::now() < until, "the clean sibling did not reload");
         std::thread::yield_now();
     }
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "the dirty Box prompt is the only outstanding question");
     let sibling_uid = ui::documents::open_sessions(&goal.app).into_iter()
         .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
         .map(|session| session.uid)
@@ -834,11 +849,21 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
     }
     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
         "a failed load was treated as a successful reload because the tab was absent");
-    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
-        "a save was allowed over the installed bytes after the reload failed");
+    let installed = path.to_string_lossy().into_owned();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": installed, "overwrite": true})),
+        "Save As overwrote the installed bytes after the reload failed");
+    // One automatic retry is allowed, then the guard stays until the person reopens it.
+    ui::tickets::tick(&mut goal.app);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the retrying load never ended");
+        std::thread::yield_now();
+    }
     ui::tickets::tick(&mut goal.app);
     goal.app.logic(&goal.ctx);
     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
     std::fs::set_permissions(&path, original_mode).unwrap();
     ui::tickets::test_open_design(&mut goal.app, &path);
     while !goal.app.file_load.idle() {

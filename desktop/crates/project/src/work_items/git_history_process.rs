@@ -200,12 +200,29 @@ impl<Out: Read, Err: Read> RefOutput<'_, Out, Err> {
 
 #[cfg(any(unix, windows))]
 pub(super) fn capture_history_output(command: &mut Command, cap: usize, until: Instant) -> Result<Output, GitError> {
+    capture_history_io(command, None, cap, until)
+}
+
+#[cfg(any(unix, windows))]
+pub(super) fn capture_history_output_stdin(
+    command: &mut Command, input: &[u8], cap: usize, until: Instant,
+) -> Result<Output, GitError> {
+    capture_history_io(command, Some(input), cap, until)
+}
+
+#[cfg(any(unix, windows))]
+fn capture_history_io(
+    command: &mut Command, input: Option<&[u8]>, cap: usize, until: Instant,
+) -> Result<Output, GitError> {
     let io_error = |error| GitError::Repository(format!("could not read local Git history: {error}"));
     if Instant::now() >= until || REAPING.load(Ordering::Acquire) != 0 {
         return Err(GitError::ReadLimited);
     }
     let containment = platform::Containment::prepare(command).map_err(io_error)?;
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = containment.spawn(command).map_err(io_error)?;
     let result = (|| {
         let mut out_pipe = platform::prepare_pipe(child.stdout.take().expect("history stdout was piped")).map_err(io_error)?;
@@ -214,6 +231,10 @@ pub(super) fn capture_history_output(command: &mut Command, cap: usize, until: I
             io::ErrorKind::TimedOut => GitError::ReadLimited,
             _ => io_error(error),
         })?;
+        if let Some(input) = input {
+            let stdin = child.stdin.take().expect("history stdin was piped");
+            drop(write_request(stdin, input, until)?);
+        }
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let (mut out_eof, mut err_eof) = (false, false);
@@ -358,6 +379,13 @@ mod platform {
 
 #[cfg(not(any(unix, windows)))]
 pub(super) fn capture_history_output(_: &mut Command, _: usize, _: Instant) -> Result<Output, GitError> {
+    Err(GitError::Repository("bounded Git history is not available on this platform".into()))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn capture_history_output_stdin(
+    _: &mut Command, _: &[u8], _: usize, _: Instant,
+) -> Result<Output, GitError> {
     Err(GitError::Repository("bounded Git history is not available on this platform".into()))
 }
 

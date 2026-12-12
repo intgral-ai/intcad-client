@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::git_history_process::{bounded_ref_transaction, capture_history_output};
+use super::git_history_process::{bounded_ref_transaction, capture_history_output, capture_history_output_stdin};
 
 /// A Git command that did not succeed, or Git that is not installed.
 #[derive(Debug)]
@@ -185,6 +185,53 @@ struct HistoryBudget {
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
+fn new_history_budget(until: Instant, commands: usize, command_time: Duration) -> Arc<Mutex<HistoryBudget>> {
+    Arc::new(Mutex::new(HistoryBudget {
+        until,
+        commands,
+        bytes: 16 * HISTORY_COMMAND_BYTES,
+        command_time,
+        #[cfg(any(test, feature = "test-support"))]
+        simulated: Duration::ZERO,
+    }))
+}
+
+/// One command charged to an already-created allowance, shared by startup probes and later reads.
+fn budget_output<S: AsRef<OsStr>>(
+    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
+) -> Result<Output, GitError> {
+    let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+    budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let cost = test_spawn_cost();
+        if !cost.is_zero() {
+            budget.simulated += cost;
+            if Instant::now() + budget.simulated >= budget.until {
+                return Err(GitError::ReadLimited);
+            }
+        }
+    }
+    let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
+    let until = budget.until.min(Instant::now() + budget.command_time);
+    note_budgeted_spawn();
+    let output = bounded_history_output(directory, args, cap, until)?;
+    budget.bytes -= output.stdout.len() + output.stderr.len();
+    Ok(output)
+}
+
+/// A bounded startup path probe, trimmed and canonicalized.
+fn bounded_text_path<S: AsRef<OsStr>>(
+    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
+) -> Result<PathBuf, GitError> {
+    let output = budget_output(budget, directory, args)?;
+    if !output.status.success() {
+        return Err(git_failed(display_command(args), &output));
+    }
+    canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))
+}
+
+
 // Tests count every Git spawn and can charge a simulated spawn cost, matching the measured
 // 95–207 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see each
 // other's fake clock.
@@ -330,8 +377,52 @@ impl Git {
     /// Open a project with one bounded allowance covering version discovery and both root
     /// probes, so a hung startup cannot outlive the background read budget.
     pub fn open_bounded(root: &Path, until: Instant, commands: usize) -> Result<Self, GitError> {
-        let _ = (until, commands);
-        Self::open(root)
+        let root = canonical(root)?;
+        let budget = new_history_budget(until, commands, until.saturating_duration_since(Instant::now()));
+        let version_output = budget_output(&budget, &root, &["version"])?;
+        let version = require_version(version_from_output(&version_output)?)?;
+        let toplevel = bounded_text_path(&budget, &root, &["rev-parse", "--show-toplevel"])?;
+        if toplevel != root {
+            return Err(GitError::Repository(format!(
+                "`{}` is not the root of its Git repository (`{}` is); create the project at the repository root or use a separate repository",
+                root.display(),
+                toplevel.display()
+            )));
+        }
+        let git_dir = bounded_text_path(&budget, &root, &["rev-parse", "--absolute-git-dir"])?;
+        Ok(Self {
+            root,
+            toplevel,
+            git_dir,
+            version,
+            index: None,
+            exact_local_objects: true,
+            history_budget: Some(budget),
+            facts: RepoFacts::default(),
+        })
+    }
+
+    /// The symbolic `HEAD` of this exact checkout, with no parent-repository discovery and one
+    /// command under a one-second deadline. `Ok(None)` is a detached or unborn checkout; any read
+    /// failure is an error, never “unrelated”.
+    pub fn checkout_symbolic_ref(root: &Path) -> Result<Option<String>, GitError> {
+        let root = canonical(root)?;
+        let metadata = std::fs::symlink_metadata(root.join(".git")).map_err(|_| {
+            GitError::Repository(format!("no Git directory at `{}`", root.display()))
+        })?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(GitError::Repository(format!("`{}` has no usable Git directory", root.display())));
+        }
+        let mut command = git_command(&root, None, true)?;
+        command.args(["symbolic-ref", "--quiet", "HEAD"]);
+        let output = capture_history_output(
+            &mut command, HISTORY_COMMAND_BYTES, Instant::now() + HISTORY_COMMAND_TIME,
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim_end().to_string())),
+            Some(1) => Ok(None),
+            _ => Err(git_failed("symbolic-ref", &output)),
+        }
     }
 
     /// The root Work Items treats as the project.
@@ -461,6 +552,29 @@ impl Git {
         args: &[S],
         input: &[u8],
     ) -> Result<Output, GitError> {
+        if let Some(budget) = &self.history_budget {
+            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let cost = test_spawn_cost();
+                if !cost.is_zero() {
+                    budget.simulated += cost;
+                    if Instant::now() + budget.simulated >= budget.until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+            }
+            if input.len() > budget.bytes {
+                return Err(GitError::ReadLimited);
+            }
+            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
+            let until = budget.until.min(Instant::now() + budget.command_time);
+            note_budgeted_spawn();
+            let output = bounded_history_output_stdin(&self.toplevel, args, input, cap, until)?;
+            budget.bytes = budget.bytes.saturating_sub(input.len() + output.stdout.len() + output.stderr.len());
+            return Ok(output);
+        }
         run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
     }
 
@@ -521,14 +635,7 @@ impl Git {
 
     fn bounded_reads_with_command_time(&self, until: Instant, commands: usize, command_time: Duration) -> Self {
         let mut git = self.operation().exact_local_objects();
-        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
-            until,
-            commands,
-            bytes: 16 * HISTORY_COMMAND_BYTES,
-            command_time,
-            #[cfg(any(test, feature = "test-support"))]
-            simulated: Duration::ZERO,
-        })));
+        git.history_budget = Some(new_history_budget(until, commands, command_time));
         git
     }
 
@@ -1549,6 +1656,10 @@ pub fn version() -> Result<Version, GitError> {
         .env("LC_ALL", "C")
         .output()
         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    version_from_output(&output)
+}
+
+fn version_from_output(output: &Output) -> Result<Version, GitError> {
     if !output.status.success() {
         return Err(GitError::Unavailable("`git version` failed".into()));
     }
@@ -1629,6 +1740,18 @@ fn run_git_with<S: AsRef<OsStr>>(
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
+    let mut command = bounded_history_command(directory, args)?;
+    capture_history_output(&mut command, cap, until)
+}
+
+fn bounded_history_output_stdin<S: AsRef<OsStr>>(
+    directory: &Path, args: &[S], input: &[u8], cap: usize, until: Instant,
+) -> Result<Output, GitError> {
+    let mut command = bounded_history_command(directory, args)?;
+    capture_history_output_stdin(&mut command, input, cap, until)
+}
+
+fn bounded_history_command<S: AsRef<OsStr>>(directory: &Path, args: &[S]) -> Result<Command, GitError> {
     let mut command = git_command(directory, None, true)?;
     command
         // Do not invoke signature verification, transport helpers (even on old Git),
@@ -1648,7 +1771,7 @@ fn bounded_history_output<S: AsRef<OsStr>>(
         }
         _ => { command.args(args); }
     }
-    capture_history_output(&mut command, cap, until)
+    Ok(command)
 }
 
 /// A private temporary index path in the ordinary spelling. `GIT_INDEX_FILE` with a `\\?\`
