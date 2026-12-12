@@ -1056,7 +1056,7 @@ mod tests {
             target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
             receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
             actor: "actor".into(), operation: DeliveryChange::Undo,
-            trailers: super::super::Actor::person("actor").unwrap().trailers(),
+            trailers: super::super::Actor::human("actor").unwrap().trailers(),
         };
         let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
         assert!(prepared.commit.is_some(), "the undo prepares a real commit");
@@ -1221,7 +1221,7 @@ mod tests {
             target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
             receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
             actor: "actor".into(), operation: DeliveryChange::Undo,
-            trailers: super::super::Actor::person("actor").unwrap().trailers(),
+            trailers: super::super::Actor::human("actor").unwrap().trailers(),
         };
         let review = preview(&git, &request).unwrap();
         super::super::git::reset_test_spawn_count();
