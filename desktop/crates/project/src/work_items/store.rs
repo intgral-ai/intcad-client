@@ -1442,8 +1442,8 @@ impl WorkItems {
             });
         }
         let path = Item::path(id);
-        let before_bytes = self
-            .git
+        let exact_git = self.git.clone().exact_local_objects();
+        let before_bytes = exact_git
             .blob(&tip, &path)?
             .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
         let mut item = format::parse_item(&before_bytes)?;
@@ -1481,12 +1481,46 @@ impl WorkItems {
                 "that alternative is not in this decision".into(),
             ));
         };
+        // The caller displays the replace-affected view. The exact object view above decides
+        // what is recorded; a different candidate/review identity means the person did not see
+        // the alternative that would be written, so fail closed and record nothing.
+        let displayed_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| {
+                StoreError::Refused(
+                    "the decision cannot be read consistently; reload it before recording".into(),
+                )
+            })?;
+        if displayed_bytes != before_bytes {
+            let displayed = kinds::decision(&displayed_bytes).map_err(|_| {
+                StoreError::Refused(
+                    "the decision cannot be read consistently; reload it before recording".into(),
+                )
+            })?;
+            let Some(displayed) = displayed
+                .alternatives
+                .iter()
+                .find(|candidate| candidate.id == alternative)
+            else {
+                return Err(StoreError::Refused(
+                    "the decision's alternative changed; reload it before recording".into(),
+                ));
+            };
+            if (displayed.candidate.clone(), displayed.review.clone())
+                != (chosen.candidate.clone(), chosen.review.clone())
+            {
+                return Err(StoreError::Refused(
+                    "the decision's alternative changed; reload it before recording".into(),
+                ));
+            }
+        }
         if let Some(review_id) = &chosen.review {
             format::safe_id(review_id)?;
-            let review = super::deliver::read_review_record(&self.git, review_id)
+            let review = super::deliver::read_review_record(&exact_git, review_id)
                 .map_err(|error| StoreError::Refused(error.to_string()))?;
             if chosen.candidate.as_deref() != Some(review.commit.as_str())
-                || review.tree != self.git.commit_tree(&review.commit)?
+                || review.tree != exact_git.commit_tree(&review.commit)?
             {
                 return Err(StoreError::Refused(
                     "the frozen review alternative no longer matches its candidate".into(),
@@ -1518,7 +1552,7 @@ impl WorkItems {
         }
         if let Some(waiver) = &waive {
             let tree = if let Some(review_id) = &chosen.review {
-                super::deliver::read_review_record(&self.git, review_id)
+                super::deliver::read_review_record(&exact_git, review_id)
                     .map_err(|error| StoreError::Refused(error.to_string()))?
                     .tree
             } else {
@@ -1527,8 +1561,8 @@ impl WorkItems {
                         "a waiver needs an alternative with a candidate".into(),
                     ));
                 };
-                match self.git.object_kind(candidate)?.as_deref() {
-                    Some("commit") => self.git.commit_tree(candidate)?,
+                match exact_git.object_kind(candidate)?.as_deref() {
+                    Some("commit") => exact_git.commit_tree(candidate)?,
                     _ => {
                         return Err(StoreError::Refused(
                             "the waiver must name the chosen candidate's tree".into(),
@@ -1590,7 +1624,7 @@ impl WorkItems {
         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
         #[cfg(test)]
         test_hooks::before_checked_commit();
-        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+        commit_reviewed(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message)
     }
 
     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
