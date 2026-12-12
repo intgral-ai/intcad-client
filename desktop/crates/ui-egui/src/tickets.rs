@@ -1429,6 +1429,7 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
 
 /// The typed form of the same guard, so the page can show a closed-set summary that names one
 /// design file where the guard already knows it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn session_update_blocker_error(
     app: &SolveApp,
     root: &std::path::Path,
