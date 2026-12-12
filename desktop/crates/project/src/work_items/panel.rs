@@ -697,9 +697,7 @@ impl Panel {
             return Err(DeliveryChangeOutcome::Stale);
         }
         self.pending_delivery_confirmation = None;
-        if let Err(outcome) = self.delivery_change_live(host, &request) {
-            return Err(outcome);
-        }
+        self.delivery_change_live(host, &request)?;
         let Some(store) = &self.store else {
             return Err(delivery_change::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"));
         };
