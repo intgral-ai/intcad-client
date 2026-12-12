@@ -827,7 +827,7 @@ fn confirming_carries_the_definition_to_the_linked_goal() {
     );
     assert_eq!(
         message(&git, &confirmed.requirement.commit),
-        format!("Work Items: confirm requirement\n\n{}", human().trailers())
+        format!("Work Items: confirm requirement\n\n{}", human().trailers().trim_end())
     );
     let bytes = git
         .blob(&confirmed.requirement.commit, &requirement_path)
@@ -856,7 +856,7 @@ fn confirming_carries_the_definition_to_the_linked_goal() {
         format!(
             "Work Items: carry confirmed requirement {}\n\n{}",
             requirement.item.id,
-            human().trailers()
+            human().trailers().trim_end()
         )
     );
     assert_eq!(
@@ -957,7 +957,7 @@ fn linking_a_confirmed_requirement_carries_it_at_once() {
     );
     assert_eq!(
         message(&git, &link.commit),
-        format!("Work Items: link requirement\n\n{}", agent().trailers())
+        format!("Work Items: link requirement\n\n{}", agent().trailers().trim_end())
     );
     let goal_bytes = git
         .blob(&link.commit, &Item::path(&goal.item.id))

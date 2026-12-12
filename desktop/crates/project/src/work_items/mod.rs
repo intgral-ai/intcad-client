@@ -58,7 +58,7 @@ pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;
 pub use panel_definition::MAX_VOLUME_MM3;
-pub use store::{CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
+pub use store::{Confirmed, CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
 pub use transport::{Publish, PublishReport};
 
 /// Why a Work Items operation was refused.

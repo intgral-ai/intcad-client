@@ -19,6 +19,9 @@ use super::policy::{self, Change, KIND_CHANGE, Refusal};
 /// The core members an item definition writes, which a draft's extension map must not set.
 const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
 
+/// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
+type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
+
 /// Why the store refused an operation.
 #[derive(Debug)]
 pub enum StoreError {
@@ -244,6 +247,18 @@ pub struct Commit {
     pub commit: String,
     pub tree: String,
     pub recorded: bool,
+}
+
+/// A confirmed requirement and the goal branches that received its definition.
+///
+/// `carried` holds one commit for each goal branch this call updated. `skipped` names every
+/// linked goal the confirmation could not update, with the reason, so no goal is ignored
+/// silently; a goal that moved can be carried again with [`WorkItems::carry_requirement`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirmed {
+    pub requirement: Commit,
+    pub carried: Vec<Commit>,
+    pub skipped: Vec<(String, String)>,
 }
 
 /// A Work Items store over one repository. Cheap to reopen; no index is cached.
@@ -1062,6 +1077,281 @@ impl WorkItems {
         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(bytes))], &message)
     }
 
+    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
+    /// every local goal branch whose definition links `requires` to it.
+    ///
+    /// The confirmation is one compare-and-swap commit on the requirement's reviewed tip. Each
+    /// linked goal gets one commit with the same compare-and-swap rule. A goal that moved while
+    /// the confirmation was being written is reported in [`Confirmed::skipped`] and can be
+    /// carried again with [`Self::carry_requirement`]; the confirmation itself stays committed.
+    pub fn confirm_requirement(
+        &self,
+        actor: &Actor,
+        id: &str,
+        seen: &str,
+    ) -> Result<Confirmed, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(id);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let mut spec = kinds::requirement(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        if spec.state == kinds::RequirementState::Confirmed {
+            return Err(StoreError::Refused(
+                "this requirement is already confirmed".into(),
+            ));
+        }
+        policy::authorize(actor, &Change::ConfirmRequirement { before: &before_bytes })?;
+        spec.state = kinds::RequirementState::Confirmed;
+        spec.confirmed_by = Some(actor.account.clone());
+        kinds::set_requirement(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        // The serialized bytes are authoritative: policy and the commit never see a different
+        // definition than the one the confirmation built.
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let message = format!("Work Items: confirm requirement\n\n{}", actor.trailers());
+        let requirement = self.commit_on_reviewed_tip(
+            &ref_name,
+            &tip,
+            &[(path.clone(), Some(after_bytes))],
+            &message,
+        )?;
+        let confirmed_bytes = self
+            .git
+            .blob(&requirement.commit, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {}", requirement.commit)))?;
+        let (goals, mut skipped) = self.linked_local_goals(id)?;
+        let mut carried = Vec::new();
+        for (goal, goal_tip) in goals {
+            match self.carry_on_tip(actor, &goal, &goal_tip, id, &confirmed_bytes) {
+                Ok(commit) if commit.recorded => carried.push(commit),
+                Ok(_) => {}
+                Err(StoreError::Conflict { .. }) => {
+                    skipped.push((goal, "the goal changed; carry again".into()));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Confirmed {
+            requirement,
+            carried,
+            skipped,
+        })
+    }
+
+    /// Copy an already confirmed requirement's exact definition onto one goal branch whose
+    /// definition links `requires` to it. Either actor may carry; the commit names the actor.
+    /// A goal that already holds those exact bytes makes no commit and returns its existing tip
+    /// with `recorded: false`.
+    pub fn carry_requirement(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        requirement: &str,
+        seen_goal: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        format::safe_id(requirement)?;
+        let goal_ref = task_ref(goal);
+        let Some(goal_tip) = self.git.ref_target(&goal_ref)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen_goal != goal_tip {
+            return Err(StoreError::Conflict {
+                ref_name: goal_ref,
+                expected: seen_goal.into(),
+                found: goal_tip,
+            });
+        }
+        let goal_path = Item::path(goal);
+        let goal_bytes = self
+            .git
+            .blob(&goal_tip, &goal_path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {goal_tip}")))?;
+        let goal_item = format::parse_item(&goal_bytes)?;
+        if goal_item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if goal_item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        kinds::goal(&goal_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        if !goal_item
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement)
+        {
+            return Err(StoreError::Refused(
+                "this goal does not require that requirement".into(),
+            ));
+        }
+        let requirement_ref = task_ref(requirement);
+        let Some(requirement_tip) = self.git.ref_target(&requirement_ref)? else {
+            return Err(StoreError::Missing(requirement.into()));
+        };
+        let bytes = self
+            .git
+            .blob(&requirement_tip, &Item::path(requirement))?
+            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {requirement_tip}")))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != requirement {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let spec = kinds::requirement(&bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        if spec.state != kinds::RequirementState::Confirmed {
+            return Err(StoreError::Refused(
+                "this requirement is not confirmed".into(),
+            ));
+        }
+        self.carry_on_tip(actor, goal, &goal_tip, requirement, &bytes)
+    }
+
+    /// Add a `requires` link from a goal to a requirement. Both actors may add links. When the
+    /// requirement is already confirmed, its exact definition is carried in the same commit.
+    pub fn link_requirement(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        requirement: &str,
+        seen_goal: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        format::safe_id(requirement)?;
+        let goal_ref = task_ref(goal);
+        let Some(goal_tip) = self.git.ref_target(&goal_ref)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen_goal != goal_tip {
+            return Err(StoreError::Conflict {
+                ref_name: goal_ref,
+                expected: seen_goal.into(),
+                found: goal_tip,
+            });
+        }
+        let goal_path = Item::path(goal);
+        let goal_bytes = self
+            .git
+            .blob(&goal_tip, &goal_path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {goal_tip}")))?;
+        let mut goal_item = format::parse_item(&goal_bytes)?;
+        if goal_item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if goal_item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        if goal_item
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement)
+        {
+            return Err(StoreError::Refused(
+                "this goal already requires that requirement".into(),
+            ));
+        }
+        let requirement_ref = task_ref(requirement);
+        let Some(requirement_tip) = self.git.ref_target(&requirement_ref)? else {
+            return Err(StoreError::Missing(requirement.into()));
+        };
+        let requirement_bytes = self
+            .git
+            .blob(&requirement_tip, &Item::path(requirement))?
+            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {requirement_tip}")))?;
+        let requirement_item = format::parse_item(&requirement_bytes)?;
+        if requirement_item.id != requirement {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if requirement_item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let spec = kinds::requirement(&requirement_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        goal_item.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.into(),
+            extra: Map::new(),
+        });
+        let after_bytes = format::item_bytes(&goal_item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        policy::authorize(
+            actor,
+            &Change::Edit {
+                before: &goal_bytes,
+                after: &after_bytes,
+            },
+        )?;
+        let mut changes = vec![(goal_path, Some(after_bytes))];
+        if spec.state == kinds::RequirementState::Confirmed {
+            changes.push((Item::path(requirement), Some(requirement_bytes)));
+        }
+        let message = format!("Work Items: link requirement\n\n{}", actor.trailers());
+        self.commit_on_reviewed_tip(&goal_ref, &goal_tip, &changes, &message)
+    }
+
     /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
     /// moved while the caller read and authorized those bytes is the store's existing conflict,
     /// with the reviewed tip as the expected revision. Later attributed writes reuse this.
@@ -1101,6 +1391,75 @@ impl WorkItems {
             tree: result.tree,
             recorded: result.recorded,
         })
+    }
+
+    /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
+    /// tip it was read at. A goal whose typed members are malformed is reported instead of
+    /// being carried: nothing about it is silently ignored.
+    fn linked_local_goals(
+        &self,
+        requirement: &str,
+    ) -> Result<LinkedGoals, StoreError> {
+        let mut goals = Vec::new();
+        let mut skipped = Vec::new();
+        for discovery in self.discover()? {
+            for found in &discovery.found {
+                if found.source != Source::Local {
+                    continue;
+                }
+                let Some(item) = &found.item else {
+                    continue;
+                };
+                if item.kind != "goal" {
+                    continue;
+                }
+                if !item
+                    .links
+                    .iter()
+                    .any(|link| link.rel == "requires" && link.id == requirement)
+                {
+                    continue;
+                }
+                let path = Item::path(&discovery.id);
+                let bytes = self
+                    .git
+                    .blob(&found.tip, &path)?
+                    .ok_or_else(|| StoreError::Missing(format!("{} at {}", discovery.id, found.tip)))?;
+                if let Err(error) = kinds::goal(&bytes) {
+                    skipped.push((
+                        discovery.id.clone(),
+                        format!("the goal definition is malformed: {error}"),
+                    ));
+                    continue;
+                }
+                goals.push((discovery.id.clone(), found.tip.clone()));
+            }
+        }
+        Ok((goals, skipped))
+    }
+
+    /// One carry commit on a goal branch, compare-and-swap against the tip whose definition was
+    /// read. The bytes are copied verbatim; a goal that already holds them records nothing.
+    fn carry_on_tip(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        goal_tip: &str,
+        requirement: &str,
+        bytes: &[u8],
+    ) -> Result<Commit, StoreError> {
+        let message = format!(
+            "Work Items: carry confirmed requirement {requirement}\n\n{}",
+            actor.trailers()
+        );
+        #[cfg(test)]
+        test_hooks::before_carry_commit();
+        self.commit_on_reviewed_tip(
+            &task_ref(goal),
+            goal_tip,
+            &[(Item::path(requirement), Some(bytes.to_vec()))],
+            &message,
+        )
     }
 
     /// `refs/heads/task/<id>` for a new or existing item.
@@ -1228,6 +1587,7 @@ pub(crate) mod test_hooks {
 
     thread_local! {
         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
     /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
@@ -1235,8 +1595,20 @@ pub(crate) mod test_hooks {
         BEFORE_CHECKED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
     }
 
+    /// Run once, immediately before one carry commit in [`super::WorkItems::carry_on_tip`].
+    pub fn set_before_carry_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CARRY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
     pub(super) fn before_checked_commit() {
         let hook = BEFORE_CHECKED_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn before_carry_commit() {
+        let hook = BEFORE_CARRY_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
             hook();
         }
