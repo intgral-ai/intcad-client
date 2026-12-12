@@ -5,12 +5,44 @@
 //! history. Nothing is written until the person confirms. When Git has no identity, the name and
 //! email typed here are written into the repository's own configuration only; the same form is
 //! opened as "Set Git name and email" from the Work Items view, including when a baseline exists.
+//!
+//! A refused preview or a failed confirmation shows a short, translated explanation and the next
+//! action. The raw diagnostic stays in a collapsed, copyable **Technical details** section, and
+//! the folder and the typed name and email are kept. A confirmation that failed after it could
+//! write is never taken to have changed nothing: writes stay disabled until [`Baseline::reload`]
+//! reads the project back. When Git cannot run, the step explains how to install it; on Windows
+//! it offers the official Git for Windows site as a link that opens only when activated.
 
 use std::path::{Path, PathBuf};
 
 use intcad_project::work_items::{WorkItems, store::InitPlan};
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, ui_kit};
+
+/// The official Git for Windows site. Fixed here, never taken from an error or a setting, and
+/// opened only when the person activates the link; nothing is downloaded or installed for them.
+pub const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
+
+/// Whether a failed confirmation may have left the project changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Readback {
+    /// No confirmation failed after it could write.
+    #[default]
+    NotNeeded,
+    /// A confirmation failed after it could have written (a repository, the local identity,
+    /// objects or a ref). The preview may be stale: writes stay disabled until `reload`.
+    Required,
+    /// The project was read back after such a failure; the preview shows its current state.
+    Done,
+}
+
+/// What the body asked for this frame, applied after the window is drawn.
+enum Request {
+    /// Read the project again: "Check again" after a refused preview, or the readback after a
+    /// confirmation that may have written.
+    Reload,
+}
 
 /// A baseline that was created, as the step reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +76,10 @@ pub struct Baseline {
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
+    /// Whether the last failed confirmation requires reading the project back before a write.
+    pub readback: Readback,
+    /// Technical details is expanded. Every new failure starts collapsed.
+    details_open: bool,
 }
 
 impl Baseline {
@@ -61,6 +97,8 @@ impl Baseline {
             confirm_error: None,
             scroll_to_confirm_error: false,
             identity_mode: false,
+            readback: Readback::NotNeeded,
+            details_open: false,
         };
         baseline.reload();
         baseline
@@ -72,12 +110,15 @@ impl Baseline {
         baseline
     }
 
-    /// Read the plan again after a failed apply or a changed project, keeping what was typed.
-    fn reload(&mut self) {
+    /// Read the project back without writing: the preview, whether Git has an identity, and
+    /// whether Git runs at all. The folder and the typed name and email are kept. After a
+    /// confirmation that may have written, a successful read is what allows another write.
+    pub fn reload(&mut self) {
         self.plan = None;
         self.error = None;
         self.git_missing = false;
         self.needs_identity = false;
+        self.details_open = false;
         match WorkItems::plan_init(&self.root) {
             Ok(plan) => {
                 // Offer the identity form whenever Git has no author, even when the repository
@@ -85,6 +126,9 @@ impl Baseline {
                 // and the desktop needs one place to set it.
                 self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
                 self.plan = Some(plan);
+                if self.readback == Readback::Required {
+                    self.readback = Readback::Done;
+                }
             }
             Err(error) => {
                 let text = error.to_string();
@@ -92,6 +136,13 @@ impl Baseline {
                 self.error = Some(text);
             }
         }
+    }
+
+    /// A write was attempted and failed: it may have changed the project, so the stale preview
+    /// is kept (not re-read behind the person's back) and writes wait for [`Self::reload`].
+    fn failed_after_possible_write(&mut self, error: impl ToString) -> String {
+        self.readback = Readback::Required;
+        error.to_string()
     }
 
     /// Whether the plan itself would create a repository or a baseline commit.
@@ -125,9 +176,10 @@ impl Baseline {
             && !email.chars().any(char::is_control)
     }
 
-    /// Whether the confirm action may run with what was typed.
+    /// Whether the confirm action may run with what was typed. Never while a failed confirmation
+    /// waits for the project to be read back.
     pub fn ready(&self) -> bool {
-        if self.applied.is_some() || self.error.is_some() || self.plan.is_none() {
+        if self.applied.is_some() || self.error.is_some() || self.plan.is_none() || self.readback == Readback::Required {
             return false;
         }
         if self.identity_mode {
@@ -143,9 +195,16 @@ impl Baseline {
     /// Apply the previewed initialization. A missing identity is written with
     /// `git config --local` only; the global configuration is never changed. With an existing
     /// baseline and no pending project files, this only writes the identity.
+    ///
+    /// The checks before the first Git write refuse without changing anything. Once a write has
+    /// been attempted, any failure may have left a repository, the local identity, objects or a
+    /// ref behind: the step then requires [`Self::reload`] before it writes again.
     pub fn confirm(&mut self) -> Result<Applied, String> {
         if self.applied.is_some() {
             return Ok(self.applied.clone().expect("checked above"));
+        }
+        if self.readback == Readback::Required {
+            return Err("the last attempt may have changed the project; read the project again before writing".into());
         }
         let Some(plan) = self.plan.clone() else {
             return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
@@ -161,12 +220,12 @@ impl Baseline {
             // HEAD. The normal and identity-only forms share this path.
             let name = self.name.trim().to_string();
             let email = self.email.trim().to_string();
-            WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
-                self.reload();
-                error.to_string()
-            })?;
+            // The name and email are two config writes: a failure may have saved one of them.
+            WorkItems::set_local_identity(&self.root, &name, &email)
+                .map_err(|error| self.failed_after_possible_write(error))?;
             self.needs_identity = false;
             self.confirm_error = None;
+            self.readback = Readback::NotNeeded;
             let applied = Applied {
                 branch: String::new(),
                 commit: String::new(),
@@ -192,20 +251,18 @@ impl Baseline {
         } else {
             None
         };
+        // From here on a failure may follow `git init`, the local identity, written objects or a
+        // moved ref; the error does not say which. The stale preview stays until a readback.
         let store = WorkItems::apply_init_with_identity(
             &plan,
             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
         )
-        .map_err(|error| {
-            // The repository may now exist with no baseline; show its current state so a retry
-            // works instead of repeating the stale preview.
-            self.reload();
-            error.to_string()
-        })?;
-        let branch = store.git().branch().map_err(|error| error.to_string())?;
-        let commit = store.git().resolve("HEAD").map_err(|error| error.to_string())?;
+        .map_err(|error| self.failed_after_possible_write(error))?;
+        let branch = store.git().branch().map_err(|error| self.failed_after_possible_write(error))?;
+        let commit = store.git().resolve("HEAD").map_err(|error| self.failed_after_possible_write(error))?;
         self.needs_identity = false;
         self.confirm_error = None;
+        self.readback = Readback::NotNeeded;
         let applied = Applied { branch, commit, identity_saved: false };
         self.applied = Some(applied.clone());
         Ok(applied)
@@ -249,13 +306,25 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     } else {
         (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
     };
+    let mut request = None;
     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
         .cards(2.0)
         .actions(ok, cancel, None)
         .fields()
-        .show(ctx, baseline.ready(), |ui| draw(&mut baseline, ui));
+        .show(ctx, baseline.ready(), |ui| request = draw(&mut baseline, ui));
     if closed || action == ui_kit::Action::Cancel {
         return;
+    }
+    if let Some(Request::Reload) = request {
+        // A readback after a failure that may have written also re-reads the Work Items view, as
+        // the failure did, and keeps the failure reason beside its setup banner. An identity-only
+        // form never touched the repository's baseline, so the panel keeps an open comparison or
+        // review.
+        let refresh = baseline.readback == Readback::Required && !baseline.identity_mode && !baseline.identity_only();
+        baseline.reload();
+        if refresh {
+            crate::tickets::work_items_setup_changed(app, baseline.confirm_error.clone());
+        }
     }
     if action == ui_kit::Action::Ok && baseline.ready() {
         match baseline.confirm() {
@@ -276,6 +345,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             Err(error) => {
                 baseline.confirm_error = Some(error.clone());
                 baseline.scroll_to_confirm_error = true;
+                baseline.details_open = false;
                 // An identity-only failure wrote nothing into the repository or its baseline,
                 // so the panel state stays as it was. Any other attempt may have made a
                 // repository before it failed: re-read the state so the page keeps its setup
@@ -289,31 +359,109 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     app.new_project_baseline = Some(baseline);
 }
 
+/// How to get Git when it cannot run. On Windows: Git for Windows from its official site, on
+/// PATH, then a restart, with the site as a link that opens only when activated. Elsewhere: the
+/// same steps without the Windows download. Both name the 2.26 floor apart from the operations
+/// that need 2.34.
+fn git_guidance(ui: &mut egui::Ui) {
+    let windows = ui.ctx().os() == egui::os::OperatingSystem::Windows;
+    let install = if windows {
+        crate::i18n::tr("ui.work_items_baseline_install_windows")
+    } else {
+        crate::i18n::tr("ui.work_items_baseline_install")
+    };
+    ui_kit::text(ui, install, ui_kit::Text::Report("baseline_install", true));
+    if windows {
+        let t = crate::theme::Tokens::get();
+        let label = crate::i18n::tr("ui.work_items_baseline_install_link");
+        // egui opens the address only on a click or keyboard activation of this link.
+        let response = ui
+            .hyperlink_to(egui::RichText::new(label).size(t.font_label), GIT_FOR_WINDOWS_URL)
+            .backing_on_hover_text(GIT_FOR_WINDOWS_URL);
+        crate::scenario::publish_target("dialog:baseline:git_for_windows", response.rect);
+    }
+    let versions = crate::i18n::tr("ui.work_items_baseline_git_versions");
+    ui_kit::text(ui, versions, ui_kit::Text::Note("baseline_git_versions"));
+}
+
+/// The raw diagnostics, collapsed until the person opens them, with a Copy action for the exact
+/// text.
+fn technical_details(ui: &mut egui::Ui, open: &mut bool, raw: &str) {
+    let label = crate::i18n::tr("ui.work_items_baseline_details");
+    let toggle = ui_kit::disclosure_label_button(ui, label, *open);
+    crate::scenario::publish_target("dialog:baseline:details", toggle.rect);
+    if toggle.clicked() {
+        *open = !*open;
+    }
+    if !*open {
+        return;
+    }
+    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote("baseline_details_text"));
+    crate::scenario::publish_rect("dialog:baseline:details_text", text.rect);
+    let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_copy_details"), ui_kit::Button::Small);
+    crate::scenario::publish_target("dialog:baseline:copy_details", copy.rect);
+    if copy.clicked() {
+        ui.ctx().copy_text(raw.to_owned());
+    }
+}
+
 /// The preview body: what would be created, the exact files and exclusions, and the identity
-/// fields when Git has none.
-fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
+/// fields when Git has none. A failure shows its explanation and next action first.
+fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+    let mut request = None;
     let intro = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_intro")
     } else {
         crate::i18n::tr("ui.work_items_baseline_intro")
     };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
-    if let Some(error) = &baseline.error {
+    if baseline.error.is_some() {
         if baseline.git_missing {
-            let install = crate::i18n::tr("ui.work_items_baseline_install");
-            ui_kit::text(ui, install, ui_kit::Text::Report("baseline_install", true));
+            // Git on PATH is read when Intcad starts, so the next step is a restart, not a retry.
+            git_guidance(ui);
+        } else {
+            let explanation = crate::i18n::tr("ui.work_items_baseline_preview_failed");
+            ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_error", true));
+            let again = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_check_again"), ui_kit::Button::Normal);
+            crate::scenario::publish_target("dialog:baseline:check_again", again.rect);
+            if again.clicked() {
+                request = Some(Request::Reload);
+            }
         }
-        ui_kit::text(ui, error, ui_kit::Text::Report("baseline_error", true));
     }
-    if let Some(error) = &baseline.confirm_error {
+    if baseline.confirm_error.is_some() {
         // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
         // of a long baseline list is out of view, and a person who pressed Confirm must see why
         // nothing happened. A fresh failure scrolls this first line into view.
-        let response = ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));
+        let (explanation, alert) = match baseline.readback {
+            Readback::Required => (crate::i18n::tr("ui.work_items_baseline_confirm_interrupted"), true),
+            Readback::Done => (crate::i18n::tr("ui.work_items_baseline_confirm_read_back"), false),
+            Readback::NotNeeded => (crate::i18n::tr("ui.work_items_baseline_confirm_refused"), true),
+        };
+        let response = ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
         if baseline.scroll_to_confirm_error {
             response.scroll_to_me(Some(egui::Align::TOP));
             baseline.scroll_to_confirm_error = false;
         }
+        if baseline.readback == Readback::Required {
+            let read = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_readback"), ui_kit::Button::Normal);
+            crate::scenario::publish_target("dialog:baseline:readback", read.rect);
+            if read.clicked() {
+                request = Some(Request::Reload);
+            }
+        }
+    }
+    let raw: Vec<&str> = [baseline.error.as_deref(), baseline.confirm_error.as_deref()].into_iter().flatten().collect();
+    if !raw.is_empty() {
+        technical_details(ui, &mut baseline.details_open, &raw.join("\n"));
+    }
+    // The preview names the folder only when it can be read; a failure still says which folder
+    // the step keeps.
+    if baseline.error.is_some() || baseline.readback == Readback::Required {
+        let folder = baseline.root.display().to_string();
+        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_folder"), |ui| {
+            ui_kit::text(ui, &folder, ui_kit::Text::MonoNote("baseline_folder"));
+        });
     }
     if baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
@@ -338,7 +486,10 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
         });
     }
+    // After a failure that may have written, the preview describes the project as it was before
+    // the attempt: it stays hidden until the readback replaces it.
     if !baseline.identity_mode
+        && baseline.readback != Readback::Required
         && let Some(plan) = &baseline.plan
     {
         let repository = if plan.create_repository {
@@ -406,4 +557,5 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
             });
         }
     }
+    request
 }
