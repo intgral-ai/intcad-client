@@ -167,6 +167,22 @@ fn message(git: &Git, commit: &str) -> String {
     git.text(&["log", "-1", "--format=%B", commit]).unwrap()
 }
 
+fn pending_requirement(store: &WorkItems, title: &str) -> store::Created {
+    let mut draft = item_draft("requirement", title);
+    draft.extra.insert("state".into(), json!("pending"));
+    store.create_as(&agent(), draft).unwrap()
+}
+
+fn goal_requiring(store: &WorkItems, title: &str, requirement: &str) -> store::Created {
+    let mut draft = item_draft("goal", title);
+    draft.links.push(Link {
+        rel: "requires".into(),
+        id: requirement.into(),
+        extra: Default::default(),
+    });
+    store.create_as(&human(), draft).unwrap()
+}
+
 #[test]
 fn a_ticket_under_a_goal_starts_from_the_goal_branch() {
     let (_repo, git) = project("base-goal");
@@ -789,6 +805,286 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
         format::item_bytes(&created.item).unwrap()
     );
     let _ = (changed, _repo);
+}
+
+#[test]
+fn confirming_carries_the_definition_to_the_linked_goal() {
+    let (_repo, git) = project("confirm-carry");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let requirement_path = Item::path(&requirement.item.id);
+
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    assert!(confirmed.requirement.recorded);
+    assert_eq!(confirmed.requirement.ref_name, requirement.branch);
+    assert_eq!(
+        git.parents(&confirmed.requirement.commit).unwrap(),
+        vec![requirement.commit.clone()]
+    );
+    assert_eq!(
+        message(&git, &confirmed.requirement.commit),
+        format!("Work Items: confirm requirement\n\n{}", human().trailers())
+    );
+    let bytes = git
+        .blob(&confirmed.requirement.commit, &requirement_path)
+        .unwrap()
+        .unwrap();
+    let spec = kinds::requirement(&bytes).unwrap();
+    assert_eq!(spec.state, kinds::RequirementState::Confirmed);
+    assert_eq!(spec.confirmed_by.as_deref(), Some("alice"));
+    assert!(
+        format::parse_item(&bytes).unwrap().extra.get("state").is_none(),
+        "a confirmed requirement drops the pending state member"
+    );
+
+    assert!(confirmed.skipped.is_empty(), "{:?}", confirmed.skipped);
+    assert_eq!(confirmed.carried.len(), 1);
+    let carried = &confirmed.carried[0];
+    assert_eq!(carried.ref_name, goal.branch);
+    assert!(carried.recorded);
+    assert_eq!(
+        git.parents(&carried.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "one carry commit on top of the goal's reviewed tip"
+    );
+    assert_eq!(
+        message(&git, &carried.commit),
+        format!(
+            "Work Items: carry confirmed requirement {}\n\n{}",
+            requirement.item.id,
+            human().trailers()
+        )
+    );
+    assert_eq!(
+        git.blob(&carried.commit, &requirement_path).unwrap().unwrap(),
+        bytes,
+        "the carried bytes are exactly the confirmed definition bytes"
+    );
+    assert_eq!(
+        git.ref_target(&goal.branch).unwrap().unwrap(),
+        carried.commit
+    );
+    assert_eq!(
+        git.blob(&carried.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+        git.blob(&goal.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+        "carrying does not rewrite the goal's own definition"
+    );
+}
+
+#[test]
+fn an_agent_cannot_confirm() {
+    let (_repo, git) = project("agent-confirm");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+
+    let error = store
+        .confirm_requirement(&agent(), &requirement.item.id, &requirement.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "only a person can do this");
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit
+    );
+    let bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+}
+
+#[test]
+fn a_stale_seen_tip_is_refused() {
+    let (_repo, git) = project("confirm-stale");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let seen = "0".repeat(40);
+
+    let error = store
+        .confirm_requirement(&human(), &requirement.item.id, &seen)
+        .unwrap_err();
+
+    let store::StoreError::Conflict {
+        ref_name,
+        expected,
+        found,
+    } = error
+    else {
+        panic!("expected a conflict, got {error}");
+    };
+    assert_eq!(ref_name, requirement.branch);
+    assert_eq!(expected, seen);
+    assert_eq!(found, requirement.commit);
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit,
+        "a stale confirmation changes nothing"
+    );
+}
+
+#[test]
+fn linking_a_confirmed_requirement_carries_it_at_once() {
+    let (_repo, git) = project("link-confirmed");
+    let store = open_store(&git);
+    let requirement = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let requirement_bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+
+    let link = store
+        .link_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(link.recorded);
+    assert_eq!(link.ref_name, goal.branch);
+    assert_eq!(
+        git.parents(&link.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "the link and the definition are one commit"
+    );
+    assert_eq!(
+        message(&git, &link.commit),
+        format!("Work Items: link requirement\n\n{}", agent().trailers())
+    );
+    let goal_bytes = git
+        .blob(&link.commit, &Item::path(&goal.item.id))
+        .unwrap()
+        .unwrap();
+    assert!(
+        format::parse_item(&goal_bytes)
+            .unwrap()
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+    );
+    assert_eq!(
+        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+        requirement_bytes
+    );
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        requirement.commit,
+        "linking does not move the requirement branch"
+    );
+}
+
+#[test]
+fn a_pending_requirement_is_linked_but_not_carried() {
+    let (_repo, git) = project("link-pending");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+
+    let link = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    assert!(link.recorded);
+    assert_eq!(git.parents(&link.commit).unwrap(), vec![goal.commit.clone()]);
+    let goal_bytes = git
+        .blob(&link.commit, &Item::path(&goal.item.id))
+        .unwrap()
+        .unwrap();
+    assert!(
+        format::parse_item(&goal_bytes)
+            .unwrap()
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+    );
+    assert_eq!(
+        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap(),
+        None,
+        "a pending requirement is not carried"
+    );
+    let bytes = git
+        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+}
+
+#[test]
+fn confirming_an_already_confirmed_requirement_is_refused() {
+    let (_repo, git) = project("confirm-twice");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+
+    let error = store
+        .confirm_requirement(&human(), &requirement.item.id, &confirmed.requirement.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this requirement is already confirmed");
+    assert_eq!(
+        git.ref_target(&requirement.branch).unwrap().unwrap(),
+        confirmed.requirement.commit
+    );
+}
+
+#[test]
+fn carrying_identical_bytes_records_nothing() {
+    let (_repo, git) = project("carry-identical");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let confirmed = store
+        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+        .unwrap();
+    let carried = &confirmed.carried[0];
+
+    let again = store
+        .carry_requirement(
+            &human(),
+            &goal.item.id,
+            &requirement.item.id,
+            &carried.commit,
+        )
+        .unwrap();
+
+    assert!(!again.recorded);
+    assert_eq!(again.commit, carried.commit);
+    assert_eq!(again.tree, git.commit_tree(&carried.commit).unwrap());
+}
+
+#[test]
+fn linking_the_same_requirement_twice_is_refused() {
+    let (_repo, git) = project("link-twice");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let first = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+        .unwrap();
+
+    let error = store
+        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &first.commit)
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "this goal already requires that requirement");
+    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), first.commit);
 }
 
 #[test]

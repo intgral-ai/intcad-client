@@ -1320,4 +1320,127 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    fn pending_requirement(store: &WorkItems, agent: &Actor) -> Created {
+        let mut draft = CreateDraft {
+            kind: "requirement".into(),
+            title: "Keep the bracket light".into(),
+            ..Default::default()
+        };
+        draft.extra.insert("state".into(), json!("pending"));
+        store.create_as(agent, draft).unwrap()
+    }
+
+    #[test]
+    fn a_goal_that_moves_during_the_carry_is_skipped_and_can_be_carried_again() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+
+        // The goal moves after the confirmation read its tip and before the carry's compare-and-swap.
+        let hook_git = git.clone();
+        let hook_ref = goal.branch.clone();
+        test_hooks::set_before_carry_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[("goal-moved.txt".into(), Some(b"moved\n".to_vec()))],
+                "Move the goal branch\n",
+                false,
+            )
+            .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1);
+        assert_eq!(confirmed.skipped[0].0, goal.item.id);
+        assert_eq!(confirmed.skipped[0].1, "the goal changed; carry again");
+        let moved_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+        assert_ne!(moved_tip, goal.commit, "the hook moved the goal branch");
+
+        let carried = store
+            .carry_requirement(&alice, &goal.item.id, &requirement.item.id, &moved_tip)
+            .unwrap();
+        assert!(carried.recorded);
+        assert_eq!(git.parents(&carried.commit).unwrap(), vec![moved_tip]);
+        let confirmed_bytes = git
+            .blob(
+                &confirmed.requirement.commit,
+                &Item::path(&requirement.item.id),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            git.blob(&carried.commit, &Item::path(&requirement.item.id))
+                .unwrap()
+                .unwrap(),
+            confirmed_bytes
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_goal_with_a_malformed_typed_definition_is_reported_as_skipped() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+
+        let goal_id = "goal-malformed";
+        let mut goal = Item::new(goal_id.into(), "goal", "Ship the bracket".into());
+        goal.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        goal.extra.insert("delivery_target".into(), json!(3));
+        let goal_bytes = format::item_bytes(&goal).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let goal_ref = WorkItems::task_ref_for(goal_id);
+        action::commit_on_ref(
+            &git,
+            &goal_ref,
+            Some(&base),
+            &[(Item::path(goal_id), Some(goal_bytes))],
+            "A goal whose typed member is malformed\n",
+            true,
+        )
+        .unwrap();
+        let goal_tip = git.ref_target(&goal_ref).unwrap().unwrap();
+
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1);
+        assert_eq!(confirmed.skipped[0].0, goal_id);
+        assert!(
+            confirmed.skipped[0].1.contains("malformed"),
+            "{:?}",
+            confirmed.skipped
+        );
+        assert_eq!(
+            git.ref_target(&goal_ref).unwrap().unwrap(),
+            goal_tip,
+            "a malformed goal is left unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
