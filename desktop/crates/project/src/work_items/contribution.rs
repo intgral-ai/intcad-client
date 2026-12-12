@@ -290,7 +290,7 @@ fn start_contribution_with(
         || plan.reference[prefix.len()..].is_empty()
         || plan.reference[prefix.len()..].contains('/')
     {
-        return Err(refused(super::RefusalReason::TryAgain, "the contribution branch name is not one Work Item contribution"));
+        return Err(refused(super::RefusalReason::InvalidInput, "the contribution branch name is not one Work Item contribution"));
     }
     git.text(&["check-ref-format", &plan.reference])?;
     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
@@ -548,7 +548,7 @@ fn validate_directory(git: &Git, directory: &Path) -> Result<(PathBuf, bool), Co
             format!("the contribution folder's parent `{}` does not exist", parent.display()),
         )
     })?;
-    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
+    let parent = crate::path::plain_path(&parent).map_err(|error| refused(super::RefusalReason::Folder, error.to_string()))?;
     let metadata = std::fs::metadata(&parent)
         .map_err(|error| refused(super::RefusalReason::Folder, format!("could not inspect `{}`: {error}", parent.display())))?;
     if !metadata.is_dir() {

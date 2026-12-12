@@ -109,16 +109,31 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
     }
   })();
   const recordFailure = record?.status === 'notRecorded' ? record.reason : null;
-  const recordNotice = recordFailure && !canComment ? { ...recordFailure, action: 'sign_in' as const } : recordFailure;
+  const recordRetryable = record?.status === 'notRecorded' && record.retryable;
+  // A record Retry is offered only for a retryable failed save. Signed out, a retryable failure
+  // says so in its own words and asks the person to sign in; a nonretryable failure keeps no
+  // action, because signing in would not make it retryable.
+  const recordNotice = (() => {
+    if (!recordFailure) return null;
+    const failure = recordFailure.action === 'retry' && !recordRetryable
+      ? { ...recordFailure, action: 'none' as const }
+      : recordFailure;
+    return !canComment && failure.action === 'retry'
+      ? { ...failure, action: 'sign_in' as const,
+          summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
+      : failure;
+  })();
   const recordBusy = recordFailure?.situation === 'busy';
   const sameRecordFailure = (error?: WorkItemsError | null) =>
     !!error && !!recordFailure && error.situation === recordFailure.situation
     && error.refusal === recordFailure.refusal;
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
+  const recoveryRunning = unrecorded?.recoveryRunning === true;
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
     || (unrecorded.recoveryArchives?.length ?? 0) > 0
-    || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting);
+    || !!unrecorded.error || !!unrecorded.lock || !!unrecorded.recovered || !!unrecorded.recoveryWait?.waiting
+    || recoveryRunning);
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
@@ -370,11 +385,12 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
           <section role="status" data-work-items-unrecorded aria-label={words.workItemsRecordUnrecordedTitle}
             className="mb-3 space-y-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
             {(unrecorded.paths.length > 0 || unrecorded.manual.length > 0 || !!unrecorded.error) && <h2 className="text-sm font-semibold">{words.workItemsRecordUnrecordedTitle}</h2>}
+            {recoveryRunning && <p role="status" data-work-items-recovery-running>{words.workItemsRecoveryRunning}</p>}
             {unrecorded.recoveryWait?.waiting && <div role="status" data-work-items-recovery-wait className="space-y-1">
               <p>{words.workItemsRecoveryWaiting}</p>
               {unrecorded.recoveryWait.canForce && <>
                 <p role="alert" className="break-words text-xs">{words.workItemsRecoveryForceWarning}</p>
-                <Button size="sm" variant="secondary" disabled={!canComment} onClick={recoverAnyway}>{words.workItemsRecoveryForce}</Button>
+                <Button size="sm" variant="secondary" disabled={!canComment || recoveryRunning} onClick={recoverAnyway}>{words.workItemsRecoveryForce}</Button>
               </>}
             </div>}
             {unrecorded.recoveryArchives?.map(archive => <div key={archive.action} data-work-items-recovery-archive className="space-y-1 border-t border-border pt-2">
@@ -390,11 +406,11 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                         <bdi>{path}</bdi>
                       </li>)}</ul>
                       <div className="flex flex-wrap gap-2">
-                        <Button size="sm" variant="primary" disabled={!canComment} onClick={() => confirmDiscard(archive.action)}>{words.workItemsRecoveryDiscardAction}</Button>
+                        <Button size="sm" variant="primary" disabled={!canComment || recoveryRunning} onClick={() => confirmDiscard(archive.action)}>{words.workItemsRecoveryDiscardAction}</Button>
                         <Button size="sm" disabled={!canComment} onClick={() => setDiscardPending(null)}>{words.workItemsRecoveryDiscardCancel}</Button>
                       </div>
                     </>
-                    : <Button size="sm" disabled={!canComment} onClick={() => discardArchive(archive.action)}>{words.workItemsRecoveryDiscard}</Button>}
+                    : <Button size="sm" disabled={!canComment || recoveryRunning} onClick={() => discardArchive(archive.action)}>{words.workItemsRecoveryDiscard}</Button>}
                 </div>
                 : archive.manualOnly
                 ? <div role="status" className="space-y-1">
@@ -404,8 +420,8 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                   </li>)}</ul>
                 </div>
                 : <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="primary" disabled={!canComment} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>
-                  <Button size="sm" disabled={!canComment} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>
+                  <Button size="sm" variant="primary" disabled={!canComment || recoveryRunning} onClick={() => restoreArchive(archive.action)}>{words.workItemsRecoveryRestore}</Button>
+                  <Button size="sm" disabled={!canComment || recoveryRunning} onClick={() => keepArchive(archive.action)}>{words.workItemsRecoveryKeep}</Button>
                 </div>}
             </div>)}
             {unrecorded.restoreConfirm?.length ? <div role="alert" data-work-items-recovery-confirm className="space-y-1 border-t border-border pt-2">
@@ -415,14 +431,14 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                   <bdi>{file.path}</bdi> · {file.currentSize ?? 0} → {file.savedSize} bytes · {(file.currentSha256 ?? '').slice(0, 12)} → {file.savedSha256.slice(0, 12)}
                 </li>)}
               </ul>
-              <Button size="sm" variant="primary" disabled={!canComment}
+              <Button size="sm" variant="primary" disabled={!canComment || recoveryRunning}
                 onClick={() => replaceArchive(unrecorded.restoreConfirm![0].action, Object.fromEntries(unrecorded.restoreConfirm!.map(file => [file.path, file.currentSha256])))}>{words.workItemsRecoveryReplace}</Button>
             </div> : null}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}
             {unrecorded.lock && !recordBusy && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
-              {canComment && <Button size="sm" onClick={recoverLock}>{words.workItemsLockRecover}</Button>}
+              {canComment && <Button size="sm" disabled={recoveryRunning} onClick={recoverLock}>{words.workItemsLockRecover}</Button>}
               {unrecorded.lock.error && <div className="w-full text-xs"><ErrorNotice error={unrecorded.lock.error} words={words} context={context} /></div>}
               {!canComment && <p className="w-full break-words text-xs">{words.workItemsRecordSignIn}</p>}
             </div>}
@@ -436,10 +452,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 {unrecorded.manual.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
               </ul>
             </div>}
-            {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} context={context} />}
+            {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} context={context} retry={recoveryRunning ? null : undefined} />}
             {(unrecorded.paths.length > 0 || inspectOpen) && canComment && <div className="flex flex-wrap gap-2">
               {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" onClick={recordNow}>{words.workItemsRecordNow}</Button>}
-              <Button size="sm" onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
+              <Button size="sm" disabled={recoveryRunning} onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>
             </div>}
             {unrecorded.paths.length > 0 && !canComment && <p className="text-xs">{words.workItemsRecordSignIn}</p>}
             {inspectOpen && unrecorded.inspect?.length ? <ul className="space-y-2 border-t border-border pt-2">

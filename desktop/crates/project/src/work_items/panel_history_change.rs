@@ -156,7 +156,7 @@ impl From<GitError> for DeliveryChangeOutcome {
                 identity: true,
             },
             _ => DeliveryChangeOutcome::Refused {
-                error: super::PageError::of_git(&error),
+                error: super::PageError::of_git_read(&error),
                 identity: false,
             },
         }

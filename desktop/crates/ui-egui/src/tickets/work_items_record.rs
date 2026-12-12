@@ -377,7 +377,7 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         "ticket_work_items_recovery_restore"
         | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
-        "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(|message| PageError::refused(RefusalReason::TryAgain, message)),
+        "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
         "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::TryAgain, message)),
         "ticket_work_items_record_inspect" => inspect(app),
         "ticket_work_items_recovery_run" => recovery_now(app),
@@ -613,10 +613,10 @@ fn inspect(app: &mut SolveApp) -> Result<(), PageError> {
     if paths.is_empty() {
         return Ok(());
     }
-    let branch = git.branch().map_err(|error| PageError::of_git(&error))?;
+    let branch = git.branch().map_err(|error| PageError::of_git_read(&error))?;
     let base = git
         .resolve(&format!("refs/heads/{branch}"))
-        .map_err(|error| PageError::of_git(&error))?;
+        .map_err(|error| PageError::of_git_read(&error))?;
     let mut entries = Vec::with_capacity(paths.len());
     for path in paths {
         let base = git.blob(&base, &path).ok().flatten().and_then(|bytes| hash_bytes(git, &bytes));

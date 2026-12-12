@@ -28,6 +28,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [context, comparison, thirdEditor]);
+  const retryRead = { run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
@@ -55,9 +56,9 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
       </header>
       <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <ErrorNotice error={error} words={words} context={context} />}
+        {error && <ErrorNotice error={error} words={words} context={context} retry={retryRead} />}
         {error && identity && <GitIdentity context={context} words={words} />}
-        {view.previewError && <ErrorNotice error={view.previewError} words={words} context={context} />}
+        {view.previewError && <ErrorNotice error={view.previewError} words={words} context={context} retry={retryRead} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">

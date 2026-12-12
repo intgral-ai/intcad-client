@@ -6,8 +6,7 @@
     "ui.work_items_error_incomplete_next": "Use Recover, then review the result.",
     "ui.work_items_error_legacy_write": "This was not completed. Check the ticket, then try again.",
     "ui.work_items_error_legacy_write_next": "Refresh to see the current ticket.",
-    "ui.work_items_error_legacy_read": "This could not be read. Nothing was changed.",
-    "ui.work_items_error_legacy_read_next": "Try again."
+    "ui.work_items_retry_read": "Try again"
   },
   "zh": {
     "ui.work_items_technical_details": "技术详情（报告问题时用）",
@@ -16,7 +15,6 @@
     "ui.work_items_error_incomplete_next": "请使用“恢复”，然后检查结果。",
     "ui.work_items_error_legacy_write": "此操作未完成。请检查工单，然后重试。",
     "ui.work_items_error_legacy_write_next": "请刷新以查看当前工单。",
-    "ui.work_items_error_legacy_read": "无法读取。没有更改任何内容。",
-    "ui.work_items_error_legacy_read_next": "请重试。"
+    "ui.work_items_retry_read": "重试"
   }
 }

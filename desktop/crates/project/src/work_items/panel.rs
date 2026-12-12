@@ -60,6 +60,12 @@ impl ComparisonFailure {
         Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
     }
 
+    /// Opening, choosing or cancelling a comparison reads the project; a failed Git command
+    /// there never claims a partial write.
+    pub fn from_integration_read(error: IntegrationError) -> Self {
+        Self { identity: error.is_identity(), error: PageError::of_integration_read(&error) }
+    }
+
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
         Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
     }
@@ -1037,7 +1043,7 @@ impl Panel {
             Err(ContributionError::Stale(_)) => ContributionPlanOutcome::Stale,
             Err(error) => ContributionPlanOutcome::Refused {
                 identity: error.is_identity(),
-                error: PageError::of_contribution(&error),
+                error: PageError::of_contribution_read(&error),
             },
         }
     }
@@ -1353,7 +1359,7 @@ impl Panel {
         let task = format!("refs/heads/task/{}", detail.id);
         let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or_else(|| PageError::refused(super::RefusalReason::ItemUnavailable, "the item has no local branch"))?;
         let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false)
-            .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
+            .map_err(|error| PageError::of_integration_read(&error))?;
         view.comparison_error = None;
         view.comparison_identity = false;
         view.comparison = Some(comparison);
@@ -1379,7 +1385,7 @@ impl Panel {
             .ok_or_else(|| PageError::refused(super::RefusalReason::ItemUnavailable, "the item has no local task branch"))?;
         let branch = Branch { reference: task, tip: source.tip.clone() };
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
-            .map_err(|error| PageError::new(Situation::from(&error), error.to_string()))?;
+            .map_err(|error| PageError::of_integration_read(&error))?;
         view.comparison_error = None;
         view.comparison_identity = false;
         view.comparison = Some(comparison);
@@ -1394,7 +1400,7 @@ impl Panel {
         self.active_comparison(context, id)
             .map_err(|message| PageError::refused(super::RefusalReason::ComparisonClosed, message))?
             .choose(path, choice)
-            .map_err(|error| PageError::new(Situation::of_integration(&error), error.to_string()))
+            .map_err(|error| PageError::of_integration_read(&error))
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
@@ -1406,7 +1412,7 @@ impl Panel {
         let actor = comparison_account(host).map_err(|message| ComparisonFailure::message(super::RefusalReason::SignIn, message))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message(super::RefusalReason::ProjectUnavailable, "the project closed"))?;
         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
-            .prepare(&root, actor).map_err(ComparisonFailure::from_integration)
+            .prepare(&root, actor).map_err(ComparisonFailure::from_integration_read)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
@@ -1445,7 +1451,7 @@ impl Panel {
         }
         let refresh = comparison.was_published();
         let result = comparison.cancel(&root)
-            .map_err(|error| PageError::new(Situation::of_integration(&error), error.to_string()));
+            .map_err(|error| PageError::of_integration_read(&error));
         // A stale or edited scratch is preserved for recovery rather than
         // being removed blindly. Closing the view still never moves a ref.
         if let Some(view) = self.snapshot.as_mut() {
@@ -1860,7 +1866,7 @@ impl Panel {
                 view.baseline_missing = !store.git().has_head().unwrap_or(true);
                 match store.discover() {
                     Ok(items) => {
-                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| PageError::of_work_items(&error));
+                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| PageError::of_work_items_read(&error));
                         let writable = view.definition_admission_error.is_none();
                         if writable {
                             view.create_base = panel_definition::create_base(store.git()).ok().flatten();
@@ -1875,10 +1881,10 @@ impl Panel {
                         self.store = Some(store);
                         self.discovered = items;
                     }
-                    Err(error) => view.error = Some(PageError::of_store(&error)),
+                    Err(error) => view.error = Some(PageError::of_store_read(&error)),
                 }
             }
-            Err(error) => view.error = Some(PageError::of_store(&error)),
+            Err(error) => view.error = Some(PageError::of_store_read(&error)),
         }
         self.snapshot = Some(view);
     }
@@ -2128,7 +2134,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
             view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
                 .unwrap_or_default();
             view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
-                .err().map(|error| PageError::of_work_items(&error));
+                .err().map(|error| PageError::of_work_items_read(&error));
             view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
                 .ok().flatten();
         }
@@ -2154,7 +2160,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
                 }
                 view.events = events;
             }
-            Err(error) => view.error = Some(PageError::of_store(&error)),
+            Err(error) => view.error = Some(PageError::of_store_read(&error)),
         }
     }
     view

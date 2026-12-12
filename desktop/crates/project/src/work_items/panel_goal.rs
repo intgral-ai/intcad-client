@@ -359,7 +359,7 @@ fn review(git: &Git, request: &Request) -> Result<Review, super::PageError> {
                 .is_some_and(|check| check.result == CheckResult::Pass);
         Ok(Review { view, checkout })
     };
-    inspect().map_err(|error| super::PageError::of_check(&error))
+    inspect().map_err(|error| super::PageError::of_check_read(&error))
 }
 
 fn require_unchecked(git: &Git, reference: &str) -> Result<(), GitError> {
@@ -921,7 +921,7 @@ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalC
         }
         Ok(receipts)
     };
-    read().map_err(|error| super::PageError::of_check(&error))
+    read().map_err(|error| super::PageError::of_check_read(&error))
 }
 
 fn read_closure(

@@ -94,6 +94,15 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
         : kind === 'result' ? words.workItemsResultReading : words.workItemsSnapshotReading;
   const diagnosis = view && modelStatus && 'error' in modelStatus ? modelStatus.error
     : inventoryError && 'error' in inventoryError ? inventoryError.error : null;
+  const retryDiagnosis = modelStatus && view && selected ? () => {
+    const request = snapshotRequestId();
+    modelId.current = null;
+    liveSelection.current = request;
+    setSelected({ request, model: selected.model });
+    post(kind === 'snapshot'
+      ? { type: 'ticket_work_items_snapshot_model', page, context, request, snapshot: view.request.id, path: selected.model.path }
+      : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: selected.model.path });
+  } : null;
   const details = snapshotView?.definition;
   return (
     <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby={kind === 'result' ? 'work-items-result' : 'work-items-snapshot'}
@@ -148,7 +157,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
       </div>}
       <div role="status" className="space-y-1 text-sm">
         <p>{status}</p>
-        {diagnosis && <ErrorNotice error={diagnosis} words={words} role="status" context={attempt.context} />}
+        {diagnosis && <ErrorNotice error={diagnosis} words={words} role="status" context={attempt.context}
+          retry={retryDiagnosis ? { run: retryDiagnosis } : null} />}
       </div>
       {view && selected && <>
         <dl className="space-y-2">

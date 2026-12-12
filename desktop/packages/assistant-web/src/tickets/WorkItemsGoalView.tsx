@@ -88,6 +88,14 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
     setSheet({ request, tip: review.tip, operation: 'confirm', review });
     post({ type: 'ticket_work_items_goal_confirm', page, context, item, request, tip: review.tip, tree: review.tree, review: review.id });
   };
+  const retrySheet = () => {
+    if (!sheet || sheet.operation === 'confirm') return;
+    const request = requestId();
+    setSheet({ request, tip: sheet.tip, operation: sheet.operation });
+    setActive(true);
+    post({ type: sheet.operation === 'review' ? 'ticket_work_items_goal_review' : 'ticket_work_items_goal_history',
+      page, context, item, request, tip: sheet.tip });
+  };
   const close = () => {
     if (!sheet) return;
     post({ type: 'ticket_work_items_goal_close', page, context, item, request: sheet.request, tip: sheet.tip });
@@ -117,9 +125,10 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
         <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
         {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
       </div>}
-      {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history} />}
+      {reply?.status === 'failed' && <Diagnostic words={words} context={context} error={reply.error} history={history}
+        retry={sheet && sheet.operation !== 'confirm' ? { run: retrySheet } : null} />}
       {publication?.status === 'refused' && <div className="space-y-2">
-        <Diagnostic words={words} context={context} error={publication.error} />
+        <Diagnostic words={words} context={context} error={publication.error} retry={null} />
         {publication.identity && <GitIdentity context={context} words={words} />}
       </div>}
       {!history && uncertain && <Uncertain value={uncertain} words={words} context={context} />}
@@ -175,10 +184,10 @@ function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }
     [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
 }
 
-function Diagnostic({ words, context, error, history }: { words: Words; context: string; error: WorkItemsError; history?: boolean }) {
+function Diagnostic({ words, context, error, history, retry }: { words: Words; context: string; error: WorkItemsError; history?: boolean; retry?: { run: () => void } | null }) {
   return <div role="alert">
     <p>{history ? words.workItemsGoalHistoryFailed : words.workItemsGoalRefused}</p>
-    <ErrorNotice error={error} words={words} context={context} />
+    <ErrorNotice error={error} words={words} context={context} retry={retry} />
   </div>;
 }
 

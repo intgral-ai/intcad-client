@@ -2,29 +2,39 @@ import { useId, useState } from 'react';
 import { post } from '../host';
 import type { TicketsState, WorkItemsError } from '../host';
 
-const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context?: string) => {
+/** A view's own read retry, for a notice whose read can be repeated exactly. */
+export type ErrorRetry = { label?: string; run: () => void };
+
+/** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
+ * its read. The record Retry route is never reachable from a read-only notice. */
+const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
+  const message = (next: Parameters<typeof post>[0]) => ({ label: undefined, run: () => post(next) });
   switch (action) {
-    case 'recover': return { label: words.workItemsRecordInspect, message: { type: 'ticket_work_items_recovery_run', context } };
-    case 'retry': return { label: words.workItemsRecordRetry, message: { type: 'ticket_work_items_record_retry', context } };
-    case 'refresh': return { label: words.workItemsRefresh, message: { type: 'ticket_work_items_refresh', context } };
-    case 'record_now': return { label: words.workItemsRecordNow, message: { type: 'ticket_work_items_record_now', context } };
-    case 'sign_in': return { label: words.workItemsRecordSignIn, message: { type: 'ticket_work_items_sign_in' } };
-    case 'identity': return { label: words.workItemsRecordIdentity, message: { type: 'ticket_work_items_identity', context } };
+    case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+    case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
+    case 'retry_read': return retry === null ? null
+      : retry ? { label: retry.label ?? words.workItemsRetryRead, run: retry.run }
+      : { label: words.workItemsRetryRead, run: message({ type: 'ticket_work_items_refresh', context }).run };
+    case 'refresh': return { label: words.workItemsRefresh, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+    case 'record_now': return { label: words.workItemsRecordNow, run: () => post({ type: 'ticket_work_items_record_now', context }) };
+    case 'sign_in': return { label: words.workItemsRecordSignIn, run: () => post({ type: 'ticket_work_items_sign_in' }) };
+    case 'identity': return { label: words.workItemsRecordIdentity, run: () => post({ type: 'ticket_work_items_identity', context }) };
     case 'none': return null;
   }
 };
 
 /** One Work Items failure, as a person reads it: the plain sentence, one action that matches its
  * next step, and the original technical text behind a collapsed disclosure. */
-export function ErrorNotice({ error, words, role = 'alert', context }: {
+export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
   error: WorkItemsError;
   words: TicketsState['strings'];
   role?: 'alert' | 'status';
   context?: string;
+  retry?: ErrorRetry | null;
 }) {
   const [open, setOpen] = useState(false);
   const details = useId();
-  const action = actionButton(error.action, words, context);
+  const action = actionButton(error.action, words, context, retry);
   return (
     <div className="w-full break-words text-xs">
       <div role={role}>
@@ -32,7 +42,7 @@ export function ErrorNotice({ error, words, role = 'alert', context }: {
         {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
         {action && <button
           type="button"
-          onClick={() => post(action.message)}
+          onClick={action.run}
           className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
         >
           {action.label}
@@ -64,19 +74,17 @@ export function ErrorNotice({ error, words, role = 'alert', context }: {
 }
 
 /** A legacy Tickets surface error. These are action results, not Work Items writes, so the notice
- * says the action was not completed and offers Refresh; reads use the read-only wording. */
-export function LegacyErrorNotice({ text, words, context, kind = 'write' }: {
+ * says the action was not completed and offers the real legacy Refresh route. */
+export function LegacyErrorNotice({ text, words, context }: {
   text: string;
   words: TicketsState['strings'];
   context?: string;
-  kind?: 'read' | 'write';
 }) {
-  const read = kind === 'read';
   return <ErrorNotice words={words} context={context} error={{
-    situation: read ? 'unknown' : 'incomplete',
-    action: read ? 'retry' : 'refresh',
-    summary: read ? words.workItemsErrorLegacyRead : words.workItemsErrorLegacyWrite,
-    next: read ? words.workItemsErrorLegacyReadNext : words.workItemsErrorLegacyWriteNext,
+    situation: 'incomplete',
+    action: 'refresh',
+    summary: words.workItemsErrorLegacyWrite,
+    next: words.workItemsErrorLegacyWriteNext,
     details: text,
   }} />;
 }

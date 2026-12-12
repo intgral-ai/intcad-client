@@ -2418,14 +2418,26 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
                 "ticket_work_items_refresh" => {
-                    let accepted = app.tickets.work_items.refresh(context);
-                    if accepted {
+                    // The legacy board and the unavailable view have no Work Items snapshot.
+                    // Refresh is still a real read there: reread the tickets and the saved-changes
+                    // banner. A snapshot keeps its pinned comparison open, only rereading the rest.
+                    if app.tickets.work_items.snapshot().is_none() {
+                        app.tickets.seen = None;
+                        refresh(app);
+                        work_items_record::changed(app);
+                        true
+                    } else if app.tickets.work_items.refresh(context) {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
                         contribution::after_refresh(&mut app.tickets);
                         work_items_record::changed(app);
+                        true
+                    } else {
+                        // A stale context or an open comparison refuses the full reread, but the
+                        // banner is still read again and the page keeps its current view.
+                        work_items_record::changed(app);
+                        false
                     }
-                    accepted
                 }
                 _ => app.tickets.work_items.close(context),
             };
@@ -2939,11 +2951,14 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+        ("workItemsRecoveryRunning", "ui.work_items_recovery_running"),
         ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
         ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
         ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
         ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+        ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
+        ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),
         ("workItemsSessionEditing", "ui.work_items_session_editing"),
@@ -2953,8 +2968,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
         ("workItemsErrorLegacyWrite", "ui.work_items_error_legacy_write"),
         ("workItemsErrorLegacyWriteNext", "ui.work_items_error_legacy_write_next"),
-        ("workItemsErrorLegacyRead", "ui.work_items_error_legacy_read"),
-        ("workItemsErrorLegacyReadNext", "ui.work_items_error_legacy_read_next"),
+        ("workItemsRetryRead", "ui.work_items_retry_read"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),

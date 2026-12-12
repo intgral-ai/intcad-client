@@ -591,16 +591,57 @@ fn report(app: &mut SolveApp, status: RecordStatus) {
     }
 }
 
-/// Retry after a record was not recorded: take a fresh snapshot of the open design and record
-/// the accepted paths again. Only a signed-in native host may ask for it.
-pub fn retry_record(app: &mut SolveApp) -> Result<(), String> {
+/// Retry only the saved design whose own record failed. A page click is accepted only while
+/// the last record status is still the retryable failure of this open design in this checkout:
+/// a stale status, another design, a changed checkout or a nonretryable refusal is rejected and
+/// never starts a record of whatever happens to be open. Only a signed-in native host may ask.
+pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items::PageError> {
+    use intcad_project::work_items::{PageError, RefusalReason, Situation};
     if !panel_write_allowed(app) {
-        return Err("sign in to record saved Work Items changes".into());
+        return Err(PageError::refused(RefusalReason::SignIn, "sign in to record saved Work Items changes"));
     }
-    let Some(path) = app.session.path.clone() else {
-        return Err("the open design has no file to record".into());
+    let root = current_root(app).ok_or_else(|| PageError::refused(
+        RefusalReason::ProjectUnavailable,
+        "the open design is not in a project",
+    ))?;
+    let Some(open) = app.session.path.clone() else {
+        return Err(PageError::refused(RefusalReason::ItemUnavailable, "the open design has no file to record"));
     };
-    start_record(app, RecordTask::Resnapshot(PathBuf::from(path)));
+    let Some(status) = app.save_record.last.as_ref() else {
+        return Err(PageError::refused(RefusalReason::NothingToRecord, "there is no failed save to retry"));
+    };
+    if status.root != root {
+        return Err(PageError::refused(RefusalReason::CheckoutChanged, "the failed save belongs to another project"));
+    }
+    let Some(path) = status.path.clone() else {
+        return Err(PageError::refused(RefusalReason::ItemUnavailable, "the last record attempt was not a saved design; use Record now"));
+    };
+    let recorded = {
+        let path = Path::new(&path);
+        if path.is_absolute() { path.to_path_buf() } else { status.root.join(path) }
+    };
+    if recorded != Path::new(&open) {
+        return Err(PageError::refused(RefusalReason::CheckoutChanged, "the failed save belongs to another open design"));
+    }
+    match &status.view {
+        RecordStateView::NotRecorded { retryable: true, identity: true, .. } => {
+            return Err(PageError::new(Situation::Identity, "the failed save needs Git name and email; use Set Git name and email"));
+        }
+        RecordStateView::NotRecorded { retryable: true, .. } => {}
+        RecordStateView::NotRecorded { retryable: false, identity: true, .. } => {
+            return Err(PageError::new(Situation::Identity, "the failed save needs Git name and email; use Set Git name and email"));
+        }
+        RecordStateView::NotRecorded { retryable: false, .. } => {
+            return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
+        }
+        RecordStateView::Recording => {
+            return Err(PageError::refused(RefusalReason::WaitForSave, "a record is already running"));
+        }
+        RecordStateView::Recorded { .. } | RecordStateView::NoChange | RecordStateView::Superseded => {
+            return Err(PageError::refused(RefusalReason::AlreadyDone, "the saved design has already been recorded"));
+        }
+    }
+    start_record(app, RecordTask::Resnapshot(PathBuf::from(open)));
     Ok(())
 }
 
@@ -680,8 +721,10 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
         RecordStateView::NotRecorded { reason, situation, retryable, identity } => {
-            let error = serde_json::to_value(intcad_project::work_items::PageError::new(*situation, reason))
-                .expect("serializable record error");
+            let error = serde_json::to_value(intcad_project::work_items::PageError::of_record_status(
+                *situation, *retryable, *identity, reason,
+            ))
+            .expect("serializable record error");
             serde_json::json!({
                 "status": "notRecorded", "path": status.path, "reason": error,
                 "retryable": retryable, "identity": identity,

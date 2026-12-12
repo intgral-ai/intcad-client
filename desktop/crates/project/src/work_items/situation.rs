@@ -245,6 +245,8 @@ pub enum RefusalReason {
     DeliveryMoved,
     /// The checkout is not at the unfinished delivery's starting commit.
     CheckoutMoved,
+    /// A saved file was not recorded; Retry attempts it again.
+    SavedNotRecorded,
     /// A saved file was not recorded because another program held the repository.
     SavedNotRecordedBusy,
     /// The contribution name is empty, too long, or contains forbidden characters.
@@ -302,6 +304,7 @@ impl RefusalReason {
             Self::RecoveryNotDelivery => "recovery_not_delivery",
             Self::DeliveryMoved => "delivery_moved",
             Self::CheckoutMoved => "checkout_moved",
+            Self::SavedNotRecorded => "saved_not_recorded",
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::ContributionLabel => "contribution_label",
             Self::NameTaken => "name_taken",
@@ -342,6 +345,7 @@ impl RefusalReason {
             "recovery_not_delivery" => Self::RecoveryNotDelivery,
             "delivery_moved" => Self::DeliveryMoved,
             "checkout_moved" => Self::CheckoutMoved,
+            "saved_not_recorded" => Self::SavedNotRecorded,
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "contribution_label" => Self::ContributionLabel,
             "name_taken" => Self::NameTaken,
@@ -394,8 +398,8 @@ impl RefusalReason {
                 "自你上次查看后文件已变化。",
             ),
             Self::LineEndings => (
-                "The project's `.gitattributes` settings would change this file.",
-                "项目的 `.gitattributes` 设置会更改此文件。",
+                "The project's file settings would change this file.",
+                "项目的文件设置会更改此文件。",
             ),
             Self::PersonOnly => (
                 "Only a person can take this step.",
@@ -438,8 +442,12 @@ impl RefusalReason {
                 "交付目标已变化。",
             ),
             Self::CheckoutMoved => (
-                "The checkout is not at the starting version.",
-                "当前检出不在起始版本。",
+                "The open project is not at the starting version.",
+                "当前项目不在起始版本。",
+            ),
+            Self::SavedNotRecorded => (
+                "Your file is saved. It has not been recorded as a version yet.",
+                "文件已保存，但尚未记录为版本。",
             ),
             Self::SavedNotRecordedBusy => (
                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
@@ -494,8 +502,8 @@ impl RefusalReason {
                 "保存的版本需要确认后才能替换当前文件。",
             ),
             Self::SelectMainline => (
-                "No merge parent is selected.",
-                "尚未选择合并父提交。",
+                "No version is selected.",
+                "尚未选择版本。",
             ),
             Self::InvalidInput => (
                 "Some information is missing or not valid.",
@@ -539,8 +547,8 @@ impl RefusalReason {
                 "请检查文件，然后重试。",
             ),
             Self::LineEndings => (
-                "Ask whoever set up the project to update `.gitattributes` or `.git/info/attributes`, then try again.",
-                "请让项目的设置者更新 `.gitattributes` 或 `.git/info/attributes`，然后重试。",
+                "Ask whoever set up the project to update its file settings, then try again.",
+                "请让项目的设置者更新文件设置，然后重试。",
             ),
             Self::PersonOnly => (
                 "Ask a person to take this step.",
@@ -581,6 +589,10 @@ impl RefusalReason {
             Self::CheckoutMoved => (
                 "Return to the starting version, then try again.",
                 "请回到起始版本，然后重试。",
+            ),
+            Self::SavedNotRecorded => (
+                "Use Retry to record it.",
+                "请使用“重试”来记录。",
             ),
             Self::SavedNotRecordedBusy => (
                 "Wait a moment, then use Retry to record it.",
@@ -635,8 +647,8 @@ impl RefusalReason {
                 "请确认替换或保留当前文件。",
             ),
             Self::SelectMainline => (
-                "Choose parent 1 to keep the target side.",
-                "请选择父提交 1 以保留目标侧。",
+                "Choose the first version to keep the current side.",
+                "请选择第一个版本以保留当前侧。",
             ),
             Self::InvalidInput => (
                 "Check what you entered, then try again.",
@@ -659,29 +671,29 @@ impl Situation {
 
     pub fn action(self) -> Action {
         match self {
-            Self::Busy => Action::Retry,
+            Self::Busy => Action::RetryRead,
             Self::ForeignChanges => Action::Recover,
             Self::GitMissing => Action::None,
             Self::NotRecorded => Action::RecordNow,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
             Self::Identity => Action::Identity,
-            Self::Slow => Action::Retry,
+            Self::Slow => Action::RetryRead,
             Self::Interrupted => Action::Recover,
             Self::Incomplete => Action::Recover,
             Self::Refused => Action::Refresh,
-            Self::Unknown => Action::Retry,
+            Self::Unknown => Action::RetryRead,
         }
     }
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
-        Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecordedBusy, Self::ContributionLabel,
+        Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedBusy, Self::ContributionLabel,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -696,8 +708,8 @@ impl RefusalReason {
             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken => Action::None,
-            Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain
-            | Self::SavedNotRecordedBusy => Action::Retry,
+            Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
+            Self::SavedNotRecorded | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,
             Self::AlreadyDone | Self::FileChanged | Self::CheckoutChanged | Self::ItemUnavailable
             | Self::DeliveryMoved | Self::CheckoutMoved | Self::NothingToRecord
@@ -713,8 +725,10 @@ impl RefusalReason {
 pub enum Action {
     /// Run Work Items recovery.
     Recover,
-    /// Retry the record that failed.
+    /// Retry the saved design whose record failed.
     Retry,
+    /// Retry the read-only operation that failed.
+    RetryRead,
     /// Refresh the Work Items page.
     Refresh,
     /// Record the saved file now.
@@ -729,14 +743,15 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 7] = [
-        Self::Recover, Self::Retry, Self::Refresh, Self::RecordNow, Self::SignIn, Self::Identity, Self::None,
+    pub const ALL: [Self; 8] = [
+        Self::Recover, Self::Retry, Self::RetryRead, Self::Refresh, Self::RecordNow, Self::SignIn, Self::Identity, Self::None,
     ];
 
     pub fn code(self) -> &'static str {
         match self {
             Self::Recover => "recover",
             Self::Retry => "retry",
+            Self::RetryRead => "retry_read",
             Self::Refresh => "refresh",
             Self::RecordNow => "record_now",
             Self::SignIn => "sign_in",
@@ -749,6 +764,7 @@ impl Action {
         Some(match code {
             "recover" => Self::Recover,
             "retry" => Self::Retry,
+            "retry_read" => Self::RetryRead,
             "refresh" => Self::Refresh,
             "record_now" => Self::RecordNow,
             "sign_in" => Self::SignIn,
@@ -773,7 +789,8 @@ impl FileName {
             .filter(|character| {
                 !character.is_control()
                     && !matches!(*character,
-                        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+                        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
             })
             .take(128)
             .collect();
@@ -901,7 +918,9 @@ impl PageError {
         let situation = match error {
             ActionError::Git(GitError::Busy { .. }) => Situation::Busy,
             ActionError::Lock(LockError::Busy { .. }) => Situation::Busy,
-            ActionError::Lock(LockError::Io { .. }) => Situation::Incomplete,
+            // A failed lock acquisition happens before any write, so the saved file is simply
+            // not recorded, never possibly published.
+            ActionError::Lock(LockError::Io { .. }) => Situation::NotRecorded,
             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
             ActionError::Dirty(_) => Situation::ForeignChanges,
             ActionError::UnsafeConfiguration(_) | ActionError::Format(_) => Situation::ProjectUnusable,
@@ -924,8 +943,51 @@ impl PageError {
         Self::new(Situation::of_git(error), error.to_string())
     }
 
+    /// A provably read-only Git operation. A failed command did not write, so it never claims
+    /// a partial write or offers recovery.
+    pub fn of_git_read(error: &GitError) -> Self {
+        Self::new(Situation::of_git_read(error), error.to_string())
+    }
+
+    /// The status of a record attempt: Retry only the saved design whose record failed,
+    /// Identity for a missing Git identity, and no retry action when the failure is not
+    /// retryable.
+    pub fn of_record_status(
+        situation: Situation,
+        retryable: bool,
+        identity: bool,
+        details: impl Into<String>,
+    ) -> Self {
+        if identity {
+            let mut error = Self::new(Situation::Identity, details);
+            error.action = Action::Identity;
+            return error;
+        }
+        if retryable {
+            let mut error = match situation {
+                Situation::NotRecorded => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecorded),
+                Situation::Busy => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedBusy),
+                _ => Self::new(situation, details),
+            };
+            error.action = Action::Retry;
+            return error;
+        }
+        match situation {
+            Situation::Incomplete | Situation::Interrupted => Self::new(situation, details),
+            _ => {
+                let mut error = Self::new(situation, details);
+                error.action = Action::None;
+                error
+            }
+        }
+    }
+
     pub fn of_store(error: &StoreError) -> Self {
         Self::new(Situation::of_store(error), error.to_string())
+    }
+
+    pub fn of_store_read(error: &StoreError) -> Self {
+        Self::new(Situation::of_store_read(error), error.to_string())
     }
 
     pub fn of_action(error: &ActionError) -> Self {
@@ -943,6 +1005,22 @@ impl PageError {
             WorkItemsError::Action(error) => Self::of_action(error),
             _ => Self::new(Situation::of_work_items(error), error.to_string()),
         }
+    }
+
+    pub fn of_check_read(error: &CheckError) -> Self {
+        Self::new(Situation::of_check_read(error), error.to_string())
+    }
+
+    pub fn of_integration_read(error: &IntegrationError) -> Self {
+        Self::new(Situation::of_integration_read(error), error.to_string())
+    }
+
+    pub fn of_work_items_read(error: &WorkItemsError) -> Self {
+        Self::new(Situation::of_work_items_read(error), error.to_string())
+    }
+
+    pub fn of_contribution_read(error: &ContributionError) -> Self {
+        Self::new(Situation::of_contribution_read(error), error.to_string())
     }
 
     pub fn of_contribution(error: &ContributionError) -> Self {
@@ -972,6 +1050,69 @@ impl Situation {
             GitError::Identity(_) => Self::Identity,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
             GitError::ReadLimited => Self::Slow,
+        }
+    }
+
+    pub(crate) fn of_git_read(error: &GitError) -> Self {
+        match error {
+            // A failed read command may follow a read whose position is unknown, but nothing
+            // in the project was written: the notice retries the read, never recovery.
+            GitError::Failed { .. } => Self::Unknown,
+            other => Self::of_git(other),
+        }
+    }
+
+    pub(crate) fn of_check_read(error: &CheckError) -> Self {
+        match error {
+            CheckError::Git(error) => Self::of_git_read(error),
+            other => Self::of_check(other),
+        }
+    }
+
+    pub(crate) fn of_store_read(error: &StoreError) -> Self {
+        match error {
+            StoreError::Git(error) => Self::of_git_read(error),
+            StoreError::Action(ActionError::Git(error)) => Self::of_git_read(error),
+            StoreError::Action(error) => Self::of_action_read(error),
+            // A read that failed before writing says so; no recovery is claimed.
+            StoreError::Io(_) | StoreError::GitMissing(_) => Self::Unknown,
+            other => Self::of_store(other),
+        }
+    }
+
+    pub(crate) fn of_action_read(error: &ActionError) -> Self {
+        match error {
+            ActionError::Git(error) => Self::of_git_read(error),
+            // A read does not partially publish the project's files.
+            ActionError::Io(_) | ActionError::Verification(_) => Self::Unknown,
+            other => Self::of_action(other),
+        }
+    }
+
+    pub(crate) fn of_work_items_read(error: &WorkItemsError) -> Self {
+        match error {
+            WorkItemsError::Git(error) => Self::of_git_read(error),
+            WorkItemsError::Store(error) => Self::of_store_read(error),
+            WorkItemsError::Action(error) => Self::of_action_read(error),
+            other => Self::of_work_items(other),
+        }
+    }
+
+    pub(crate) fn of_contribution_read(error: &ContributionError) -> Self {
+        match error {
+            ContributionError::Git(error) => Self::of_git_read(error),
+            ContributionError::Action(error) => Self::of_action_read(error),
+            ContributionError::Store(error) => Self::of_store_read(error),
+            other => Self::of_contribution(other),
+        }
+    }
+
+    pub(crate) fn of_integration_read(error: &IntegrationError) -> Self {
+        match error {
+            IntegrationError::Git(error) => Self::of_git_read(error),
+            // A comparison's private scratch is not the project's published state.
+            IntegrationError::Io(_) => Self::Unknown,
+            other => Self::of_integration(other),
         }
     }
 

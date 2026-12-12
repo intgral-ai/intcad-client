@@ -69,7 +69,7 @@ impl From<GitError> for DeliverySnapshotError {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::limited("the local delivery snapshot exceeded its Git read budget"),
-            _ => Self::Incomplete { error: super::PageError::of_git(&error) },
+            _ => Self::Incomplete { error: super::PageError::of_git_read(&error) },
         }
     }
 }
