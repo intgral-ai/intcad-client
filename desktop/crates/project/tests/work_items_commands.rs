@@ -6049,6 +6049,87 @@ fn window_contract_provenance_refuses_a_replaced_decision_tip() {
 }
 
 #[test]
+fn window_contract_provenance_refuses_a_displayed_candidate_the_exact_tip_lacks() {
+    use intcad_project::work_items::{Git, Item, attributed_message, format as item_format, kinds};
+
+    let (path, mut session, human, agent, requirement_id, candidate_a, _tree_a, _) =
+        window_contract_fixture();
+    let git = Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let displayed = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Agent displayed candidate"}),
+    );
+    let displayed_candidate = displayed["commit"].as_str().unwrap().to_string();
+    let displayed_tree = git.commit_tree(&displayed_candidate).unwrap();
+    let opened = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Display-only candidate",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+        }),
+    );
+    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
+    let human_tip = opened["commit"].as_str().unwrap().to_string();
+    let path_in_repo = Item::path(&decision_id);
+    let bytes = git.blob(&human_tip, &path_in_repo).unwrap().unwrap();
+    let mut item = item_format::parse_item(&bytes).unwrap();
+    let mut spec = kinds::decision(&bytes).unwrap();
+    spec.alternatives[0].candidate = Some(displayed_candidate);
+    spec.alternatives[0].title = "Displayed agent candidate".into();
+    spec.alternatives[0].note = "shown but not in the exact tip".into();
+    kinds::set_decision(&mut item, &spec);
+    let replacement_tree = git
+        .tree_from(
+            Some(&human_tip),
+            &[(
+                path_in_repo,
+                Some(item_format::item_bytes(&item).unwrap()),
+            )],
+        )
+        .unwrap();
+    let replacement = git
+        .commit_object(
+            &replacement_tree,
+            &git.parents(&human_tip).unwrap(),
+            &attributed_message("Work Items: display replacement", &human_actor("alice")).unwrap(),
+        )
+        .unwrap();
+    let replace_ref = format!("refs/replace/{human_tip}");
+    git.text(&["update-ref", &replace_ref, &replacement]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": human_tip,
+            "alternative": "a1", "reason": "accept the displayed agent candidate",
+            "waive": {"candidate_tree": displayed_tree, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reload"),
+        "the plain view showed a candidate the exact tip does not have: {refused}"
+    );
+    assert_eq!(
+        git.resolve(&format!("refs/heads/task/{decision_id}")).unwrap(),
+        human_tip,
+        "a displayed candidate outside the exact tip records nothing"
+    );
+    git.text(&["update-ref", "-d", &replace_ref]).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn window_contract_provenance_refuses_unattributed_alternative_changes() {
     use intcad_project::work_items::{Git, Item, format as item_format, kinds};
 
