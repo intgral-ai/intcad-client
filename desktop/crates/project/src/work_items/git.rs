@@ -57,7 +57,7 @@ impl fmt::Display for GitError {
             }
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
-            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
+            Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
         }
     }
 }
@@ -133,9 +133,14 @@ pub struct Git {
 }
 
 /// Bounds apply to verification as well as traversal, including probes of malformed events.
-/// Each scan has a best-effort 5 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
+/// Each scan has a best-effort 45 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
 /// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
 /// short deadline so a limited scan can still report a ref race.
+///
+/// The wall-clock deadline is sized from the Windows acceptance measurement: a `git.exe` start
+/// costs 40–60 ms with Defender on, so the 512-command cap alone needs about 31 s. A goal review
+/// of the single-requirement fixture issues 42 commands; 45 s leaves room for the command cap
+/// and for slower bursts on that off-thread job. A 5 s window could not cover either.
 #[derive(Debug)]
 struct HistoryBudget {
     until: Instant,
@@ -344,7 +349,8 @@ impl Git {
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
-        let until = Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) };
+        let until = Instant::now()
+            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(45) };
         self.bounded_reads(until, if final_probe { 1 } else { 512 })
     }
 
