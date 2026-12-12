@@ -4001,3 +4001,37 @@ fn work_items_stay_behind_the_part_tickets_switch() {
     let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
     assert!(refused.to_string().contains("switched off"), "{refused}");
 }
+
+#[test]
+fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Recorded elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let recorded = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Only the fetched tip holds this."}),
+    ).unwrap().unwrap();
+    let tip = recorded["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let local = format!("refs/heads/task/{item}");
+    let fetched = format!("refs/remotes/origin/task/{item}");
+    git.text(&["update-ref", &fetched, &tip]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), Some(tip.clone()));
+    git.text(&["update-ref", "-d", &local]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), None);
+
+    let inspected = command::execute(
+        &mut session, &host, "work_item.inspect", &json!({"id":item}),
+    ).unwrap().unwrap();
+    assert_eq!(inspected["item"]["id"], item.as_str());
+    let events = inspected["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "comment");
+    assert_eq!(events[0]["text"], "Only the fetched tip holds this.");
+    assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
+    std::fs::remove_dir_all(path).unwrap();
+}
