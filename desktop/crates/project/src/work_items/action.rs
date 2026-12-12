@@ -1180,10 +1180,33 @@ pub fn commit_on_ref(
     message: &str,
     expect_absent: bool,
 ) -> Result<ActionResult, ActionError> {
+    let lock = Lock::acquire(git)?;
+    commit_on_ref_held(
+        git,
+        &lock,
+        ref_name,
+        base_for_new,
+        changes,
+        message,
+        expect_absent,
+    )
+}
+
+/// The same commit while the caller already holds the project writer lock. A caller that
+/// validates a tip before recording checks it under this lock and then passes that same tip as
+/// the expected base, so a concurrent commit cannot be silently replaced.
+pub(super) fn commit_on_ref_held(
+    git: &Git,
+    _lock: &Lock,
+    ref_name: &str,
+    base_for_new: Option<&str>,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+    expect_absent: bool,
+) -> Result<ActionResult, ActionError> {
     for (path, _) in changes {
         safe_path(path)?;
     }
-    let _lock = Lock::acquire(git)?;
     require_no_unfinished_action(git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
     if !unsafe_configuration.is_empty() {

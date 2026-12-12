@@ -827,6 +827,10 @@ impl WorkItems {
     ) -> Result<Commit, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
+        // The test pause sits where a caller's seen tip is already stale: before the lock.
+        #[cfg(any(test, feature = "test-support"))]
+        test_before_edit_commit();
+        let lock = lock::Lock::acquire(&self.git)?;
         let Some(tip) = self.git.ref_target(&ref_name)? else {
             return Err(StoreError::Missing(item.id.clone()));
         };
@@ -849,10 +853,9 @@ impl WorkItems {
             ),
             _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
         };
-        #[cfg(any(test, feature = "test-support"))]
-        test_before_edit_commit();
-        let result = action::commit_on_ref(
+        let result = action::commit_on_ref_held(
             &self.git,
+            &lock,
             &ref_name,
             None,
             &[(Item::path(&item.id), Some(bytes))],
