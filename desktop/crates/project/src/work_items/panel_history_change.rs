@@ -937,6 +937,5 @@ mod tests {
             if reported == target && candidate == commit)
         );
         assert_eq!(git.resolve(target).unwrap(), commit);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

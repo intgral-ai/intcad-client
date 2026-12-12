@@ -1220,12 +1220,12 @@ mod tests {
         action::ensure_target_checkout(&git, name).unwrap();
         let candidate = git.commit_object(&git.commit_tree(&head).unwrap(), std::slice::from_ref(&head), "candidate").unwrap();
         let update = RefUpdate { name: name.into(), new: candidate, old: head.clone() };
-        let linked = root.with_extension("late-linked");
+        let owner = crate::work_items::test_support::Temp::new("late-linked");
+        let linked = owner.join("checkout");
         git.text(&["worktree", "add", linked.to_str().unwrap(), "task/edit"]).unwrap();
         let result = publish_prepared(&git, &update, &head, None);
         assert!(matches!(result, Err(DefinitionRefError::BeforeCommit(error)) if error.to_string().contains("checked out in another worktree")));
         assert_eq!(git.resolve(name).unwrap(), head);
         git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -2297,7 +2297,6 @@ mod tests {
         assert_eq!(panel.delivery_results.len(), 1);
         assert!(panel.open(&context, "t01"));
         assert!(panel.delivery_results.is_empty(), "a successful same-item open must drop retained pins");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2493,7 +2492,6 @@ mod tests {
         assert_eq!(history[0].actor_provenance, "reported_unverified");
         assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
         assert_eq!(git.resolve("HEAD").unwrap(), head);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2556,7 +2554,6 @@ mod tests {
         panel.submit_create(&host, &context, "original", draft);
         assert_eq!(receipt(&panel)["status"], "recorded");
         assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), commit)]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2576,7 +2573,6 @@ mod tests {
         });
         assert!(matches!(receipt, CommentResult::Recorded { ref commit, needs_recovery: true } if commit == &git.resolve("HEAD").unwrap()));
         assert_eq!(git.blob("HEAD", &path).unwrap().unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2622,7 +2618,6 @@ mod tests {
         assert!(panel.uncertain_items.is_empty());
         assert!(matches!(&panel.comment_receipts[0].result, CommentResult::Recorded { .. }));
         assert_eq!(git.resolve(reference).unwrap(), commit);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn work_items_repo() -> (PathBuf, Git, String) {

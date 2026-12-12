@@ -1905,7 +1905,6 @@ mod tests {
         let update = RefUpdate { name: "refs/heads/main".into(), new: next, old: base.clone() };
         assert!(git.update_refs_guarded(&[update], &[(source, &base)]).is_err());
         assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1917,20 +1916,31 @@ mod tests {
         let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
         git.text(&["branch", "other"]).unwrap();
         let update = RefUpdate { name: "refs/heads/task/new".into(), new: next.clone(), old: "0".repeat(base.len()) };
+        // Assert only after publish_definition_ref has waited for the Git child.
+        let mut attempts = None;
         let external_result = git.publish_definition_ref(&update, &base, || {
-            assert!(git.text(&["symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
-            assert!(git.text(&["update-ref", reference, &next, &base]).is_err());
+            attempts = Some((
+                git.output(&["symbolic-ref", "HEAD", "refs/heads/other"]),
+                git.output(&["update-ref", reference, &next, &base]),
+            ));
             // Refuse after prepare: closing without commit must discard the update.
             Err(GitError::Repository("simulated refusal before commit".into()))
         });
+        let (switch, advance) = attempts.expect("the transaction prepared");
+        assert!(!switch.unwrap().status.success(), "Git switched the locked HEAD");
+        assert!(!advance.unwrap().status.success(), "Git advanced the locked base");
         assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
         assert_eq!(git.ref_target(&update.name).unwrap(), None);
         assert_eq!(git.resolve(reference).unwrap(), base);
         git.text(&["update-ref", reference, &next, &base]).unwrap();
-        assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
-            Err(DefinitionRefError::BeforeCommit(_))));
+        let mut prepared = false;
+        let moved_result = git.publish_definition_ref(&update, &base, || {
+            prepared = true;
+            Err(GitError::Repository("unexpected prepare after base moved".into()))
+        });
+        assert!(!prepared, "a moved base must not prepare");
+        assert!(matches!(moved_result, Err(DefinitionRefError::BeforeCommit(_))));
         assert_eq!(git.ref_target(&update.name).unwrap(), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1955,7 +1965,6 @@ mod tests {
         assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.resolve(name).unwrap(), next);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1993,7 +2002,6 @@ mod tests {
         assert!(child.wait().unwrap().success());
         assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
         assert_eq!(git.ref_target(name).unwrap(), Some(base));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2016,7 +2024,6 @@ mod tests {
         }
         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
         assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2042,7 +2049,6 @@ mod tests {
         std::fs::write(root.join(".intcad/cache/y.json"), b"two").unwrap();
         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == ".intcad/cache/y.json"),
             "a tracked cache edit under .intcad is project content");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2069,7 +2075,6 @@ mod tests {
         std::fs::write(root.join("notes.txt.bak"), b"not a design").unwrap();
         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "notes.txt.bak"),
             "a non-design backup still blocks");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
