@@ -877,8 +877,11 @@ fn gate_event(report: &GateReport) -> Value {
         .collect();
     json!({
         "satisfied": report.satisfied,
+        "current": report.current,
         "requirements": requirements,
-        "reasons": report.reasons(),
+        "blockers": report.blocking_reasons(),
+        "notes": report.notes(),
+        "reasons": report.blocking_reasons(),
         "unintegrated_tickets": &report.unintegrated_tickets,
         "open_decisions": &report.open_decisions,
         "unreadable_items": &report.unreadable_items,
@@ -1161,6 +1164,8 @@ pub struct ClosureEvidence {
     pub actor_provenance: String,
     pub verdicts: Vec<ClosureVerdict>,
     pub blockers: Vec<String>,
+    /// Informational facts, such as a goal without a confirmed requirement.
+    pub notes: Vec<String>,
     pub measurements: Vec<Check>,
     pub status: ClosureEvidenceStatus,
 }
@@ -1216,6 +1221,7 @@ fn read_gated_closure(
         actor_provenance: field("actor_provenance").unwrap_or_default().into(),
         verdicts: Vec::new(),
         blockers: Vec::new(),
+        notes: Vec::new(),
         measurements: Vec::new(),
         status: ClosureEvidenceStatus::Verified,
     };
@@ -1319,14 +1325,26 @@ fn read_gated_closure(
             decision,
         });
     }
-    let Some(reasons) = gate.get("reasons").and_then(Value::as_array) else {
+    let blockers = gate
+        .get("blockers")
+        .or_else(|| gate.get("reasons"))
+        .and_then(Value::as_array);
+    let Some(blockers) = blockers else {
         malformed!("the closure gate has no blocker list");
     };
-    for reason in reasons {
+    for reason in blockers {
         let Some(reason) = reason.as_str() else {
             malformed!("a closure blocker is not text");
         };
         record.blockers.push(reason.into());
+    }
+    if let Some(notes) = gate.get("notes").and_then(Value::as_array) {
+        for note in notes {
+            let Some(note) = note.as_str() else {
+                malformed!("a closure note is not text");
+            };
+            record.notes.push(note.into());
+        }
     }
     for added_path in &added {
         if added_path == path {

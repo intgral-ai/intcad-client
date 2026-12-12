@@ -12,6 +12,7 @@ use crate::project::tickets::Host;
 use crate::work_items::kinds::{
     self, Constraint, DecisionSpec, GoalSpec, RequirementSpec, RequirementState,
 };
+use crate::work_items::gate::{GateReport, RequirementVerdict};
 use crate::work_items::{self, Actor, CreateDraft, Item, Link, WorkItems};
 use solidcraft_engine::params::{bad, str_};
 use solidcraft_engine::{Result, Session};
@@ -55,7 +56,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("goal; seen: the goal tip the person reviewed; target: a local refs/heads branch outside task/ and work/; path? → commit. Only a person sets it."),
     CommandSpec::new("work_item.gate", "Evaluate the Evidence Gate", |s, host, p| gate(s, host, p))
         .doc_only()
-        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements, unintegrated_tickets, open_decisions, unreadable_items, satisfied, reasons; no write"),
+        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements [{id, verdict, decision?, reason?, check?}], notes, blockers, current, satisfied, unintegratedTickets, openDecisions, unreadableItems; no write"),
     CommandSpec::new("work_item.open_decisions", "List Open Decisions", |s, host, p| open_decisions(s, host, p))
         .doc_only()
         .params("ids[]: goal, ticket or requirement ids; path? → decisions [{id, ref, tip, item, error}]; no write"),
@@ -414,6 +415,57 @@ fn choice_view(choice: &kinds::Choice) -> Value {
             "candidateTree": waiver.candidate_tree,
             "requirements": waiver.requirements,
         })),
+    })
+}
+
+fn requirement_view(report: &GateReport) -> Vec<Value> {
+    report
+        .requirements
+        .iter()
+        .map(|(id, verdict, check)| {
+            let (name, decision, reason) = match verdict {
+                RequirementVerdict::Pass => ("pass", None, None),
+                RequirementVerdict::Waived { decision } => {
+                    ("waived", Some(decision.clone()), None)
+                }
+                RequirementVerdict::Miss => ("miss", None, None),
+                RequirementVerdict::Uncovered(text) => ("uncovered", None, Some(text.clone())),
+                RequirementVerdict::Pending => ("pending", None, None),
+                RequirementVerdict::NotInCandidate => ("not_in_candidate", None, None),
+                RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None, None),
+                RequirementVerdict::Malformed(text) => ("malformed", None, Some(text.clone())),
+            };
+            let mut object = json!({"id": id, "verdict": name});
+            if let Some(decision) = decision {
+                object["decision"] = json!(decision);
+            }
+            if let Some(reason) = reason {
+                object["reason"] = json!(reason);
+            }
+            if let Some(check) = check {
+                object["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+            }
+            object
+        })
+        .collect()
+}
+
+/// The command-facing gate report. Named requirement fields, notes, blockers and currentness
+/// are authoritative; `reasons` keeps the old flat blocker list for existing callers.
+fn report_view(report: &GateReport) -> Value {
+    json!({
+        "candidate": report.candidate,
+        "candidateTree": report.candidate_tree,
+        "requirements": requirement_view(report),
+        "unintegratedTickets": report.unintegrated_tickets,
+        "openDecisions": report.open_decisions,
+        "unreadableItems": report.unreadable_items,
+        "confirmedRequirements": report.confirmed_requirements,
+        "notes": report.notes(),
+        "blockers": report.blocking_reasons(),
+        "current": report.current,
+        "satisfied": report.satisfied,
+        "reasons": report.blocking_reasons(),
     })
 }
 
@@ -968,10 +1020,7 @@ fn gate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         }
     }
     .map_err(|error| bad(ID, error.to_string()))?;
-    let mut value =
-        serde_json::to_value(&report).map_err(|error| bad(ID, error.to_string()))?;
-    value["reasons"] = json!(report.reasons());
-    reply(value, ID)
+    reply(report_view(&report), ID)
 }
 
 fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
@@ -1018,10 +1067,10 @@ fn close_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let review = str_(p, "review").ok_or_else(|| bad(ID, "missing `review`"))?;
     let closed = work_items::close_goal(&root, &actor, goal, review)
         .map_err(|error| bad(ID, error.to_string()))?;
-    let mut value =
-        serde_json::to_value(&closed).map_err(|error| bad(ID, error.to_string()))?;
-    value["reasons"] = json!(closed.report.reasons());
-    reply(value, ID)
+    reply(
+        json!({"commit": closed.commit, "report": report_view(&closed.report)}),
+        ID,
+    )
 }
 
 fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {

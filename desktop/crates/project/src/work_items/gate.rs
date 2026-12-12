@@ -61,8 +61,13 @@ pub struct GateReport {
     pub unreadable_items: Vec<String>,
     /// Requirements the candidate carries that a person confirmed.
     pub confirmed_requirements: usize,
+    /// Whether the evidence still applies to the current goal branch and, for a frozen review,
+    /// its recorded delivery target. A closure that added only its own events keeps this true;
+    /// any other source or target advance makes it false.
+    #[serde(default)]
+    pub current: bool,
     /// Every non-pending requirement passes or is waived, all tickets are integrated, no
-    /// decision is open and no item definition is unreadable.
+    /// decision is open, no item definition is unreadable, and the evidence is still current.
     pub satisfied: bool,
 }
 
@@ -110,7 +115,31 @@ pub(crate) fn evaluate_review(
     if frozen.source_ref != store::WorkItems::task_ref_for(goal) {
         return Err(CheckError::Format("the review is not for this goal".into()));
     }
-    evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))
+    let mut report = evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))?;
+    // A frozen review stays a valid record of its candidate tree; `current` answers whether its
+    // pins still describe the branches a person is about to act on. The one authorized advance
+    // is the goal's own event-only closure commit. Any other goal move or a moved target makes
+    // the review stale and no longer satisfied for closure or delivery.
+    let source_current = match git.ref_target(&frozen.source_ref)? {
+        Some(tip) => {
+            tip == frozen.source
+                || super::panel_goal::closure_advance(
+                    git,
+                    goal,
+                    &frozen.source,
+                    &tip,
+                    &frozen.tree,
+                )?
+        }
+        None => false,
+    };
+    let target_current =
+        git.ref_target(&frozen.target_ref)?.as_deref() == Some(frozen.target.as_str());
+    report.current = source_current && target_current;
+    if !report.current {
+        report.satisfied = false;
+    }
+    Ok(report)
 }
 
 /// Evaluate one goal at one exact candidate commit whose reviewed source may have advanced by
@@ -237,6 +266,7 @@ pub(super) fn evaluate_at(
         open_decisions,
         unreadable_items,
         confirmed_requirements,
+        current: true,
         satisfied,
     })
 }
@@ -250,9 +280,18 @@ impl GateReport {
         }
     }
 
-    /// One lowercase fragment for each blocking fact, plus the informational fragment an agent
-    /// needs when the goal carries no confirmed requirement.
-    pub fn reasons(&self) -> Vec<String> {
+    /// Informational facts a caller should show but that do not block a person.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.confirmed_requirements == 0 {
+            notes.push("the goal has no confirmed requirement".into());
+        }
+        notes
+    }
+
+    /// One lowercase fragment for each fact that blocks closure or delivery. Informational
+    /// notes are kept separate so a completed no-requirement record is not called blocked.
+    pub fn blocking_reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         for (id, verdict, _) in &self.requirements {
             match verdict {
@@ -287,9 +326,14 @@ impl GateReport {
                 "work item {id} cannot be read; repair or remove the branch task/{id}"
             ));
         }
-        if self.confirmed_requirements == 0 {
-            reasons.push("the goal has no confirmed requirement".into());
-        }
+        reasons
+    }
+
+    /// Blockers followed by notes. Kept for callers that have one refusal line; new command
+    /// reports expose `blocking_reasons()` and `notes()` separately.
+    pub fn reasons(&self) -> Vec<String> {
+        let mut reasons = self.blocking_reasons();
+        reasons.extend(self.notes());
         reasons
     }
 }
