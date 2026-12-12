@@ -849,6 +849,8 @@ impl WorkItems {
             ),
             _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        test_before_edit_commit();
         let result = action::commit_on_ref(
             &self.git,
             &ref_name,
@@ -981,4 +983,25 @@ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
 
 fn init_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+// Host tests: run one closure after a caller supplied a seen tip and before an edit takes the
+// writer lock, so a competing commit can be placed deterministically in the gap.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BEFORE_EDIT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_before_edit_commit(hook: Box<dyn FnOnce()>) {
+    TEST_BEFORE_EDIT_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_before_edit_commit() {
+    if let Some(hook) = TEST_BEFORE_EDIT_COMMIT.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }

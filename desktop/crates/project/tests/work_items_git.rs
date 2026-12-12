@@ -2021,3 +2021,36 @@ fn runtime_paths_are_never_committed_by_an_action() {
     assert!(error.to_string().contains("runtime state"), "{error}");
     assert!(!repo.path.join(".intcad/cache/temp.bin").exists(), "nothing is installed before the refusal");
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (_repo, git) = project("edit-seen-race");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Race")).unwrap();
+    let id = created.item.id.clone();
+    let reference = format!("refs/heads/task/{id}");
+    let seen = git.resolve(&reference).unwrap();
+    let mut stale = store.load(&id).unwrap().item.unwrap();
+    stale.title = "Stale writer".into();
+    let mut competing = store.load(&id).unwrap().item.unwrap();
+    competing.title = "Competing writer".into();
+    let competing_store = open_store(&git);
+    let competing_tip: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let recorded = Rc::clone(&competing_tip);
+    let base = seen.clone();
+    store::set_test_before_edit_commit(Box::new(move || {
+        let commit = competing_store.edit(&competing, Some(&base), None).unwrap();
+        assert!(commit.recorded);
+        *recorded.borrow_mut() = Some(commit.commit);
+    }));
+
+    let error = store.edit(&stale, Some(&seen), None).unwrap_err();
+    assert!(matches!(error, store::StoreError::Conflict { .. }), "{error}");
+    let tip = competing_tip.borrow().clone().expect("the competing writer committed");
+    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
+    assert_eq!(store.load(&id).unwrap().item.unwrap().title, "Competing writer");
+}
