@@ -1326,11 +1326,18 @@ fn commit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         }
     }
     // An agent may record model work, never a Work Items record: those change only through the
-    // attributed Work Items commands. A person keeps today's behavior.
-    if host.agent.is_some() {
+    // attributed Work Items commands. A person keeps today's behavior; writing a record with
+    // nobody signed in is refused because no actor could attribute it.
+    let records = changes
+        .iter()
+        .any(|(path, _)| is_work_items_record(path));
+    if records || host.agent.is_some() {
         let actor = actor_for(host, ID)?;
-        if actor.is_agent() && changes.iter().any(|(path, _)| is_work_items_record(path)) {
-            return Err(bad(ID, "Work Items records change only through Work Items commands"));
+        if actor.is_agent() && records {
+            return Err(bad(
+                ID,
+                "Work Items records change only through Work Items commands",
+            ));
         }
     }
     let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;

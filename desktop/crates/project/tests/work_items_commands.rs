@@ -4368,6 +4368,21 @@ fn an_agent_cannot_commit_work_item_records_directly() {
             .contains("Work Items records change only through Work Items commands"),
         "{refused}"
     );
+    let refused = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.commit",
+        &json!({
+            "message": "forge without a signed-in actor",
+            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("sign in to record Work Items"),
+        "{refused}"
+    );
 
     let allowed = command::execute(
         &mut session,
