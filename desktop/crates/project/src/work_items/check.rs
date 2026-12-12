@@ -1079,7 +1079,7 @@ mod tests {
         design: &[u8],
         requirement: crate::work_items::Item,
         linked: bool,
-    ) -> (std::path::PathBuf, Git, String) {
+    ) -> (crate::work_items::test_support::Temp, Git, String) {
         use crate::work_items::{Item, Link};
         let root = crate::work_items::test_support::scratch_repo();
         std::fs::write(root.join("Bracket.sc"), design).unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn an_envelope_that_fits_passes() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::Pass);
@@ -1137,39 +1137,35 @@ mod tests {
                 blob: git.resolve(&format!("{tip}:{}", format::Item::path(ENVELOPE_REQUIREMENT))).unwrap(),
             }]
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_envelope_miss_on_one_axis_misses() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 29.0, 40.0]), true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::Miss);
         assert_eq!(check.measured, None);
         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
         assert!(check.uncovered.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn axes_are_not_reordered() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), envelope_requirement([40.0, 30.0, 20.0]), true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::Miss, "sorting limits would let the 40 mm Z extent pass");
         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_limit_exactly_equal_to_the_extent_passes() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 35.0, 45.0]), true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::Pass, "the X limit equals the X extent exactly");
         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1179,7 +1175,7 @@ mod tests {
             "requirement",
             "Manual requirement".into(),
         );
-        let (root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
+        let (_root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::Manual);
         assert_eq!(check.measured, None);
@@ -1188,13 +1184,12 @@ mod tests {
         assert!(check.inputs.paths.is_empty());
         assert_eq!(check.inputs.method, "intcad.manual", "a manual check has its own neutral method");
         assert!(check.inputs.units.is_empty(), "a manual check measures no unit");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_sketch_design_is_not_checked() {
         let sketch = sketch_design();
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&sketch, envelope_requirement([20.0, 30.0, 40.0]), true);
         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         assert_eq!(check.result, CheckResult::NotChecked);
@@ -1205,22 +1200,20 @@ mod tests {
             vec!["the local envelope method only covers a design with one box feature".to_string()],
             "the envelope path must name its own design limit"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_goal_that_does_not_require_it_is_refused() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), false);
         let error = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap_err();
         assert!(matches!(error, CheckError::Missing(_)), "{error:?}");
         assert!(error.to_string().contains("not linked"), "{error}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_volume_path_is_unchanged_through_measure_constraint() {
-        let (root, git, tip) =
+        let (_root, git, tip) =
             envelope_project(&box_design(20, 30, 40), volume_requirement(24_000.0), true);
         let (direct, _) = recompute_volume(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
         let dispatched = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
@@ -1229,7 +1222,6 @@ mod tests {
         assert_eq!(dispatched.inputs.units, "mm3");
         assert_eq!(dispatched.extents_mm, None);
         assert!((dispatched.measured.unwrap() - 24_000.0).abs() < 1e-6);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

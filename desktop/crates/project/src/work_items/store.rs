@@ -2412,7 +2412,7 @@ mod tests {
     use crate::work_items::test_support;
     use serde_json::json;
 
-    fn project_fixture() -> (PathBuf, Git) {
+    fn project_fixture() -> (test_support::Temp, Git) {
         let root = test_support::scratch_repo();
         crate::project::attach(&root.join("README.md")).expect("a project can be attached");
         let git = Git::open(&root).expect("the repository opens");
@@ -2479,7 +2479,6 @@ mod tests {
             RequirementState::Confirmed,
             "the confirmed requirement is unchanged"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2550,7 +2549,6 @@ mod tests {
             kinds::decision(&bytes).unwrap().choice.is_none(),
             "a moved ref leaves no choice"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn pending_requirement(store: &WorkItems, agent: &Actor) -> Created {
@@ -2624,7 +2622,6 @@ mod tests {
                 .unwrap(),
             confirmed_bytes
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2673,7 +2670,6 @@ mod tests {
             goal_tip,
             "a malformed goal is left unchanged"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2714,7 +2710,6 @@ mod tests {
             "{:?}",
             confirmed.skipped
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2775,6 +2770,5 @@ mod tests {
             "this requirement's latest definition was written by an agent; a person must confirm it"
         );
         assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -855,7 +855,7 @@ mod tests {
         Actor::human("alice").unwrap()
     }
 
-    fn requirement_project() -> (std::path::PathBuf, Git, String) {
+    fn requirement_project() -> (crate::work_items::test_support::Temp, Git, String) {
         let root = crate::work_items::test_support::scratch_repo();
         let design = root.join("Bracket.sc");
         let mut engine = solidcraft_engine::Session::default();
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn requirement_models_refuses_a_noncanonical_design_path() {
-        let (root, git, tip) = requirement_project();
+        let (_root, git, tip) = requirement_project();
         let manifest_path = ".intcad/project.toml";
         let manifest = git.blob(&tip, manifest_path).unwrap().unwrap();
         let manifest = String::from_utf8(manifest).unwrap().replace(
@@ -901,7 +901,6 @@ mod tests {
         let moved = git.commit_object(&tree, &[tip.clone()], "colon design\n").unwrap();
         let models = requirement_models(&git, &moved).unwrap();
         assert_eq!(models, vec!["Bracket.sc".to_string()], "closure rejects a colon path; the picker must not offer it");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -925,13 +924,12 @@ mod tests {
             assert!(error.contains("standalone") || error.contains("description") || error.contains("link") || error.contains("field"),
                 "{label}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{label}: nothing was written");
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn volume_requirement_ignores_a_requirement_closure_cannot_accept() {
-        let (root, git, tip) = requirement_project();
+        let (_root, git, tip) = requirement_project();
         let mut goal = format::parse_item(&git.blob(&tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
         goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
         let mut requirement = Item::new("limit".into(), "requirement", "Bound".into());
@@ -944,7 +942,6 @@ mod tests {
         let commit = git.commit_object(&tree, &[tip], "shaped requirement\n").unwrap();
         assert!(volume_requirement(&git, &commit, "goal").unwrap().is_none(),
             "a requirement with extra fields or a description is not closure's shape");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -995,7 +992,6 @@ mod tests {
         let prepared = panel_goal::GoalConfirmJob::new(&git, request(), review).run().prepared.unwrap();
         let published = panel_goal::publish(&git, prepared);
         assert!(matches!(published, panel_goal::GoalPublication::Recorded { .. }), "{published:?}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1024,7 +1020,6 @@ mod tests {
             assert!(!refused.is_empty(), "{path} {max_mm3}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit);
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1060,7 +1055,6 @@ mod tests {
         assert!(patched.extra.is_empty());
         assert_eq!(patched.links.len(), 1);
         assert_eq!((patched.links[0].rel.as_str(), patched.links[0].id.as_str()), ("requires", requirement.as_str()));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1072,7 +1066,6 @@ mod tests {
         let error = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("Git has no author identity") && error.contains("user.name") && error.contains("user.email"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), tip);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1103,7 +1096,6 @@ mod tests {
             assert!(error.contains("design") || error.contains("path") || error.contains("manifest"), "{path}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{path}: a refusal writes nothing");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1132,7 +1124,6 @@ mod tests {
             assert!(record_requirement(&store, &actor(), &bad).is_err(), "{title:?} must be refused");
         }
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1195,7 +1186,6 @@ mod tests {
         assert!(matches!(&result, RequirementResult::Recorded { commit: recorded, .. } if recorded == &commit),
             "an uncertain requirement reconciles to Recorded from the exact branch tip: {result:?}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "reconciliation writes nothing");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1608,7 +1608,6 @@ mod tests {
         let error = review(&git.bounded_history(false), &request).err().unwrap();
         assert_eq!(error, "reading the project history took too long; try again");
         super::super::git::set_test_history_command_cost(Duration::ZERO);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

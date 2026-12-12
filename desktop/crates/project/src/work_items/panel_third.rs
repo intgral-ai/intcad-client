@@ -67,8 +67,8 @@ impl ThirdEdit {
     }
 
     #[cfg(test)]
-    pub(super) fn test_repo(label: &str) -> (PathBuf, PathBuf, Git) {
-        let parent = crate::work_items::test_support::Temp::new(label).keep();
+    pub(super) fn test_repo(label: &str) -> (crate::work_items::test_support::Temp, PathBuf, Git) {
+        let parent = crate::work_items::test_support::Temp::new(label);
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let mut session = solidcraft_engine::Session::default();
@@ -163,9 +163,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn third_result_start_refuses_a_symlinked_private_root() {
-        let (parent, _root, git) = ThirdEdit::test_repo("third-symlink-root");
+        let (_parent, _root, git) = ThirdEdit::test_repo("third-symlink-root");
         let private = git.git_dir().join("intcad-work-items");
-        let outside = crate::work_items::test_support::Temp::new("third-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("third-outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &private).unwrap();
         let error = match ThirdEdit::start(ThirdEdit::test_pin(&git), "alice") {
@@ -174,31 +174,27 @@ mod tests {
         };
         assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn third_edit_storage_refuses_a_symlinked_editor_state_after_start() {
-        let (parent, _root, git) = ThirdEdit::test_repo("third-storage-symlink");
+        let (_parent, _root, git) = ThirdEdit::test_repo("third-storage-symlink");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
         let private = git.git_dir().join("intcad-work-items");
-        let outside = crate::work_items::test_support::Temp::new("third-storage-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("third-storage-outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, private.join("editor-state")).unwrap();
         let error = edit.make_storage(&git).unwrap_err();
         assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
         let _ = edit.cancel(&git);
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn third_result_saved_bytes_refuses_a_fifo_result_file_without_blocking() {
-        let (parent, _root, git) = ThirdEdit::test_repo("third-saved-fifo");
+        let (_parent, _root, git) = ThirdEdit::test_repo("third-saved-fifo");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
         let result = edit.file();
         std::fs::remove_file(&result).unwrap();
@@ -213,15 +209,14 @@ mod tests {
             .expect("a FIFO result file must be refused without blocking");
         assert!(outcome.is_err(), "{outcome:?}");
         std::fs::remove_file(&result).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn third_result_saved_bytes_refuses_a_symlinked_result_file() {
-        let (parent, _root, git) = ThirdEdit::test_repo("third-saved-symlink");
+        let (_parent, _root, git) = ThirdEdit::test_repo("third-saved-symlink");
         let edit = ThirdEdit::start(ThirdEdit::test_pin(&git), "alice").unwrap();
-        let outside = crate::work_items::test_support::Temp::new("third-saved-outside").keep();
+        let outside = crate::work_items::test_support::Temp::new("third-saved-outside");
         std::fs::create_dir_all(&outside).unwrap();
         let outside_file = outside.join("design.sc");
         std::fs::write(&outside_file, b"outside bytes").unwrap();
@@ -234,7 +229,5 @@ mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), head, "nothing outside is committed");
         std::fs::remove_file(&result).unwrap();
         let _ = edit.cancel(&git);
-        std::fs::remove_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(parent).unwrap();
     }
 }

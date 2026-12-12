@@ -1170,8 +1170,8 @@ mod delivery_tests {
         Actor::human("alice").unwrap()
     }
 
-    fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
-        let parent = Temp::new("deliver-checked-out").keep();
+    fn fixture() -> (PathBuf, Git, Confirm, Temp) {
+        let parent = Temp::new("deliver-checked-out");
         let created = crate::project::create(&parent, "project", "Box").unwrap();
         let root = created.project.root().to_path_buf();
         let run = |args: &[&str]| {
@@ -1231,7 +1231,7 @@ mod delivery_tests {
             ("publication-checkout", false), ("publication-checkout-guard", true),
             ("publication-ref", false), ("publication-retire", false),
         ] {
-            let (root, git, confirm, parent) = fixture();
+            let (root, git, confirm, _parent) = fixture();
             let base = git.resolve("refs/heads/main").unwrap();
             let delivered = git.blob(&confirm.candidate, "Box.sc").unwrap().unwrap();
             let checkpoint = stop.strip_suffix("-guard").unwrap_or(stop);
@@ -1288,13 +1288,12 @@ mod delivery_tests {
                 _ => unreachable!(),
             }
             assert!(consistent(&git), "{stop}: recovery leaves a consistent checkout");
-            let _ = std::fs::remove_dir_all(parent);
         }
     }
 
     #[test]
     fn the_legacy_delivery_path_records_only_an_approved_decision() {
-        let (root, _git, confirm, parent) = fixture();
+        let (root, _git, confirm, _parent) = fixture();
         let error = deliver(&root, &confirm, &actor(), "evidence").unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -1302,7 +1301,6 @@ mod delivery_tests {
         );
         let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
         assert!(!delivery.commit.is_empty());
-        let _ = std::fs::remove_dir_all(parent);
     }
 
     fn created_design(root: &Path) -> Vec<u8> {

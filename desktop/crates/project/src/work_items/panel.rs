@@ -2113,7 +2113,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_items::{Git, test_support::scratch_repo};
+    use crate::work_items::{Git, test_support::{Temp, scratch_repo}};
 
     /// The keys the page declares for one interface (optionally one nested
     /// field object), parsed from the same host.ts the Tickets page ships.
@@ -2158,14 +2158,9 @@ mod tests {
 
     #[test]
     fn identity_refusal_clears_only_for_the_same_root_and_context() {
-        let root = std::env::temp_dir().join(format!(
-            "intcad-panel-identity-scope-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Temp::new("panel-identity-scope");
         let mut panel = Panel::default();
-        panel.root = Some(root.clone());
+        panel.root = Some(root.to_path_buf());
         panel.snapshot = Some(Snapshot {
             context: "current".into(), items: Vec::new(), detail: None, error: None,
             baseline_missing: false, create_base: None, definition_admission_error: None,
@@ -2180,7 +2175,6 @@ mod tests {
         panel.clear_comparison_identity(&root, "current");
         assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
         assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2431,7 +2425,6 @@ mod tests {
         panel.submit_requirement(&host, &context, "no-identity", draft);
         assert_eq!(receipt(&panel)["status"], "refused", "{}", receipt(&panel));
         assert_eq!(receipt(&panel)["identity"], true, "the page gets a typed identity refusal: {}", receipt(&panel));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2620,7 +2613,7 @@ mod tests {
         assert_eq!(git.resolve(reference).unwrap(), commit);
     }
 
-    fn work_items_repo() -> (PathBuf, Git, String) {
+    fn work_items_repo() -> (Temp, Git, String) {
         let root = scratch_repo();
         std::fs::write(root.join("Bracket.sc"), b"").unwrap();
         crate::project::attach(&root.join("Bracket.sc")).unwrap();
@@ -2648,9 +2641,10 @@ mod tests {
         (reference, start)
     }
 
-    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("intcad-panel-worktree-{}-{tag}", format::new_id()));
-        let path = path.to_string_lossy().into_owned();
+    /// Returns the checkout with the directory that owns it, so a failing test still removes it.
+    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> (Temp, PathBuf) {
+        let owner = Temp::new(&format!("panel-worktree-{tag}"));
+        let path = owner.join("checkout").to_string_lossy().into_owned();
         let mut args = vec!["worktree", "add", "--quiet"];
         if detached {
             args.push("--detach");
@@ -2658,7 +2652,7 @@ mod tests {
         args.push(&path);
         args.push(revision);
         git.text(&args).unwrap();
-        PathBuf::from(path)
+        (owner, PathBuf::from(path))
     }
 
     fn remove_worktree(git: &Git, path: &Path) {
@@ -2684,9 +2678,9 @@ mod tests {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
         git.text(&["update-ref", &reference, &tip, &start]).unwrap();
-        let contribution_path = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
-        let task_path = linked_worktree(&git, "task/t01", false, "task");
-        let detached_path = linked_worktree(&git, &task, true, "detached");
+        let (_contribution_owner, contribution_path) = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
+        let (_task_owner, task_path) = linked_worktree(&git, "task/t01", false, "task");
+        let (_detached_owner, detached_path) = linked_worktree(&git, &task, true, "detached");
 
         let mut panel = Panel::default();
         panel.observe(Some(&root));
@@ -2753,7 +2747,6 @@ mod tests {
         remove_worktree(&git, &contribution_path);
         remove_worktree(&git, &task_path);
         remove_worktree(&git, &detached_path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2786,7 +2779,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("no contribution row for {uuid}"));
             assert_eq!(row["label"].as_str(), expected, "{uuid}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2824,7 +2816,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("no contribution row for {reference}"));
             assert_eq!(row["author"].as_str().map(str::to_string), author, "{reference}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2858,7 +2849,6 @@ mod tests {
         assert_eq!(row["author"], "IntCAD Test");
         assert_eq!(row["open"], false, "an orphan contribution branch has no Open");
         assert!(detail["error"].is_null(), "an orphan ref is a normal row, not an error: {detail}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2866,7 +2856,7 @@ mod tests {
         let (root, git, task) = work_items_repo();
         let uuid = format::new_id();
         let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
-        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
+        let (_owner, path) = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
         let mut panel = Panel::default();
         panel.observe(Some(&root));
         let context = panel.context();
@@ -2891,7 +2881,6 @@ mod tests {
 
         drop(panel);
         remove_worktree(&git, &path);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2913,7 +2902,6 @@ mod tests {
 
         drop(panel);
         git.text(&["checkout", "-q", "main"]).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2949,7 +2937,6 @@ mod tests {
         assert_eq!(own["item"], "t01", "{own}");
         assert_eq!(own["contribution"], uuid, "{own}");
         git.text(&["checkout", "-q", "main"]).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2979,7 +2966,6 @@ mod tests {
         let comment = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
         assert_eq!(comment["status"], "refused", "{comment}");
         assert_eq!(comment["identity"], true, "the page gets a typed identity refusal: {comment}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3009,6 +2995,5 @@ mod tests {
         assert_eq!(checkout_of(&panel), before);
 
         drop(panel);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -114,7 +114,7 @@ fn signed_out() -> Host {
 
 /// A human requirement and a human ticket candidate, plus an empty session rooted in the
 /// project. Used by the command-level provenance tests.
-fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, String, String) {
+fn window_contract_fixture() -> (Temp, Session, Host, Host, String, String, String, String) {
     let (path, mut session) = project();
     let human = signed_in("alice");
     let agent = agent_host("alice", "claude");
@@ -1004,7 +1004,6 @@ mod panel_definitions {
             recorded_actor(receipt["commit"].as_str().unwrap()),
             Some(Actor::human("native-account").unwrap())
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -1665,7 +1664,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(restored["undone"], true);
 }
 
-fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
+fn checked_out_delivery() -> (Temp, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
     let (root, mut session) = project();
     let git = Git::open(&root).unwrap();
@@ -1705,7 +1704,6 @@ fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head(
     assert!(git.status().unwrap().is_empty());
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), delivered_bytes);
     assert!(git.blob(&delivery.commit, &delivery.receipt).unwrap().is_some(), "the receipt is present");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1718,15 +1716,14 @@ fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
     assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     use intcad_project::work_items::{Git, deliver};
     let (root, git, _item, mut confirm) = checked_out_delivery();
-    let other = root.parent().unwrap().join(format!("checked-out-other-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let owner = Temp::new("checked-out-other");
+    let other = owner.join("checkout");
     let main = git.resolve("refs/heads/main").unwrap();
     git.text(&["update-ref", "refs/heads/release", &main]).unwrap();
     git.text(&["worktree", "add", "--quiet", other.to_str().unwrap(), "release"]).unwrap();
@@ -1741,8 +1738,6 @@ fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     assert_eq!(git.resolve("refs/heads/release").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"");
     let _ = Git::open(&root).unwrap().text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
-    let _ = std::fs::remove_dir_all(&other);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1755,7 +1750,6 @@ fn a_stale_delivery_target_is_refused_before_any_install() {
     assert!(matches!(error, deliver::DeliveryError::Stale { .. }), "{error:?}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1781,7 +1775,6 @@ fn undo_and_one_path_restore_install_on_the_checked_out_main() {
     let changed = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &undo, &restore.commit]).unwrap();
     assert_eq!(changed, "Bracket.sc");
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4135,7 +4128,6 @@ fn an_agent_integrates_publishes_and_guards_work_records_through_commands() {
         "{refused}"
     );
     assert_eq!(git.resolve(&task).unwrap(), target_side, "nothing landed");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4241,7 +4233,6 @@ fn an_agent_integrates_a_child_ticket_into_its_parent_goal_through_commands() {
         "{refused}"
     );
     assert_eq!(git.resolve(&goal_task).unwrap(), goal_tip);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4316,7 +4307,6 @@ fn an_agent_cannot_publish_a_review_a_person_froze() {
     .unwrap()
     .unwrap();
     assert_eq!(published["commit"], review["commit"]);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4532,7 +4522,6 @@ fn the_actor_comes_from_the_host_not_the_parameters() {
         .unwrap()
         .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4552,7 +4541,6 @@ fn create_rejects_a_raw_extra() {
         git.text(&["for-each-ref", "refs/heads/task"]).unwrap().trim(),
         ""
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4662,7 +4650,6 @@ fn an_agent_host_cannot_confirm_or_choose() {
     .unwrap()
     .unwrap();
     assert_eq!(open["decisions"].as_array().unwrap().len(), 0);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -4757,7 +4744,6 @@ fn gate_is_a_read() {
             .unwrap(),
         refs
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5002,7 +4988,6 @@ fn window_contract_waiver_round_trip() {
     );
     assert!(records[0].blockers.is_empty(), "{records:?}");
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5121,7 +5106,6 @@ fn window_contract_provenance_rejects_incomplete_measurement_inputs() {
         "no partial evidence is recorded"
     );
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5170,7 +5154,6 @@ fn window_contract_provenance_refuses_duplicate_top_level_members() {
             "{label}: {text}"
         );
     }
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5251,12 +5234,11 @@ fn window_contract_provenance_lists_malformed_decisions_like_the_gate() {
             .contains("does not match"),
         "{opened}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
 fn window_contract_provenance_preserves_event_actor_and_proposer() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let human = signed_in("alice");
     let agent = agent_host("alice", "claude");
     let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
@@ -5337,7 +5319,6 @@ fn window_contract_provenance_preserves_event_actor_and_proposer() {
         "the proposal names the agent, not only the account"
     );
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5361,10 +5342,8 @@ fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks() 
 
     // A contribution that changes protected project metadata and adds a
     // non-regular `.intcad` entry must not land through automatic integration.
-    let scratch = path.parent().unwrap().join(format!(
-        "intcad-wi-provenance-{}",
-        intcad_project::work_items::format::new_id()
-    ));
+    let owner = Temp::new("provenance");
+    let scratch = owner.join("checkout");
     git.worktree_add(&scratch, &goal_tip).unwrap();
     std::fs::write(
         scratch.join(".intcad/project.toml"),
@@ -5456,7 +5435,6 @@ fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks() 
         b"valid contribution\n"
     );
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5575,7 +5553,6 @@ fn window_contract_waiver_requires_review_for_agent_proposals() {
         "{inspected}"
     );
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5807,7 +5784,6 @@ fn window_contract_waiver_tracks_alternative_authorship() {
         }),
     );
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -5914,7 +5890,6 @@ fn window_contract_provenance_refuses_replaced_and_shallow_history() {
     );
     std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
 
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6011,7 +5986,6 @@ fn window_contract_provenance_refuses_a_replaced_decision_tip() {
         "a mismatched choice records nothing"
     );
     git.text(&["update-ref", "-d", &replace_ref]).unwrap();
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6092,7 +6066,6 @@ fn window_contract_provenance_refuses_a_displayed_candidate_the_exact_tip_lacks(
         "a displayed candidate outside the exact tip records nothing"
     );
     git.text(&["update-ref", "-d", &replace_ref]).unwrap();
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6162,7 +6135,6 @@ fn window_contract_provenance_refuses_unattributed_alternative_changes() {
         refused.to_string().contains("reviewed alternative"),
         "{refused}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6260,7 +6232,6 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
             "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
         }),
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6397,7 +6368,6 @@ fn window_contract_provenance_bounds_history_and_spawns() {
         refused.to_string().contains("reviewed alternative"),
         "{refused}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6449,7 +6419,6 @@ fn window_contract_provenance_replay_refuses_unreadable_events() {
             "{name}: {refused}"
         );
     }
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6512,12 +6481,11 @@ fn inspect_shows_the_typed_members_and_a_malformed_reason() {
         inspected["malformed"].as_str().unwrap().contains("`state`"),
         "{inspected}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
 fn an_agent_cannot_commit_work_item_records_directly() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let agent = agent_host("alice", "claude");
     let human = signed_in("alice");
     let refused = command::execute(
@@ -6577,7 +6545,6 @@ fn an_agent_cannot_commit_work_item_records_directly() {
     .unwrap()
     .unwrap();
     assert!(normal["commit"].is_string());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 fn committed_actor(
@@ -6680,7 +6647,6 @@ fn every_work_item_write_needs_a_signed_in_actor_except_init_recover_and_fetch()
             );
         }
     }
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6782,7 +6748,6 @@ fn an_agent_host_is_refused_where_only_a_person_may_act() {
         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
         "{refused}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6827,7 +6792,6 @@ fn an_agent_commits_outside_dot_intcad_with_trailers() {
         committed_actor(&git, person["commit"].as_str().unwrap()),
         Some(human_actor("alice"))
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6875,7 +6839,6 @@ fn comment_and_check_commits_end_with_their_actor() {
             Some(actor)
         );
     }
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -6938,7 +6901,6 @@ fn restore_and_revert_commits_end_with_their_actor() {
         forged_commit.to_string().contains("a commit message cannot contain Work-Items trailers"),
         "{forged_commit}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7034,7 +6996,6 @@ fn a_person_restore_of_a_requirement_is_seen_as_a_person() {
     .unwrap()
     .unwrap_err();
     assert!(refused.to_string().contains("only a person"), "{refused}");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7095,7 +7056,6 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
         "{refused}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7117,7 +7077,7 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
     let seen = git.resolve(&reference).unwrap();
     let concurrent = id.clone();
     let concurrent_reference = reference.clone();
-    let concurrent_root = path.clone();
+    let concurrent_root = path.to_path_buf();
     intcad_project::work_items::set_test_before_edit_load(Box::new(move || {
         let store = intcad_project::work_items::WorkItems::open(&concurrent_root).unwrap();
         let mut item = store.load(&concurrent).unwrap().item.unwrap();
@@ -7159,12 +7119,11 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
         item.title, "Edited by the other person",
         "the concurrent person's edit is preserved"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
 fn an_agent_edit_needs_the_revision_it_read() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let human = signed_in("alice");
     let agent = agent_host("alice", "claude");
     let created = command::execute(
@@ -7199,7 +7158,6 @@ fn an_agent_edit_needs_the_revision_it_read() {
     .unwrap()
     .unwrap();
     assert_eq!(edited["item"]["title"], "Agent revision");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7293,12 +7251,11 @@ fn titles_and_reasons_cannot_inject_work_item_trailers() {
         .unwrap()
         .load("legacy-trailer")
         .unwrap();
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
 fn edit_refuses_a_goal_delivery_target() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let human = signed_in("alice");
     let goal = command::execute(
         &mut session,
@@ -7323,7 +7280,6 @@ fn edit_refuses_a_goal_delivery_target() {
             .contains("`goal` is not a work_item.edit parameter"),
         "{refused}"
     );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -7436,18 +7392,18 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
         intcad_project::work_items::actor_of_commit(&message),
         Some(human_actor("fixture"))
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn an_agent_starts_a_contribution_only_under_its_own_name() {
     use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
-    let (root, git, mut panel, item) = history_panel();
+    let (_root, git, mut panel, item) = history_panel();
     let task = format!("refs/heads/task/{item}");
     let tip = git.resolve(&task).unwrap();
     let context = panel.context();
     let agent = agent_host("fixture", "claude");
-    let refused_folder = root.parent().unwrap().join(format!("agent-refused-{}", format::new_id()));
+    let folders = Temp::new("agent-contribution");
+    let refused_folder = folders.join("agent-refused");
     let refused = panel
         .begin_contribution_start(
             &agent,
@@ -7493,7 +7449,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
         .unwrap()
         .contains(&plan.reference));
 
-    let agent_folder = root.parent().unwrap().join(format!("agent-own-{}", format::new_id()));
+    let agent_folder = folders.join("agent-own");
     let job = panel
         .begin_contribution_start(
             &agent,
@@ -7523,7 +7479,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
     );
     git.worktree_remove(&agent_folder).unwrap();
 
-    let person_folder = root.parent().unwrap().join(format!("person-any-{}", format::new_id()));
+    let person_folder = folders.join("person-any");
     let person = signed_in("fixture");
     let job = panel
         .begin_contribution_start(
@@ -7553,5 +7509,4 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
         Some(human_actor("fixture"))
     );
     git.worktree_remove(&person_folder).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }

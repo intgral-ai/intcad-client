@@ -1,6 +1,8 @@
 //! Real-Git fixtures for the evidence gate.
 
-use std::path::PathBuf;
+mod common;
+
+use common::Temp;
 use std::process::Command;
 
 use intcad_project::work_items::{
@@ -16,25 +18,15 @@ const TICKET: &str = "ticket-1";
 const DECISION: &str = "decision-1";
 
 struct Project {
-    root: PathBuf,
     git: Git,
     base: String,
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    // Fields drop in declaration order; the folder outlives the Git handle.
+    root: Temp,
 }
 
 impl Project {
     fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "intcad-wi-gate-{label}-{}-{}",
-            std::process::id(),
-            format::new_id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Temp::new(&format!("gate-{label}"));
         let run = |args: &[&str]| {
             let output = Command::new("git")
                 .current_dir(&root)

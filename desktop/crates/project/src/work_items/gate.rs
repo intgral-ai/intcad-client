@@ -971,6 +971,5 @@ mod tests {
             "more path history than the limit must not count"
         );
         assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap());
-        let _ = std::fs::remove_dir_all(root);
     }
 }

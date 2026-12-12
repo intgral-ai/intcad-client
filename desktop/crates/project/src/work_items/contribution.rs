@@ -796,24 +796,24 @@ mod tests {
     }
 
     struct Fixture {
-        parent: PathBuf,
         root: PathBuf,
         git: Git,
         task_tip: String,
         item: String,
         reference: String,
+        // Fields drop after `Drop::drop`, in declaration order; the folder goes last.
+        parent: Temp,
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = self.git.text(&["worktree", "prune"]);
-            let _ = std::fs::remove_dir_all(&self.parent);
         }
     }
 
     impl Fixture {
         fn new() -> Self {
-            let parent = Temp::new("contribution").keep();
+            let parent = Temp::new("contribution");
             let root = parent.join("project");
             std::fs::create_dir_all(&root).unwrap();
             let git = Git::open(&scratch_repo_into(&root)).unwrap();
@@ -835,7 +835,7 @@ mod tests {
             let task_tip = git.commit_object(&tree, &[base], "task item\n").unwrap();
             let reference = WorkItems::task_ref_for(&item);
             git.text(&["update-ref", &reference, &task_tip]).unwrap();
-            Self { parent, root, git, task_tip, item, reference }
+            Self { root, git, task_tip, item, reference, parent }
         }
 
         fn plan(&self, label: &str, directory: Option<&Path>) -> ContributionPlan {
@@ -1307,8 +1307,7 @@ mod tests {
     #[test]
     fn worktree_failure_leaves_no_ref_and_no_user_file() {
         let fixture = Fixture::new();
-        let user = Temp::new("contribution-user");
-        let directory = user.keep();
+        let directory = Temp::new("contribution-user");
         std::fs::write(fixture.root.join("keep.txt"), b"user data\n").unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
         let error = start_contribution_with(&fixture.git, &human(), &plan, |_, _, _| {
@@ -1319,7 +1318,6 @@ mod tests {
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the just-created ref was removed");
         assert!(directory.is_dir(), "a directory this call did not create is kept");
         assert_eq!(std::fs::read(fixture.root.join("keep.txt")).unwrap(), b"user data\n");
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
