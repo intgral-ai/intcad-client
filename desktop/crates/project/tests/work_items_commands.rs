@@ -5572,6 +5572,238 @@ fn window_contract_waiver_requires_review_for_agent_proposals() {
 }
 
 #[test]
+fn window_contract_waiver_tracks_alternative_authorship() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let requirement = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Keep it light",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let ticket_a = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Human candidate A"}),
+    );
+    let candidate_a = ticket_a["commit"].as_str().unwrap().to_string();
+    let ticket_b = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Raw candidate B"}),
+    );
+    let candidate_b = ticket_b["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let tree_a = git.commit_tree(&candidate_a).unwrap();
+    let tree_b = git.commit_tree(&candidate_b).unwrap();
+
+    // An app-issued delivery review is the only accepted reviewed alternative.
+    let goal = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "goal", "title": "Reviewed outcome"}),
+    );
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let review = call(
+        &mut session,
+        &human,
+        "work_item.integrate",
+        json!({
+            "source": format!("refs/heads/task/{goal_id}"),
+            "target": "main",
+            "item": goal_id
+        }),
+    );
+    let review_id = review["review"].as_str().unwrap().to_string();
+    let review_commit = review["commit"].as_str().unwrap().to_string();
+    let review_tree = review["candidate"].as_str().unwrap().to_string();
+    let resolves = json!([requirement_id, goal_id]);
+    let open = |session: &mut Session, title: &str, alternatives: serde_json::Value| {
+        command::execute(
+            session,
+            &human,
+            "work_item.open_decision",
+            &json!({"title": title, "resolves": resolves, "alternatives": alternatives}),
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    // A human proposal whose alternative an agent replaced with another raw
+    // candidate cannot be waived without the reviewed alternative.
+    let replaced = open(
+        &mut session,
+        "Agent replacement",
+        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
+    );
+    let replaced_id = replaced["item"]["id"].as_str().unwrap().to_string();
+    let replaced_tip = replaced["commit"].as_str().unwrap().to_string();
+    let edited = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": replaced_id, "seen": replaced_tip,
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Agent raw B", "candidate": candidate_b,
+                "note": "agent replacement"
+            }]}
+        }),
+    );
+    assert_eq!(
+        edited["item"]["alternatives"][0]["candidate"], candidate_b,
+        "{edited}"
+    );
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": replaced_id, "seen": edited["commit"],
+            "alternative": "a1", "reason": "accept the agent's raw candidate",
+            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "{refused}"
+    );
+    let inspected = call(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        json!({"id": replaced_id}),
+    );
+    assert!(inspected["typed"]["choice"].is_null(), "{inspected}");
+
+    // The same agent replacement may be chosen without a waiver.
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": replaced_id, "seen": edited["commit"],
+            "alternative": "a1", "reason": "no waiver is requested"
+        }),
+    );
+
+    // An agent editing a title does not relabel an unchanged human alternative.
+    let title_only = open(
+        &mut session,
+        "Unrelated edit",
+        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
+    );
+    let title_only_id = title_only["item"]["id"].as_str().unwrap().to_string();
+    let title_only_tip = title_only["commit"].as_str().unwrap().to_string();
+    let retitled = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": title_only_id, "seen": title_only_tip,
+            "title": "Agent retitled decision"
+        }),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": title_only_id, "seen": retitled["commit"],
+            "alternative": "a1", "reason": "the human alternative is unchanged",
+            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+        }),
+    );
+
+    // An agent may add a reviewed alternative while an unchanged human raw
+    // alternative remains waivable.
+    let preserved = open(
+        &mut session,
+        "Preserved human alternative",
+        json!([
+            {"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"},
+            {"id": "a2", "title": "Raw B", "candidate": candidate_b, "note": "human"}
+        ])
+    );
+    let preserved_id = preserved["item"]["id"].as_str().unwrap().to_string();
+    let preserved_tip = preserved["commit"].as_str().unwrap().to_string();
+    let mut alternatives = preserved["item"]["alternatives"]
+        .as_array()
+        .unwrap()
+        .clone();
+    alternatives.push(json!({
+        "id": "a3", "title": "Reviewed outcome", "candidate": review_commit,
+        "review": review_id, "note": "the app froze this candidate"
+    }));
+    let preserved_edit = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": preserved_id, "seen": preserved_tip,
+            "decision": {"alternatives": alternatives}
+        }),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": preserved_id, "seen": preserved_edit["commit"],
+            "alternative": "a1", "reason": "the human alternative is unchanged",
+            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+        }),
+    );
+
+    // An agent may supply the reviewed alternative itself; choosing it and
+    // waiving its exact tree is the legitimate reviewed outcome.
+    let reviewed = open(
+        &mut session,
+        "Reviewed proposal",
+        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
+    );
+    let reviewed_id = reviewed["item"]["id"].as_str().unwrap().to_string();
+    let reviewed_tip = reviewed["commit"].as_str().unwrap().to_string();
+    let reviewed_edit = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": reviewed_id, "seen": reviewed_tip,
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Reviewed outcome", "candidate": review_commit,
+                "review": review_id, "note": "the app froze this candidate"
+            }]}
+        }),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": reviewed_id, "seen": reviewed_edit["commit"],
+            "alternative": "a1", "reason": "the app reviewed this candidate",
+            "waive": {"candidate_tree": review_tree, "requirements": [requirement_id]}
+        }),
+    );
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn inspect_shows_the_typed_members_and_a_malformed_reason() {
     let (path, mut session) = project();
     let created = command::execute(
