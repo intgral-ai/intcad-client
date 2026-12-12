@@ -4720,11 +4720,11 @@ fn gate_is_a_read() {
     assert!(report["satisfied"].is_boolean());
     let requirements = report["requirements"].as_array().unwrap();
     assert_eq!(requirements.len(), 1);
-    assert_eq!(requirements[0][0], requirement_id);
-    assert!(requirements[0][1].is_string() || requirements[0][1].is_object());
-    assert!(report["unintegrated_tickets"].is_array());
-    assert!(report["open_decisions"].is_array());
-    assert!(report["unreadable_items"].is_array());
+    assert_eq!(requirements[0]["id"], requirement_id);
+    assert!(requirements[0]["verdict"].is_string());
+    assert!(report["unintegratedTickets"].is_array());
+    assert!(report["openDecisions"].is_array());
+    assert!(report["unreadableItems"].is_array());
     assert!(report["reasons"].is_array());
 
     let by_candidate = command::execute(
@@ -4750,6 +4750,251 @@ fn gate_is_a_read() {
             .unwrap(),
         refs
     );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_waiver_round_trip() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+
+    // A measurable baseline design, committed before any Work Item branch exists.
+    let mut design = Session::default();
+    design
+        .execute(
+            "solid.box",
+            &json!({"length": 10, "width": 20, "height": 30}),
+        )
+        .unwrap();
+    std::fs::write(
+        path.join("Bracket.sc"),
+        solidcraft_io::write_design(&design.doc),
+    )
+    .unwrap();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    git.text(&["add", "--", "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "measurable baseline"]).unwrap();
+
+    let goal = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({"kind": "goal", "title": "Ship the bracket"}),
+    );
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = goal["commit"].as_str().unwrap().to_string();
+    let requirement = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Small envelope",
+            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [5.0, 5.0, 5.0]}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    call(
+        &mut session,
+        &human,
+        "work_item.confirm_requirement",
+        json!({"id": requirement_id, "seen": requirement_tip}),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.link_requirement",
+        json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
+    );
+
+    let before = call(
+        &mut session,
+        &signed_out(),
+        "work_item.gate",
+        json!({"goal": goal_id}),
+    );
+    assert!(!before["satisfied"].as_bool().unwrap(), "{before}");
+    assert_eq!(before["current"], true, "{before}");
+    assert_eq!(before["requirements"][0]["id"], requirement_id, "{before}");
+    assert_eq!(before["requirements"][0]["verdict"], "miss", "{before}");
+    assert!(
+        before["blockers"].as_array().unwrap().iter().any(|reason| {
+            reason.as_str().unwrap().contains("misses its limit")
+        }),
+        "{before}"
+    );
+    assert_eq!(before["notes"], json!([]), "{before}");
+
+    let review = call(
+        &mut session,
+        &human,
+        "work_item.integrate",
+        json!({
+            "source": format!("refs/heads/task/{goal_id}"),
+            "target": "main",
+            "item": goal_id
+        }),
+    );
+    let review_id = review["review"].as_str().unwrap().to_string();
+    let decision = call(
+        &mut session,
+        &agent,
+        "work_item.open_decision",
+        json!({
+            "title": "Accept the envelope miss",
+            "description": "The bracket outline is fixed by the enclosure",
+            "resolves": [goal_id, requirement_id],
+            "alternatives": [{
+                "id": "a1", "title": "Ship anyway", "review": review_id,
+                "note": "the enclosure is oversized"
+            }]
+        }),
+    );
+    let decision_id = decision["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = decision["commit"].as_str().unwrap().to_string();
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": decision_id, "seen": decision_tip, "alternative": "a1",
+            "reason": "the enclosure allows it",
+            "waive": {"candidate_tree": review["candidate"], "requirements": [requirement_id]}
+        }),
+    );
+
+    let closed = call(
+        &mut session,
+        &agent,
+        "work_item.close_goal",
+        json!({"goal": goal_id, "review": review_id}),
+    );
+    assert_eq!(closed["report"]["satisfied"], true, "{closed}");
+    assert_eq!(closed["report"]["current"], true, "{closed}");
+    assert_eq!(
+        closed["report"]["requirements"][0]["verdict"], "waived", "{closed}"
+    );
+    assert_eq!(
+        closed["report"]["requirements"][0]["decision"], decision_id, "{closed}"
+    );
+    assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
+
+    let delivered = call(
+        &mut session,
+        &agent,
+        "work_item.deliver_goal",
+        json!({
+            "goal": goal_id, "review": review_id,
+            "expectedTarget": review["expectedTarget"]
+        }),
+    );
+    assert_eq!(delivered["decision"], "evidence");
+
+    // The historical closure still verifies after the target moves; the current
+    // gate report is stale and cannot authorize another delivery.
+    git.text(&["commit", "--allow-empty", "-qm", "move the delivery target"])
+        .unwrap();
+    let stale = call(
+        &mut session,
+        &signed_out(),
+        "work_item.gate",
+        json!({"goal": goal_id, "review": review_id}),
+    );
+    assert_eq!(stale["current"], false, "{stale}");
+    assert_eq!(stale["satisfied"], false, "{stale}");
+    assert_eq!(stale["requirements"][0]["verdict"], "waived", "{stale}");
+    let records =
+        read_closure_evidence(&path, &goal_id, closed["commit"].as_str().unwrap()).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].status,
+        ClosureEvidenceStatus::Verified,
+        "{records:?}"
+    );
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": goal_id, "review": review_id,
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("review it again"),
+        "{refused}"
+    );
+
+    // A person may close a goal with no requirement; that is a note, not a blocker.
+    let no_requirement = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "goal", "title": "Ship an unconstrained goal"}),
+    );
+    let no_requirement_id = no_requirement["item"]["id"].as_str().unwrap().to_string();
+    let no_requirement_review = call(
+        &mut session,
+        &human,
+        "work_item.integrate",
+        json!({
+            "source": format!("refs/heads/task/{no_requirement_id}"),
+            "target": "main",
+            "item": no_requirement_id
+        }),
+    );
+    let closed_empty = call(
+        &mut session,
+        &human,
+        "work_item.close_goal",
+        json!({"goal": no_requirement_id, "review": no_requirement_review["review"]}),
+    );
+    assert_eq!(closed_empty["report"]["current"], true, "{closed_empty}");
+    assert_eq!(closed_empty["report"]["satisfied"], true, "{closed_empty}");
+    assert_eq!(closed_empty["report"]["blockers"], json!([]), "{closed_empty}");
+    assert_eq!(
+        closed_empty["report"]["notes"],
+        json!(["the goal has no confirmed requirement"]),
+        "{closed_empty}"
+    );
+    let store = intcad_project::work_items::WorkItems::open(&path).unwrap();
+    let events = store
+        .events_at(
+            &no_requirement_id,
+            closed_empty["commit"].as_str().unwrap(),
+        )
+        .unwrap();
+    let closure = events
+        .iter()
+        .find(|event| event.kind == "goal_closure")
+        .unwrap();
+    assert_eq!(closure.extra["gate"]["blockers"], json!([]));
+    assert_eq!(
+        closure.extra["gate"]["notes"],
+        json!(["the goal has no confirmed requirement"])
+    );
+    let records = read_closure_evidence(
+        &path,
+        &no_requirement_id,
+        closed_empty["commit"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].status,
+        ClosureEvidenceStatus::Verified,
+        "{records:?}"
+    );
+    assert!(records[0].blockers.is_empty(), "{records:?}");
+
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -5318,7 +5563,7 @@ fn a_person_restore_of_a_requirement_is_seen_as_a_person() {
     )
     .unwrap()
     .unwrap();
-    let verdict = &report["requirements"][0][1];
+    let verdict = &report["requirements"][0]["verdict"];
     assert!(
         !verdict.to_string().contains("agent"),
         "a person's restore must not look agent-written: {verdict}"
