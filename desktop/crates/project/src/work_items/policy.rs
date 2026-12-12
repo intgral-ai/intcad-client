@@ -845,6 +845,52 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_change_is_refused_for_both_actors() {
+        let text = "a Work Item's kind cannot change";
+        let requirement = requirement(RequirementState::Pending, None);
+        let goal = goal(None, &[]);
+
+        for actor in [human(), agent()] {
+            assert_eq!(
+                refused(authorize(
+                    &actor,
+                    &Change::Edit {
+                        before: &requirement,
+                        after: &goal
+                    }
+                )),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn choosing_in_a_malformed_decision_is_refused_for_a_person() {
+        let malformed = serde_json::to_vec(&json!({
+            "v": 1,
+            "id": ID,
+            "kind": "decision",
+            "title": "Bad choice",
+            "choice": {}
+        }))
+        .unwrap();
+        assert_eq!(
+            refused(authorize(
+                &human(),
+                &Change::ChooseDecision { before: &malformed }
+            )),
+            "this decision has a malformed choice member; repair it first"
+        );
+        assert_eq!(
+            refused(authorize(
+                &human(),
+                &Change::ChooseDecision { before: b"{" }
+            )),
+            "this decision has a malformed item member; repair it first"
+        );
+    }
+
+    #[test]
     fn a_ticket_has_no_typed_restrictions() {
         let ticket = item_bytes("ticket", |_| {});
         let linked = item_bytes("ticket", |item| {

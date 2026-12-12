@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::project;
 use intcad_project::work_items::{
-    self, Confirm, CreateDraft, Git, Item, WorkItems, action, deliver, format, integrate, migrate,
-    store,
+    self, Actor, Confirm, CreateDraft, Git, Item, Link, WorkItems, action, actor_of_commit, deliver,
+    format, integrate, kinds, migrate, store,
 };
 use serde_json::json;
 
@@ -152,6 +152,237 @@ fn create_commits_a_definition_and_its_task_ref() {
             .found
             .iter()
             .all(|found| found.source == store::Source::Local)
+    );
+}
+
+fn human() -> Actor {
+    Actor::human("alice").unwrap()
+}
+
+fn agent() -> Actor {
+    Actor::agent("alice", "claude").unwrap()
+}
+
+fn message(git: &Git, commit: &str) -> String {
+    git.text(&["log", "-1", "--format=%B", commit]).unwrap()
+}
+
+#[test]
+fn a_ticket_under_a_goal_starts_from_the_goal_branch() {
+    let (_repo, git) = project("base-goal");
+    let store = open_store(&git);
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let mut draft = item_draft("ticket", "Revise the bracket");
+    draft.links.push(Link {
+        rel: "parent".into(),
+        id: goal.item.id.clone(),
+        extra: Default::default(),
+    });
+    let ticket = store.create_as(&human(), draft).unwrap();
+    assert_eq!(
+        git.parents(&ticket.commit).unwrap(),
+        vec![goal.commit.clone()],
+        "the ticket starts at the goal's task tip"
+    );
+}
+
+#[test]
+fn a_goal_starts_from_its_target() {
+    let (repo, git) = project("base-target");
+    let main_tip = git.resolve("HEAD").unwrap();
+    repo.write("release.txt", b"release work\n");
+    let release_tip = repo.commit_all("release work");
+    repo.run(&["branch", "release"]);
+    repo.run(&["reset", "--hard", main_tip.as_str()]);
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the release");
+    draft
+        .extra
+        .insert("delivery_target".into(), json!("refs/heads/release"));
+    let goal = store.create_as(&human(), draft).unwrap();
+    assert_ne!(release_tip, main_tip);
+    assert_eq!(git.parents(&goal.commit).unwrap(), vec![release_tip]);
+}
+
+#[test]
+fn a_goal_without_a_target_starts_from_the_main_worktrees_branch() {
+    let (repo, git) = project("base-main-worktree");
+    let main_tip = git.resolve("HEAD").unwrap();
+    repo.run(&["switch", "-c", "side"]);
+    repo.write("side.txt", b"side work\n");
+    let side_tip = repo.commit_all("side work");
+    repo.run(&["switch", "main"]);
+    assert_ne!(side_tip, main_tip);
+    let linked = repo.path.join("linked");
+    repo.run(&[
+        "worktree",
+        "add",
+        "-q",
+        linked.to_str().unwrap(),
+        "side",
+    ]);
+    let linked_store = WorkItems::open(&linked).unwrap();
+    let created = linked_store
+        .create_as(&human(), item_draft("requirement", "From the linked worktree"))
+        .unwrap();
+    assert_eq!(
+        git.parents(&created.commit).unwrap(),
+        vec![main_tip],
+        "the base is the main worktree's attached branch, not this linked one"
+    );
+}
+
+#[test]
+fn a_detached_main_worktree_has_no_default_branch() {
+    let (repo, git) = project("detached-main");
+    let store = open_store(&git);
+    repo.run(&["checkout", "--detach"]);
+    let error = store
+        .create_as(&human(), item_draft("requirement", "No base"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the project has no default branch checked out"
+    );
+}
+
+#[test]
+fn an_agent_created_requirement_is_pending_and_attributed() {
+    let (_repo, git) = project("agent-requirement");
+    let store = open_store(&git);
+    let actor = agent();
+    let mut draft = item_draft("requirement", "Keep the bracket light");
+    draft.extra.insert("state".into(), json!("pending"));
+    let created = store.create_as(&actor, draft).unwrap();
+    let bytes = git
+        .blob(&created.commit, &Item::path(&created.item.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kinds::requirement(&bytes).unwrap().state,
+        kinds::RequirementState::Pending
+    );
+    let message = message(&git, &created.commit);
+    assert_eq!(actor_of_commit(&message), Some(actor));
+    assert!(
+        message.starts_with("Work Items: create requirement "),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_agent_cannot_edit_a_confirmed_requirement() {
+    let (_repo, git) = project("agent-edit-confirmed");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("requirement", "Must fit"))
+        .unwrap();
+    let mut changed = created.item.clone();
+    changed.title = "May not fit".into();
+    let error = store
+        .edit_as(&agent(), &changed, None, None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "an agent cannot change a confirmed requirement; open a decision"
+    );
+    assert_eq!(
+        git.ref_target(&created.branch).unwrap().unwrap(),
+        created.commit,
+        "a refused edit leaves the branch unchanged"
+    );
+}
+
+#[test]
+fn an_agent_cannot_remove_a_requires_link() {
+    let (_repo, git) = project("agent-remove-requires");
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the bracket");
+    draft.links = vec![
+        Link {
+            rel: "requires".into(),
+            id: "requirement-one".into(),
+            extra: Default::default(),
+        },
+        Link {
+            rel: "requires".into(),
+            id: "requirement-two".into(),
+            extra: Default::default(),
+        },
+    ];
+    let created = store.create_as(&human(), draft).unwrap();
+    let mut changed = created.item.clone();
+    changed.links.retain(|link| link.id != "requirement-one");
+    let error = store
+        .edit_as(&agent(), &changed, None, None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "only a person can remove a goal's requirement"
+    );
+    assert_eq!(
+        git.ref_target(&created.branch).unwrap().unwrap(),
+        created.commit,
+        "a refused edit leaves the branch unchanged"
+    );
+}
+
+#[test]
+fn an_edit_as_refuses_a_kind_change_for_both_actors() {
+    let (_repo, git) = project("edit-kind");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("ticket", "Keep the kind"))
+        .unwrap();
+    let mut changed = created.item.clone();
+    changed.kind = "goal".into();
+    for actor in [human(), agent()] {
+        let error = store.edit_as(&actor, &changed, None, None).unwrap_err();
+        assert_eq!(error.to_string(), "a Work Item's kind cannot change");
+    }
+    assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), created.commit);
+}
+
+#[test]
+fn an_edit_as_never_policies_a_definition_for_another_item() {
+    let (_repo, git) = project("edit-other-item");
+    let store = open_store(&git);
+    let created = store
+        .create_as(&human(), item_draft("ticket", "Mine"))
+        .unwrap();
+    let mut other = created.item.clone();
+    other.id = "some-other-item".into();
+    let bytes = format::item_bytes(&other).unwrap();
+    action::commit_on_ref(
+        &git,
+        &created.branch,
+        None,
+        &[(Item::path(&created.item.id), Some(bytes))],
+        "a hostile branch rewrites the definition\n",
+        false,
+    )
+    .unwrap();
+    let error = store
+        .edit_as(&human(), &created.item, None, None)
+        .unwrap_err();
+    assert!(error.to_string().contains("does not match"), "{error}");
+}
+
+#[test]
+fn existing_create_still_bases_on_head_for_the_panel() {
+    let (repo, git) = project("panel-create");
+    repo.write("later.txt", b"later work\n");
+    let head = repo.commit_all("later work");
+    let store = open_store(&git);
+    let created = store.create(item_draft("ticket", "Panel ticket")).unwrap();
+    assert_eq!(git.parents(&created.commit).unwrap(), vec![head]);
+    let message = message(&git, &created.commit);
+    assert_eq!(
+        actor_of_commit(&message),
+        None,
+        "the legacy panel path keeps its unattributed message"
     );
 }
 

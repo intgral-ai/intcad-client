@@ -173,6 +173,29 @@ mod tests {
     }
 
     #[test]
+    fn repeated_or_misordered_trailers_have_no_actor() {
+        let duplicate_actor =
+            "Work Items: create definition\n\nWork-Items-Actor: alice\nWork-Items-Actor: bob\n";
+        assert_eq!(actor_of_commit(duplicate_actor), None);
+        let duplicate_agent = "Work Items: create definition\n\nWork-Items-Actor: alice\n\
+            Work-Items-Agent: claude\nWork-Items-Agent: opus\n";
+        assert_eq!(actor_of_commit(duplicate_agent), None);
+        let agent_before_actor = "Work Items: create definition\n\nWork-Items-Agent: claude\n\
+            Work-Items-Actor: alice\n";
+        assert_eq!(actor_of_commit(agent_before_actor), None);
+        let agent_before_a_later_actor =
+            "Work Items: create definition\n\nWork-Items-Agent: claude\nWork-Items-Actor: alice\nWork-Items-Actor: bob\n";
+        assert_eq!(actor_of_commit(agent_before_a_later_actor), None);
+    }
+
+    #[test]
+    fn whitespace_only_names_are_refused() {
+        assert!(Actor::human("   ").is_err());
+        assert!(Actor::agent("   ", "claude").is_err());
+        assert!(Actor::agent("alice", "   ").is_err());
+    }
+
+    #[test]
     fn names_are_bounded_and_an_agent_name_has_no_colon() {
         assert!(Actor::human(&"a".repeat(200)).is_ok());
         assert!(Actor::human(&"a".repeat(201)).is_err());
