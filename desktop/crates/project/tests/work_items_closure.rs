@@ -868,6 +868,66 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
 }
 
 #[test]
+fn a_deleted_destination_is_refused_instead_of_redirected() {
+    let project = Project::new("deleted-target");
+    let requirement_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    project
+        .git
+        .text(&["update-ref", "refs/heads/release", &project.base])
+        .unwrap();
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[VOLUME], Some("refs/heads/release")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/release");
+    let before_main = project.git.ref_target("refs/heads/main").unwrap();
+    project
+        .git
+        .text(&["update-ref", "-d", "refs/heads/release"])
+        .unwrap();
+
+    for actor in [human_actor(), agent_actor()] {
+        let refused = close_goal(&project.root, &actor, GOAL, &candidate.review).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the goal or its target changed; review it again"
+        );
+        let refused = deliver_goal(
+            &project.root,
+            &actor,
+            GOAL,
+            &candidate.review,
+            &project.base,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the goal or its target changed; review it again"
+        );
+    }
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        before_main,
+        "a missing destination never falls back to main"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        goal_tip
+    );
+}
+
+#[test]
 fn the_receipt_says_evidence_and_names_the_agent() {
     let project = Project::new("receipt");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);

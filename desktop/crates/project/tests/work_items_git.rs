@@ -251,6 +251,68 @@ fn a_goal_without_a_target_starts_from_the_main_worktrees_branch() {
 }
 
 #[test]
+fn a_new_goal_persists_the_default_delivery_target_once() {
+    let (repo, git) = project("goal-default-target");
+    let store = open_store(&git);
+    let main = git.resolve("refs/heads/main").unwrap();
+    let created = store
+        .create_as(&agent(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let bytes = git
+        .blob(&created.commit, &Item::path(&created.item.id))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert_eq!(
+        spec.delivery_target.as_deref(),
+        Some("refs/heads/main"),
+        "the app resolves and persists the project default once"
+    );
+    assert_eq!(
+        git.parents(&created.commit).unwrap(),
+        vec![main.clone()],
+        "the branch starts from the same commit the recorded target names"
+    );
+    assert_eq!(
+        created.item.extra.get("delivery_target").and_then(|value| value.as_str()),
+        Some("refs/heads/main")
+    );
+
+    // A later checkout change cannot change what this goal already recorded.
+    repo.run(&["switch", "-c", "side"]);
+    repo.write("side.txt", b"side work\n");
+    let side = repo.commit_all("side work");
+    assert_ne!(side, main);
+    let reread = open_store(&git)
+        .load_at(&created.item.id, &created.commit)
+        .unwrap();
+    assert_eq!(
+        kinds::goal(&format::item_bytes(&reread).unwrap())
+            .unwrap()
+            .delivery_target
+            .as_deref(),
+        Some("refs/heads/main"),
+        "the target is read from the goal, not from the current checkout"
+    );
+}
+
+#[test]
+fn an_agent_cannot_choose_a_goals_delivery_target_at_creation() {
+    let (_repo, git) = project("goal-agent-target");
+    let store = open_store(&git);
+    let mut draft = item_draft("goal", "Ship the release");
+    draft
+        .extra
+        .insert("delivery_target".into(), json!("refs/heads/main"));
+    let error = store.create_as(&agent(), draft).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "only a person sets a goal's delivery target"
+    );
+    assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+}
+
+#[test]
 fn a_detached_main_worktree_has_no_default_branch() {
     let (repo, git) = project("detached-main");
     let store = open_store(&git);
