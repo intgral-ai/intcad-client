@@ -281,6 +281,18 @@ fn inspect_reads_the_reported_blobs_on_a_worker() {
 }
 
 #[test]
+fn a_recovery_request_waits_for_a_save_that_owns_the_checkout() {
+    let mut host = Host::new("recovery-during-save");
+    let context = host.context();
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    let error = host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap_err();
+    assert!(error.contains("Wait"), "recovery started while a save was writing: {error}");
+    assert!(!ui::tickets::work_items_recovery_busy(&host.app));
+    ui::save_job::end_test_save(&mut host.app);
+}
+
+#[test]
 fn a_save_waits_for_a_recovery_that_owns_the_checkout() {
     let mut host = Host::new("save-during-recovery");
     host.change_design();
