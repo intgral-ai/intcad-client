@@ -1213,6 +1213,17 @@ pub(super) fn commit_on_ref_held(
         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
     }
     git.require_identity()?;
+    // A tree-only update cannot install bytes into a checkout. Refuse a checked-out branch
+    // rather than leaving its index and work tree behind the ref; an owner in another worktree
+    // is refused exactly as the checked-out publication path refuses it.
+    if ref_name.starts_with("refs/heads/") {
+        if current_ref(git, ref_name) {
+            return Err(ActionError::Verification(format!(
+                "`{ref_name}` is checked out; switch off the task branch before recording Work Items changes"
+            )));
+        }
+        ensure_target_checkout(git, ref_name)?;
+    }
     let base = git.ref_target(ref_name)?;
     if expect_absent && let Some(base) = &base {
         return Err(ActionError::Verification(format!(
