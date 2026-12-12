@@ -356,7 +356,7 @@ fn window_work_cached_context_cannot_admit_an_old_binding() {
     let copy = linked_copy(&window, "cached");
     let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
     assert_eq!(
-        window_work::admit_with(&window.app, &binding, &stale).unwrap_err(),
+        window_work::admit_with(&mut window.app, &binding, &stale).unwrap_err(),
         BindError::StaleBinding,
         "a cached old context must not re-admit the old binding after a rebind"
     );
@@ -367,12 +367,12 @@ fn window_work_delayed_approval_refuses_an_unobserved_account_change() {
     let mut window = Window::new("delayed-account");
     let binding = bind(&mut window, "g01");
     let captured = window_work::context(&mut window.app);
-    assert!(window_work::admit_with(&window.app, &binding, &captured).is_ok(),
+    assert!(window_work::admit_with(&mut window.app, &binding, &captured).is_ok(),
         "positive control: an unchanged window admits the captured approval");
     window.sign_in(None);
     // No tick, no new context and no admission: the delayed approval arrives with its old
     // captured context while the window has already signed out.
-    let error = window_work::admit_with(&window.app, &binding, &captured).unwrap_err();
+    let error = window_work::admit_with(&mut window.app, &binding, &captured).unwrap_err();
     assert!(matches!(error, BindError::SignedOut), "the delayed approval is refused: {error:?}");
 }
 
@@ -384,7 +384,7 @@ fn window_work_delayed_approval_refuses_an_unobserved_project_change() {
     let other = Window::new("delayed-project-other");
     window.open_copy(&other.design);
     // No root/context/admission observes the new design before the delayed approval.
-    let error = window_work::admit_with(&window.app, &binding, &captured).unwrap_err();
+    let error = window_work::admit_with(&mut window.app, &binding, &captured).unwrap_err();
     assert!(matches!(error, BindError::ProjectChanged), "the delayed approval is refused: {error:?}");
 }
 
@@ -398,6 +398,6 @@ fn window_work_delayed_approval_refuses_a_captured_context_after_a_rebind() {
     window.open_copy(&copy.directory.join("Box.sc"));
     // The current binding and the live copy agree; the approval was captured before the rebind
     // and must not authorize work in the new session.
-    let error = window_work::admit_with(&window.app, &rebound, &captured).unwrap_err();
+    let error = window_work::admit_with(&mut window.app, &rebound, &captured).unwrap_err();
     assert_eq!(error, BindError::ContextChanged, "the old captured authority is stale");
 }

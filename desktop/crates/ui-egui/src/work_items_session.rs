@@ -528,17 +528,28 @@ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, Bind
     app.work_items_session.bind(context, goal.into())
 }
 
-/// Admit work for a binding, checking the live window context immediately.
+/// Admit work for a binding, observing the live window context exactly once.
 pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
     let live = context(app);
-    admit_with(app, binding, &live)
+    app.work_items_session.admit(binding, &live)
 }
 
-/// Admit work against a window context captured by the caller (a delayed approval or
-/// completion). `live` can only come from [`context`]; a context that the window has moved past
-/// is refused, so a cached one can never re-admit an older binding.
-pub fn admit_with(app: &SolveApp, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
-    app.work_items_session.admit(binding, live)
+/// Admit work against the window context the caller captured when an approval began. This
+/// always observes the live window itself (no tick is guaranteed between a change and a
+/// delayed answer) and refuses a binding that is no longer active. The lease is issued only
+/// when the captured authority still equals the live context; an account, project or copy
+/// change, or a previous copy rebind, cannot authorize work from before it.
+pub fn admit_with(
+    app: &mut SolveApp,
+    binding: &Binding,
+    captured: &WindowContext,
+) -> Result<WorkLease, BindError> {
+    let live = context(app);
+    let lease = app.work_items_session.admit(binding, &live)?;
+    if captured != &live {
+        return Err(BindError::ContextChanged);
+    }
+    Ok(lease)
 }
 
 /// End a conversation, freeing the one session slot in this window.
