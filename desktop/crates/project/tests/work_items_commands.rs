@@ -5124,7 +5124,7 @@ fn window_contract_provenance_refuses_duplicate_top_level_members() {
     let git = intcad_project::work_items::Git::open(&path).unwrap();
     for (label, duplicate) in [
         ("kind", "{\"kind\":\"goal\","),
-        ("links", "{\"links\":[],"),
+        ("links", "{\"links\":[],\"links\":[],"),
     ] {
         let created = command::execute(
             &mut session,
