@@ -1183,3 +1183,82 @@ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
 fn init_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_items::actor::Actor;
+    use crate::work_items::kinds::RequirementState;
+    use crate::work_items::test_support;
+    use serde_json::json;
+
+    fn project_fixture() -> (PathBuf, Git) {
+        let root = test_support::scratch_repo();
+        crate::project::attach(&root.join("README.md")).expect("a project can be attached");
+        let git = Git::open(&root).expect("the repository opens");
+        git.text(&["add", "-A"]).expect("the project files stage");
+        git.text(&["commit", "-qm", "project files"])
+            .expect("the project files commit");
+        (root, git)
+    }
+
+    #[test]
+    fn edit_as_refuses_a_ref_that_moved_after_authorization() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let agent = Actor::agent("alice", "claude").unwrap();
+        let mut draft = CreateDraft {
+            kind: "requirement".into(),
+            title: "Keep the bracket light".into(),
+            ..Default::default()
+        };
+        draft.extra.insert("state".into(), json!("pending"));
+        let created = store.create_as(&agent, draft).unwrap();
+        let reviewed_tip = created.commit.clone();
+        let path = Item::path(&created.item.id);
+
+        // A person confirms the requirement after the edit read and authorized `reviewed_tip`.
+        let mut confirmed = created.item.clone();
+        confirmed.extra.remove("state");
+        let confirmed_bytes = format::item_bytes(&confirmed).unwrap();
+        let hook_git = git.clone();
+        let hook_ref = created.branch.clone();
+        let hook_path = path.clone();
+        test_hooks::set_before_checked_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[(hook_path, Some(confirmed_bytes))],
+                "Work Items: confirm requirement\n",
+                false,
+            )
+            .unwrap();
+        }));
+
+        let mut edit = created.item.clone();
+        edit.title = "Relaxed".into();
+        let error = store
+            .edit_as(&agent, &edit, Some(&reviewed_tip), None)
+            .unwrap_err();
+        let StoreError::Conflict {
+            ref_name,
+            expected,
+            found,
+        } = error
+        else {
+            panic!("expected a conflict, got {error}");
+        };
+        assert_eq!(ref_name, created.branch);
+        assert_eq!(expected, reviewed_tip);
+        assert_ne!(found, reviewed_tip);
+        assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), found);
+        let bytes = git.blob(&found, &path).unwrap().unwrap();
+        assert_eq!(
+            kinds::requirement(&bytes).unwrap().state,
+            RequirementState::Confirmed,
+            "the confirmed requirement is unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

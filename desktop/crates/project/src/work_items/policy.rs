@@ -864,6 +864,25 @@ mod tests {
     }
 
     #[test]
+    fn a_create_whose_kind_differs_from_its_bytes_is_refused_for_both_actors() {
+        let text = "a Work Item's kind cannot change";
+        let ticket = item_bytes("ticket", |_| {});
+
+        for actor in [human(), agent()] {
+            assert_eq!(
+                refused(authorize(
+                    &actor,
+                    &Change::Create {
+                        kind: "requirement",
+                        after: &ticket
+                    }
+                )),
+                text
+            );
+        }
+    }
+
+    #[test]
     fn a_kind_change_is_refused_for_both_actors() {
         let text = "a Work Item's kind cannot change";
         let requirement = requirement(RequirementState::Pending, None);

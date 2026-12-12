@@ -367,7 +367,23 @@ fn an_edit_as_never_policies_a_definition_for_another_item() {
     let error = store
         .edit_as(&human(), &created.item, None, None)
         .unwrap_err();
-    assert!(error.to_string().contains("does not match"), "{error}");
+    assert_eq!(error.to_string(), "this definition is for another Work Item");
+}
+
+#[test]
+fn a_draft_extra_cannot_set_a_core_member() {
+    let (_repo, git) = project("create-core-extra");
+    let store = open_store(&git);
+    for member in ["v", "id", "kind", "title", "key", "description", "links"] {
+        let mut draft = item_draft("ticket", "Ticket");
+        draft.extra.insert(member.into(), json!("other"));
+        let error = store.create_as(&human(), draft).unwrap_err();
+        assert_eq!(error.to_string(), format!("extra cannot set {member}"));
+    }
+    assert!(
+        store.discover().unwrap().is_empty(),
+        "a refused draft creates no task branch"
+    );
 }
 
 #[test]
