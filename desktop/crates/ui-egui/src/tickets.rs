@@ -583,11 +583,31 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
             sessions.entry(path).or_insert(uid);
         }
     }
-    let stale: std::collections::BTreeSet<String> = app.file_load.busy_paths()
+    // Only a read that could reopen a design this install owns is stale. An unrelated read (or
+    // an insert or export) must neither be marked stale nor cancelled by the admission.
+    let installed: Vec<std::path::PathBuf> = paths.iter().map(|path| {
+        let path = std::path::Path::new(path);
+        if path.is_absolute() { path.to_path_buf() } else { root.join(path) }
+    }).collect();
+    let owned = |path: &str| {
+        sessions.keys().any(|open| crate::documents::same_path(open, path))
+            || installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
+    };
+    let reloads: std::collections::BTreeSet<String> = app.file_load.reload_paths().map(str::to_string).collect();
+    let busy: Vec<String> = app.file_load.busy_paths()
         .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some())
         .map(str::to_string)
         .collect();
-    crate::file_tree::admit_reload_install(app, root);
+    let busy_total = app.file_load.busy_paths().count();
+    let stale: std::collections::BTreeSet<String> = app.file_load.reload_paths()
+        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some() && owned(path))
+        .map(str::to_string)
+        .collect();
+    // A pre-install read is superseded only when every active read is one this install owns.
+    let cancel = !busy.is_empty()
+        && busy.len() == busy_total
+        && busy.iter().all(|path| reloads.contains(path) && owned(path));
+    crate::file_tree::admit_reload_install(app, root, cancel);
     app.tickets.queue_reload_paths(root, paths, sessions, stale);
 }
 
@@ -1980,6 +2000,12 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
         app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
         crate::file_load::begin(app, &full, false);
     }
+    // A read that ended without an admitted session cannot be the previous bytes of a design
+    // this install has to reload. Keeping its mark would pin the guard and block every save.
+    entry.stale.retain(|stale| {
+        entry.sessions.keys().any(|open| crate::documents::same_path(open, stale))
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, stale))
+    });
 }
 
 /// Run the production pending-reload pump for the current checkout.

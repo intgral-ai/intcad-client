@@ -1802,13 +1802,17 @@ fn mark_reload_kept(app: &mut SolveApp, path: &str) {
 }
 
 /// A new install supersedes an earlier Keep, prompt or in-flight load for the same checkout.
-pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path) {
+pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path, cancel_reloads: bool) {
     let within = |path: &str| {
         intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
     };
     app.file_tree.reload_kept.retain(|path| !within(path));
-    app.file_tree.reload_closed.retain(|path| !within(path));
+    // An absence this install caused itself is superseded by the next install. One the person
+    // chose explicitly outlives it: the second loop must not reopen a deliberately closed tab.
+    let automatic = app.file_tree.reload_automatic.clone();
     app.file_tree.reload_automatic.retain(|path| !within(path));
+    app.file_tree.reload_closed.retain(|path| !within(path)
+        || !automatic.iter().any(|closed| crate::documents::same_path(closed, path)));
     let removed_modal = matches!(app.file_tree.modal, Some(Modal::DiscardReload))
         && app.file_tree.reloads.front().is_some_and(|request| within(&request.path));
     app.file_tree.reloads.retain(|request| !within(&request.path));
@@ -1817,10 +1821,9 @@ pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path) {
         show_next_reload(app);
     }
     // A load begun before this install can only produce the previous file. Cancel it only when
-    // every active read is in this checkout; an unrelated read keeps running.
-    let busy: Vec<String> = app.file_load.busy_paths().map(str::to_string).collect();
-    let all_in_root = !busy.is_empty() && busy.iter().all(|path| within(path));
-    if all_in_root {
+    // every active read belongs to this checkout and this install owns it; an unrelated read,
+    // insert or export keeps running.
+    if cancel_reloads {
         app.file_load.cancel();
     }
 }

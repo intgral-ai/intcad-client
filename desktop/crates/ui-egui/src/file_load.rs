@@ -251,6 +251,19 @@ impl FileLoad {
         let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
         paths
     }
+    /// The paths of running and queued reads that can open a design tab again. An insert or an
+    /// export does not replace a design's bytes, so a new install must not treat it as stale.
+    pub fn reload_paths(&self) -> impl Iterator<Item = &str> {
+        let paths = self.running.iter()
+            .filter(|running| matches!(running.request.kind, Kind::Open | Kind::Recover { .. }))
+            .map(|running| running.request.path.as_str())
+            .chain(self.queued.iter()
+                .filter(|request| matches!(request.kind, Kind::Open | Kind::Recover { .. }))
+                .map(|request| request.path.as_str()));
+        #[cfg(feature = "test-support")]
+        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
+        paths
+    }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {
         self.running.as_ref().map(Running::features)
