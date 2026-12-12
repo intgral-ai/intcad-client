@@ -1280,6 +1280,13 @@ pub fn pass_host(app: &mut SolveApp) {
     }
 }
 
+/// The agent the host records Work Items as, when an agent rather than the person acts. Set by
+/// native host composition; no page message, control method or tool parameter names it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_host_agent(app: &mut SolveApp, agent: Option<&str>) {
+    app.tickets.host.agent = agent.map(str::to_owned);
+}
+
 /// The computer user's full name, read once: the account record's full name on macOS (the source
 /// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
 /// Windows (its full name is not read yet). None in the browser.
