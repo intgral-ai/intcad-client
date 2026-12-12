@@ -919,7 +919,6 @@ mod tests {
         };
         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
             if error.contains("single-parent")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1006,7 +1005,6 @@ mod tests {
         ).unwrap();
         assert!(evidence.is_empty(), "no row may be verified past the evidence deadline");
         assert!(overflow);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1037,6 +1035,5 @@ mod tests {
         let evidence = measurement_evidence(&git, &request, &row, "check").unwrap();
         assert!(matches!(evidence.applicability, check::VolumeVerification::ReportedUnverified { reasons }
             if reasons.iter().any(|reason| reason.contains("row read budget"))));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

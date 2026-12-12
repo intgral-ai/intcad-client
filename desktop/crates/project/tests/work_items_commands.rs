@@ -1,16 +1,16 @@
 //! The command surface the desktop and CLI call for Work Items.
 
+mod common;
+
+use common::Temp;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use intcad_project::command;
 use intcad_project::project;
 use intcad_project::project::tickets::Host;
 use serde_json::json;
 use solidcraft_engine::Session;
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 #[test]
 #[ignore = "subprocess fixture owned by the editor exit regression"]
@@ -50,17 +50,8 @@ fn third_editor_exit_never_admits_a_live_or_stale_process() {
     }
 }
 
-fn project() -> (PathBuf, Session) {
-    let path = std::env::temp_dir().join(format!(
-        "intcad-wi-cmd-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&path).unwrap();
+fn project() -> (Temp, Session) {
+    let path = Temp::new("cmd");
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&path)
@@ -88,7 +79,7 @@ fn project() -> (PathBuf, Session) {
 
 #[test]
 fn the_command_surface_creates_lists_comments_and_inspects() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };
     let created = command::execute(
         &mut session,
@@ -159,7 +150,6 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
         refused.to_string().contains("not a Work Item kind"),
         "{refused}"
     );
-    let _ = std::fs::remove_dir_all(&path);
 }
 
 #[test]
@@ -202,7 +192,6 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
     assert_eq!(imported["actor"], "intcad.engine");
     assert_eq!(imported["check"]["result"], "pass", "preserve the claim");
     assert_eq!(imported["provenance"], "reported_unverified", "Git-supplied provenance must not be trusted");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -342,7 +331,6 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     assert!(stale_file.is_file());
     assert_eq!(git.resolve(&source).unwrap(), bad_seed);
     assert_eq!(git.resolve("HEAD").unwrap(), checkout);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -444,7 +432,6 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     assert_eq!(git.resolve(&work).unwrap(), moved);
     panel.cancel_comparison(&context, comparison).unwrap();
     assert!(panel.complete_preview(&context, comparison, job.render()).is_err());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -579,7 +566,6 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     let refused = panel.start_comparison(&host, &context, &source_ref, &attrs_source).unwrap_err();
     assert!(refused.contains("whole file"), "{refused}");
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -594,7 +580,6 @@ fn panel_empty_list_exposes_the_named_create_base() {
     assert_eq!(view["createBase"], json!({
         "reference": "refs/heads/main", "tip": git.resolve("HEAD").unwrap()
     }));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 mod panel_definitions {
@@ -674,7 +659,6 @@ mod panel_definitions {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
         assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"unsaved worktree bytes");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -698,7 +682,6 @@ mod panel_definitions {
         git.text(&["switch", "--detach"]).unwrap();
         assert!(panel.refresh(&context));
         assert!(view(&panel)["createBase"].is_null());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -721,7 +704,6 @@ mod panel_definitions {
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
         panel.submit_create(&host(), &context, "explicit-retry", draft);
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "recorded");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -777,7 +759,6 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert_eq!(git.resolve(reference).unwrap(), commit);
         assert_eq!(git.resolve("HEAD").unwrap(), base);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -824,7 +805,6 @@ mod panel_definitions {
         panel.submit_create(&host(), &context, "former-panel", draft);
         assert!(view(&panel)["definitionReceipt"].is_null());
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -841,7 +821,8 @@ mod panel_definitions {
         let reference = receipt["reference"].as_str().unwrap();
         let tip = receipt["commit"].as_str().unwrap();
         let draft = edit(&panel, id);
-        let linked = root.with_extension("definition-owner");
+        let owner = Temp::new("definition-owner");
+        let linked = owner.join("checkout");
         git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), reference.trim_start_matches("refs/heads/")]).unwrap();
         panel.submit_edit(&host(), &context, "linked", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
@@ -875,7 +856,6 @@ mod panel_definitions {
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert!(view(&panel)["detail"]["definition"].is_object());
         assert_eq!(git.resolve(&fetched).unwrap(), tip);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -945,13 +925,13 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     assert_eq!(git.resolve(&task).unwrap(), candidate);
     assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
     let (root, mut session) = project();
+    let owner = Temp::new("comment-owner");
     let git = Git::open(&root).unwrap();
     let mut host = Host { enabled: true, ..Default::default() };
     let created = command::execute(&mut session, &host, "work_item.create",
@@ -999,7 +979,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(git.resolve("HEAD").unwrap(), head);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
     assert!(git.status().unwrap().is_empty());
-    let linked = root.with_extension("comment-owner");
+    let linked = owner.join("checkout");
     git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{id}")]).unwrap();
     let current = panel.context();
     assert!(panel.open(&current, id));
@@ -1014,14 +994,16 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     let checkout = Git::open(&linked).unwrap();
     assert_eq!(checkout.resolve("HEAD").unwrap(), result(&panel)["commit"].as_str().unwrap());
     assert!(checkout.status().unwrap().is_empty());
+    drop(checkout);
+    drop(panel);
     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     use intcad_project::work_items::{Git, Item, format, panel::Panel};
     let (root, mut session) = project();
+    let owner = Temp::new("linked");
     let host = Host { enabled: true, ..Default::default() };
     let created = command::execute(&mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
@@ -1066,7 +1048,7 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     assert_eq!(divergent["detail"]["locations"].as_array().unwrap().len(), 2);
     assert_eq!(divergent["detail"]["events"], json!([]));
 
-    let linked = root.with_extension("linked");
+    let linked = owner.join("checkout");
     git.text(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap(), "HEAD"]).unwrap();
     panel.observe(Some(&linked));
     assert!(!panel.open(context, id));
@@ -1091,7 +1073,6 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     panel.observe(None);
     assert!(panel.snapshot().is_none());
     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1105,7 +1086,6 @@ fn panel_preserves_the_legacy_view_in_a_legacy_only_partial_clone() {
     let mut panel = Panel::default();
     panel.observe(Some(&root));
     assert!(panel.snapshot().is_none(), "a legacy-only project should retain its Tickets view");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1198,7 +1178,6 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     assert!(tickets::comment(&path, &legacy.id, &host.person(), "Reverting the receipt must not reopen legacy writes", &[], false)
         .unwrap_err().to_string().contains("read-only"));
     assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1238,7 +1217,6 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(git.resolve("HEAD").unwrap(), old_task);
     assert!(git.status().unwrap().is_empty());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1397,7 +1375,6 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     })).unwrap_err();
     assert!(unavailable.to_string().contains("partial clone"), "{unavailable}");
     assert_eq!(git.resolve(&task).unwrap(), tip);
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1449,7 +1426,6 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     assert_eq!(stored["events"].as_array().unwrap().len(), 1);
     assert_eq!(stored["events"][0]["check"]["inputs"]["paths"], json!([{"path":"Bracket.sc","blob":model_blob}]));
     assert_eq!(stored["events"][0]["check"]["inputs"]["requirements"], json!([{"id":requirement,"blob":requirement_blob}]));
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1521,7 +1497,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     assert_eq!(restored["undone"], true);
 }
 
-fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+fn history_panel() -> (Temp, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();
     let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
@@ -1551,7 +1527,6 @@ const CHANGE_FILE: &str = "design[1].txt";
 const CHECK_REQUIREMENT: &str = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
 
 struct DeliveryChangeFixture {
-    root: PathBuf,
     git: intcad_project::work_items::Git,
     panel: intcad_project::work_items::panel::Panel,
     host: Host,
@@ -1560,6 +1535,8 @@ struct DeliveryChangeFixture {
     commit: String,
     receipt: String,
     tip: String,
+    // Fields drop in declaration order; keep the checkout alive through panel teardown.
+    root: Temp,
 }
 
 impl DeliveryChangeFixture {
@@ -1700,10 +1677,6 @@ impl DeliveryChangeFixture {
     {
         self.panel.begin_delivery_change_confirmation(&self.host, &self.panel.context(), id, mainline, exclusive)
     }
-}
-
-impl Drop for DeliveryChangeFixture {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
 fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
@@ -2825,7 +2798,8 @@ fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
     ]).unwrap();
     f.tip = f.git.commit_object(&tree, &[f.tip.clone()], &format!("text revert\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
     f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
-    let scratch = f.root.with_extension("preview-scratch");
+    let owner = Temp::new("preview");
+    let scratch = owner.join("scratch");
     std::fs::create_dir(&scratch).unwrap();
     let result = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "panel_delivery_text_undo_scratch_child", "--nocapture"])
@@ -2834,8 +2808,6 @@ fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
         .env("INTCAD_TEST_DELIVERY_RECEIPT", &f.receipt).env("INTCAD_TEST_DELIVERY_SCRATCH", &scratch)
         .env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch)
         .output().unwrap();
-    if scratch.is_file() { std::fs::remove_file(&scratch).unwrap(); }
-    else { let _ = std::fs::remove_dir(&scratch); }
     assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
 }
 
@@ -3421,7 +3393,6 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let cmp = view["comparison"]["id"].as_str().unwrap();
     assert!(panel.prepare_comparison(&host, &context, cmp).unwrap_err().contains("Malformed.json"));
     assert!(deliver::history(&root, item, bad_json, &malformed_json_tip).unwrap().receipts.is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3517,7 +3488,6 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     let task_location = view["detail"]["locations"].as_array().unwrap().iter()
         .find(|location| location["reference"] == task).unwrap();
     assert_eq!(task_location["tip"], candidate, "closing a successful comparison refreshes the selected task");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3662,7 +3632,6 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
     assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
     assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
     assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -3706,7 +3675,6 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     let cancel = json!({"integrationId":isolated["integrationId"]});
     command::execute(&mut session, &host, "work_item.integrate_cancel", &cancel).unwrap().unwrap();
     assert_eq!(foreign.text(&["worktree", "list", "--porcelain"]).unwrap(), foreign_before);
-    std::fs::remove_dir_all(foreign_path).unwrap();
     let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
     assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
     let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
@@ -3745,7 +3713,6 @@ fn integration_command_resumes_only_the_named_checkpoint() {
     let result = command::execute(&mut reopened, &host, "work_item.integrate_cancel", &json!({"integrationId":stop_id})).unwrap().unwrap();
     assert_eq!(result["cancelled"], true);
     assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -3765,7 +3732,7 @@ fn resume_checkpoint_in_child() {
 
 #[test]
 fn initialization_command_requires_the_confirmation_from_its_preview() {
-    let (path, mut session) = project();
+    let (_path, mut session) = project();
     let host = Host { enabled: true, ..Default::default() };
     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
     assert!(refused.is_err());
@@ -3776,7 +3743,6 @@ fn initialization_command_requires_the_confirmation_from_its_preview() {
         &mut session, &host, "work_item.init", &json!({"confirmation": confirmation}),
     ).unwrap().unwrap();
     assert!(result["commit"].is_string());
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

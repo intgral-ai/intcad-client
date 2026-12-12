@@ -1230,7 +1230,6 @@ mod tests {
         let update = RefUpdate { name: "refs/heads/main".into(), new: next, old: base.clone() };
         assert!(git.update_refs_guarded(&[update], &[(source, &base)]).is_err());
         assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1255,7 +1254,6 @@ mod tests {
         assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
             Err(DefinitionRefError::BeforeCommit(_))));
         assert_eq!(git.ref_target(&update.name).unwrap(), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1280,7 +1278,6 @@ mod tests {
         assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.resolve(name).unwrap(), next);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1318,7 +1315,6 @@ mod tests {
         assert!(child.wait().unwrap().success());
         assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
         assert_eq!(git.ref_target(name).unwrap(), Some(base));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1341,7 +1337,6 @@ mod tests {
         }
         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
         assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1367,7 +1362,6 @@ mod tests {
         std::fs::write(root.join(".intcad/cache/y.json"), b"two").unwrap();
         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == ".intcad/cache/y.json"),
             "a tracked cache edit under .intcad is project content");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1394,7 +1388,6 @@ mod tests {
         std::fs::write(root.join("notes.txt.bak"), b"not a design").unwrap();
         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "notes.txt.bak"),
             "a non-design backup still blocks");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

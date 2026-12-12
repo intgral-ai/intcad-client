@@ -1062,7 +1062,6 @@ mod tests {
 
         std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
         assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1123,6 +1122,5 @@ mod tests {
         let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
         assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
             if reasons.iter().any(|reason| reason.contains("blobs"))));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

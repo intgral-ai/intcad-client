@@ -1334,7 +1334,6 @@ mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert_eq!(git.ref_target(&task).unwrap().as_deref(),
                     (stop == "competing-task").then_some(base.as_str()));
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             assert!(migrate::import(&root).is_err(), "explicit recovery is required");
@@ -1373,7 +1372,6 @@ mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), published);
             assert_eq!(task_refs(), published_tasks);
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1405,7 +1403,6 @@ mod tests {
             assert!(!root.join(migrate::LEGACY_READ_ONLY).exists());
             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1467,7 +1464,6 @@ mod tests {
                 assert!(recover(&git).unwrap().is_empty());
                 assert!(!lock.exists());
                 assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
@@ -1494,7 +1490,6 @@ mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), head);
             assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
             assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), installed);
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1530,7 +1525,6 @@ mod tests {
         assert_eq!(git.resolve(source).unwrap(), commit);
         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1559,7 +1553,6 @@ mod tests {
         assert!(!root.join("ran-late-index-hook").exists());
         assert_eq!(git.resolve("HEAD").unwrap(), commit);
         drop(lock);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1587,7 +1580,6 @@ mod tests {
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"external untracked bytes\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1607,7 +1599,6 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert!(!root.join("model.txt").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1634,7 +1625,6 @@ mod tests {
                 assert_eq!(git.resolve("HEAD").unwrap(), base);
                 assert!(recover(&git).unwrap().is_empty());
                 assert!(Writer::begin(&git).is_ok());
-                std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
@@ -1707,7 +1697,6 @@ mod tests {
             assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), first);
             assert_eq!(std::fs::read(root.join("second.txt")).unwrap(), second);
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1730,7 +1719,6 @@ mod tests {
         let result = commit_on_ref(&git, reference, Some(&base), &[("probe.txt".into(), Some(b"probe\n".to_vec()))], "probe", true);
         assert!(matches!(result, Err(ActionError::Verification(_))));
         assert!(git.ref_target(reference).unwrap().is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1805,7 +1793,6 @@ mod tests {
             assert_eq!(git.resolve("HEAD").unwrap(), result.commit);
             assert_eq!(git.text(&["write-tree"]).unwrap(), index);
             assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), file);
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1822,7 +1809,6 @@ mod tests {
 
         assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
         drop(writer);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1860,7 +1846,6 @@ mod tests {
             assert!(status.iter().all(|entry| entry.code == "??"
                 && matches!(entry.path.as_str(), ".~Box.sc.lock" | "Box.sc.bak")), "{label}: {status:?}");
             assert!(recover(&git).unwrap().is_empty());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -1908,7 +1893,6 @@ mod tests {
                 let remaining = git.status().unwrap();
                 assert_eq!(remaining.len(), 2, "{label}/{stop}: {remaining:?}");
                 assert!(remaining.iter().all(|entry| entry.code == "??"), "{label}/{stop}: {remaining:?}");
-                std::fs::remove_dir_all(root).unwrap();
             }
         }
     }
@@ -1958,6 +1942,5 @@ mod tests {
             require_publication_base(&git, "refs/heads/main", &head),
             Err(ActionError::Dirty(_))
         ), "a lock without a sibling design must still block");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

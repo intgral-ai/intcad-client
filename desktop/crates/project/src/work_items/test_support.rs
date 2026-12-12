@@ -1,52 +1,16 @@
 //! Scratch repositories for the Work Items tests. Every call makes a new directory; nothing is
 //! shared between tests, so they can run in parallel.
 
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+pub use common::Temp;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-/// A directory removed, recursively, when the test ends.
-pub struct Temp {
-    path: PathBuf,
-}
-
-impl Temp {
-    pub fn new(label: &str) -> Self {
-        let unique = format!(
-            "intcad-work-items-{label}-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&path).expect("a scratch directory can be made");
-        Self { path }
-    }
-    /// Keep the directory for inspection and return its path.
-    pub fn keep(mut self) -> PathBuf {
-        let path = std::mem::replace(&mut self.path, PathBuf::new());
-        std::mem::forget(self);
-        path
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-}
 
 /// A new empty repository with one baseline commit and a fixed test identity.
-pub fn scratch_repo() -> PathBuf {
-    let temp = Temp::new("repo");
-    let path = temp.keep();
+pub fn scratch_repo() -> Temp {
+    let path = Temp::new("repo");
     let run = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&path)
@@ -69,4 +33,26 @@ pub fn scratch_repo() -> PathBuf {
     run(&["add", "README.md"]);
     run(&["commit", "-q", "-m", "baseline"]);
     path
+}
+
+#[test]
+fn scratch_repo_is_removed_on_scope_exit() {
+    let path = {
+        let repo = scratch_repo();
+        assert!(repo.join(".git").is_dir());
+        repo.to_path_buf()
+    };
+    assert!(!path.exists(), "leaked {}", path.display());
+}
+
+#[test]
+fn scratch_repo_is_removed_on_unwind() {
+    let panic = std::panic::catch_unwind(|| {
+        let repo = scratch_repo();
+        assert!(repo.join(".git").is_dir());
+        std::panic::panic_any(repo.to_path_buf());
+    })
+    .unwrap_err();
+    let path = panic.downcast::<PathBuf>().unwrap();
+    assert!(!path.exists(), "leaked {}", path.display());
 }
