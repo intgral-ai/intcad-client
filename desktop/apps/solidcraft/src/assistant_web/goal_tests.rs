@@ -622,7 +622,7 @@ fn a_cross_project_reload_applies_the_changed_box_bytes() {
     let changed = write_changed_box(&goal, 12, 7, 3);
     let main_before = goal.git.resolve("refs/heads/main").unwrap();
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec![rel.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec!["Box.sc".into()] },
     ]);
     let (root_b, _) = open_second_project(&mut goal.app);
     ui::tickets::tick(&mut goal.app);
@@ -655,7 +655,7 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
     let root_a = goal.root.clone();
     let path_a = root_a.join("Box.sc").to_string_lossy().into_owned();
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec![path_a.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec!["Box.sc".into()] },
     ]);
     let (root_b, _) = open_second_project(&mut goal.app);
     let gate = ui::tickets::test_stall_next_recovery_worker();
@@ -683,7 +683,7 @@ fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guar
     assert!(goal.app.session.is_dirty());
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted {
-            action: "dirty-reload".into(), paths: vec![path.clone()],
+            action: "dirty-reload".into(), paths: vec!["Box.sc".into()],
         },
     ]);
     ui::tickets::tick(&mut goal.app);
@@ -739,7 +739,7 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     let install1 = write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-1".into(), paths: vec![path.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-1".into(), paths: vec!["Box.sc".into()] },
     ]);
     ui::tickets::tick(&mut goal.app);
     assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "install 1 asks to reload");
@@ -752,7 +752,7 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
     let install2 = write_changed_box(&goal, 14, 8, 4);
     assert_ne!(install1, install2);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec![path.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec!["Box.sc".into()] },
     ]);
     // The tab opened between installs is explicitly closed by the person; that explicit
     // decision must settle its side while Box's install-2 prompt still requires an answer.
@@ -787,7 +787,7 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
 fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
-    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
+    let (other_path, sibling_before) = open_project_tab(&mut goal, "Other.sc");
     // Measure the inactive clean sibling; dirty the active Box tab instead.
     ui::documents::switch(&mut goal.app, 0);
     assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
@@ -798,7 +798,7 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
     assert!(!sibling.is_dirty(), "the measured sibling must start clean");
     write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec![path.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec!["Box.sc".into()] },
     ]);
     ui::tickets::tick(&mut goal.app);
     let until = Instant::now() + Duration::from_secs(20);
@@ -813,6 +813,7 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
         .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
         .map(|session| session.uid)
         .expect("the clean sibling is open");
+    assert_ne!(sibling_uid, sibling_before, "the clean sibling reloaded exactly once");
     for _ in 0..3 {
         ui::tickets::tick(&mut goal.app);
         while !goal.app.file_load.idle() {
@@ -832,10 +833,9 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
 fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
     let mut goal = Goal::with_branches(&[]);
     let path = goal.root.join("Box.sc");
-    let rel = path.to_string_lossy().into_owned();
     let install = write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "unreadable".into(), paths: vec![rel.clone()] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "unreadable".into(), paths: vec!["Box.sc".into()] },
     ]);
     use std::os::unix::fs::PermissionsExt;
     let original_mode = std::fs::metadata(&path).unwrap().permissions();
@@ -860,6 +860,8 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
         assert!(Instant::now() < until, "the retrying load never ended");
         std::thread::yield_now();
     }
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
+        "the failed reload did not make its one automatic reopen attempt");
     ui::tickets::tick(&mut goal.app);
     goal.app.logic(&goal.ctx);
     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
@@ -884,7 +886,7 @@ fn a_direct_file_tree_copy_waits_for_a_pending_reload() {
     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
-        intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec![path] },
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec!["Box.sc".into()] },
     ]);
     let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
         .expect_err("the file tree copied a design over a pending installed reload");
