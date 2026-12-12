@@ -251,7 +251,8 @@ pub fn refresh(app: &mut SolveApp) {
 
 /// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
 /// transient no-snapshot frame are not opens; closing every design of a root and opening it later
-/// is. Also drops stale write admissions when their root closes.
+/// is. A same-frame close-all + reopen counts as still open (no new admission): no tick observes
+/// the closed interval. Also drops stale write admissions when their root closes.
 fn sync_open_roots(app: &mut SolveApp) {
     let roots: BTreeSet<PathBuf> = crate::documents::open_sessions(app).into_iter()
         .filter_map(|session| session.path.as_deref())
@@ -452,15 +453,20 @@ pub fn tick(app: &mut SolveApp) {
     match recovery_archives(git) {
         Ok(archives) => {
             state.archives = archives;
-            if state.restore_confirm.as_ref().is_some_and(|files| {
-                files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
-            }) {
+            // A decision belongs to its root: a scan of another root cannot prove it stale.
+            if state.restore_confirm_root.as_deref() == Some(root.as_path())
+                && state.restore_confirm.as_ref().is_some_and(|files| {
+                    files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+                })
+            {
                 state.restore_confirm = None;
                 state.restore_confirm_root = None;
             }
-            if state.discard_confirm.as_ref().is_some_and(|confirm| {
-                !state.archives.iter().any(|archive| archive.action == confirm.action)
-            }) {
+            if state.discard_confirm_root.as_deref() == Some(root.as_path())
+                && state.discard_confirm.as_ref().is_some_and(|confirm| {
+                    !state.archives.iter().any(|archive| archive.action == confirm.action)
+                })
+            {
                 state.discard_confirm = None;
                 state.discard_confirm_root = None;
             }
