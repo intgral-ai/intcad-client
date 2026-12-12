@@ -1708,6 +1708,24 @@ fn a_failed_optional_probe_still_offers_the_goal_view() {
 
 
 #[test]
+fn pending_decisions_survive_a_transient_no_snapshot_frame() {
+    let mut host = Host::new("no-snapshot-decisions");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "nosnapshot", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "nosnapshot");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    // Hide the Work Items view for exactly one saved-changes tick, as a transient frame does.
+    ui::tickets::test_no_snapshot_record_tick(&mut host.app);
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(),
+        "a transient no-snapshot frame dropped the restore decision: {state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(),
+        "a transient no-snapshot frame dropped the discard decision: {state}");
+}
+
+#[test]
 fn a_read_scan_does_not_create_private_state() {
     let mut host = Host::new("scan-no-state");
     let before = private_entries(&host.root);

@@ -387,6 +387,25 @@ pub fn work_items_record_refreshed(app: &mut SolveApp) {
     work_items_record::refresh(app);
 }
 
+/// Run exactly one saved-changes scan for host tests, even without a Work Items snapshot.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_record_ticked(app: &mut SolveApp) {
+    work_items_record::tick(app);
+}
+
+/// Apply the native account-transition revocation for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_account_changed(app: &mut SolveApp) {
+    goal_account_changed(app);
+}
+
+/// Run one saved-changes tick with no Work Items snapshot, as a transient frame does.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_no_snapshot_record_tick(app: &mut SolveApp) {
+    app.tickets.work_items.observe(None);
+    work_items_record::tick(app);
+}
+
 /// Seed both pending archive decisions for an archive already listed by the banner.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {

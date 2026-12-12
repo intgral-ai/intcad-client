@@ -6758,6 +6758,7 @@ pub(super) mod tests {
         assert_eq!(status.code(), Some(0));
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
         assert_eq!(value["status"], "notRecorded", "{value}");
+        assert_eq!(value["published"], true, "a landed ref followed by a failed read is may-have-written: {value}");
         let (journal_path, journal) = only_adoption_journal(&git);
         let commit = journal.commit.clone().expect("the ref advanced before the injected failure");
         assert_eq!(git.resolve("HEAD").unwrap(), commit);

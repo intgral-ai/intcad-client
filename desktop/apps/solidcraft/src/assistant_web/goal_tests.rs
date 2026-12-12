@@ -3638,6 +3638,85 @@ fn goal_history_replies_are_reads_for_the_saved_changes_banner() {
 
 
 #[test]
+fn refused_delivery_confirm_is_a_read_for_the_saved_changes_banner() {
+    let (mut goal, _tip, confirm) = prepare_delivery(|_| {});
+    goal_pending_decisions(&mut goal, "refuseddelivery");
+    goal_adoption_journal(&mut goal, "refuseddeliveryjournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/refuseddeliveryjournal.json");
+    goal.app.account = ui::account::State::default();
+    let error = goal.send(confirm).unwrap_err();
+    assert!(error.contains("sign in"), "{error}");
+    for _ in 0..4 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a refused delivery confirm recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn refused_goal_confirm_is_a_read_for_the_saved_changes_banner() {
+    let mut goal = Goal::new();
+    let review = goal.request("review", "refused-confirm-review");
+    goal.post(review);
+    goal.settle();
+    let ready = goal.state()["workItemsGoal"]["review"].clone();
+    let mut confirm = goal.request("confirm", "refused-confirm");
+    confirm["review"] = ready["id"].clone();
+    confirm["tree"] = json!("f".repeat(40));
+    goal_pending_decisions(&mut goal, "refusedgoal");
+    goal_adoption_journal(&mut goal, "refusedgoaljournal", b"journal design\n");
+    let journal = goal.root.join(".git/intcad-work-items/journal/refusedgoaljournal.json");
+    goal.post(confirm);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for _ in 0..50 {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        if !ui::tickets::goal_busy(&goal.app) { break; }
+        assert!(std::time::Instant::now() < deadline, "the refused goal confirm never completed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let state = goal.state();
+    assert!(journal.exists(), "a refused goal confirm recovered the journal: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object());
+}
+
+#[test]
+fn a_pending_write_admission_does_not_survive_an_account_change() {
+    let mut goal = Goal::with_branches(&[]);
+    let task = format!("refs/heads/task/{}", "goal");
+    let task_tip = goal.git.resolve(&task).unwrap();
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
+    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+    goal.git.text(&["update-ref", &task, &source]).unwrap();
+    goal.tip = source;
+    let state = goal.state();
+    let context = state["workItemsContext"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let main = goal.git.resolve("refs/heads/main").unwrap();
+    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
+    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
+    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
+    intcad_project::work_items::set_test_publication_failure(true);
+    let _ = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate}));
+    intcad_project::work_items::set_test_publication_failure(false);
+    let journal_dir = goal.git.private("journal").unwrap();
+    let before = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+    ui::tickets::test_account_changed(&mut goal.app);
+    goal.app.account = ui::account::State::default();
+    for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
+    let after = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+    assert_eq!(after, before, "a write admission from the old account recovered its journal");
+}
+
+#[test]
 fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
     let (mut goal, history) = delivered_history();
     let preview = delivery_preview(&mut goal, &history);
