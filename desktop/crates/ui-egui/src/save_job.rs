@@ -673,7 +673,9 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
         RecordStateView::Recording => serde_json::json!({ "status": "recording", "path": status.path }),
         RecordStateView::Recorded { commit, warning } => serde_json::json!({
             "status": "recorded", "path": status.path, "commit": commit, "shortCommit": short(commit),
-            "warning": warning,
+            "warning": warning.as_ref().map(|warning| intcad_project::work_items::PageError::new(
+                intcad_project::work_items::Situation::Interrupted, warning,
+            )),
         }),
         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),

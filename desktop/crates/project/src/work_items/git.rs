@@ -25,6 +25,12 @@ pub enum GitError {
         status: Option<i32>,
         stderr: String,
     },
+    /// A command failed because another process holds Git's index or HEAD lock.
+    Busy {
+        command: String,
+        status: Option<i32>,
+        stderr: String,
+    },
     /// Git has no author or committer identity to create a commit.
     Identity(String),
     /// The repository does not have the shape Work Items requires.
@@ -42,6 +48,11 @@ impl fmt::Display for GitError {
                 write!(f, "{message}; install Git to use versioned Work Items")
             }
             Self::Failed {
+                command,
+                status,
+                stderr,
+            }
+            | Self::Busy {
                 command,
                 status,
                 stderr,
@@ -1657,10 +1668,13 @@ fn parse_untrusted_config(stdout: &[u8]) -> Result<Vec<ConfigEntry>, GitError> {
 }
 
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
-    GitError::Failed {
-        command: command.into(),
-        status: output.status.code(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let command = command.into();
+    let status = output.status.code();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if stderr.contains("index.lock") || stderr.contains("HEAD.lock") {
+        GitError::Busy { command, status, stderr }
+    } else {
+        GitError::Failed { command, status, stderr }
     }
 }
 

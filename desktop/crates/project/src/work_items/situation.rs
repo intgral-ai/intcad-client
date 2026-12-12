@@ -239,8 +239,7 @@ impl PageError {
     /// different known situation reads as `not_recorded`.
     pub fn of_record(error: &ActionError) -> Self {
         let situation = match error {
-            ActionError::Git(GitError::Failed { stderr, .. })
-                if stderr.contains("index.lock") || stderr.contains("HEAD.lock") => Situation::Busy,
+            ActionError::Git(GitError::Busy { .. }) => Situation::Busy,
             ActionError::Lock(LockError::Busy { .. }) | ActionError::Lock(LockError::Io { .. }) => Situation::Busy,
             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
             ActionError::Dirty(_) => Situation::ForeignChanges,
@@ -285,7 +284,7 @@ impl Situation {
     pub(crate) fn of_git(error: &GitError) -> Self {
         match error {
             GitError::Unavailable(_) => Self::GitMissing,
-            GitError::Failed { stderr, .. } if stderr.contains("index.lock") || stderr.contains("HEAD.lock") => Self::Busy,
+            GitError::Busy { .. } => Self::Busy,
             GitError::Failed { .. } => Self::Unknown,
             GitError::Identity(_) => Self::Identity,
             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
@@ -485,7 +484,7 @@ mod tests {
         std::fs::write(root.join("Box.sc"), b"synthetic design\n").unwrap();
         std::fs::write(root.join(".git/index.lock"), b"").unwrap();
         let error = git.text(&["add", "--", "Box.sc"]).unwrap_err();
-        assert!(matches!(error, GitError::Failed { .. }), "{error:?}");
+        assert!(matches!(error, GitError::Busy { .. }), "the Git layer names the lock: {error:?}");
         let page = PageError::of_git(&error);
         assert_eq!(page.situation, Situation::Busy, "{}", page.details);
     }

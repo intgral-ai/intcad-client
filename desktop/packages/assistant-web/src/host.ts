@@ -587,7 +587,7 @@ export interface WorkItemsError {
 /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
 export type WorkItemsRecord =
   | { status: 'recording'; path?: string | null }
-  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: string | null }
+  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
   | { status: 'noChange' | 'superseded'; path?: string | null }
   | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
 

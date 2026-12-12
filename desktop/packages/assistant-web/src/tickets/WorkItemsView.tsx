@@ -357,7 +357,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
             {record?.status === 'notRecorded' && <div className="w-full"><ErrorNotice error={record.reason} words={words} /></div>}
             {record?.status === 'recorded' && record.warning && (
-              <p role="alert" className="w-full break-words text-xs">{record.warning}</p>
+              <div className="w-full"><ErrorNotice error={record.warning} words={words} /></div>
             )}
             {record?.status === 'notRecorded' && record.retryable && canComment && (
               <Button size="sm" onClick={retry}>{words.workItemsRecordRetry}</Button>
