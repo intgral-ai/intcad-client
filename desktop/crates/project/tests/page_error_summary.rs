@@ -300,15 +300,17 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         FormatError::Missing("item", text.clone()),
         FormatError::NewerVersion { found: 2, supported: 1 },
         FormatError::UnsafeId(text.clone()),
+        FormatError::Duplicate { member: "kind", id: text.clone() },
     ];
     for error in &format_all { assert_closed(&PageError::of_store(&StoreError::Format(match error {
         FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
         FormatError::Missing(a, b) => FormatError::Missing(a, b.clone()),
         FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
         FormatError::UnsafeId(id) => FormatError::UnsafeId(id.clone()),
+        FormatError::Duplicate { member, id } => FormatError::Duplicate { member, id: id.clone() },
     })), "format"); }
     fn format_exhaustive(error: &FormatError) {
-        match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) => {} }
+        match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) | FormatError::Duplicate { .. } => {} }
     }
     for error in &format_all { format_exhaustive(error); }
 
@@ -318,13 +320,14 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()),
+        StoreError::Refused(text.clone()), StoreError::Mismatch(text.clone()),
     ];
     for error in &store_all { assert_closed(&PageError::of_store(error), "store"); }
     fn store_exhaustive(error: &StoreError) {
         match error {
             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
             | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
-            | StoreError::Io(_) | StoreError::GitMissing(_) => {}
+            | StoreError::Io(_) | StoreError::GitMissing(_) | StoreError::Refused(_) | StoreError::Mismatch(_) => {}
         }
     }
     for error in &store_all { store_exhaustive(error); }
@@ -337,6 +340,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
         ActionError::Verification(text.clone()),
         ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+        ActionError::RefMoved { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
         ActionError::Format(FormatError::UnsafeId(text.clone())),
     ];
     for error in &action_all { assert_closed(&PageError::of_action(error), "action"); }
@@ -345,7 +349,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
             ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
             | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
-            | ActionError::Refused { .. } | ActionError::Format(_) => {}
+            | ActionError::Refused { .. } | ActionError::RefMoved { .. } | ActionError::Format(_) => {}
         }
     }
     for error in &action_all { action_exhaustive(error); }
