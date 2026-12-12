@@ -121,6 +121,47 @@ fn signed_out() -> Host {
     Host { enabled: true, ..Default::default() }
 }
 
+/// A human requirement and a human ticket candidate, plus an empty session rooted in the
+/// project. Used by the command-level provenance tests.
+fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, String, String) {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let requirement = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Keep it light",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let ticket = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Human candidate"}),
+    );
+    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
+    let candidate = ticket["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let tree = git.commit_tree(&candidate).unwrap();
+    (
+        path,
+        session,
+        human,
+        agent,
+        requirement_id,
+        candidate,
+        tree,
+        ticket_id,
+    )
+}
+
 #[test]
 fn the_command_surface_creates_lists_comments_and_inspects() {
     let (path, mut session) = project();
@@ -5800,6 +5841,469 @@ fn window_contract_waiver_tracks_alternative_authorship() {
         }),
     );
 
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_refuses_replaced_and_shallow_history() {
+    use intcad_project::work_items::{Git, attributed_message};
+
+    let (path, mut session, human, agent, requirement_id, candidate_a, tree_a, _) =
+        window_contract_fixture();
+    let git = Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let candidate_b = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Agent candidate"}),
+    )["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tree_b = git.commit_tree(&candidate_b).unwrap();
+
+    let opened = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Replacement history",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+        }),
+    );
+    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = opened["commit"].as_str().unwrap().to_string();
+    let edited = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": decision_id, "seen": decision_tip,
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Agent B", "candidate": candidate_b,
+                "note": "agent change"
+            }]}
+        }),
+    );
+    let agent_commit = edited["commit"].as_str().unwrap().to_string();
+    let replacement = git
+        .commit_object(
+            &git.commit_tree(&agent_commit).unwrap(),
+            &git.parents(&agent_commit).unwrap(),
+            &attributed_message("Work Items: replacement", &human_actor("alice")).unwrap(),
+        )
+        .unwrap();
+    let replace_ref = format!("refs/replace/{agent_commit}");
+    git.text(&["update-ref", &replace_ref, &replacement]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": agent_commit,
+            "alternative": "a1", "reason": "accept the agent candidate",
+            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "a replace ref hid the agent edit: {refused}"
+    );
+    git.text(&["update-ref", "-d", &replace_ref]).unwrap();
+
+    let shallow = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Shallow history",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+        }),
+    );
+    let shallow_id = shallow["item"]["id"].as_str().unwrap().to_string();
+    let shallow_tip = shallow["commit"].as_str().unwrap().to_string();
+    std::fs::write(git.git_dir().join("shallow"), format!("{shallow_tip}\n")).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": shallow_id, "seen": shallow_tip,
+            "alternative": "a1", "reason": "accept the human candidate",
+            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("shallow") || refused.to_string().contains("complete local Git evidence"),
+        "{refused}"
+    );
+    std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_refuses_unattributed_alternative_changes() {
+    use intcad_project::work_items::{Git, Item, format as item_format, kinds};
+
+    let (path, mut session, human, _agent, requirement_id, candidate_a, _tree_a, _) =
+        window_contract_fixture();
+    let git = Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let candidate_b = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Unattributed candidate"}),
+    )["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tree_b = git.commit_tree(&candidate_b).unwrap();
+    let opened = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Unattributed history",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+        }),
+    );
+    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = opened["commit"].as_str().unwrap().to_string();
+    let task = format!("refs/heads/task/{decision_id}");
+    let path_in_repo = Item::path(&decision_id);
+    let bytes = git.blob(&decision_tip, &path_in_repo).unwrap().unwrap();
+    let mut item = item_format::parse_item(&bytes).unwrap();
+    let mut spec = kinds::decision(&bytes).unwrap();
+    spec.alternatives[0].candidate = Some(candidate_b);
+    spec.alternatives[0].note = "unattributed change".into();
+    kinds::set_decision(&mut item, &spec);
+    let tree = git
+        .tree_from(
+            Some(&decision_tip),
+            &[(path_in_repo, Some(item_format::item_bytes(&item).unwrap()))],
+        )
+        .unwrap();
+    let changed = git
+        .commit_object(&tree, &[decision_tip.clone()], "unattributed change\n")
+        .unwrap();
+    git.text(&["update-ref", &task, &changed, &decision_tip])
+        .unwrap();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": changed,
+            "alternative": "a1", "reason": "accept the unattributed change",
+            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits() {
+    let (path, mut session, human, agent, requirement_id, candidate_a, tree_a, _) =
+        window_contract_fixture();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let candidate_b = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Agent candidate"}),
+    )["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tree_b = git.commit_tree(&candidate_b).unwrap();
+    let opened = call(
+        &mut session,
+        &human,
+        "work_item.open_decision",
+        json!({
+            "title": "Cosmetic edits",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+        }),
+    );
+    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = opened["commit"].as_str().unwrap().to_string();
+    let edited = call(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        json!({
+            "id": decision_id, "seen": decision_tip,
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Agent B", "candidate": candidate_b,
+                "note": "agent change"
+            }]}
+        }),
+    );
+    let agent_commit = edited["commit"].as_str().unwrap().to_string();
+    let cosmetic = call(
+        &mut session,
+        &human,
+        "work_item.edit",
+        json!({
+            "id": decision_id, "seen": agent_commit,
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Person wording", "candidate": candidate_b,
+                "note": "person wording"
+            }]}
+        }),
+    );
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": cosmetic["commit"],
+            "alternative": "a1", "reason": "accept the agent candidate",
+            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "a cosmetic human edit relabeled the agent candidate: {refused}"
+    );
+
+    // A person may reassert a raw candidate; that candidate is then waivable.
+    let restored = call(
+        &mut session,
+        &human,
+        "work_item.edit",
+        json!({
+            "id": decision_id, "seen": cosmetic["commit"],
+            "decision": {"alternatives": [{
+                "id": "a1", "title": "Person A", "candidate": candidate_a,
+                "note": "person restored the human candidate"
+            }]}
+        }),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": decision_id, "seen": restored["commit"],
+            "alternative": "a1", "reason": "the person reasserted this candidate",
+            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+        }),
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_bounds_history_and_spawns() {
+    use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
+    use intcad_project::work_items::git::{git_spawn_count, reset_git_spawn_count};
+
+    fn append_human_revisions(
+        git: &Git,
+        task: &str,
+        path: &str,
+        candidate_a: &str,
+        candidate_b: &str,
+        edits: usize,
+    ) -> String {
+        let mut tip = git.resolve(task).unwrap();
+        let bytes = git.blob(&tip, path).unwrap().unwrap();
+        let mut item = item_format::parse_item(&bytes).unwrap();
+        let mut spec = kinds::decision(&bytes).unwrap();
+        for index in 0..edits {
+            spec.alternatives[0].candidate = Some(
+                if index % 2 == 0 {
+                    candidate_b.to_string()
+                } else {
+                    candidate_a.to_string()
+                },
+            );
+            spec.alternatives[0].note = format!("human revision {index}");
+            kinds::set_decision(&mut item, &spec);
+            let tree = git
+                .tree_from(
+                    Some(&tip),
+                    &[(path.into(), Some(item_format::item_bytes(&item).unwrap()))],
+                )
+                .unwrap();
+            let message = attributed_message(
+                &format!("Work Items: test provenance {index}"),
+                &Actor::human("alice").unwrap(),
+            )
+            .unwrap();
+            let commit = git.commit_object(&tree, &[tip.clone()], &message).unwrap();
+            git.text(&["update-ref", task, &commit, &tip]).unwrap();
+            tip = commit;
+        }
+        tip
+    }
+
+    let (path, mut session, human, _agent, requirement_id, candidate_a, tree_a, _) =
+        window_contract_fixture();
+    let git = Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let candidate_b = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Alternate candidate"}),
+    )["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tree_b = git.commit_tree(&candidate_b).unwrap();
+    let open = |session: &mut Session, title: &str| {
+        command::execute(
+            session,
+            &human,
+            "work_item.open_decision",
+            &json!({
+                "title": title,
+                "resolves": [requirement_id],
+                "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
+            }),
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    let near = open(&mut session, "Near the bound");
+    let near_id = near["item"]["id"].as_str().unwrap().to_string();
+    let near_task = format!("refs/heads/task/{near_id}");
+    let near_path = Item::path(&near_id);
+    let near_tip = append_human_revisions(
+        &git,
+        &near_task,
+        &near_path,
+        &candidate_a,
+        &candidate_b,
+        63,
+    );
+    reset_git_spawn_count();
+    call(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        json!({
+            "id": near_id, "seen": near_tip,
+            "alternative": "a1", "reason": "the human kept changing the candidate",
+            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
+        }),
+    );
+    let spawns = git_spawn_count();
+    assert!(
+        spawns < 250,
+        "one waiver used {spawns} Git spawns, over the normal-operation budget"
+    );
+
+    let over = open(&mut session, "Over the bound");
+    let over_id = over["item"]["id"].as_str().unwrap().to_string();
+    let over_task = format!("refs/heads/task/{over_id}");
+    let over_path = Item::path(&over_id);
+    let over_tip = append_human_revisions(
+        &git,
+        &over_task,
+        &over_path,
+        &candidate_a,
+        &candidate_b,
+        64,
+    );
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": over_id, "seen": over_tip,
+            "alternative": "a1", "reason": "history is too long to prove",
+            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("reviewed alternative"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_replay_refuses_unreadable_events() {
+    let (path, mut session, human, _agent, _requirement_id, _candidate, _tree, ticket_id) =
+        window_contract_fixture();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let task = format!("refs/heads/task/{ticket_id}");
+    let tip = git.resolve(&task).unwrap();
+    let malformed = b"{\"v\":1,\"type\":".to_vec();
+    let tree = git
+        .tree_from(
+            Some(&tip),
+            &[
+                (
+                    intcad_project::work_items::Item::event_path(&ticket_id, "broken-comment"),
+                    Some(malformed.clone()),
+                ),
+                (
+                    intcad_project::work_items::Item::event_path(&ticket_id, "broken-check"),
+                    Some(malformed),
+                ),
+            ],
+        )
+        .unwrap();
+    let commit = git
+        .commit_object(&tree, &[tip.clone()], "unreadable action events\n")
+        .unwrap();
+    git.text(&["update-ref", &task, &commit, &tip]).unwrap();
+
+    for (name, params) in [
+        (
+            "work_item.comment",
+            json!({"id": ticket_id, "text": "replayed", "action": "broken-comment"}),
+        ),
+        (
+            "work_item.check",
+            json!({
+                "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
+                "action": "broken-check"
+            }),
+        ),
+    ] {
+        let refused = command::execute(&mut session, &human, name, &params)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("recorded action event"),
+            "{name}: {refused}"
+        );
+    }
     std::fs::remove_dir_all(path).unwrap();
 }
 
