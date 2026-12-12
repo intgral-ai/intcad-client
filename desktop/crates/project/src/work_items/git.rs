@@ -371,7 +371,7 @@ fn take_test_command_failure<S: AsRef<OsStr>>(args: &[S]) -> Option<GitError> {
     let matches = |name: &str| args.iter().any(|arg| arg.as_ref() == OsStr::new(name));
     TEST_FAIL_COMMAND_AFTER.with(|failure| {
         let mut failure = failure.borrow_mut();
-        let Some((command, passes)) = failure.as_mut() else { return None };
+        let (command, passes) = failure.as_mut()?;
         if !matches(command.as_str()) {
             return None;
         }

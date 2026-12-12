@@ -2907,7 +2907,7 @@ fn recover_adoption(
     for entry in &journal.paths {
         let expected = git.tree_entry(&base_tree, &entry.path)?;
         let found = staged_entry(git, &entry.path)?;
-        let matches = match (expected.clone(), found.clone()) {
+        let matches = match (expected, found) {
             (None, None) => true,
             (Some((mode, object)), Some((found_mode, found_object, 0))) => {
                 mode == found_mode && object == found_object
