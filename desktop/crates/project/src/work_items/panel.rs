@@ -3134,6 +3134,100 @@ mod tests {
     }
 
     #[test]
+    fn panel_refresh_store_failure_never_presents_the_last_header_as_current() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "store-error");
+        let mut panel = Panel::default();
+        panel.observe(Some(&path));
+        panel.test_read_now();
+        let context = panel.context();
+        let before = checkout_of(&mut panel);
+        assert_eq!(before["label"], "Alice", "{before}");
+        // .git stays present; exact local setup refuses a partial-clone configuration.
+        git.text(&["config", "extensions.partialClone", "origin"]).unwrap();
+        assert!(panel.refresh(&context));
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert!(snapshot["error"].is_object(), "the store failure must be shown: {snapshot}");
+        assert_eq!(snapshot["checkout"], serde_json::Value::Null,
+            "the last verified header was presented as current after a failed refresh: {snapshot}");
+        git.text(&["config", "--unset", "extensions.partialClone"]).unwrap();
+        assert!(panel.refresh(&context));
+        panel.test_read_now();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["error"], serde_json::Value::Null, "{snapshot}");
+        assert_eq!(snapshot["checkout"]["label"], "Alice", "a valid refresh restores the label: {snapshot}");
+        drop(panel);
+        remove_worktree(&git, &path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_close_during_a_header_refresh_keeps_reading_instead_of_promoting_it() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "close-pending");
+        let mut panel = Panel::default();
+        panel.observe(Some(&path));
+        panel.test_read_now();
+        let context = panel.context();
+        let verified = checkout_of(&mut panel);
+        assert_eq!(verified["label"], "Alice");
+        assert!(panel.refresh(&context));
+        let stale_job = panel.take_read_job().expect("the refresh read");
+        let pending = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(pending["checkoutPending"], true, "{pending}");
+        assert!(panel.close(&context));
+        let closed = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(closed["detail"], serde_json::Value::Null, "{closed}");
+        assert_eq!(closed["checkoutPending"], true,
+            "leaving detail promoted the last header while its refresh was outstanding: {closed}");
+        let fresh_job = panel.take_read_job().expect("close starts a header-only verification");
+        assert!(!panel.complete_read(stale_job.run()), "the pre-close completion was applied");
+        assert!(panel.complete_read(fresh_job.run()));
+        let done = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(done["checkoutPending"], false, "{done}");
+        assert_eq!(done["checkout"]["label"], "Alice", "{done}");
+        drop(panel);
+        remove_worktree(&git, &path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_retained_contribution_actions_refuse_while_the_list_is_pending() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "pending-row");
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        panel.test_read_now();
+        assert!(panel.refresh(&context));
+        let pending = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(pending["detail"]["contributionsPending"], true, "{pending}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err(),
+            "Open accepted a retained row while its list was pending");
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let tip = git.resolve(&reference).unwrap();
+        assert!(panel.start_comparison(&host, &context, &reference, &tip).is_err(),
+            "Compare accepted a retained row while its list was pending");
+        panel.test_read_now();
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_ok(),
+            "Open stays available after the list completes");
+        assert!(panel.start_comparison(&host, &context, &reference, &tip).is_ok(),
+            "Compare stays available after the list completes");
+        drop(panel);
+        remove_worktree(&git, &path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_checkout_names_the_open_copy_for_each_real_worktree_kind() {
         let (root, git, task) = work_items_repo();
         let uuid = format::new_id();

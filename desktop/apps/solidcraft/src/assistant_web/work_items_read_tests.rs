@@ -260,6 +260,101 @@ fn tickets_a_legitimately_empty_contribution_list_is_successful() {
 }
 
 #[test]
+fn tickets_closing_detail_during_a_header_refresh_never_promotes_the_last_copy() {
+    let mut host = ReadHost::new();
+    ui::tickets::test_reset_work_items_read_starts();
+    let gate = ui::tickets::test_stall_next_contribution_read(&host.canonical_root());
+    let context = host.context();
+    host.post(json!({"type":"ticket_work_items_refresh", "context":context}));
+    assert!(ui::tickets::work_items_read_busy(&host.app));
+    assert_eq!(ui::tickets::test_work_items_read_starts(), 1, "one refresh started one read");
+    for _ in 0..50 {
+        host.app.logic(&host.ctx);
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+    }
+    assert_eq!(ui::tickets::test_work_items_read_starts(), 1,
+        "idle frames started a stream of duplicate reads while one was paused");
+
+    let context = host.context();
+    host.post(json!({"type":"ticket_work_items_close", "context":context}));
+    let closed = host.state();
+    assert_eq!(closed["workItems"]["detail"], Value::Null, "{closed}");
+    assert_eq!(closed["workItems"]["checkoutPending"], true,
+        "leaving detail presented the last header as current while its read was outstanding: {closed}");
+    assert_eq!(ui::tickets::test_work_items_read_starts(), 1,
+        "close started a second worker while the first still occupied the slot");
+
+    gate.send(()).unwrap();
+    host.settle_read();
+    assert_eq!(ui::tickets::test_work_items_read_starts(), 2,
+        "the close's header-only verification never started");
+    for _ in 0..50 {
+        host.app.logic(&host.ctx);
+        ui::tickets::poll_background(&mut host.app, &host.ctx);
+    }
+    let done = host.state();
+    assert_eq!(done["workItems"]["checkoutPending"], false, "{done}");
+    assert!(done["workItems"]["checkout"].is_object(), "{done}");
+    assert_eq!(done["workItems"]["checkout"]["branch"], "refs/heads/main", "{done}");
+    assert_eq!(ui::tickets::test_work_items_read_starts(), 2,
+        "idle frames started more header reads after the verification completed");
+}
+
+#[test]
+fn tickets_a_retained_row_cannot_start_a_comparison_while_the_list_is_pending() {
+    let mut host = ReadHost::new();
+    let reference = host.add_contribution("Alice");
+    host.refresh();
+    let row = host.rows().into_iter().find(|row| row["reference"] == reference).expect("the row");
+    let tip = row["tip"].as_str().unwrap().to_string();
+    let gate = ui::tickets::test_stall_next_contribution_read(&host.canonical_root());
+    let context = host.context();
+    host.post(json!({"type":"ticket_work_items_refresh", "context":context}));
+    assert!(ui::tickets::work_items_read_busy(&host.app));
+    let error = host.send(json!({"type":"ticket_work_items_compare", "context":context,
+        "source":reference, "tip":tip})).unwrap_err();
+    assert!(error.to_lowercase().contains("still being read"),
+        "Compare accepted a retained row while its list was pending: {error}");
+    gate.send(()).unwrap();
+    host.settle_read();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_compare", "context":context,
+        "source":reference, "tip":tip})).unwrap();
+    assert!(host.state()["workItems"]["comparison"].is_object());
+}
+
+#[test]
+fn tickets_a_comparison_keeps_its_review_while_the_header_retries() {
+    let mut host = ReadHost::new();
+    let reference = host.add_contribution("Alice");
+    host.refresh();
+    let row = host.rows().into_iter().find(|row| row["reference"] == reference).expect("the row");
+    let tip = row["tip"].as_str().unwrap().to_string();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_compare", "context":context,
+        "source":reference, "tip":tip})).unwrap();
+    assert!(host.state()["workItems"]["comparison"].is_object());
+    // A full refresh is refused with a comparison open, so the generic retry fallback cannot work.
+    assert!(host.send(json!({"type":"ticket_work_items_refresh", "context":context}),
+        ).is_err());
+
+    ui::tickets::test_fail_next_contribution_read(&host.canonical_root());
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context})).unwrap();
+    host.settle_read();
+    let failed = host.state();
+    assert!(failed["workItems"]["comparison"].is_object(),
+        "the header retry dropped the open comparison: {failed}");
+    assert_eq!(failed["workItems"]["checkoutError"]["situation"], "slow", "{failed}");
+    host.send(json!({"type":"ticket_work_items_read_retry", "context":context})).unwrap();
+    host.settle_read();
+    let recovered = host.state();
+    assert!(recovered["workItems"]["comparison"].is_object(),
+        "the successful retry dropped the open comparison: {recovered}");
+    assert_eq!(recovered["workItems"]["checkoutError"], Value::Null, "{recovered}");
+    assert!(recovered["workItems"]["checkout"].is_object(), "{recovered}");
+}
+
+#[test]
 fn tickets_a_contribution_read_completes_and_refreshes_known_rows() {
     let mut host = ReadHost::new();
     let reference = host.add_contribution("Alice");

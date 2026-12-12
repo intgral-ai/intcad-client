@@ -707,6 +707,16 @@ pub fn test_fail_next_contribution_read(root: &std::path::Path) {
     intcad_project::work_items::panel::test_fail_next_contribution_read(root);
 }
 
+/// Reset the test count of started Work Items read workers.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reset_work_items_read_starts() {}
+
+/// How many Work Items read workers this process has started, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_work_items_read_starts() -> usize {
+    0
+}
+
 /// Record an uncertain goal decision for this checkout, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_mark_goal_uncertain(app: &mut SolveApp, item: &str) {
