@@ -1694,7 +1694,7 @@ pub(crate) mod test_hooks {
 mod tests {
     use super::*;
     use crate::work_items::actor::Actor;
-    use crate::work_items::kinds::RequirementState;
+    use crate::work_items::kinds::{Alternative, RequirementState};
     use crate::work_items::test_support;
     use serde_json::json;
 
@@ -1764,6 +1764,76 @@ mod tests {
             kinds::requirement(&bytes).unwrap().state,
             RequirementState::Confirmed,
             "the confirmed requirement is unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn choose_decision_refuses_a_ref_that_moved_after_it_was_read() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let decision = store
+            .open_decision(
+                &claude,
+                "Which bracket",
+                "",
+                &[requirement.item.id.clone()],
+                vec![Alternative {
+                    id: "a1".into(),
+                    title: "Thin bracket".into(),
+                    candidate: None,
+                    note: String::new(),
+                }],
+            )
+            .unwrap();
+        let reviewed_tip = decision.commit.clone();
+
+        let hook_git = git.clone();
+        let hook_ref = decision.branch.clone();
+        test_hooks::set_before_checked_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[("moved.txt".into(), Some(b"moved\n".to_vec()))],
+                "Move the decision branch\n",
+                false,
+            )
+            .unwrap();
+        }));
+
+        let error = store
+            .choose_decision(
+                &alice,
+                &decision.item.id,
+                &reviewed_tip,
+                "a1",
+                "it is enough",
+                None,
+            )
+            .unwrap_err();
+        let StoreError::Conflict {
+            ref_name,
+            expected,
+            found,
+        } = error
+        else {
+            panic!("expected a conflict, got {error}");
+        };
+        assert_eq!(ref_name, decision.branch);
+        assert_eq!(expected, reviewed_tip);
+        assert_ne!(found, reviewed_tip);
+        assert_eq!(git.ref_target(&decision.branch).unwrap().unwrap(), found);
+        let bytes = git
+            .blob(&found, &Item::path(&decision.item.id))
+            .unwrap()
+            .unwrap();
+        assert!(
+            kinds::decision(&bytes).unwrap().choice.is_none(),
+            "a moved ref leaves no choice"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
