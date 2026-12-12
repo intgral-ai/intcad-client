@@ -2004,7 +2004,7 @@ fn choosing_refuses_an_unknown_alternative() {
 }
 
 #[test]
-fn a_choice_reason_is_bounded_non_empty_lines() {
+fn a_choice_reason_is_bounded_text_with_blank_lines() {
     let (_repo, git) = project("decision-reason");
     let store = open_store(&git);
     let requirement = pending_requirement(&store, "Keep the bracket light");
@@ -2017,9 +2017,18 @@ fn a_choice_reason_is_bounded_non_empty_lines() {
             vec![option("a1", None)],
         )
         .unwrap();
-    let refusal = "a reason is one or more non-empty lines of at most 2000 bytes";
+    let refusal =
+        "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines";
 
-    for reason in ["", "   ", "one\n\ntwo", "  \n ", &"a".repeat(2001)] {
+    for reason in [
+        "",
+        "   ",
+        "  \n ",
+        "one\ttwo",
+        "one\rtwo",
+        "one\u{0}two",
+        &"a".repeat(2001),
+    ] {
         let error = store
             .choose_decision(
                 &human(),
@@ -2040,7 +2049,7 @@ fn a_choice_reason_is_bounded_non_empty_lines() {
             &opened.item.id,
             &opened.commit,
             "a1",
-            "first line\nsecond line",
+            "first line\n\nsecond paragraph",
             None,
         )
         .unwrap();
@@ -2050,7 +2059,7 @@ fn a_choice_reason_is_bounded_non_empty_lines() {
         .unwrap();
     assert_eq!(
         kinds::decision(&bytes).unwrap().choice.unwrap().reason,
-        "first line\nsecond line"
+        "first line\n\nsecond paragraph"
     );
 }
 

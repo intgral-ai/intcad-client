@@ -94,10 +94,37 @@ fn project() -> (PathBuf, Session) {
     (path, session)
 }
 
+fn signed_in(account: &str) -> Host {
+    Host {
+        enabled: true,
+        account: Some(intcad_project::project::tickets::Person {
+            account: account.into(),
+            name: "Pat".into(),
+        }),
+        ..Default::default()
+    }
+}
+
+fn agent_host(account: &str, agent: &str) -> Host {
+    Host {
+        enabled: true,
+        account: Some(intcad_project::project::tickets::Person {
+            account: account.into(),
+            name: "Pat".into(),
+        }),
+        agent: Some(agent.into()),
+        ..Default::default()
+    }
+}
+
+fn signed_out() -> Host {
+    Host { enabled: true, ..Default::default() }
+}
+
 #[test]
 fn the_command_surface_creates_lists_comments_and_inspects() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let created = command::execute(
         &mut session,
         &host,
@@ -173,7 +200,7 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
 #[test]
 fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let created = command::execute(
         &mut session, &host, "work_item.create", &json!({"kind":"ticket", "title":"Check the bracket"}),
     ).unwrap().unwrap();
@@ -961,7 +988,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
     let (root, mut session) = project();
     let git = Git::open(&root).unwrap();
-    let mut host = Host { enabled: true, ..Default::default() };
+    let mut host = signed_in("fixture");
     let created = command::execute(&mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
     let id = created["item"]["id"].as_str().unwrap();
@@ -1030,7 +1057,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
 fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     use intcad_project::work_items::{Git, Item, format, panel::Panel};
     let (root, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let created = command::execute(&mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
     let id = created["item"]["id"].as_str().unwrap();
@@ -1251,7 +1278,7 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
 fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     use intcad_project::work_items::{Check, CheckResult, Git, Item, check, format};
     let (path, mut caller) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let git = Git::open(&path).unwrap();
     let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     let mut rule = Item::new(requirement.into(), "requirement", "Volume limit".into());
@@ -1409,7 +1436,7 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
 #[test]
 fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let git = intcad_project::work_items::Git::open(&path).unwrap();
     let item = command::execute(&mut session, &host, "work_item.create", &json!({"kind":"ticket","title":"Bracket"}))
         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_string();
@@ -1531,7 +1558,7 @@ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, 
     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
     let (root, mut session) = project();
     let git = Git::open(&root).unwrap();
-    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
+    let item = command::execute(&mut session, &signed_in("fixture"),
         "work_item.create", &json!({"kind":"ticket","title":"Checked-out delivery"}))
         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
     let task_ref = format!("refs/heads/task/{item}");
@@ -1668,7 +1695,7 @@ fn panel_delivery_change_publishes_on_the_checked_out_main() {
 fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
     use intcad_project::work_items::{Git, panel::Panel};
     let (root, mut session) = project();
-    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
+    let item = command::execute(&mut session, &signed_in("fixture"),
         "work_item.create", &json!({"kind":"ticket","title":"Read delivery history"}))
         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
     let git = Git::open(&root).unwrap();
@@ -3670,7 +3697,7 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
 #[test]
 fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let git = intcad_project::work_items::Git::open(&path).unwrap();
     let call = |session: &mut Session, command, params| command::execute(session, &host, command, &params).unwrap();
     let created = call(&mut session, "work_item.create", json!({"kind":"ticket","title":"Bracket"})).unwrap();
@@ -3815,7 +3842,7 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
 #[test]
 fn integration_command_resumes_only_the_named_checkpoint() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let git = intcad_project::work_items::Git::open(&path).unwrap();
     let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     let definition = intcad_project::work_items::Item::new(item.into(), "ticket", "Bracket".into());
@@ -3901,7 +3928,7 @@ fn resume_checkpoint_in_child() {
     let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
     let mut session = Session::default();
     session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let request = match std::env::var("INTCAD_TEST_RESUME_ID") {
         Ok(id) => json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
         Err(_) => json!({"source":"incoming", "target":"main"}),
@@ -3913,7 +3940,7 @@ fn resume_checkpoint_in_child() {
 #[test]
 fn initialization_command_requires_the_confirmation_from_its_preview() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("fixture");
     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
     assert!(refused.is_err());
 
@@ -3932,4 +3959,430 @@ fn work_items_stay_behind_the_part_tickets_switch() {
     let host = Host::default();
     let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
     assert!(refused.to_string().contains("switched off"), "{refused}");
+}
+
+#[test]
+fn the_actor_comes_from_the_host_not_the_parameters() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let message = git
+        .text(&["log", "-1", "--format=%B", created["commit"].as_str().unwrap()])
+        .unwrap();
+    assert!(message.contains("Work-Items-Actor: alice\n"), "{message}");
+    assert!(!message.contains("Work-Items-Agent:"), "{message}");
+
+    let comment = command::execute(
+        &mut session,
+        &human,
+        "work_item.comment",
+        &json!({"id": id, "actor": "mallory", "text": "Clears the screw."}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(comment["actor"], "alice");
+    let check = command::execute(
+        &mut session,
+        &human,
+        "work_item.check",
+        &json!({"item": id, "actor": "mallory", "paths": ["Bracket.sc"], "result": "pass"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(check["actor"], "alice");
+
+    let inspected = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        &json!({"id": id}),
+    )
+    .unwrap()
+    .unwrap();
+    let events = inspected["events"].as_array().unwrap();
+    let comment = events.iter().find(|event| event["type"] == "comment").unwrap();
+    assert_eq!(comment["actor"], "alice");
+    let report = events.iter().find(|event| event["type"] == "check_report").unwrap();
+    assert_eq!(report["actor"], "alice");
+
+    let agent = agent_host("alice", "claude");
+    let note = command::execute(
+        &mut session,
+        &agent,
+        "work_item.comment",
+        &json!({"id": id, "actor": "mallory", "text": "Agent note."}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(note["actor"], "agent claude for alice");
+    let message = git
+        .text(&["log", "-1", "--format=%B", note["commit"].as_str().unwrap()])
+        .unwrap();
+    assert!(message.contains("Work-Items-Actor: alice\n"), "{message}");
+    assert!(message.contains("Work-Items-Agent: claude\n"), "{message}");
+
+    let refused = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Unsigned"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("sign in to record Work Items"),
+        "{refused}"
+    );
+    let listed = command::execute(&mut session, &signed_out(), "work_item.list", &json!({}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn create_rejects_a_raw_extra() {
+    let (path, mut session) = project();
+    let refused = command::execute(
+        &mut session,
+        &signed_in("alice"),
+        "work_item.create",
+        &json!({"kind": "requirement", "title": "Light", "extra": {"state": "pending"}}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(refused.to_string().contains("`extra`"), "{refused}");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    assert_eq!(
+        git.text(&["for-each-ref", "refs/heads/task"]).unwrap().trim(),
+        ""
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_host_cannot_confirm_or_choose() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let human = signed_in("alice");
+    let requirement = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({
+            "kind": "requirement", "title": "Keep it light",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.confirm_requirement",
+        &json!({"id": requirement_id, "seen": requirement_tip}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "only a person can do this");
+    assert_eq!(
+        git.resolve(&format!("refs/heads/task/{requirement_id}"))
+            .unwrap(),
+        requirement_tip
+    );
+
+    let decision = command::execute(
+        &mut session,
+        &agent,
+        "work_item.open_decision",
+        &json!({
+            "title": "Ship anyway", "description": "Accept the bracket as it is",
+            "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Ship", "note": "the bracket is stiff enough"}]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    let decision_id = decision["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = decision["commit"].as_str().unwrap().to_string();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": decision_tip, "alternative": "a1",
+            "reason": "fits"
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "only a person chooses in a decision");
+    assert_eq!(
+        git.resolve(&format!("refs/heads/task/{decision_id}")).unwrap(),
+        decision_tip
+    );
+
+    let open = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.open_decisions",
+        &json!({"ids": [requirement_id]}),
+    )
+    .unwrap()
+    .unwrap();
+    let decisions = open["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["id"], decision_id);
+
+    let confirmed = command::execute(
+        &mut session,
+        &human,
+        "work_item.confirm_requirement",
+        &json!({"id": requirement_id, "seen": requirement_tip}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(confirmed["requirement"]["commit"].is_string());
+    let chosen = command::execute(
+        &mut session,
+        &human,
+        "work_item.choose_decision",
+        &json!({
+            "id": decision_id, "seen": decision_tip, "alternative": "a1",
+            "reason": "the bracket fits"
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(chosen["commit"].is_string());
+    let open = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.open_decisions",
+        &json!({"ids": [requirement_id]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(open["decisions"].as_array().unwrap().len(), 0);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn gate_is_a_read() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let goal = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Ship the bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = goal["commit"].as_str().unwrap().to_string();
+    let requirement = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({
+            "kind": "requirement", "title": "Outer envelope",
+            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [20.0, 30.0, 40.0]}}}
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    command::execute(
+        &mut session,
+        &human,
+        "work_item.confirm_requirement",
+        &json!({"id": requirement_id, "seen": requirement_tip}),
+    )
+    .unwrap()
+    .unwrap();
+    command::execute(
+        &mut session,
+        &human,
+        "work_item.link_requirement",
+        &json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
+    )
+    .unwrap()
+    .unwrap();
+
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let tip = git.resolve(&format!("refs/heads/task/{goal_id}")).unwrap();
+    let refs = git
+        .text(&["for-each-ref", "--format=%(refname) %(objectname)"])
+        .unwrap();
+    let unsigned = signed_out();
+    let report = command::execute(
+        &mut session,
+        &unsigned,
+        "work_item.gate",
+        &json!({"goal": goal_id}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report["candidate"], tip);
+    assert_eq!(report["satisfied"], false);
+    let requirements = report["requirements"].as_array().unwrap();
+    assert_eq!(requirements.len(), 1);
+    assert_eq!(requirements[0][0], requirement_id);
+    assert!(requirements[0][2].is_null(), "an empty design cannot be measured");
+    assert!(report["unintegrated_tickets"].is_array());
+    assert!(report["open_decisions"].is_array());
+    assert!(report["unreadable_items"].is_array());
+    assert!(!report["reasons"].as_array().unwrap().is_empty());
+
+    let by_candidate = command::execute(
+        &mut session,
+        &unsigned,
+        "work_item.gate",
+        &json!({"goal": goal_id, "candidate": tip}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(by_candidate["candidate"], tip);
+    let both = command::execute(
+        &mut session,
+        &unsigned,
+        "work_item.gate",
+        &json!({"goal": goal_id, "candidate": tip, "review": "review"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(both.to_string().contains("not both"), "{both}");
+    assert_eq!(
+        git.text(&["for-each-ref", "--format=%(refname) %(objectname)"])
+            .unwrap(),
+        refs
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn inspect_shows_the_typed_members_and_a_malformed_reason() {
+    let (path, mut session) = project();
+    let created = command::execute(
+        &mut session,
+        &agent_host("alice", "claude"),
+        "work_item.create",
+        &json!({
+            "kind": "requirement", "title": "Keep it light",
+            "requirement": {
+                "constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}},
+                "source": {"kind": "project_file", "path": "design.md", "locator": "line 3"}
+            }
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let inspected = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        &json!({"id": id}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(inspected["typed"]["kind"], "requirement");
+    assert_eq!(inspected["typed"]["state"], "pending");
+    assert_eq!(
+        inspected["typed"]["constraint"]["volumeLimit"]["maxMm3"],
+        24000.0
+    );
+    assert_eq!(inspected["typed"]["source"]["locator"], "line 3");
+    assert!(inspected.get("malformed").is_none(), "{inspected}");
+
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let reference = format!("refs/heads/task/{id}");
+    let tip = git.resolve(&reference).unwrap();
+    let path_in_repo = intcad_project::work_items::Item::path(&id);
+    let mut definition: serde_json::Value =
+        serde_json::from_slice(&git.blob(&tip, &path_in_repo).unwrap().unwrap()).unwrap();
+    definition["state"] = json!(3);
+    let tree = git
+        .tree_from(Some(&tip), &[(path_in_repo, Some(serde_json::to_vec(&definition).unwrap()))])
+        .unwrap();
+    let broken = git.commit_object(&tree, &[tip.clone()], "break the state member\n").unwrap();
+    git.text(&["update-ref", &reference, &broken, &tip]).unwrap();
+    let inspected = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        &json!({"id": id}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(inspected["typed"].is_null(), "{inspected}");
+    assert!(
+        inspected["malformed"].as_str().unwrap().contains("`state`"),
+        "{inspected}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_cannot_commit_work_item_records_directly() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let human = signed_in("alice");
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.commit",
+        &json!({
+            "message": "forge a record",
+            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("Work Items records change only through Work Items commands"),
+        "{refused}"
+    );
+
+    let allowed = command::execute(
+        &mut session,
+        &human,
+        "work_item.commit",
+        &json!({
+            "message": "a person records a file",
+            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(allowed["commit"].is_string());
+    let normal = command::execute(
+        &mut session,
+        &agent,
+        "work_item.commit",
+        &json!({
+            "message": "record the model",
+            "changes": [{"path": "Bracket.sc", "text": "{}\n"}]
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(normal["commit"].is_string());
+    std::fs::remove_dir_all(path).unwrap();
 }

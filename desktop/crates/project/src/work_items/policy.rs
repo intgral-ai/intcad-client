@@ -597,6 +597,11 @@ mod tests {
                 after: &targeted,
             },
         ));
+        assert_eq!(
+            refused(authorize(&agent(), &Change::SetDeliveryTarget)),
+            text
+        );
+        allowed(authorize(&human(), &Change::SetDeliveryTarget));
     }
 
     #[test]
@@ -775,7 +780,6 @@ mod tests {
                 before: &requirement,
             },
             Change::ChooseDecision { before: &decision },
-            Change::SetDeliveryTarget,
             Change::UndoDelivery,
             Change::RestoreFile,
             Change::ResolveRecovery,

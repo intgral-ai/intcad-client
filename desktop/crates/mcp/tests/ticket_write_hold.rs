@@ -34,6 +34,14 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
         "work_item.revert",
         "work_item.restore",
         "work_item.recover",
+        "work_item.confirm_requirement",
+        "work_item.link_requirement",
+        "work_item.carry_requirement",
+        "work_item.open_decision",
+        "work_item.choose_decision",
+        "work_item.set_delivery_target",
+        "work_item.close_goal",
+        "work_item.deliver_goal",
     ] {
         let wrapped = format!(" {} ", id.to_ascii_uppercase());
         for (method, params) in [
@@ -68,4 +76,53 @@ fn engine_execute_work_item_commit_is_still_refused() {
         .call("engine.execute", json!({"command":"work_item.commit","params":{}}))
         .unwrap_err();
     assert!(reply.contains("ticket writes are not available") && reply.contains("work_item.commit"), "{reply}");
+}
+
+#[test]
+fn the_new_work_item_writes_are_held_through_execute_and_batch() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for id in [
+        "work_item.confirm_requirement",
+        "work_item.link_requirement",
+        "work_item.carry_requirement",
+        "work_item.open_decision",
+        "work_item.choose_decision",
+        "work_item.set_delivery_target",
+        "work_item.close_goal",
+        "work_item.deliver_goal",
+    ] {
+        let wrapped = format!(" {} ", id.to_ascii_uppercase());
+        for (method, params) in [
+            ("engine.execute", json!({"command": wrapped})),
+            ("engine.execute", json!({"id": wrapped})),
+            (
+                "engine.batch",
+                json!({"commands":[{"command": wrapped}]}),
+            ),
+            (
+                "engine.batch",
+                json!({"commands":[{"command":"execute","params":{"command": wrapped}}]}),
+            ),
+        ] {
+            let reply = backend.call(method, params).unwrap_err();
+            assert!(
+                reply.contains("ticket writes are not available") && reply.contains(id),
+                "{method} {id}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_work_item_reads_are_not_held() {
+    let mut backend = Remote::new("127.0.0.1:0", None);
+    for id in ["work_item.gate", "work_item.open_decisions"] {
+        let reply = backend
+            .call("engine.execute", json!({"command": id}))
+            .unwrap_err();
+        assert!(
+            !reply.contains("ticket writes are not available"),
+            "{id} must not be held: {reply}"
+        );
+    }
 }

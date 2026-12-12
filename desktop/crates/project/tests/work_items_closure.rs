@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use intcad_project::command;
+use intcad_project::project::tickets::{Host, Person};
 use intcad_project::work_items::{
     Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
     deliver_goal, format, gate, kinds,
@@ -576,7 +578,10 @@ fn delivery_goes_only_to_the_goals_target() {
         .store
         .set_delivery_target(&agent_actor(), GOAL, &goal_tip, "refs/heads/release")
         .unwrap_err();
-    assert_eq!(refused.to_string(), "only a person can do this");
+    assert_eq!(
+        refused.to_string(),
+        "only a person sets a goal's delivery target"
+    );
     let refused = project
         .store
         .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/task/other")
@@ -990,4 +995,73 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
 mod check {
     pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
     pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+}
+
+fn command_host(agent: Option<&str>) -> Host {
+    Host {
+        enabled: true,
+        account: Some(Person {
+            account: "alice".into(),
+            name: "Alice".into(),
+        }),
+        agent: agent.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_goal_commands_close_and_deliver_on_evidence() {
+    let project = Project::new("goal-commands");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let report = command::execute(
+        &mut session,
+        &host,
+        "work_item.gate",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report["candidate"], candidate.commit);
+    assert_eq!(report["satisfied"], true);
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(closed["commit"].is_string());
+    assert_eq!(closed["report"]["satisfied"], true);
+    let delivered = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": candidate.review,
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(delivered["actor"], "agent claude for alice");
+    assert_eq!(delivered["decision"], "evidence");
+    let receipt = project.receipt(&intcad_project::work_items::Delivery {
+        commit: delivered["commit"].as_str().unwrap().into(),
+        tree: delivered["tree"].as_str().unwrap().into(),
+        receipt: delivered["receipt"].as_str().unwrap().into(),
+        candidate: delivered["candidate"].as_str().unwrap().into(),
+        checked_out: false,
+        paths: Vec::new(),
+    });
+    assert_eq!(receipt.extra["decision"], "evidence");
 }

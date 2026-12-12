@@ -1196,6 +1196,19 @@ mod delivery_tests {
         }
     }
 
+    #[test]
+    fn the_legacy_delivery_path_records_only_an_approved_decision() {
+        let (root, _git, confirm, parent) = fixture();
+        let error = deliver(&root, &confirm, "alice", "evidence").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "delivery records only an approved decision; an agent delivers a goal with evidence"
+        );
+        let delivery = deliver(&root, &confirm, "alice", "approved").unwrap();
+        assert!(!delivery.commit.is_empty());
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
     fn created_design(root: &Path) -> Vec<u8> {
         let git = Git::open(root).unwrap();
         git.blob(&git.resolve("refs/heads/main").unwrap(), "Box.sc").unwrap().unwrap()
