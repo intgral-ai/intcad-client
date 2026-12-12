@@ -9,7 +9,7 @@ use std::{
 };
 
 use intcad_entitlement::Refusal;
-use intcad_project::work_items::{CreateDraft, Git, WorkItems, format};
+use intcad_project::work_items::{Actor, CreateDraft, Git, WorkItems, format};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
@@ -66,7 +66,7 @@ impl ReadHost {
         git.text(&["add", "-A"]).unwrap();
         git.text(&["commit", "-qm", "checkout"]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let created = store.create(CreateDraft {
+        let created = store.create_as(&Actor::human("alice").unwrap(), CreateDraft {
             kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
         }).unwrap();
         let item = created.item.id;
@@ -141,7 +141,7 @@ impl ReadHost {
 
     fn add_item(&self, title: &str) -> String {
         let store = WorkItems::open(&self.root).unwrap();
-        store.create(CreateDraft { kind: "ticket".into(), title: title.into(), ..Default::default() })
+        store.create_as(&Actor::human("alice").unwrap(), CreateDraft { kind: "ticket".into(), title: title.into(), ..Default::default() })
             .unwrap().item.id
     }
 
