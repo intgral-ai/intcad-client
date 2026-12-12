@@ -947,4 +947,54 @@ mod tests {
         assert_eq!(git.resolve(target).unwrap(), commit);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn undo_prepare_and_publish_keep_their_spawn_budget() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"base\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(root.join("model.txt"), b"delivered\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "delivery"]).unwrap();
+        let delivery = git.resolve("HEAD").unwrap();
+        let target = "refs/heads/undo-target";
+        git.text(&["update-ref", target, &delivery]).unwrap();
+        let request = Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
+            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        let review = preview(&git, &request).unwrap();
+        super::super::git::reset_test_spawn_count();
+        let prepared = prepare(&git, review, None).unwrap();
+        let prepare_spawns = super::super::git::test_spawn_count();
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        let slow_preview = preview(&git, &request).unwrap();
+        assert!(prepare(&git, slow_preview, None).is_ok(),
+            "undo prepare must finish at 200 ms per Git spawn");
+        let timeout_review = preview(&git, &request).unwrap();
+        super::super::git::set_test_spawn_cost(Duration::from_secs(2));
+        match prepare(&git, timeout_review, None) {
+            Err(DeliveryChangeOutcome::Limited) => {}
+            other => panic!("a budget that cannot finish must return Limited: {}", match other {
+                Ok(_) => "ok".into(),
+                Err(DeliveryChangeOutcome::Stale) => "stale".into(),
+                Err(DeliveryChangeOutcome::Refused{error,..}) => error.details,
+                Err(_) => "other".into(),
+            }),
+        }
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        super::super::git::reset_test_spawn_count();
+        let outcome = publish(&git, prepared);
+        let publish_spawns = super::super::git::test_spawn_count();
+        eprintln!("undo prepare spawns: {prepare_spawns} publish spawns: {publish_spawns}");
+        assert!(matches!(outcome, DeliveryChangeOutcome::Recorded { .. }), "{outcome:?}");
+        assert!(prepare_spawns > 0 && prepare_spawns <= 48, "undo prepare spawn count grew: {prepare_spawns}");
+        assert!(publish_spawns > 0 && publish_spawns <= 51, "undo publish spawn count grew: {publish_spawns}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

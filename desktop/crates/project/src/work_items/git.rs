@@ -225,6 +225,7 @@ pub(crate) fn test_spawn_count() -> usize {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_test_spawn_cost(cost: Duration) {
     TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
+    set_test_history_command_cost(cost);
 }
 #[cfg(any(test, feature = "test-support"))]
 fn test_spawn_cost() -> Duration {
