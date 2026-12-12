@@ -955,6 +955,22 @@ mod panel_definitions {
         assert!(panel.refresh(&context));
         let target: DefinitionPin = serde_json::from_value(view(&panel)["detail"]["editTarget"].clone()).unwrap();
         panel.submit_requirement(&agent, &context, "agent-volume", AddVolumeRequirement {
+            item: goal_id.clone(),
+            target: target.clone(),
+            title: "Whole-design volume".into(),
+            path: "Bracket.sc".into(),
+            max_mm3: 24000.0,
+        });
+        let receipt = view(&panel)["requirementReceipt"].clone();
+        assert_eq!(receipt["status"], "refused", "{receipt}");
+        assert!(
+            receipt["error"]
+                .as_str()
+                .unwrap()
+                .contains("an agent can only propose a requirement"),
+            "{receipt}"
+        );
+        panel.submit_requirement(&host(), &context, "person-volume", AddVolumeRequirement {
             item: goal_id,
             target,
             title: "Whole-design volume".into(),
@@ -963,7 +979,10 @@ mod panel_definitions {
         });
         let receipt = view(&panel)["requirementReceipt"].clone();
         assert_eq!(receipt["status"], "recorded", "{receipt}");
-        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected));
+        assert_eq!(
+            recorded_actor(receipt["commit"].as_str().unwrap()),
+            Some(Actor::human("native-account").unwrap())
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -3546,6 +3565,12 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     assert_eq!(geometry.object, git.resolve(&format!("{c}:Bracket.sc")).unwrap());
     assert!(!geometry.scene.meshes.is_empty());
     assert_eq!(git.resolve(target).unwrap(), old);
+    let agent = Host { agent: Some("claude".into()), ..host.clone() };
+    let error = panel.confirm_delivery(&agent, &context, cmp, &old, c).unwrap_err();
+    assert!(
+        error.contains("an agent delivers a goal through deliver_goal"),
+        "{error}"
+    );
     let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
         account: "another-account".into(), name: "Pat".into(),
     }), ..Default::default() };
@@ -3751,7 +3776,10 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     assert_eq!(Git::open(&linked).unwrap().resolve("HEAD").unwrap(), target);
     git.worktree_remove(&linked).unwrap();
     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(), shared_refs);
-    publish(&mut panel).unwrap();
+    let agent = Host { agent: Some("claude".into()), ..host.clone() };
+    panel
+        .publish_comparison(&agent, &context, comparison, candidate)
+        .unwrap();
     publish(&mut panel).unwrap();
     assert_eq!(git.resolve(&task).unwrap(), candidate);
     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(),
@@ -5036,4 +5064,162 @@ fn edit_refuses_a_goal_delivery_target() {
         "{refused}"
     );
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn panel_undo_and_one_file_restore_name_the_person_and_refuse_an_agent() {
+    use intcad_project::work_items::{
+        deliver,
+        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion},
+    };
+    let mut undo = DeliveryChangeFixture::new(&[]);
+    let view = undo.preview(DeliveryChange::Undo).unwrap();
+    let completion = undo.confirm(&view.id, Some(1), true).unwrap().run();
+    let Outcome::Recorded { commit, .. } =
+        undo.panel.complete_delivery_change_confirmation(&undo.host, completion)
+    else {
+        panic!("expected a recorded undo")
+    };
+    let message = undo
+        .git
+        .text(&["show", "-s", "--format=%B", &commit])
+        .unwrap();
+    assert!(message.contains("Work-Items-Reverts: "), "{message}");
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(human_actor("reviewer"))
+    );
+    let history = deliver::history(&undo.root, &undo.item, CHANGE_TARGET, &commit).unwrap();
+    assert!(
+        history.receipts.iter().any(|receipt| receipt.undone),
+        "{history:?}"
+    );
+
+    let mut agent_undo = DeliveryChangeFixture::new(&[]);
+    agent_undo.host.agent = Some("claude".into());
+    let refused = agent_undo.preview(DeliveryChange::Undo).unwrap_err();
+    let Outcome::Refused { error, .. } = refused else {
+        panic!("an agent must not undo a delivery")
+    };
+    assert!(error.contains("only a person can do this"), "{error}");
+
+    let operation = DeliveryChange::Restore {
+        version: DeliveryVersion::TargetParent,
+        path: CHANGE_FILE.into(),
+    };
+    let mut restore = DeliveryChangeFixture::new(&[]);
+    let view = restore.preview(operation.clone()).unwrap();
+    let completion = restore.confirm(&view.id, None, true).unwrap().run();
+    let Outcome::Recorded { commit, .. } =
+        restore.panel.complete_delivery_change_confirmation(&restore.host, completion)
+    else {
+        panic!("expected a recorded restore")
+    };
+    let message = restore
+        .git
+        .text(&["show", "-s", "--format=%B", &commit])
+        .unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "Work Items: restore one file from {}",
+            restore.git.resolve(&format!("{}^:{}", restore.commit, CHANGE_FILE)).unwrap()
+        )),
+        "{message}"
+    );
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(human_actor("reviewer"))
+    );
+
+    let mut agent_restore = DeliveryChangeFixture::new(&[]);
+    agent_restore.host.agent = Some("claude".into());
+    let refused = agent_restore.preview(operation).unwrap_err();
+    let Outcome::Refused { error, .. } = refused else {
+        panic!("an agent must not restore a file")
+    };
+    assert!(error.contains("only a person can do this"), "{error}");
+}
+
+#[test]
+fn an_agent_panel_comment_is_allowed_and_attributed() {
+    use intcad_project::work_items::{Git, WorkItems};
+    let (root, _git, mut panel, item) = history_panel();
+    let git = Git::open(&root).unwrap();
+    let git_actor = agent_host("fixture", "claude");
+    let task = format!("refs/heads/task/{item}");
+    let tip = git.resolve(&task).unwrap();
+    panel.submit_comment(&git_actor, &panel.context(), &item, &tip, "agent-comment", "Agent note");
+    let reply = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
+    assert_eq!(reply["status"], "recorded", "{reply}");
+    let message = git
+        .text(&["show", "-s", "--format=%B", reply["commit"].as_str().unwrap()])
+        .unwrap();
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(agent_actor("fixture", "claude"))
+    );
+    let event = WorkItems::open(&root)
+        .unwrap()
+        .events(&item)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.text.as_deref() == Some("Agent note"))
+        .unwrap();
+    assert_eq!(event.actor, "agent claude for fixture");
+
+    let person = signed_in("fixture");
+    let tip = git.resolve(&task).unwrap();
+    panel.submit_comment(&person, &panel.context(), &item, &tip, "person-comment", "Person note");
+    let reply = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
+    assert_eq!(reply["status"], "recorded", "{reply}");
+    let message = git
+        .text(&["show", "-s", "--format=%B", reply["commit"].as_str().unwrap()])
+        .unwrap();
+    assert_eq!(
+        intcad_project::work_items::actor_of_commit(&message),
+        Some(human_actor("fixture"))
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_agent_may_start_a_contribution_like_a_person() {
+    let (root, git, mut panel, item) = history_panel();
+    let task = format!("refs/heads/task/{item}");
+    let tip = git.resolve(&task).unwrap();
+    let folder = root.parent().unwrap().join(format!("agent-contrib-{}", format::new_id()));
+    let context = panel.context();
+    let agent = agent_host("fixture", "claude");
+    assert!(
+        panel
+            .begin_contribution_start(
+                &agent,
+                &context,
+                &item,
+                "agent work",
+                folder.to_str().unwrap(),
+                &tip,
+                "agent-start",
+            )
+            .is_ok(),
+        "the policy allows an agent to start a contribution"
+    );
+    assert!(panel.cancel_contribution(&context));
+    let person = signed_in("fixture");
+    assert!(
+        panel
+            .begin_contribution_start(
+                &person,
+                &context,
+                &item,
+                "person work",
+                folder.to_str().unwrap(),
+                &tip,
+                "person-start",
+            )
+            .is_ok(),
+        "a person may still start a contribution"
+    );
+    assert!(panel.cancel_contribution(&context));
+    std::fs::remove_dir_all(root).unwrap();
 }
