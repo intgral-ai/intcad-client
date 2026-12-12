@@ -2795,7 +2795,7 @@ fn a_second_install_does_not_reopen_an_explicitly_closed_tab() {
         &json!({"path": other_rel, "overwrite": true})),
         "saves stayed blocked after install 2's decision");
     assert!(ui::save_job::start(&mut goal.app, "file.save_as",
-        json!({"path": other_rel, "overwrite": true})),
+        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
         "the checkout stayed unsavable after the deliberate close");
     ui::save_job::tick(&mut goal.app, true);
     // A later explicit reopen works normally and reads install 1's unchanged Other bytes.
