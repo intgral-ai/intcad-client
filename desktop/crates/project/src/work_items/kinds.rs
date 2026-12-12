@@ -654,6 +654,78 @@ mod tests {
     }
 
     #[test]
+    fn a_review_backed_alternative_round_trips_in_v1_and_an_old_reader_refuses_it() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct OldAlternative {
+            id: String,
+            title: String,
+            #[serde(default)]
+            candidate: Option<String>,
+            note: String,
+        }
+
+        let candidate = CANDIDATE.repeat(40);
+        let spec = DecisionSpec {
+            alternatives: vec![Alternative {
+                id: "a1".into(),
+                title: "Reviewed candidate".into(),
+                candidate: Some(candidate.clone()),
+                review: Some("review-1".into()),
+                note: "the app froze this candidate".into(),
+            }],
+            choice: None,
+        };
+        let mut item = Item::new(ID.into(), "decision", "Which bracket".into());
+        set_decision(&mut item, &spec);
+        let bytes = format::item_bytes(&item).unwrap();
+        assert_eq!(decision(&bytes).unwrap(), spec);
+        let parsed = format::parse_item(&bytes).unwrap();
+        assert_eq!(parsed.v, 1, "review stays in version 1");
+        assert_eq!(
+            parsed.extra["alternatives"][0]["review"],
+            json!("review-1")
+        );
+        let old = serde_json::from_value::<OldAlternative>(
+            parsed.extra["alternatives"][0].clone(),
+        );
+        assert!(
+            old.is_err(),
+            "an older alternative reader must refuse the unknown `review` member"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_review_id_is_malformed() {
+        let bytes = definition(
+            "decision",
+            json!({"alternatives": [{
+                "id": "a1",
+                "title": "Unsafe review",
+                "candidate": CANDIDATE.repeat(40),
+                "review": "../not-a-review",
+                "note": ""
+            }]}),
+        );
+        assert_eq!(malformed(decision(&bytes).unwrap_err()).0, "alternatives");
+    }
+
+    #[test]
+    fn a_newer_version_with_a_review_is_refused_not_misread() {
+        let bytes = format!(
+            r#"{{"v": 2, "id": "{ID}", "kind": "decision", "title": "Future",
+                "alternatives": [{{"id": "a1", "title": "Future", "candidate": "{}",
+                    "review": "review-1", "note": ""}}]}}"#,
+            CANDIDATE.repeat(40)
+        );
+        assert!(matches!(
+            format::parse_item(bytes.as_bytes()),
+            Err(format::FormatError::NewerVersion { .. })
+        ));
+    }
+
+    #[test]
     fn a_goal_target_under_task_is_malformed() {
         for target in ["refs/heads/task/aa9994ea", "refs/heads/work/aa9994ea"] {
             let bytes = definition("goal", json!({"delivery_target": target}));

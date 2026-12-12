@@ -1546,7 +1546,7 @@ fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
     let requirement = pending_requirement(&store, "Keep the bracket light");
     let opened = store
         .open_decision(
-            &agent(),
+            &human(),
             "Accept the heavier bracket",
             "",
             std::slice::from_ref(&requirement.item.id),
@@ -1587,7 +1587,7 @@ fn a_waiver_must_name_the_chosen_candidates_tree() {
     let requirement = pending_requirement(&store, "Keep the bracket light");
     let opened = store
         .open_decision(
-            &agent(),
+            &human(),
             "Which bracket",
             "",
             std::slice::from_ref(&requirement.item.id),
@@ -1647,7 +1647,7 @@ fn a_waiver_cannot_name_a_requirement_the_decision_does_not_resolve() {
         .unwrap();
     let opened = store
         .open_decision(
-            &agent(),
+            &human(),
             "Which bracket",
             "",
             &[requirement.item.id.clone(), goal.item.id.clone()],
@@ -2133,7 +2133,7 @@ fn a_waiver_needs_requirements_it_resolves_once() {
     let requirement = pending_requirement(&store, "Keep the bracket light");
     let opened = store
         .open_decision(
-            &agent(),
+            &human(),
             "Which bracket",
             "",
             std::slice::from_ref(&requirement.item.id),

@@ -1505,6 +1505,14 @@ impl WorkItems {
                 ));
             }
         }
+        if waive.is_some()
+            && chosen.review.is_none()
+            && self.decision_proposer_is_agent(&tip, &path)?
+        {
+            return Err(StoreError::Refused(
+                "a waiver on an agent-proposed decision needs the reviewed alternative".into(),
+            ));
+        }
         if let Some(waiver) = &waive {
             let tree = if let Some(review_id) = &chosen.review {
                 super::deliver::read_review_record(&self.git, review_id)
@@ -1580,6 +1588,20 @@ impl WorkItems {
         #[cfg(test)]
         test_hooks::before_checked_commit();
         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+    }
+
+    /// Whether the commit that first added this decision path is agent-authored. A person may
+    /// still propose a raw candidate for a person-controlled waiver; an agent's proposal must
+    /// name the app's verified review instead.
+    fn decision_proposer_is_agent(&self, tip: &str, path: &str) -> Result<bool, StoreError> {
+        let log = self
+            .git
+            .text(&["log", "--reverse", "--format=%H", tip, "--", path])?;
+        let Some(first) = log.lines().next() else {
+            return Ok(false);
+        };
+        let message = self.git.text(&["log", "-1", "--format=%B", first])?;
+        Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
     }
 
     /// The local task branch's item kind, when its definition parses and names the same id.
