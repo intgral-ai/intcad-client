@@ -872,6 +872,7 @@ mod tests {
                     id: "a1".into(),
                     title: "A".into(),
                     candidate: None,
+                    review: None,
                     note: String::new(),
                 }],
                 choice: Some(choice),

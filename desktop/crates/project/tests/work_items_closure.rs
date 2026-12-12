@@ -554,7 +554,7 @@ fn a_changed_candidate_cannot_reuse_a_waiver() {
         &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
         human(),
     );
-    let goal_tip = project.task(
+    let _goal_tip = project.task(
         GOAL,
         &requirement_tip,
         &goal(&[ENVELOPE], Some("refs/heads/main")),
@@ -607,6 +607,11 @@ fn a_changed_candidate_cannot_reuse_a_waiver() {
         human(),
     );
     let changed = project.freeze(GOAL, "refs/heads/main");
+    let moved_goal = project
+        .git
+        .ref_target(&WorkItems::task_ref_for(GOAL))
+        .unwrap()
+        .unwrap();
     assert_ne!(changed.tree, candidate.tree);
     let report = gate::evaluate(&project.git, GOAL, &changed.commit).unwrap();
     assert!(
@@ -626,7 +631,7 @@ fn a_changed_candidate_cannot_reuse_a_waiver() {
             .ref_target(&WorkItems::task_ref_for(GOAL))
             .unwrap()
             .unwrap(),
-        goal_tip,
+        moved_goal,
         "the refused closure leaves the goal branch alone"
     );
 }

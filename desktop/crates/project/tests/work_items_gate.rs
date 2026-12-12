@@ -297,6 +297,7 @@ fn decision(resolves: &[&str], choice: Option<kinds::Choice>) -> Item {
                 id: "a1".into(),
                 title: "Thin bracket".into(),
                 candidate: None,
+                review: None,
                 note: "it is enough".into(),
             }],
             choice,

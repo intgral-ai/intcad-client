@@ -99,6 +99,9 @@ pub struct Alternative {
     /// The exact frozen candidate commit, when one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate: Option<String>,
+    /// The app's frozen review that produced this candidate, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
     /// What the alternative does and what evidence it has.
     pub note: String,
 }
@@ -231,6 +234,14 @@ pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
             return Err(KindError::Malformed {
                 member: "alternatives",
                 reason: format!("`candidate` must be 40 or 64 lowercase hexadecimal characters, not `{candidate}`"),
+            });
+        }
+        if let Some(review) = &alternative.review
+            && (review.is_empty() || crate::work_items::format::safe_id(review).is_err())
+        {
+            return Err(KindError::Malformed {
+                member: "alternatives",
+                reason: "`review` must be a safe frozen review id".into(),
             });
         }
     }
@@ -601,12 +612,14 @@ mod tests {
                     id: "a1".into(),
                     title: "Thin bracket".into(),
                     candidate: Some(candidate.clone()),
+                    review: None,
                     note: "uses less material".into(),
                 },
                 Alternative {
                     id: "a2".into(),
                     title: "Thick bracket".into(),
                     candidate: None,
+                    review: None,
                     note: "stronger".into(),
                 },
             ],

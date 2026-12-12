@@ -715,7 +715,7 @@ impl WorkItems {
         title: &str,
         description: &str,
         resolves: &[String],
-        alternatives: Vec<kinds::Alternative>,
+        mut alternatives: Vec<kinds::Alternative>,
     ) -> Result<Created, StoreError> {
         if resolves.is_empty() {
             return Err(StoreError::Refused(
@@ -764,8 +764,9 @@ impl WorkItems {
                 "a decision offers at most 16 alternatives".into(),
             ));
         }
+        let resolved_ids: BTreeSet<String> = links.iter().map(|link| link.id.clone()).collect();
         let mut alternative_ids = BTreeSet::new();
-        for alternative in &alternatives {
+        for alternative in &mut alternatives {
             if format::safe_id(&alternative.id).is_err() {
                 return Err(StoreError::Refused(
                     "an alternative id must be a safe name".into(),
@@ -775,6 +776,40 @@ impl WorkItems {
                 return Err(StoreError::Refused(
                     "each alternative needs its own id".into(),
                 ));
+            }
+            if let Some(review_id) = &alternative.review {
+                format::safe_id(review_id)?;
+                let review = super::deliver::read_review_record(&self.git, review_id)
+                    .map_err(|error| StoreError::Refused(error.to_string()))?;
+                if alternative
+                    .candidate
+                    .as_deref()
+                    .is_some_and(|candidate| candidate != review.commit)
+                {
+                    return Err(StoreError::Refused(
+                        "the alternative's candidate must be the frozen review's candidate".into(),
+                    ));
+                }
+                let Some(review_item) = review.item.as_deref() else {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                };
+                if !resolved_ids.contains(review_item) {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                }
+                if !super::deliver::is_panel_destination(&review.target_ref) {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must be a delivery review, not a task publication"
+                            .into(),
+                    ));
+                }
+                alternative.candidate = Some(review.commit);
+                continue;
             }
             if let Some(candidate) = &alternative.candidate
                 && !self.candidate_on_task_or_work(candidate)?
@@ -1437,18 +1472,52 @@ impl WorkItems {
                 "that alternative is not in this decision".into(),
             ));
         };
-        if let Some(waiver) = &waive {
-            let Some(candidate) = &chosen.candidate else {
+        if let Some(review_id) = &chosen.review {
+            format::safe_id(review_id)?;
+            let review = super::deliver::read_review_record(&self.git, review_id)
+                .map_err(|error| StoreError::Refused(error.to_string()))?;
+            if chosen.candidate.as_deref() != Some(review.commit.as_str())
+                || review.tree != self.git.commit_tree(&review.commit)?
+            {
                 return Err(StoreError::Refused(
-                    "a waiver needs an alternative with a candidate".into(),
+                    "the frozen review alternative no longer matches its candidate".into(),
+                ));
+            }
+            let Some(review_item) = review.item.as_deref() else {
+                return Err(StoreError::Refused(
+                    "a frozen review alternative must belong to one of the decision's work items"
+                        .into(),
                 ));
             };
-            let tree = match self.git.object_kind(candidate)?.as_deref() {
-                Some("commit") => self.git.commit_tree(candidate)?,
-                _ => {
+            if !item
+                .links
+                .iter()
+                .any(|link| link.rel == "resolves" && link.id == review_item)
+            {
+                return Err(StoreError::Refused(
+                    "a frozen review alternative must belong to one of the decision's work items"
+                        .into(),
+                ));
+            }
+        }
+        if let Some(waiver) = &waive {
+            let tree = if let Some(review_id) = &chosen.review {
+                super::deliver::read_review_record(&self.git, review_id)
+                    .map_err(|error| StoreError::Refused(error.to_string()))?
+                    .tree
+            } else {
+                let Some(candidate) = &chosen.candidate else {
                     return Err(StoreError::Refused(
-                        "the waiver must name the chosen candidate's tree".into(),
+                        "a waiver needs an alternative with a candidate".into(),
                     ));
+                };
+                match self.git.object_kind(candidate)?.as_deref() {
+                    Some("commit") => self.git.commit_tree(candidate)?,
+                    _ => {
+                        return Err(StoreError::Refused(
+                            "the waiver must name the chosen candidate's tree".into(),
+                        ));
+                    }
                 }
             };
             if waiver.candidate_tree != tree {
@@ -2296,6 +2365,7 @@ mod tests {
                     id: "a1".into(),
                     title: "Thin bracket".into(),
                     candidate: None,
+                    review: None,
                     note: String::new(),
                 }],
             )

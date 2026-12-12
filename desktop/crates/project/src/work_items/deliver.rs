@@ -471,6 +471,30 @@ pub(super) fn read_frozen_review(
     review_id: &str,
 ) -> Result<FrozenReview, DeliveryError> {
     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let review = read_review_record(git, review_id)?;
+    if review.item.as_deref() != Some(item) {
+        return Err(DeliveryError::Invalid(
+            "confirmation does not match the frozen review; review the candidate again".into(),
+        ));
+    }
+    let definition = format::Item::path(item);
+    let bytes = git.blob(&review.commit, &definition)?
+        .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
+    let parsed = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    if parsed.id != item {
+        return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
+    }
+    Ok(review)
+}
+
+/// Read and validate one app-issued frozen review record without binding it to an item.
+///
+/// The record is a bounded regular file; its candidate ref, commit tree and parents must still
+/// match the recorded pins. Callers that know the item check that association themselves.
+pub(super) fn read_review_record(
+    git: &Git,
+    review_id: &str,
+) -> Result<FrozenReview, DeliveryError> {
     format::safe_id(review_id).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let record = git
         .git_dir()
@@ -496,19 +520,11 @@ pub(super) fn read_frozen_review(
     }
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     let reference = format!("refs/intcad/candidates/{review_id}");
-    if review.item.as_deref() != Some(item)
-        || git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
+    if git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
         || git.commit_tree(&review.commit)? != review.tree
         || git.parents(&review.commit)? != review.parents
     {
         return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
-    }
-    let definition = format::Item::path(item);
-    let bytes = git.blob(&review.commit, &definition)?
-        .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
-    let parsed = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    if parsed.id != item {
-        return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
     }
     Ok(review)
 }

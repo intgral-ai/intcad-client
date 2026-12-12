@@ -1350,6 +1350,7 @@ fn option(id: &str, candidate: Option<&str>) -> kinds::Alternative {
         id: id.into(),
         title: format!("Option {id}"),
         candidate: candidate.map(str::to_owned),
+        review: None,
         note: format!("note for {id}"),
     }
 }

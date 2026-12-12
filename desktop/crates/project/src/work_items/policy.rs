@@ -480,6 +480,7 @@ mod tests {
                         id: "a1".into(),
                         title: "Thin bracket".into(),
                         candidate: None,
+                        review: None,
                         note: String::new(),
                     }],
                     choice,
