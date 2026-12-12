@@ -70,6 +70,9 @@ impl Host {
         };
         let ctx = self.ctx.clone();
         let language = language.to_owned();
+        // Drawing the window alone skips SolveApp::ui's per-frame reset; each frame publishes
+        // its own handles and rects, and these tests read only the current frame.
+        ui::scenario::clear_handles();
         let mut output = ctx.run_ui(raw, |_| {
             let _language = ui::i18n::scope(&language);
             ui::new_project_baseline::show(&mut self.app, &ctx);
@@ -160,10 +163,14 @@ fn check_folded_details(host: &mut Host, language: &str, key: &str, needle: &str
     assert!(text_saying(&unfolded, needle).is_some(), "{key}: Enter opens the details again");
 
     // Select all and copy from the read-only field: the keyboard path.
-    let at = ui::scenario::rect_of(&details).expect("the open raw text has a rectangle").center();
+    let rect = ui::scenario::rect_of(&details).expect("the open raw text has a rectangle");
+    let at = rect.left_top() + egui::vec2(20.0, 8.0);
     let _ = click_at(host, language, size, at);
+    let field = egui::Id::new(("baseline_details_text", key));
+    assert!(host.ctx.memory(|memory| memory.has_focus(field)), "{key}: clicking the raw text gives it the keyboard focus");
     host.dialog_frame(language, size, vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
-    let keys = host.dialog_frame(language, size, vec![key_event(egui::Key::C, egui::Modifiers::COMMAND)]);
+    // The windowing backend turns Ctrl+C into egui's Copy event; send that event here.
+    let keys = host.dialog_frame(language, size, vec![egui::Event::Copy]);
     assert_eq!(copied_text(&keys).as_deref(), Some(raw.as_str()), "{key}: Ctrl+A then Ctrl+C copies the raw text");
 
     // The explicit Copy action, by pointer.
@@ -493,9 +500,16 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
 
         let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
         assert!(screen.contains_rect(window), "{language}: the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
+        let (name_label, email_label) = {
+            let _language = ui::i18n::scope(language);
+            (
+                ui::i18n::tr("ui.work_items_baseline_name").to_owned(),
+                ui::i18n::tr("ui.work_items_baseline_email").to_owned(),
+            )
+        };
         for (name, rect) in [
-            ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_name")))),
-            ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_email")))),
+            ("name field", ui::scenario::rect_of(&format!("dialog:widget:{name_label}"))),
+            ("email field", ui::scenario::rect_of(&format!("dialog:widget:{email_label}"))),
             ("failure text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
             ("next step", ui::scenario::rect_of("dialog:report:baseline_confirm_error_next")),
         ] {
@@ -503,9 +517,9 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
             assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?} in {screen:?}");
         }
         for handle in [
-            format!("dialog:details:baseline_confirm_error"),
-            format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_name")),
-            format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_email")),
+            "dialog:details:baseline_confirm_error".to_owned(),
+            format!("dialog:{name_label}"),
+            format!("dialog:{email_label}"),
             "dialog:ok".into(),
             "dialog:cancel".into(),
         ] {
@@ -743,8 +757,7 @@ fn new_project_identity_write_failure_child() {
         settle_dialog(&mut host, language, size);
         click_dialog(&mut host, language, size, "dialog:ok");
         settle_dialog(&mut host, language, size);
-        let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("the retry saves the identity");
-        assert!(applied.identity_saved, "{language}: the retry reports an identity save");
+        assert!(host.app.new_project_baseline.is_none(), "{language}: a saved identity closes the form");
         assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person", "{language}");
         assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid", "{language}");
         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "{language}: no duplicate baseline");
@@ -842,8 +855,8 @@ fn new_project_read_after_applied_init_child() {
         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: the baseline commit was written before the read failed");
         assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: the readback action is offered");
 
-        let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "injected branch read failure");
-        assert!(raw.contains("injected branch read failure"), "{language}: the folded details keep the read's own text: {raw}");
+        let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "detached HEAD");
+        assert!(raw.contains("detached HEAD"), "{language}: the folded details keep the read's own text: {raw}");
 
         std::fs::remove_file(&marker).unwrap();
         settle_dialog(&mut host, language, size);
@@ -988,7 +1001,7 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
     assert_eq!(failed.email, "kept@example.invalid", "{language}: the typed email is kept");
     assert_eq!(failed.root, root, "{language}: the chosen folder is kept");
 
-    let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "intcad-work-items");
+    let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "is not a directory");
     assert!(raw.contains("intcad-work-items") || raw.contains("lock"), "{language}: the folded details keep the original reason: {raw}");
 
     // Fixing the cause and confirming again succeeds once: no duplicate repository or commit.

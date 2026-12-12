@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{WorkItems, store::InitPlan};
+use intcad_project::work_items::{PageError, Situation, WorkItems, store::InitPlan};
 
 use crate::{SolveApp, ui_kit};
 
@@ -27,8 +27,11 @@ pub struct Baseline {
     pub root: PathBuf,
     /// What initialization would write; `None` when the preview was refused.
     pub plan: Option<InitPlan>,
-    /// Why the preview was refused (a nested repository, or Git that cannot run).
-    pub error: Option<String>,
+    /// Why the preview was refused: the typed situation and next step, with the original text
+    /// kept for the folded Technical details control.
+    pub error: Option<PageError>,
+    /// The preview failure's technical details are open.
+    pub preview_details_open: bool,
     /// Git could not be run, so the step offers installation guidance instead of a confirm.
     pub git_missing: bool,
     /// Git has no author identity here: the step asks for a name and email.
@@ -37,8 +40,11 @@ pub struct Baseline {
     pub email: String,
     /// The baseline that was created, and the branch and commit it wrote.
     pub applied: Option<Applied>,
-    /// Why a confirmed baseline was not written; the preview stays for another try.
-    pub confirm_error: Option<String>,
+    /// Why a confirmed baseline was not written; the preview stays for another try. A write may
+    /// have happened, so the original text is kept behind the folded Technical details control.
+    pub confirm_error: Option<PageError>,
+    /// The confirmation failure's technical details are open.
+    pub confirm_details_open: bool,
     /// A confirm just failed: scroll its error into view once the body is laid out.
     pub scroll_to_confirm_error: bool,
     /// This form was opened as "Set Git name and email" and may never create a repository or
@@ -53,12 +59,14 @@ impl Baseline {
             root: root.to_path_buf(),
             plan: None,
             error: None,
+            preview_details_open: false,
             git_missing: false,
             needs_identity: false,
             name: String::new(),
             email: String::new(),
             applied: None,
             confirm_error: None,
+            confirm_details_open: false,
             scroll_to_confirm_error: false,
             identity_mode: false,
         };
@@ -85,11 +93,14 @@ impl Baseline {
                 // and the desktop needs one place to set it.
                 self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
                 self.plan = Some(plan);
+                self.error = None;
             }
             Err(error) => {
-                let text = error.to_string();
                 self.git_missing = matches!(error, intcad_project::work_items::StoreError::GitMissing(_));
-                self.error = Some(text);
+                // A failed preview is a read that wrote nothing; its typed situation never claims
+                // recovery, and the original text waits behind Technical details.
+                self.error = Some(PageError::of_store_read(&error));
+                self.preview_details_open = false;
             }
         }
     }
@@ -148,10 +159,12 @@ impl Baseline {
             return Ok(self.applied.clone().expect("checked above"));
         }
         let Some(plan) = self.plan.clone() else {
-            return Err(intcad_project::work_items::PageError::refused(
-                intcad_project::work_items::RefusalReason::ProjectUnavailable,
-                self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()),
-            ));
+            return Err(self.error.clone().unwrap_or_else(|| {
+                PageError::refused(
+                    intcad_project::work_items::RefusalReason::ProjectUnavailable,
+                    "the baseline preview is unavailable",
+                )
+            }));
         };
         if !self.identity_valid() && self.needs_identity {
             return Err(intcad_project::work_items::PageError::refused(
@@ -217,13 +230,45 @@ impl Baseline {
             self.reload();
             intcad_project::work_items::PageError::of_store(&error)
         })?;
-        let branch = store.git().branch().map_err(|error| intcad_project::work_items::PageError::of_git(&error))?;
-        let commit = store.git().resolve("HEAD").map_err(|error| intcad_project::work_items::PageError::of_git(&error))?;
+        let branch = store.git().branch().map_err(|error| {
+            // The repository and its baseline may already be written: the read failed after the
+            // write, so say that a write may have happened and offer the readback. Never read as
+            // a reason nothing changed.
+            PageError::incomplete(format!("the initialization was applied, but reading its branch failed: {error}"))
+        })?;
+        let commit = store.git().resolve("HEAD").map_err(|error| {
+            PageError::incomplete(format!("the initialization was applied, but reading its commit failed: {error}"))
+        })?;
         self.needs_identity = false;
         self.confirm_error = None;
         let applied = Applied { branch, commit, identity_saved: false };
         self.applied = Some(applied.clone());
         Ok(applied)
+    }
+
+    /// Read the project after a failure whose write may have happened. When the write landed,
+    /// the window moves to its applied state; when it did not, the refreshed preview stays and
+    /// the failure remains for a deliberate retry. This only reads: it never writes again.
+    fn check_again(&mut self) {
+        let identity_check = self.identity_mode || self.identity_only();
+        self.reload();
+        self.scroll_to_confirm_error = false;
+        if self.error.is_some() || self.needs_identity {
+            return;
+        }
+        if identity_check {
+            self.confirm_error = None;
+            self.applied = Some(Applied { branch: String::new(), commit: String::new(), identity_saved: true });
+            return;
+        }
+        if self.plan.as_ref().is_none_or(|plan| plan.create_repository || plan.create_baseline) {
+            return;
+        }
+        let Ok(store) = WorkItems::open(&self.root) else { return };
+        let Ok(branch) = store.git().branch() else { return };
+        let Ok(commit) = store.git().resolve("HEAD") else { return };
+        self.confirm_error = None;
+        self.applied = Some(Applied { branch, commit, identity_saved: false });
     }
 }
 
@@ -289,7 +334,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 crate::tickets::work_items_setup_changed(app, None);
             }
             Err(error) => {
-                baseline.confirm_error = Some(error.details().to_string());
+                baseline.confirm_error = Some(error.clone());
+                baseline.confirm_details_open = false;
                 baseline.scroll_to_confirm_error = true;
                 // An identity-only failure wrote nothing into the repository or its baseline,
                 // so the panel state stays as it was. Any other attempt may have made a
@@ -313,23 +359,8 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
         crate::i18n::tr("ui.work_items_baseline_intro")
     };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
-    if let Some(error) = &baseline.error {
-        if baseline.git_missing {
-            let install = crate::i18n::tr("ui.work_items_baseline_install");
-            ui_kit::text(ui, install, ui_kit::Text::Report("baseline_install", true));
-        }
-        ui_kit::text(ui, error, ui_kit::Text::Report("baseline_error", true));
-    }
-    if let Some(error) = &baseline.confirm_error {
-        // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
-        // of a long baseline list is out of view, and a person who pressed Confirm must see why
-        // nothing happened. A fresh failure scrolls this first line into view.
-        let response = ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));
-        if baseline.scroll_to_confirm_error {
-            response.scroll_to_me(Some(egui::Align::TOP));
-            baseline.scroll_to_confirm_error = false;
-        }
-    }
+    draw_preview_failure(baseline, ui);
+    draw_confirm_failure(baseline, ui);
     if baseline.identity_mode
         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
     {
@@ -420,5 +451,133 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
                 ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
             });
         }
+    }
+}
+
+/// The preview failure: the typed summary and next step, the dedicated Git guidance when Git is
+/// missing, and the original probe text folded away.
+fn draw_preview_failure(baseline: &mut Baseline, ui: &mut egui::Ui) {
+    let Some(error) = baseline.error.clone() else { return };
+    let (summary, next) = error.localized(language_is_zh());
+    ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_error", true));
+    if baseline.git_missing {
+        ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_install"), ui_kit::Text::Report("baseline_install", true));
+    } else {
+        failure_note(ui, &next, "baseline_error_next");
+    }
+    draw_details(ui, &error, "baseline_error", &mut baseline.preview_details_open);
+}
+
+/// The confirmation failure: what is known and what to do next, a readback when a write may have
+/// happened, and the original text folded away.
+fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui) {
+    let Some(error) = baseline.confirm_error.clone() else { return };
+    let (summary, next) = error.localized(language_is_zh());
+    // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom of a
+    // long baseline list is out of view, and a person who pressed Confirm must see why nothing
+    // happened. A fresh failure scrolls this first line into view.
+    let response = ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_confirm_error", true));
+    if baseline.scroll_to_confirm_error {
+        response.scroll_to_me(Some(egui::Align::TOP));
+        baseline.scroll_to_confirm_error = false;
+    }
+    failure_note(ui, &next, "baseline_confirm_error_next");
+    if write_uncertain(&error) {
+        // A write may have happened. This reads the project again and moves to the applied state
+        // when the write landed; it never writes.
+        let retry = ui_kit::button(ui, crate::i18n::tr("ui.work_items_retry_read"), ui_kit::Button::Normal);
+        crate::scenario::publish_handle("dialog:check_again", retry.rect.center());
+        if retry.clicked() {
+            baseline.check_again();
+        }
+    }
+    draw_details(ui, &error, "baseline_confirm_error", &mut baseline.confirm_details_open);
+}
+
+/// Whether the failure may have followed a write, so a readback is offered instead of assuming
+/// nothing changed.
+fn write_uncertain(error: &PageError) -> bool {
+    matches!(error.situation(), Situation::Incomplete | Situation::Interrupted)
+}
+
+fn language_is_zh() -> bool {
+    crate::i18n::language().starts_with("zh")
+}
+
+/// The next-step line in the kit's note typography, published as an accessible label so a
+/// screen reader hears the same words.
+fn failure_note(ui: &mut egui::Ui, text: &str, key: &str) {
+    let t = crate::theme::Tokens::get();
+    let response = ui.add(
+        egui::Label::new(egui::RichText::new(text).font(egui::FontId::proportional(t.font_small)).color(t.form_dim)).wrap(),
+    );
+    crate::scenario::publish_rect(&format!("dialog:report:{key}"), response.rect);
+}
+
+/// The folded Technical details control: its label is the only text while folded, opening it
+/// shows the original text in a selectable read-only field, and Copy puts exactly that text on
+/// the clipboard. Enter and Space work the disclosure and the Copy action like a pointer.
+fn draw_details(ui: &mut egui::Ui, error: &PageError, key: &'static str, open: &mut bool) {
+    let toggle = ui_kit::disclosure_label_button(ui, crate::i18n::tr("ui.work_items_technical_details"), *open);
+    crate::scenario::publish_handle(&format!("dialog:details:{key}"), toggle.rect.center());
+    if toggle.clicked() {
+        *open = !*open;
+    }
+    if !*open {
+        return;
+    }
+    let t = crate::theme::Tokens::get();
+    egui::ScrollArea::vertical()
+        .id_salt(("baseline_details", key))
+        .max_height(t.control_height * 5.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut text = ReadOnlyText::new(error.details());
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .id(egui::Id::new(("baseline_details_text", key)))
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width().max(0.0))
+                    .font(egui::FontId::monospace(t.font_small))
+                    .text_color(t.form_dim),
+            );
+            crate::scenario::publish_rect(&format!("dialog:details_text:{key}"), response.rect);
+        });
+    let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_technical_copy"), ui_kit::Button::Normal);
+    crate::scenario::publish_handle(&format!("dialog:copy:{key}"), copy.rect.center());
+    if copy.clicked() {
+        ui.ctx().copy_text(error.details().to_owned());
+    }
+}
+
+/// Selectable, read-only text for the original diagnostics: it accepts selection and keyboard
+/// copy, and ignores edits. The caller owns the source text and rebuilds it each frame.
+#[derive(Debug)]
+struct ReadOnlyText(String);
+
+impl ReadOnlyText {
+    fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
+impl egui::TextBuffer for ReadOnlyText {
+    fn is_mutable(&self) -> bool {
+        false
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn insert_text(&mut self, _text: &str, _char_index: egui::text::CharIndex) -> usize {
+        0
+    }
+
+    fn delete_char_range(&mut self, _char_range: std::ops::Range<egui::text::CharIndex>) {}
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Self>()
     }
 }
