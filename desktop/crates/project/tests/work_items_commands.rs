@@ -1030,7 +1030,7 @@ mod panel_definitions {
         let receipt = view(&panel)["requirementReceipt"].clone();
         assert_eq!(receipt["status"], "refused", "{receipt}");
         assert!(
-            receipt["error"]
+            receipt["error"]["details"]
                 .as_str()
                 .unwrap()
                 .contains("an agent can only propose a requirement"),
@@ -7662,7 +7662,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
 #[test]
 fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("alice");
     let created = command::execute(
         &mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Recorded elsewhere"}),
@@ -7698,7 +7698,7 @@ fn task_mutations_refuse_a_checked_out_task_branch() {
     use intcad_project::work_items::{Git, WorkItems, action};
 
     let (path, mut session) = project();
-    let host = Host { enabled: true, ..Default::default() };
+    let host = signed_in("alice");
     let created = command::execute(
         &mut session, &host, "work_item.create",
         &json!({"kind":"ticket","title":"Open elsewhere"}),
