@@ -97,8 +97,8 @@ impl Situation {
     pub fn summary(self) -> (&'static str, &'static str) {
         match self {
             Self::Busy => (
-                "Another program is using this project. Nothing was lost. Wait a moment, then try again.",
-                "另一个程序正在使用此项目。没有丢失任何内容。请稍等片刻，然后重试。",
+                "Another program is using this project. Nothing was lost.",
+                "另一个程序正在使用此项目。没有丢失任何内容。",
             ),
             Self::ForeignChanges => (
                 "The project has changes Intcad did not make.",
@@ -133,8 +133,8 @@ impl Situation {
                 "上一次操作未完成。",
             ),
             Self::Incomplete => (
-                "This may have been only partly done. Use Recover to check before trying again.",
-                "此操作可能只完成了一部分。请先使用“恢复”检查，再重试。",
+                "This may have been only partly done.",
+                "此操作可能只完成了一部分。",
             ),
             Self::Refused => (
                 "This cannot be done right now.",
@@ -187,8 +187,8 @@ impl Situation {
                 "请使用“恢复”来完成它。",
             ),
             Self::Incomplete => (
-                "Use Recover, then review the result.",
-                "请使用“恢复”，然后检查结果。",
+                "Use Recover to check before trying again.",
+                "请先使用“恢复”检查，再重试。",
             ),
             Self::Refused => (
                 "Open Technical details for the original message.",
@@ -245,6 +245,8 @@ pub enum RefusalReason {
     DeliveryMoved,
     /// The checkout is not at the unfinished delivery's starting commit.
     CheckoutMoved,
+    /// A saved file was not recorded because another program held the repository.
+    SavedNotRecordedBusy,
     /// A specific reason was not recorded.
     #[default]
     Unspecified,
@@ -272,6 +274,7 @@ impl RefusalReason {
             Self::RecoveryNotDelivery => "recovery_not_delivery",
             Self::DeliveryMoved => "delivery_moved",
             Self::CheckoutMoved => "checkout_moved",
+            Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::Unspecified => "unspecified",
         }
     }
@@ -297,6 +300,7 @@ impl RefusalReason {
             "recovery_not_delivery" => Self::RecoveryNotDelivery,
             "delivery_moved" => Self::DeliveryMoved,
             "checkout_moved" => Self::CheckoutMoved,
+            "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "unspecified" => Self::Unspecified,
             _ => return None,
         })
@@ -306,60 +310,60 @@ impl RefusalReason {
     pub fn summary(self) -> (&'static str, &'static str) {
         match self {
             Self::SaveOrDiscardChanges => (
-                "Save or discard your changes to {file} first.",
-                "请先保存或放弃对 {file} 的更改。",
+                "Your changes to {file} have not been saved.",
+                "你对 {file} 的更改尚未保存。",
             ),
             Self::FinishEditing => (
-                "Finish or cancel the edit in {file} first.",
-                "请先完成或取消对 {file} 的编辑。",
+                "An edit in {file} has not finished.",
+                "{file} 中的编辑尚未完成。",
             ),
             Self::WaitForSave => (
-                "Wait for the current save to finish.",
-                "请等待当前保存完成。",
+                "The current save has not finished.",
+                "当前保存尚未完成。",
             ),
             Self::SignIn => (
-                "Sign in to record this.",
-                "请登录后记录此操作。",
+                "You are not signed in.",
+                "当前未登录。",
             ),
             Self::AlreadyDone => (
                 "This was already done.",
                 "此操作已经完成。",
             ),
             Self::Folder => (
-                "This folder cannot be used; choose a new or empty folder outside the project.",
-                "无法使用此文件夹；请选择项目外的一个新文件夹或空文件夹。",
+                "This folder cannot be used.",
+                "无法使用此文件夹。",
             ),
             Self::FileChanged => (
-                "The file changed since you looked; review it again.",
-                "自你上次查看后文件已变化；请重新检查。",
+                "The file changed since you looked.",
+                "自你上次查看后文件已变化。",
             ),
             Self::LineEndings => (
-                "The project's `.gitattributes` settings would change this file; ask whoever set up the project.",
-                "项目的 `.gitattributes` 设置会更改此文件；请询问项目的设置者。",
+                "The project's `.gitattributes` settings would change this file.",
+                "项目的 `.gitattributes` 设置会更改此文件。",
             ),
             Self::PersonOnly => (
-                "Only a person can do this.",
-                "只有本人可以执行此操作。",
+                "Only a person can take this step.",
+                "只有本人可以执行此步骤。",
             ),
             Self::CloseComparison => (
-                "Close the open comparison first.",
-                "请先关闭已打开的对比。",
+                "A comparison is open.",
+                "当前有一个已打开的对比。",
             ),
             Self::SelectItem => (
-                "Select a local Work Item first.",
-                "请先选择一个本地工作项。",
+                "No local Work Item is selected.",
+                "尚未选择本地工作项。",
             ),
             Self::ProjectUnavailable => (
                 "The local project is not open.",
                 "本地项目未打开。",
             ),
             Self::CheckoutChanged => (
-                "The project changed since you looked; refresh and try again.",
-                "自你上次查看后项目已变化；请刷新后重试。",
+                "The project changed since you looked.",
+                "自你上次查看后项目已变化。",
             ),
             Self::WaitForOperation => (
-                "Wait for the current Tickets operation to finish.",
-                "请等待当前工作项操作完成。",
+                "Another Tickets operation is running.",
+                "另一个工作项操作正在运行。",
             ),
             Self::ItemUnavailable => (
                 "This Work Item is not available locally.",
@@ -374,12 +378,16 @@ impl RefusalReason {
                 "此恢复归档不是未完成的交付。",
             ),
             Self::DeliveryMoved => (
-                "The delivery target moved; inspect it before trying again.",
-                "交付目标已变化；请先检查，再重试。",
+                "The delivery target moved.",
+                "交付目标已变化。",
             ),
             Self::CheckoutMoved => (
-                "The checkout is not at the starting version; review it.",
-                "当前检出不在起始版本；请检查。",
+                "The checkout is not at the starting version.",
+                "当前检出不在起始版本。",
+            ),
+            Self::SavedNotRecordedBusy => (
+                "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
+                "文件已保存。另一个程序当时正在使用此项目，因此尚未记录为版本。",
             ),
             Self::Unspecified => (
                 "This cannot be done right now.",
@@ -390,9 +398,13 @@ impl RefusalReason {
 
     pub fn next(self) -> (&'static str, &'static str) {
         match self {
-            Self::SaveOrDiscardChanges | Self::FinishEditing => (
-                "Do that, then try again.",
-                "完成后再重试。",
+            Self::SaveOrDiscardChanges => (
+                "Save or discard them, then try again.",
+                "请保存或放弃更改，然后重试。",
+            ),
+            Self::FinishEditing => (
+                "Finish or cancel it, then try again.",
+                "请完成或取消编辑，然后重试。",
             ),
             Self::WaitForSave | Self::WaitForOperation => (
                 "Wait for it to finish, then try again.",
@@ -407,16 +419,16 @@ impl RefusalReason {
                 "请刷新以查看当前状态。",
             ),
             Self::Folder => (
-                "Choose another folder, then try again.",
-                "请选择其他文件夹，然后重试。",
+                "Choose a new or empty folder outside the project, then try again.",
+                "请选择项目外的一个新文件夹或空文件夹，然后重试。",
             ),
             Self::FileChanged => (
                 "Review the file, then try again.",
                 "请检查文件，然后重试。",
             ),
             Self::LineEndings => (
-                "Ask them to update `.gitattributes` or `.git/info/attributes`.",
-                "请让他们更新 `.gitattributes` 或 `.git/info/attributes`。",
+                "Ask whoever set up the project to update `.gitattributes` or `.git/info/attributes`, then try again.",
+                "请让项目的设置者更新 `.gitattributes` 或 `.git/info/attributes`，然后重试。",
             ),
             Self::PersonOnly => (
                 "Ask a person to take this step.",
@@ -457,6 +469,10 @@ impl RefusalReason {
             Self::CheckoutMoved => (
                 "Return to the starting version, then try again.",
                 "请回到起始版本，然后重试。",
+            ),
+            Self::SavedNotRecordedBusy => (
+                "Wait a moment, then use Retry to record it.",
+                "请稍等片刻，然后重试记录。",
             ),
             Self::Unspecified => (
                 "Open Technical details for the original message.",
@@ -568,6 +584,11 @@ impl PageError {
             ActionError::Refused { reason, message } => Self::refused(*reason, message),
             ActionError::UnsupportedCheckout(message) => {
                 Self::new(Situation::ProjectUnusable, message).with_refusal(RefusalReason::LineEndings)
+            }
+            ActionError::Git(GitError::Busy { .. })
+            | ActionError::Lock(LockError::Busy { .. })
+            | ActionError::Lock(LockError::Io { .. }) => {
+                Self::new(Situation::Busy, error.to_string()).with_refusal(RefusalReason::SavedNotRecordedBusy)
             }
             _ => Self::new(situation, error.to_string()),
         }
@@ -833,8 +854,8 @@ mod tests {
             "Save or discard your changes to C:\\work\\Box.sc first; this operation updates this window's files",
         );
         let (summary, next) = error.localized(false);
-        assert_eq!(summary, "Save or discard your changes to \u{2068}Box.sc\u{2069} first.");
-        assert_eq!(next, "Do that, then try again.");
+        assert_eq!(summary, "Your changes to \u{2068}Box.sc\u{2069} have not been saved.");
+        assert_eq!(next, "Save or discard them, then try again.");
         assert!(error.details.contains("C:\\work\\Box.sc"));
     }
 

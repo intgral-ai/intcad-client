@@ -108,6 +108,10 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
       case 'notRecorded': return null;
     }
   })();
+  const recordFailure = record?.status === 'notRecorded' ? record.reason : null;
+  const recordBusy = recordFailure?.situation === 'busy';
+  const sameRecordFailure = (error?: WorkItemsError | null) =>
+    !!error && !!recordFailure && error.situation === recordFailure.situation;
   // The open copy, not the page's selection: it stays the same while history or
   // a comparison is open. Text and a labelled region, never color alone.
   const banner = !!unrecorded && (unrecorded.paths.length > 0 || unrecorded.manual.length > 0
@@ -427,7 +431,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
             </div> : null}
             {unrecorded.recovered?.completed && <p role="status" data-work-items-recovery>{words.workItemsRecoveryCompleted}</p>}
             {unrecorded.recovered?.undone && <p role="status" data-work-items-recovery>{words.workItemsRecoveryUndone}</p>}
-            {unrecorded.lock && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
+            {unrecorded.lock && !recordBusy && <div role="status" data-work-items-lock className="flex flex-wrap items-center gap-2">
               <p className="min-w-0 flex-1 break-words text-sm">{words.workItemsLockNotice}</p>
               {canComment && <Button size="sm" onClick={recoverLock}>{words.workItemsLockRecover}</Button>}
               {unrecorded.lock.error && <div className="w-full text-xs"><ErrorNotice error={unrecorded.lock.error} words={words} /></div>}
@@ -443,7 +447,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
                 {unrecorded.manual.map(path => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
               </ul>
             </div>}
-            {unrecorded.error && <ErrorNotice error={unrecorded.error} words={words} />}
+            {unrecorded.error && !sameRecordFailure(unrecorded.error) && <ErrorNotice error={unrecorded.error} words={words} />}
             {(unrecorded.paths.length > 0 || inspectOpen) && canComment && <div className="flex flex-wrap gap-2">
               {unrecorded.paths.length > 0 && <Button size="sm" variant="primary" onClick={recordNow}>{words.workItemsRecordNow}</Button>}
               <Button size="sm" onClick={inspect}>{inspectOpen ? words.workItemsRecordInspectClose : words.workItemsRecordInspect}</Button>

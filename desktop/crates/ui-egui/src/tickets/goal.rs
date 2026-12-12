@@ -6,7 +6,7 @@ use intcad_project::work_items::panel::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
-use intcad_project::work_items::{PageError, RefusalReason, Situation};
+use intcad_project::work_items::{PageError, RefusalReason};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -333,10 +333,10 @@ fn complete(app: &mut SolveApp, worker: Worker) {
     // owner's live window again right before this deferred publication.
     if let Completion::DeliveryConfirm(completion) = &completion
         && let Some(root) = app.tickets.work_items_goal.checkout.clone()
-        && let Some(blocker) = super::session_update_blocker(app, &root, completion.target())
+        && let Some(blocker) = super::session_update_blocker_error(app, &root, completion.target())
     {
         app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
-            error: PageError::refused(RefusalReason::WaitForSave, blocker),
+            error: blocker,
         } });
         return;
     }
@@ -449,7 +449,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         } else {
             field("target").to_string()
         };
-        super::root(app).and_then(|root| super::session_update_blocker(app, &root, &target))
+        super::root(app).and_then(|root| super::session_update_blocker_error(app, &root, &target))
     } else {
         None
     };
@@ -471,10 +471,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(());
     }
     if let Some(blocker) = blocked {
-        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
-            error: PageError::refused(RefusalReason::WaitForSave, blocker.clone()),
-        } });
-        return Err(blocker);
+        let message = blocker.details.clone();
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker } });
+        return Err(message);
     }
     let accepted = &mut state.work_items_goal.accepted;
     if accepted.contains(&request.request) {

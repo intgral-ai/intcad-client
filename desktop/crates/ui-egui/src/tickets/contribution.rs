@@ -16,7 +16,7 @@ use intcad_project::work_items::contribution::{
     ContributionStarted,
 };
 use intcad_project::work_items::panel::{ContributionPlanOutcome, ContributionStartOutcome};
-use intcad_project::work_items::{PageError, RefusalReason, Situation};
+use intcad_project::work_items::{PageError, RefusalReason};
 use serde::Serialize;
 use serde_json::Value;
 

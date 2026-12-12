@@ -1424,6 +1424,17 @@ fn editing_file(app: &SolveApp, root: &std::path::Path) -> Option<String> {
 /// publishing so an edit that began after the review opened still stops the write.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    session_update_blocker_error(app, root, target).map(|error| error.details)
+}
+
+/// The typed form of the same guard, so the page can show a closed-set summary that names one
+/// design file where the guard already knows it.
+pub(crate) fn session_update_blocker_error(
+    app: &SolveApp,
+    root: &std::path::Path,
+    target: &str,
+) -> Option<intcad_project::work_items::PageError> {
+    use intcad_project::work_items::{PageError, RefusalReason};
     let git = intcad_project::work_items::Git::open(root).ok()?;
     let current = git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
     if current != target {
@@ -1434,20 +1445,22 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
             intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
         })
     {
-        return Some(trf("ui.work_items_session_busy", &[]));
+        return Some(PageError::refused(RefusalReason::WaitForSave, trf("ui.work_items_session_busy", &[])));
     }
     if edit_in_flight(app)
         && let Some(path) = editing_file(app, root)
     {
-        let path = format!("\u{2068}{}\u{2069}", path);
-        return Some(trf("ui.work_items_session_editing", &[("path", &path)]));
+        let path = path.to_string();
+        let detail = trf("ui.work_items_session_editing", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+        return Some(PageError::refused_file(RefusalReason::FinishEditing, &path, detail));
     }
     for session in crate::documents::open_sessions(app) {
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            let path = format!("\u{2068}{}\u{2069}", relative.display());
-            return Some(trf("ui.work_items_session_dirty", &[("path", &path)]));
+            let path = relative.display().to_string();
+            let detail = trf("ui.work_items_session_dirty", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+            return Some(PageError::refused_file(RefusalReason::SaveOrDiscardChanges, &path, detail));
         }
     }
     None
@@ -2088,12 +2101,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let blocked = if target.is_empty() {
                 None
             } else {
-                root(app).and_then(|root| session_update_blocker(app, &root, &target))
+                root(app).and_then(|root| session_update_blocker_error(app, &root, &target))
             };
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
+            let mut blocked_error = None;
             let result = if let Some(blocker) = blocked {
-                Err(blocker)
+                let details = blocker.details.clone();
+                blocked_error = Some(blocker);
+                Err(details)
             } else if app.account.is_installed() {
                 pass_host(app);
                 let host = &app.tickets.host;
@@ -2124,7 +2140,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, message)));
+                    app.tickets.work_items.comparison_error(context, blocked_error.or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::Unspecified, message,
+                        ))
+                    }));
                 }
             }
             if !opening && result.is_err() {
@@ -2177,15 +2197,18 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let id = field("comparison");
             let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
                 app.tickets.work_items.comparison_target_checked_out(context, id)
-                    .and_then(|target| root(app).and_then(|root| session_update_blocker(app, &root, &target)))
+                    .and_then(|target| root(app).and_then(|root| session_update_blocker_error(app, &root, &target)))
             } else {
                 None
             };
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
             let mut failure = None;
+            let mut blocked_error = None;
             let result = if let Some(blocker) = blocked {
-                Err(blocker)
+                let details = blocker.details.clone();
+                blocked_error = Some(blocker);
+                Err(details)
             } else if kind == "ticket_work_items_compare_cancel" {
                 app.tickets.work_items.cancel_comparison(context, id)
             } else if app.account.is_installed() {
@@ -2226,7 +2249,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::Unspecified, message)));
+                    app.tickets.work_items.comparison_error(context, blocked_error.or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::Unspecified, message,
+                        ))
+                    }));
                 }
             }
             result

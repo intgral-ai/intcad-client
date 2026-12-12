@@ -374,7 +374,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: format!("could not start the record job: {error}"),
-                        situation: intcad_project::work_items::Situation::Unknown,
+                        situation: intcad_project::work_items::Situation::Incomplete,
                         retryable: true,
                         identity: false,
                     },
@@ -426,7 +426,7 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: "the record worker stopped".into(),
-                        situation: intcad_project::work_items::Situation::Unknown,
+                        situation: intcad_project::work_items::Situation::Incomplete,
                         retryable: true,
                         identity: false,
                     },
