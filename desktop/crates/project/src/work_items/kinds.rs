@@ -5,10 +5,12 @@
 //! unknown members. A member that is present but cannot be interpreted is malformed, never
 //! silently absent.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use super::format::Item;
@@ -169,14 +171,13 @@ impl std::error::Error for KindError {}
 
 /// Read a requirement's typed members. A file with no `state` is a legacy confirmed requirement.
 pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
-    let document = parse_document(bytes)?;
+    let document = parse_object(bytes)?;
     expect_kind(&document, "requirement")?;
     scan_duplicate_members(bytes, &REQUIREMENT_MEMBERS)?;
-    let members: RequirementMembers = known_members(&document, &REQUIREMENT_MEMBERS)?;
 
-    let state = decode::<RequirementState>(members.state, "state")?.unwrap_or(RequirementState::Confirmed);
-    let volume_limit = decode::<VolumeLimitMember>(members.volume_limit, "volume_limit")?;
-    let envelope = decode::<EnvelopeMember>(members.envelope, "envelope")?;
+    let state = decode::<RequirementState>(&document, "state")?.unwrap_or(RequirementState::Confirmed);
+    let volume_limit = decode::<VolumeLimitMember>(&document, "volume_limit")?;
+    let envelope = decode::<EnvelopeMember>(&document, "envelope")?;
     let constraint = match (volume_limit, envelope) {
         (Some(limit), None) => {
             validate_path(&limit.path, "volume_limit")?;
@@ -199,23 +200,26 @@ pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
         }
     };
 
+    let source = decode::<Source>(&document, "source")?;
+    if let Some(path) = source.as_ref().and_then(|source| source.path.as_ref()) {
+        validate_path(path, "source")?;
+    }
     Ok(RequirementSpec {
         state,
         constraint,
-        source: decode::<Source>(members.source, "source")?,
-        proposed_by: decode::<String>(members.proposed_by, "proposed_by")?,
-        confirmed_by: decode::<String>(members.confirmed_by, "confirmed_by")?,
+        source,
+        proposed_by: decode::<String>(&document, "proposed_by")?,
+        confirmed_by: decode::<String>(&document, "confirmed_by")?,
     })
 }
 
 /// Read a decision's typed members. An open decision has alternatives but no choice.
 pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
-    let document = parse_document(bytes)?;
+    let document = parse_object(bytes)?;
     expect_kind(&document, "decision")?;
     scan_duplicate_members(bytes, &DECISION_MEMBERS)?;
-    let members: DecisionMembers = known_members(&document, &DECISION_MEMBERS)?;
 
-    let alternatives = decode::<Vec<Alternative>>(members.alternatives, "alternatives")?.unwrap_or_default();
+    let alternatives = decode::<Vec<Alternative>>(&document, "alternatives")?.unwrap_or_default();
     if alternatives.len() > MAX_ALTERNATIVES {
         return Err(KindError::Malformed {
             member: "alternatives",
@@ -230,7 +234,7 @@ pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
             });
         }
     }
-    let choice = decode::<Choice>(members.choice, "choice")?;
+    let choice = decode::<Choice>(&document, "choice")?;
     if let Some(waiver) = choice.as_ref().and_then(|choice| choice.waiver.as_ref()) && !is_commit_id(&waiver.candidate_tree) {
         return Err(KindError::Malformed {
             member: "choice",
@@ -245,12 +249,11 @@ pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
 
 /// Read a goal's typed members. No `delivery_target` means the project's default branch.
 pub fn goal(bytes: &[u8]) -> Result<GoalSpec, KindError> {
-    let document = parse_document(bytes)?;
+    let document = parse_object(bytes)?;
     expect_kind(&document, "goal")?;
     scan_duplicate_members(bytes, &GOAL_MEMBERS)?;
-    let members: GoalMembers = known_members(&document, &GOAL_MEMBERS)?;
 
-    let delivery_target = decode::<String>(members.delivery_target, "delivery_target")?;
+    let delivery_target = decode::<String>(&document, "delivery_target")?;
     if let Some(target) = &delivery_target && !valid_delivery_target(target) {
         return Err(KindError::Malformed {
             member: "delivery_target",
@@ -306,39 +309,6 @@ pub fn set_goal(item: &mut Item, spec: &GoalSpec) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RequirementMembers {
-    #[serde(default)]
-    state: Option<Value>,
-    #[serde(default)]
-    volume_limit: Option<Value>,
-    #[serde(default)]
-    envelope: Option<Value>,
-    #[serde(default)]
-    source: Option<Value>,
-    #[serde(default)]
-    proposed_by: Option<Value>,
-    #[serde(default)]
-    confirmed_by: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DecisionMembers {
-    #[serde(default)]
-    alternatives: Option<Value>,
-    #[serde(default)]
-    choice: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GoalMembers {
-    #[serde(default)]
-    delivery_target: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct VolumeLimitMember {
     path: String,
     max_mm3: f64,
@@ -351,38 +321,20 @@ struct EnvelopeMember {
     max_mm: [f64; 3],
 }
 
-/// Parse the definition and take only the named members, so strict decoding does not reject the
-/// members every `Item` has. An explicit null is not absence: a defined member must hold a value.
-fn known_members<T: DeserializeOwned>(document: &Value, names: &[&'static str]) -> Result<T, KindError> {
-    let Some(object) = document.as_object() else {
-        return Err(KindError::Malformed {
-            member: "item",
-            reason: "the definition is not a JSON object".into(),
-        });
-    };
-    let mut known = Map::new();
-    for name in names {
-        let Some(value) = object.get(*name) else { continue };
-        if value.is_null() {
-            return Err(KindError::Malformed { member: name, reason: "the member is null".into() });
-        }
-        known.insert((*name).to_string(), value.clone());
-    }
-    serde_json::from_value(Value::Object(known)).map_err(|error| KindError::Malformed {
-        member: "item",
-        reason: error.to_string(),
-    })
-}
-
-fn parse_document(bytes: &[u8]) -> Result<Value, KindError> {
+/// Parse the definition while keeping each top-level member's raw JSON, so strict typed decoding
+/// sees nested members exactly as written and can refuse duplicate keys inside them.
+fn parse_object(bytes: &[u8]) -> Result<BTreeMap<String, Box<RawValue>>, KindError> {
     serde_json::from_slice(bytes).map_err(|error| KindError::Malformed {
         member: "item",
         reason: error.to_string(),
     })
 }
 
-fn expect_kind(document: &Value, expected: &str) -> Result<(), KindError> {
-    if document.get("kind").and_then(Value::as_str) == Some(expected) {
+fn expect_kind(object: &BTreeMap<String, Box<RawValue>>, expected: &str) -> Result<(), KindError> {
+    let kind = object
+        .get("kind")
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+    if kind.as_deref() == Some(expected) {
         Ok(())
     } else {
         Err(KindError::WrongKind)
@@ -437,12 +389,21 @@ fn scan_duplicate_members(bytes: &[u8], members: &'static [&'static str]) -> Res
     }
 }
 
-fn decode<T: DeserializeOwned>(value: Option<Value>, member: &'static str) -> Result<Option<T>, KindError> {
-    value
-        .map(|value| {
-            serde_json::from_value(value).map_err(|error| KindError::Malformed { member, reason: error.to_string() })
-        })
-        .transpose()
+/// Decode one known member from its raw JSON. A present `null` is malformed, not absence, and
+/// serde's derive refuses duplicate keys inside the value before serialization can collapse them.
+fn decode<T: DeserializeOwned>(object: &BTreeMap<String, Box<RawValue>>, member: &'static str) -> Result<Option<T>, KindError> {
+    let Some(raw) = object.get(member) else {
+        return Ok(None);
+    };
+    if matches!(serde_json::from_str::<Value>(raw.get()), Ok(Value::Null)) {
+        return Err(KindError::Malformed {
+            member,
+            reason: "the member is null".into(),
+        });
+    }
+    serde_json::from_str(raw.get())
+        .map(Some)
+        .map_err(|error| KindError::Malformed { member, reason: error.to_string() })
 }
 
 fn write_member<T: Serialize>(extra: &mut Map<String, Value>, member: &'static str, value: Option<&T>) {
@@ -498,10 +459,13 @@ fn valid_delivery_target(target: &str) -> bool {
     let Some(rest) = target.strip_prefix("refs/heads/") else {
         return false;
     };
-    let Some(first) = rest.split('/').next() else {
+    if rest.is_empty() {
         return false;
-    };
-    !rest.is_empty() && !matches!(first, "task" | "work")
+    }
+    let mut components = rest.split('/');
+    let first = components.next().unwrap_or_default();
+    !matches!(first, "" | "." | ".." | "task" | "work")
+        && components.all(|component| !matches!(component, "" | "." | ".."))
 }
 
 #[cfg(test)]
