@@ -1588,7 +1588,7 @@ mod tests {
         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
         let request = Request {
             id: "review".into(), context: "ctx".into(), item: "goal".into(),
-            tip, actor: "alice".into(),
+            tip, actor: "alice".into(), trailers: Actor::human("alice").unwrap().trailers(),
         };
 
         super::super::git::set_test_history_command_cost(Duration::from_millis(50));
