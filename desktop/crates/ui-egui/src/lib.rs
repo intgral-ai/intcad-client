@@ -3382,6 +3382,23 @@ impl SolveApp {
         }
     }
 
+    /// Timestamp the trusted activation before the action crosses into the host queue.
+    /// OS-authorized accessibility can already drive the real mouse and keyboard, so its clicks
+    /// are treated as the user. App-injected input and auto-repeat are not fresh activations.
+    pub(crate) fn trusted_press(&self, response: &egui::Response) -> Option<web_time::Instant> {
+        if !self.trusted_click(response) {
+            return None;
+        }
+        let fresh = response.clicked_by(egui::PointerButton::Primary)
+            || response.ctx.input(|input| {
+                input.has_accesskit_action_request(response.id, egui::accesskit::Action::Click)
+                    || input.events.iter().any(|event| {
+                        matches!(event, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: false, .. })
+                    })
+            });
+        self.input_trust.activation_at().filter(|_| fresh)
+    }
+
     /// Inject synthetic events (one pointer event per frame). Each injected event is marked
     /// untrusted in `from_platform`, so automation input can never be mistaken for a native
     /// activation.
@@ -3471,8 +3488,15 @@ impl SolveApp {
         issue_report::CadInput::block(self, ui, &mut report_input);
         semantic_content::begin(self, ui.ctx());
         self.cad_ui(ui, &mut report_input);
+        if self.account.finish_confirmation_frame() {
+            // The panel did not present the completion; the status surface carries no email.
+            self.set_status(self.tr("account.signed_in_confirmation").to_string(), false);
+            ui.ctx().request_repaint();
+        }
         semantic_content::finalize(self, ui.ctx());
         drop(report_input);
+        // A local account open in this input pass wins over any returned control frame.
+        self.deliver_control_screenshots(ui.ctx());
         // After everything else, on every page (the start page too, which returns early from
         // `cad_ui`): the window's edges resize it (#1381).
         if self.custom_titlebar && !self.native_resize_border {
@@ -3793,6 +3817,9 @@ impl SolveApp {
             control::Outcome::Done(v) => {
                 let _ = reply.send(v);
             }
+            control::Outcome::Screenshot { .. } if account::account_panel_open(ctx) => {
+                let _ = reply.send(account_capture_refusal());
+            }
             // A window that is minimised or covered (another macOS Space) presents no frame:
             // say so at once rather than after the deadline (#1677).
             control::Outcome::Screenshot { .. } if window_hidden(ctx) => {
@@ -3809,6 +3836,19 @@ impl SolveApp {
             }
         }
         ctx.request_repaint();
+    }
+
+    fn refuse_account_control_captures(&mut self) {
+        if self.pending_shots.is_empty() {
+            return;
+        }
+        let cancelled: std::collections::HashSet<_> = self.pending_shots.iter().map(|(token, ..)| *token).collect();
+        self.queued_shots.retain(|(token, ..)| !cancelled.contains(token));
+        // Tokens already sent to the compositor are no longer pending, so late frames are ignored.
+        for (token, _, reply, _) in self.pending_shots.drain(..) {
+            self.shot_chat_turns.remove(&token);
+            let _ = reply.send(account_capture_refusal());
+        }
     }
 
     fn issue_screenshots(&mut self, ctx: &egui::Context) {
@@ -3844,28 +3884,9 @@ impl SolveApp {
                 true
             }
         });
-        if self.pending_shots.is_empty() && !issue_report::pending(self) {
-            return;
-        }
-        let events: Vec<_> = ctx.input(|i| {
-            i.raw
-                .events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Screenshot { user_data, image, .. } => {
-                        let token = user_data.data.as_ref().and_then(|d| d.downcast_ref::<u64>()).copied()?;
-                        Some((token, image.clone()))
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-        for (token, image) in events {
-            issue_report::receive(self, token, image.clone());
-            if let Some(i) = self.pending_shots.iter().position(|(t, ..)| *t == token) {
-                let (_, path, reply, _) = self.pending_shots.remove(i);
-                self.shot_chat_turns.remove(&token);
-                let _ = reply.send(control::save_screenshot(&image, path.as_deref()));
+        if issue_report::pending(self) {
+            for (token, image) in screenshot_frames(ctx) {
+                issue_report::receive(self, token, image);
             }
         }
         let now = now_ms();
@@ -3880,6 +3901,39 @@ impl SolveApp {
             false
         });
     }
+
+    fn deliver_control_screenshots(&mut self, ctx: &egui::Context) {
+        if self.pending_shots.is_empty() {
+            return;
+        }
+        for (token, image) in screenshot_frames(ctx) {
+            if let Some(i) = self.pending_shots.iter().position(|(t, ..)| *t == token) {
+                let (_, path, reply, _) = self.pending_shots.remove(i);
+                self.shot_chat_turns.remove(&token);
+                let _ = reply.send(control::save_screenshot(&image, path.as_deref()));
+            }
+        }
+    }
+}
+
+fn account_capture_refusal() -> Value {
+    json!({"ok": false, "error": "refused: the account panel is in use"})
+}
+
+fn screenshot_frames(ctx: &egui::Context) -> Vec<(u64, std::sync::Arc<egui::ColorImage>)> {
+    ctx.input(|i| {
+        i.raw
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Screenshot { user_data, image, .. } => {
+                    let token = user_data.data.as_ref().and_then(|d| d.downcast_ref::<u64>()).copied()?;
+                    Some((token, image.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// The window is minimised or fully covered, so it presents no frames (#1677). Unknown counts as
