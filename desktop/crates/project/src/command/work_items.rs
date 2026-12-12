@@ -603,6 +603,8 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .map_err(|error| bad(ID, error.to_string()))?
         .item
         .ok_or_else(|| bad(ID, "the definition could not be read"))?;
+    #[cfg(any(test, feature = "test-support"))]
+    work_items::store::test_hooks::before_edit_load();
     for name in ["requirement", "decision"] {
         if item.kind != name && p.get(name).is_some() {
             return Err(bad(ID, format!("`{name}` only applies to a `{name}` item")));

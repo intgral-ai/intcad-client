@@ -40,6 +40,10 @@ pub(crate) mod test_support;
 /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
 #[cfg(feature = "test-support")]
 pub use action::{set_test_publication_failure, set_test_replace_failure};
+#[cfg(feature = "test-support")]
+pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
+#[cfg(feature = "test-support")]
+pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
 pub use action::{
     ActionError, ActionResult, RecordOutcome, Recovery, RecoveryArchive, RecoveryArchiveFile,
     RestoreConflict, RestoreOutcome, SavedSnapshot, Writer, keep_recovery_archive, record_current,

@@ -1227,7 +1227,7 @@ impl WorkItems {
                 actor.trailers()
             ),
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_checked_commit();
         let commit = self.commit_on_reviewed_tip(
             &ref_name,
@@ -2074,14 +2074,28 @@ fn init_digest(bytes: &[u8]) -> String {
 }
 
 /// Test-only interruption points for otherwise impossible interleavings.
-#[cfg(test)]
-pub(crate) mod test_hooks {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
     use std::cell::RefCell;
 
     thread_local! {
+        static BEFORE_EDIT_LOAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Run once, after the command loaded an item and before it calls the store edit.
+    pub fn set_before_edit_load(hook: Box<dyn FnOnce()>) {
+        BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn before_edit_load() {
+        let hook = BEFORE_EDIT_LOAD.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
@@ -2106,6 +2120,7 @@ pub(crate) mod test_hooks {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn before_carry_commit() {
         let hook = BEFORE_CARRY_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
@@ -2113,6 +2128,7 @@ pub(crate) mod test_hooks {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn after_confirmation_commit() {
         let hook = AFTER_CONFIRMATION_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {

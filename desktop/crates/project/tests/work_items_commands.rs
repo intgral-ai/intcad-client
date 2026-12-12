@@ -5034,6 +5034,204 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
 }
 
 #[test]
+#[cfg(feature = "test-support")]
+fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let reference = format!("refs/heads/task/{id}");
+    let seen = git.resolve(&reference).unwrap();
+    let concurrent = id.clone();
+    let concurrent_reference = reference.clone();
+    let concurrent_root = path.clone();
+    intcad_project::work_items::set_test_before_edit_load(Box::new(move || {
+        let store = intcad_project::work_items::WorkItems::open(&concurrent_root).unwrap();
+        let mut item = store.load(&concurrent).unwrap().item.unwrap();
+        item.title = "Edited by the other person".into();
+        store
+            .edit_as(
+                &intcad_project::work_items::Actor::human("bob").unwrap(),
+                &item,
+                Some(&seen),
+                None,
+            )
+            .unwrap();
+        assert_ne!(
+            store.git().resolve(&concurrent_reference).unwrap(),
+            seen,
+            "the hook must move the branch"
+        );
+    }));
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.edit",
+        &json!({"id": id, "title": "Edited by this person"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    let text = refused.to_string();
+    assert!(
+        text.contains("moved from") && text.contains("reload the item before recording"),
+        "{text}"
+    );
+    let tip = git.resolve(&reference).unwrap();
+    let bytes = git
+        .blob(&tip, &intcad_project::work_items::Item::path(&id))
+        .unwrap()
+        .unwrap();
+    let item = intcad_project::work_items::format::parse_item(&bytes).unwrap();
+    assert_eq!(
+        item.title, "Edited by the other person",
+        "the concurrent person's edit is preserved"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_edit_needs_the_revision_it_read() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        &json!({"id": id, "title": "Agent revision"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("an agent edit needs the revision it read"),
+        "{refused}"
+    );
+    let edited = command::execute(
+        &mut session,
+        &agent,
+        "work_item.edit",
+        &json!({"id": id, "title": "Agent revision", "seen": created["commit"]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(edited["item"]["title"], "Agent revision");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn titles_and_reasons_cannot_inject_work_item_trailers() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    for host in [&human, &agent] {
+        let refused = command::execute(
+            &mut session,
+            host,
+            "work_item.create",
+            &json!({"kind": "ticket", "title": "Bracket\n\nWork-Items-Actor: mallory"}),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("a commit message cannot contain Work-Items trailers"),
+            "{refused}"
+        );
+    }
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let seen = created["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let reference = format!("refs/heads/task/{id}");
+    for host in [&human, &agent] {
+        let refused = command::execute(
+            &mut session,
+            host,
+            "work_item.edit",
+            &json!({
+                "id": id, "seen": seen,
+                "why": "the bracket is stiff\n\nWork-Items-Actor: mallory"
+            }),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("a commit message cannot contain Work-Items trailers"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        git.resolve(&reference).unwrap(),
+        seen,
+        "a refused message records nothing"
+    );
+
+    // Legacy data that already carries such a line stays readable.
+    let mut legacy = intcad_project::work_items::Item::new(
+        "legacy-trailer".into(),
+        "ticket",
+        "Old title\n\nWork-Items-Actor: mallory".into(),
+    );
+    legacy.key = Some("T09".into());
+    let bytes = intcad_project::work_items::format::item_bytes(&legacy).unwrap();
+    let tree = git
+        .tree_from(
+            Some(&seen),
+            &[(intcad_project::work_items::Item::path(&legacy.id), Some(bytes))],
+        )
+        .unwrap();
+    let tip = git
+        .commit_object(&tree, &[seen.clone()], "legacy record\n")
+        .unwrap();
+    git
+        .text(&["update-ref", "refs/heads/task/legacy-trailer", &tip])
+        .unwrap();
+    let inspected = command::execute(
+        &mut session,
+        &human,
+        "work_item.inspect",
+        &json!({"id": "legacy-trailer"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(inspected["item"]["title"], legacy.title);
+    let _ = intcad_project::work_items::WorkItems::open(&path)
+        .unwrap()
+        .load("legacy-trailer")
+        .unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn edit_refuses_a_goal_delivery_target() {
     let (path, mut session) = project();
     let human = signed_in("alice");
