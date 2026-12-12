@@ -1174,6 +1174,7 @@ pub fn commit_on_ref_expecting(
 
 /// The same compare-and-swap commit while the caller already holds the project writer lock.
 /// Nested acquisition would deadlock; the caller proves it holds this repository's lock.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn commit_on_ref_expecting_held(
     git: &Git,
     _lock: &Lock,

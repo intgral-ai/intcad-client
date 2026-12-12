@@ -1423,7 +1423,7 @@ fn closure_revalidates_its_inputs_under_the_writer_lock() {
             )
             .unwrap();
         let moved = git
-            .commit_object(&tree, &[requirement_tip.clone()], "concurrent edit\n")
+            .commit_object(&tree, std::slice::from_ref(&requirement_tip), "concurrent edit\n")
             .unwrap();
         git
             .text(&["update-ref", &requirement_reference, &moved, &requirement_tip])

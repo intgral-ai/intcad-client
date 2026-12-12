@@ -218,9 +218,10 @@ fn deliver_with_review_held(
         )));
     }
     git.require_identity()?;
-    let target_ref = full_ref(&git, &confirm.target_ref)?
-        .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
-    ensure_delivery_checkout(&git, &target_ref)?;
+    let target_ref =
+        full_ref(git, &confirm.target_ref)?
+            .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
+    ensure_delivery_checkout(git, &target_ref)?;
     if shown.is_some() && !is_panel_destination(&target_ref) {
         return Err(DeliveryError::Invalid("choose a local delivery branch; a task or contribution branch is not a destination".into()));
     }
@@ -233,7 +234,7 @@ fn deliver_with_review_held(
             found: target_tip,
         });
     }
-    let frozen = read_review(&git, confirm, &target_ref)?;
+    let frozen = read_review(git, confirm, &target_ref)?;
     if let Some(shown) = shown {
         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
             return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));
@@ -253,7 +254,7 @@ fn deliver_with_review_held(
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
-    for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
+    for receipt in history_at(git, &confirm.item, &target_ref, &target_tip)?.receipts {
         if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
             if receipt.undone || !receipt.present {
                 let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
@@ -311,7 +312,7 @@ fn deliver_with_review_held(
     // installed through the journal and reports its actual write set; an unchecked target is
     // one expected-old ref update transaction with the source and candidate checks.
     let publication = super::action::publish_target_outcome(
-        &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
+        git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[
             (&frozen.source_ref, accepted_source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
