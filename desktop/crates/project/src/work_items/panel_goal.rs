@@ -1132,4 +1132,36 @@ mod tests {
             if reasons.iter().any(|reason| reason.contains("blobs"))));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// The closure reader compares the recorded check with the local recomputation. Two
+    /// checks that differ only in `extents_mm` are different evidence: an envelope result
+    /// cannot be reused for a different measured box.
+    #[test]
+    fn read_closure_distinguishes_two_checks_that_differ_only_in_extents_mm() {
+        let check = |extents: Option<[f64; 3]>| Check {
+            inputs: check::Inputs {
+                paths: Vec::new(),
+                requirements: Vec::new(),
+                selection: json!("whole_design"),
+                method: "intcad.engine.single_box_envelope".into(),
+                version: "1".into(),
+                units: "mm".into(),
+            },
+            measured: None,
+            extents_mm: extents,
+            uncovered: Vec::new(),
+            result: CheckResult::Pass,
+        };
+        let recorded = check(Some([20.0, 30.0, 40.0]));
+        let mut other = recorded.clone();
+        other.extents_mm = Some([20.0, 30.0, 41.0]);
+        assert!(
+            !same_check(&recorded, &other),
+            "checks that differ only in extents_mm are not the same evidence"
+        );
+        let mut same = recorded.clone();
+        same.extents_mm = Some([20.0, 30.0, 40.0]);
+        assert!(same_check(&recorded, &same));
+        assert!(!same_check(&recorded, &check(None)));
+    }
 }

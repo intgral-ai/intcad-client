@@ -1164,26 +1164,33 @@ fn a_persons_edit_of_a_confirmed_requirement_is_the_definition_carried() {
         .create_as(&human(), item_draft("requirement", "Must fit"))
         .unwrap();
     let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+    let goal_tip = git.ref_target(&goal.branch).unwrap().unwrap();
     let mut edited = requirement.item.clone();
     edited.title = "Must fit after all".into();
     let edit = store
         .edit_as(&human(), &edited, Some(&requirement.commit), None)
         .unwrap();
-    assert!(edit.recorded);
+    assert!(edit.commit.recorded);
+    assert!(edit.skipped.is_empty(), "{:?}", edit.skipped);
     let edited_bytes = git
-        .blob(&edit.commit, &Item::path(&requirement.item.id))
+        .blob(&edit.commit.commit, &Item::path(&requirement.item.id))
         .unwrap()
         .unwrap();
 
-    let carried = store
-        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
-        .unwrap();
-
-    assert!(carried.recorded);
+    let carried_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+    assert_ne!(carried_tip, goal_tip, "the edit carries the definition to the goal");
     assert_eq!(
-        git.blob(&carried.commit, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+        git.blob(&carried_tip, &Item::path(&requirement.item.id)).unwrap().unwrap(),
         edited_bytes,
         "the latest person-authored definition is carried, not the original confirmation"
+    );
+    let carried_message = message(&git, &carried_tip);
+    assert!(
+        carried_message.starts_with(&format!(
+            "Work Items: carry confirmed requirement {}\n",
+            requirement.item.id
+        )),
+        "{carried_message}"
     );
 }
 

@@ -1244,6 +1244,62 @@ fn a_symlinked_item_definition_blocks() {
     );
 }
 
+#[test]
+fn an_unreadable_goal_ref_makes_the_gate_report_it() {
+    let project = Project::new("unreadable-goal");
+    let goal_tip = project.task(GOAL, &project.base, &goal_with(&[]), human());
+    // The task ref now names an object that is not a commit. The candidate itself is a valid
+    // goal commit, so the whole evaluation must report the unreadable ref rather than fail.
+    let blob = project.git.write_blob(b"not a commit").unwrap();
+    project.ref_to_object(GOAL, &blob);
+
+    let report = gate::evaluate(&project.git, GOAL, &goal_tip).unwrap();
+    assert_eq!(report.unreadable_items, vec![GOAL.to_string()]);
+    assert!(!report.satisfied);
+    assert!(
+        report.reasons().contains(&format!(
+            "work item {GOAL} cannot be read; repair or remove the branch task/{GOAL}"
+        )),
+        "{:?}",
+        report.reasons()
+    );
+}
+
+#[test]
+fn a_requirement_introduced_by_an_agent_side_commit_merged_by_a_person_is_refused() {
+    let project = Project::new("agent-requirement-side");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    let requirement_tip = project.task(REQUIREMENT, &project.base, &requirement, human());
+    // An agent writes a weaker definition on a side branch; a person merges it without editing.
+    let weakened = confirmed(REQUIREMENT, envelope([100.0, 100.0, 100.0]));
+    let side_tree = project
+        .git
+        .tree_from(Some(&project.base), &[item_change(&weakened)])
+        .unwrap();
+    let side = project
+        .git
+        .commit_object(
+            &side_tree,
+            std::slice::from_ref(&project.base),
+            &message("Work Items: agent requirement rewrite", agent()),
+        )
+        .unwrap();
+    let merged = project.merge_task(REQUIREMENT, &requirement_tip, &side, human());
+    let goal_tip = project.task(GOAL, &merged, &goal_with(&[REQUIREMENT]), human());
+    let (candidate, _) = project.candidate(&goal_tip, &[item_change(&weakened)]);
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert!(
+        matches!(
+            report.requirements[0].1,
+            gate::RequirementVerdict::Malformed(_)
+        ),
+        "an agent-attributed side definition must stay refused after a person's merge: {:?}",
+        report.requirements[0].1
+    );
+    assert!(!report.satisfied);
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn a_small_goal_evaluation_stays_within_the_command_budget() {
