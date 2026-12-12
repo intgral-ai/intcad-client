@@ -109,6 +109,14 @@ pub(crate) const GIT_CREATION_FLAGS: u32 = 0x0800_0000;
 /// `core.fsmonitor=false` is app-wide: a monitor configured by the person is trusted, but the
 /// window's own Git commands must never run it. `-c` options precede the subcommand appended by
 /// each caller.
+///
+/// The line-ending overrides are app-wide too. The app compares and hashes work-tree bytes with
+/// Git blobs, and installs its own checkout with two-tree `read-tree`, so a system or global
+/// `core.autocrlf` (Git for Windows ships `true`) or `core.eol` must never rewrite those bytes.
+/// `core.safecrlf=false` keeps the override from turning a harmless mixed-ending file into a
+/// refusal inside commands whose output the app never publishes. A repository's own
+/// `.gitattributes`/`.git/info/attributes` outrank these overrides; the delivery and recovery
+/// paths check the converted blob with `cat-file --filters` and refuse before writing.
 pub(crate) fn git_program() -> std::process::Command {
     #[allow(unused_mut)]
     let mut command = std::process::Command::new("git");
@@ -117,7 +125,16 @@ pub(crate) fn git_program() -> std::process::Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(GIT_CREATION_FLAGS);
     }
-    command.args(["-c", "core.fsmonitor=false"]);
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.eol=lf",
+        "-c",
+        "core.safecrlf=false",
+    ]);
     command
 }
 

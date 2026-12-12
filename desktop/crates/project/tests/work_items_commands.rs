@@ -55,6 +55,14 @@ fn third_editor_exit_never_admits_a_live_or_stale_process() {
     }
 }
 
+/// Run a project-layer read synchronously: the worker path stays real, the test does not poll.
+fn settle_read(panel: &mut intcad_project::work_items::panel::Panel) {
+    if let Some(job) = panel.take_read_job() {
+        assert!(panel.complete_read(job.run()), "a test read completion did not match its request");
+    }
+}
+
+
 fn project() -> (PathBuf, Session) {
     let path = std::env::temp_dir().join(format!(
         "intcad-wi-cmd-{}-{}-{}",
@@ -315,6 +323,7 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &incoming).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -389,6 +398,7 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
     let bad_seed = git.commit_object(&bad_tree, &[incoming.clone()], "malformed input container\n").unwrap();
     git.text(&["update-ref", &source, &bad_seed, &incoming]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &bad_seed).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -474,6 +484,7 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &work, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = view["comparison"]["id"].as_str().unwrap();
@@ -514,7 +525,8 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     assert!(panel.complete_preview(&context, comparison, result).is_ok());
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(view["comparison"]["previewPending"], false);
-    assert!(view["comparison"]["previewError"].as_str().unwrap().contains("no renderer"));
+    assert!(view["comparison"]["previewError"]["details"].as_str().unwrap().contains("no renderer"));
+    assert_eq!(view["comparison"]["previewError"]["situation"], "unknown");
     let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
     assert_eq!(git.resolve(&work).unwrap(), moved);
@@ -574,6 +586,7 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     assert!(panel.start_comparison(&Host::default(), &context, &source_ref, &source).is_err());
     assert!(panel.start_comparison(&host, &context, &source_ref, &base).is_err());
     let alternate = format!("refs/heads/{source_ref}");
@@ -652,6 +665,7 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
     git.text(&["update-ref", &target_ref, &attrs_target, &target]).unwrap();
     git.text(&["update-ref", &source_ref, &attrs_source, &source]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     let refused = panel.start_comparison(&host, &context, &source_ref, &attrs_source).unwrap_err();
     assert!(refused.contains("whole file"), "{refused}");
     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
@@ -741,6 +755,7 @@ mod panel_definitions {
             "Work Items: create definition\n\nWork-Items-Actor: native-account");
         assert_eq!(view(&panel)["detail"]["id"], id);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         panel.submit_create(&host(), &context, "first-create", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"], receipt);
         let mut different = draft;
@@ -774,6 +789,7 @@ mod panel_definitions {
         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
         git.text(&["switch", "--detach"]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["createBase"].is_null());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -824,6 +840,7 @@ mod panel_definitions {
         panel.observe(Some(&root));
         let context = panel.context();
         assert!(panel.open(&context, id));
+    settle_read(&mut panel);
         let draft = edit(&panel, id);
         let moved = git.commit_object(&tree, &[initial.clone()], "someone else").unwrap();
         git.text(&["update-ref", reference, &moved, &initial]).unwrap();
@@ -831,6 +848,7 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
         assert_eq!(git.resolve(reference).unwrap(), moved);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         let draft = edit(&panel, id);
         panel.submit_edit(&host(), &context, "edit", draft.clone());
         let receipt = view(&panel)["definitionReceipt"].clone();
@@ -882,11 +900,14 @@ mod panel_definitions {
         panel.submit_create(&host(), &context, "unsafe-config", draft.clone());
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         let blocked = view(&panel);
         assert!(blocked["createBase"].is_null());
-        assert!(blocked["definitionAdmissionError"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert!(blocked["definitionAdmissionError"]["details"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert_eq!(blocked["definitionAdmissionError"]["situation"], "project_unusable");
         git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["definitionAdmissionError"].is_null());
         git.text(&["config", "remote.test.promisor", "true"]).unwrap();
         panel.submit_create(&host(), &context, "partial-clone", draft.clone());
@@ -936,19 +957,23 @@ mod panel_definitions {
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert_eq!(git.resolve(reference).unwrap(), tip);
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         git.text(&["update-ref", &fetched, tip, &other]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert_eq!(view(&panel)["detail"]["editTarget"], json!(DefinitionPin { reference: reference.into(), tip: tip.into() }));
         git.text(&["update-ref", "-d", reference, tip]).unwrap();
         git.text(&["symbolic-ref", reference, &fetched]).unwrap();
         panel.submit_edit(&host(), &context, "alias", draft);
         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert_eq!(git.text(&["symbolic-ref", reference]).unwrap(), fetched);
         git.text(&["symbolic-ref", "--delete", reference]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(&mut panel);
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert!(view(&panel)["detail"]["definition"].is_object());
         assert_eq!(git.resolve(&fetched).unwrap(), tip);
@@ -1051,11 +1076,13 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     let context = panel.context();
     let view = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
     let recorded = view(&panel)["comment"].clone();
     assert_eq!(recorded["status"], "recorded");
     let tip = git.resolve(&task).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert!(view(&panel)["comment"].is_null());
     panel.start_comparison(&host, &context, &source, &contribution).unwrap();
     let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
@@ -1070,7 +1097,8 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": "close the open comparison before submitting a comment", "identity": false}));
+        "error": {"situation": "refused", "refusal": "close_comparison", "action": "none",
+            "details": "close the open comparison before submitting a comment"}, "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
@@ -1078,6 +1106,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     assert_eq!(view(&panel)["comment"], refused["comment"], "closing review must preserve the terminal refusal");
 
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &source, &contribution).unwrap();
     let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
     panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
@@ -1114,6 +1143,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     let result = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
     panel.submit_comment(&host, &context, id, &initial, "request-1", "Draft comment");
     assert_eq!(result(&panel)["status"], "refused");
@@ -1124,6 +1154,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(result(&panel)["status"], "stale");
     assert_eq!(git.resolve(&reference).unwrap(), other);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert_eq!(git.resolve(&reference).unwrap(), other, "refresh must not publish the draft");
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     let commit = git.resolve(&reference).unwrap();
@@ -1139,6 +1170,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(result(&panel)["status"], "recorded", "transport replay cannot erase the original receipt");
     assert_eq!(result(&panel)["commit"], commit);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     assert_eq!(result(&panel)["commit"], commit, "local refresh cannot forget a published request");
     panel.observe(None);
@@ -1152,12 +1184,14 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{id}")]).unwrap();
     let current = panel.context();
     assert!(panel.open(&current, id));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &current, id, &commit, "request-4", "Refuse from another checkout");
     assert_eq!(result(&panel)["status"], "refused");
     assert_eq!(git.resolve(&reference).unwrap(), commit);
     panel.observe(Some(&linked));
     let context = panel.context();
     assert!(panel.open(&context, id));
+    settle_read(&mut panel);
     panel.submit_comment(&host, &context, id, &commit, "request-5", "From owning checkout");
     assert_eq!(result(&panel)["status"], "recorded");
     let checkout = Git::open(&linked).unwrap();
@@ -1192,7 +1226,9 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     assert_eq!(first["items"][0]["locations"].as_array().unwrap().len(), 2);
     assert_eq!(first["items"][0]["divergent"], false);
     assert!(!panel.open(context, "T01"));
+    settle_read(&mut panel);
     assert!(panel.open(context, id));
+    settle_read(&mut panel);
     let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(detail["detail"]["definition"]["id"], id);
     assert_eq!(detail["detail"]["events"][0]["text"], "On this exact tip");
@@ -1204,11 +1240,13 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     let fork = git.commit_object(&tree, &[tip.clone()], "fetched alternative\n").unwrap();
     git.text(&["update-ref", &fetched, &fork, &tip]).unwrap();
     assert!(panel.open(context, id));
+    settle_read(&mut panel);
     let pinned = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(pinned["detail"]["definition"]["title"], "Revise the bracket");
     assert!(pinned["detail"]["definition"].get("links").is_none());
     assert_eq!(pinned["detail"]["locations"][1]["tip"], tip);
     assert!(panel.refresh(context));
+    settle_read(&mut panel);
     let divergent = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(divergent["items"][0]["divergent"], true);
     assert!(divergent["detail"]["definition"].is_null());
@@ -1219,22 +1257,29 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     git.text(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap(), "HEAD"]).unwrap();
     panel.observe(Some(&linked));
     assert!(!panel.open(context, id));
+    settle_read(&mut panel);
     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
     panel.observe(Some(&root));
     assert!(!panel.open(context, id), "switching back must not revive the first context");
+    settle_read(&mut panel);
     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
     let current = panel.context();
     let broken = git.commit_object(&git.commit_tree("HEAD").unwrap(), &[tip.clone()], "missing definition\n").unwrap();
     git.text(&["update-ref", &fetched, &broken, &fork]).unwrap();
     assert!(panel.refresh(&current));
+    settle_read(&mut panel);
     assert!(panel.open(&current, id));
+    settle_read(&mut panel);
     let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(invalid["detail"]["definition"].is_null());
-    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"].is_string()));
+    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| {
+        location["error"]["details"].is_string() && location["error"]["situation"] == "project_unusable"
+    }));
     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
     assert!(panel.refresh(&current));
+    settle_read(&mut panel);
     let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
-    assert!(partial["error"].as_str().unwrap().contains("partial clone"));
+    assert!(partial["error"]["details"].as_str().unwrap().contains("partial clone"));
     assert!(partial["detail"].is_null());
     git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
     panel.observe(None);
@@ -1644,6 +1689,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     let tip = git.resolve(target).unwrap();
     git.text(&["replace", &delivery.commit, &parent]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let index = std::fs::read(git.git_dir().join("index")).unwrap();
     let objects = || git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
@@ -1680,6 +1726,7 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     git.text(&["add", "--", &delivery.receipt]).unwrap();
     git.text(&["commit", "-qm", "restore only the receipt bytes"]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -1837,6 +1884,7 @@ fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project:
     let mut panel = Panel::default();
     panel.observe(Some(&root));
     assert!(panel.open(&panel.context(), &item));
+    settle_read(&mut panel);
     let context = panel.context();
     load_history_targets(&mut panel, &context, &item);
     (root, git, panel, item)
@@ -1986,6 +2034,7 @@ impl DeliveryChangeFixture {
     fn reload(&mut self) {
         let context = self.panel.context();
         assert!(self.panel.refresh(&context));
+        settle_read(&mut self.panel);
         load_history_targets(&mut self.panel, &context, &self.item);
         let job = self.panel.begin_history(&context, &self.item, CHANGE_TARGET, &self.tip).unwrap();
         assert!(self.panel.complete_history(job.run()));
@@ -2136,6 +2185,7 @@ fn panel_delivery_snapshot_discards_late_close_reselect_history_and_checkout_res
     assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
     let late = begin_delivery_snapshot(f).run();
     assert!(f.panel.open(&context, &f.item));
+    settle_read(&mut f.panel);
     assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
     f.reload();
     let late = begin_delivery_snapshot(f).run();
@@ -2785,6 +2835,7 @@ fn panel_delivery_result_discards_late_close_refresh_and_checkout_completions() 
     let view = f.panel.complete_delivery_result(job.run()).unwrap();
     let job = f.panel.begin_delivery_result_model(&context, &view.request.id, "Delivered.sc").unwrap();
     assert!(f.panel.refresh(&context));
+    settle_read(&mut f.panel);
     assert!(matches!(f.panel.complete_delivery_result_model(job.run()), Err(Error::Stale)));
 
     let mut f = DeliveryChangeFixture::with_records(
@@ -3157,6 +3208,7 @@ fn panel_delivery_text_undo_scratch_child() {
     let context = panel.context();
     let item = env("ITEM");
     assert!(panel.open(&context, &item));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, CHANGE_TARGET, &env("TIP")).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3337,6 +3389,7 @@ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
     let run = |panel: &mut intcad_project::work_items::panel::Panel, next: &[&str]| {
         git.text(&["update-ref", target, &tip]).unwrap();
         assert!(panel.refresh(&context));
+        settle_read(panel);
         load_history_targets(panel, &context, &item);
         let job = panel.begin_history(&context, &item, target, &tip).unwrap();
         git.text(next).unwrap();
@@ -3347,6 +3400,7 @@ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
     run(&mut panel, &["update-ref", "-d", target]);
     run(&mut panel, &["symbolic-ref", target, "refs/heads/main"]);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     assert!(panel.begin_history(&context, &item, target, &tip).is_err(), "aliases are not offered as direct targets");
 }
@@ -3367,6 +3421,7 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
     let job = start(&mut panel);
     assert!(panel.close(&context));
     assert!(panel.open(&context, &item));
+    settle_read(&mut panel);
     let fresh = start(&mut panel);
     assert!(!panel.complete_history(job.run()));
     assert_eq!(history_state(&panel)["status"], "pending");
@@ -3374,6 +3429,7 @@ fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_chan
     assert_eq!(history_state(&panel)["status"], "empty");
     let job = start(&mut panel);
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert!(!panel.complete_history(job.run()));
     assert!(history_state(&panel).is_null());
     let job = start(&mut panel);
@@ -3392,6 +3448,7 @@ fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
     let target = "refs/heads/main";
     let run = |panel: &mut intcad_project::work_items::panel::Panel| {
         assert!(panel.refresh(&context));
+        settle_read(panel);
         load_history_targets(panel, &context, &item);
         let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
         assert!(panel.complete_history(job.run()));
@@ -3434,6 +3491,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
         serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"]["historyTargets"]["status"].clone()
     };
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     assert_eq!(status(&panel), "idle");
     assert!(panel.begin_history(&context, &item, main, &tip).is_err());
     let former = panel.begin_history_targets(&context, &item).unwrap();
@@ -3443,6 +3501,7 @@ fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
 
     let former = panel.begin_history_targets(&context, &item).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     let picker = panel.begin_history_targets(&context, &item).unwrap();
     assert!(!panel.complete_history_targets(former.run()));
     assert_eq!(status(&panel), "pending");
@@ -3531,6 +3590,7 @@ fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
     let tip = git.commit_object(&claimed, &[later], &format!("Work-Items-Reverts: {}\n", delivery.commit)).unwrap();
     git.text(&["update-ref", target, &tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, target, &tip).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3546,12 +3606,13 @@ fn panel_history_bounds_work_even_with_many_small_malformed_events() {
     let context = panel.context();
     let dir = root.join(Item::event_dir(&item));
     std::fs::create_dir_all(&dir).unwrap();
-    for i in 0..600 {
+    for i in 0..3000 {
         std::fs::write(dir.join(format!("{i}.json")), b"not an event").unwrap();
     }
     git.text(&["add", "--", &Item::event_dir(&item)]).unwrap();
     git.text(&["commit", "-qm", "many small malformed event files"]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     load_history_targets(&mut panel, &context, &item);
     let job = panel.begin_history(&context, &item, "refs/heads/main", &git.resolve("HEAD").unwrap()).unwrap();
     assert!(panel.complete_history(job.run()));
@@ -3588,6 +3649,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     assert!(panel.start_delivery(&host, &context, &task, &source).is_err());
     panel.start_delivery(&host, &context, target, &old).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
@@ -3628,6 +3690,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
 
     panel.cancel_comparison(&context, cmp).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, target, &moved).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3662,6 +3725,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let first = "refs/heads/already-merged";
     git.text(&["update-ref", first, &source]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, first, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3689,6 +3753,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     let bad_tip = git.commit_object(&bad_tree, &[old.clone()], "invalid unchanged model on target\n").unwrap();
     git.text(&["update-ref", bad, &bad_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, bad, &bad_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3710,6 +3775,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     git.text(&["update-ref", &task, &broken_tip, &source]).unwrap();
     git.text(&["update-ref", broken_target, &broken_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, broken_target, &broken_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3728,6 +3794,7 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
     git.text(&["update-ref", &task, &malformed_json_tip, &broken_tip]).unwrap();
     git.text(&["update-ref", bad_json, &malformed_json_tip]).unwrap();
     assert!(panel.refresh(&context));
+    settle_read(&mut panel);
     panel.start_delivery(&host, &context, bad_json, &malformed_json_tip).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let cmp = view["comparison"]["id"].as_str().unwrap();
@@ -3760,6 +3827,7 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
     panel.observe(Some(&root));
     let context = panel.context();
     assert!(panel.open(&context, item));
+    settle_read(&mut panel);
     panel.start_comparison(&host, &context, &work, &source).unwrap();
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     let comparison = view["comparison"]["id"].as_str().unwrap();
@@ -7588,4 +7656,99 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
     );
     git.worktree_remove(&person_folder).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Recorded elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let recorded = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Only the fetched tip holds this."}),
+    ).unwrap().unwrap();
+    let tip = recorded["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let local = format!("refs/heads/task/{item}");
+    let fetched = format!("refs/remotes/origin/task/{item}");
+    git.text(&["update-ref", &fetched, &tip]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), Some(tip.clone()));
+    git.text(&["update-ref", "-d", &local]).unwrap();
+    assert_eq!(git.ref_target(&local).unwrap(), None);
+
+    let inspected = command::execute(
+        &mut session, &host, "work_item.inspect", &json!({"id":item}),
+    ).unwrap().unwrap();
+    assert_eq!(inspected["item"]["id"], item.as_str());
+    let events = inspected["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "comment");
+    assert_eq!(events[0]["text"], "Only the fetched tip holds this.");
+    assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn task_mutations_refuse_a_checked_out_task_branch() {
+    use intcad_project::work_items::{Git, WorkItems, action};
+
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Open elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let reference = format!("refs/heads/task/{item}");
+    let git = Git::open(&path).unwrap();
+    let tip = git.resolve(&reference).unwrap();
+    let tree = git.commit_tree(&tip).unwrap();
+    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+    assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), reference);
+    assert!(git.status().unwrap().is_empty());
+
+    let comment = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Do not record this while open"}),
+    );
+    let edit = command::execute(
+        &mut session, &host, "work_item.edit",
+        &json!({"id":item, "title":"Changed while open", "seen":tip}),
+    );
+    let check = command::execute(
+        &mut session, &host, "work_item.check",
+        &json!({"item":item, "actor":"alice", "paths":["Bracket.sc"], "result":"manual"}),
+    );
+    for refused in [comment, edit, check] {
+        let error = refused.unwrap().unwrap_err().to_string();
+        assert!(error.contains("checked out"), "{error}");
+        assert!(error.contains("switch off the task branch"), "{error}");
+        assert_eq!(git.ref_target(&reference).unwrap(), Some(tip.clone()));
+        assert_eq!(git.resolve("HEAD").unwrap(), tip);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        assert_eq!(git.commit_tree(&tip).unwrap(), tree);
+        assert!(git.status().unwrap().is_empty());
+        {
+            let _writer = action::Writer::begin(&git).expect("the open task branch stays clean");
+        }
+    }
+    let store = WorkItems::open(&path).unwrap();
+    assert!(store.events_at(&item, &tip).unwrap().is_empty(), "a refused mutation records no event");
+
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let linked = path.with_extension("linked");
+    git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+    let error = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Owned by the linked checkout"}),
+    ).unwrap().unwrap_err().to_string();
+    assert!(error.contains("another worktree"), "{error}");
+    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
+    assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
+    git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }

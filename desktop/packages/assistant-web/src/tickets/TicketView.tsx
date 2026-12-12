@@ -12,13 +12,13 @@ import { Feed, Files, Person, Prop, Reason } from './parts';
 import { fill, lines, MAX_COMMENT, MAX_TEXT, MAX_TITLE, moment, names, refusalText, stateWord, subCount, subsOf, walkOrder, whyNotAssistant, whyNotDone } from './shared';
 import type { Full, Words } from './shared';
 import { save, useAccept, useDelete, usePurge, useVoid } from './steps';
+import { LegacyErrorNotice } from './ErrorNotice';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { Dialog, DialogContent, DialogTitle } from '@/ds/components/Dialog';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Input } from '@/ds/components/Input';
-import { Notice } from '@/ds/components/Notice';
 import { Textarea } from '@/ds/components/Textarea';
 import { toast } from '@/ds/components/Toaster';
 
@@ -386,9 +386,7 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
   return (
     <>
       {state.error && (
-        <Notice variant="destructive" className="mb-4">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <InPlace value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
         <h1 className="text-xl leading-tight font-semibold break-words whitespace-pre-wrap sm:text-2xl">{ticket.title}</h1>

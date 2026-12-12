@@ -142,7 +142,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
       {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>}
-      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} /></div>}
+      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {

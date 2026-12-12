@@ -106,7 +106,7 @@ pub enum DeliveryChangeOutcome {
     Stale,
     Limited,
     Refused {
-        error: String,
+        error: super::PageError,
         /// Set only for Git's missing-author-identity refusal; the page offers the one form.
         identity: bool,
     },
@@ -114,13 +114,20 @@ pub enum DeliveryChangeOutcome {
     Uncertain {
         target: String,
         commit: String,
-        error: String,
+        error: super::PageError,
+    },
+    /// The ref moved but the publication journal or checkout is still incomplete. This is not
+    /// success: the page shows `incomplete` with Recover.
+    RecordedNeedsRecovery {
+        target: String,
+        commit: String,
+        error: super::PageError,
     },
 }
 
-pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
+pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> DeliveryChangeOutcome {
     DeliveryChangeOutcome::Refused {
-        error: error.into(),
+        error: super::PageError::refused(reason, error),
         identity: false,
     }
 }
@@ -129,12 +136,31 @@ fn invalid(message: impl Into<String>) -> GitError {
     GitError::Repository(message.into())
 }
 
+/// A budget exhaustion is the typed slow outcome on every path, never a generic refusal that
+/// happens to carry the slow text.
+fn typed_slow(outcome: DeliveryChangeOutcome) -> DeliveryChangeOutcome {
+    match outcome {
+        DeliveryChangeOutcome::Refused { error, .. }
+            if error.situation() == super::Situation::Slow => DeliveryChangeOutcome::Limited,
+        other => other,
+    }
+}
+
 impl From<GitError> for DeliveryChangeOutcome {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::Limited,
-            GitError::Identity(message) => Self::Refused { error: format!("Git has no author identity: {message}"), identity: true },
-            _ => refused(error.to_string()),
+            GitError::Identity(message) => Self::Refused {
+                error: super::PageError::new(
+                    super::Situation::Identity,
+                    format!("Git has no author identity: {message}"),
+                ),
+                identity: true,
+            },
+            _ => DeliveryChangeOutcome::Refused {
+                error: super::PageError::of_git_read(&error),
+                identity: false,
+            },
         }
     }
 }
@@ -157,7 +183,7 @@ pub(super) struct Review {
 
 impl DeliveryChangePreviewJob {
     pub fn run(self) -> DeliveryChangePreviewCompletion {
-        let result = preview(&self.git, &self.request);
+        let result = preview(&self.git, &self.request).map_err(typed_slow);
         DeliveryChangePreviewCompletion {
             request: self.request,
             result,
@@ -168,7 +194,10 @@ impl DeliveryChangePreviewJob {
     pub fn unavailable(self) -> DeliveryChangePreviewCompletion {
         DeliveryChangePreviewCompletion {
             request: self.request,
-            result: Err(refused("the delivery preview worker is unavailable")),
+            result: Err(DeliveryChangeOutcome::Refused {
+                error: super::PageError::unknown("the delivery preview worker is unavailable"),
+                identity: false,
+            }),
             _flight: self.flight,
         }
     }
@@ -187,10 +216,74 @@ pub struct DeliveryChangeConfirmCompletion {
     pub(super) _flight: Arc<()>,
 }
 
+/// One owner-admitted delivery change publication. It keeps the single delivery flight until the
+/// owner has reconciled its result, so no preview or second confirmation can start meanwhile.
+pub struct DeliveryChangePublicationJob {
+    pub(super) git: Git,
+    pub(super) request: Request,
+    pub(super) prepared: Option<Prepared>,
+    pub(super) flight: Arc<()>,
+    /// The checkout that admitted this publication, carried to completion for its hold.
+    pub(super) root: PathBuf,
+}
+
+pub struct DeliveryChangePublicationCompletion {
+    pub(super) request: Request,
+    pub(super) result: DeliveryChangeOutcome,
+    pub(super) root: PathBuf,
+    pub(super) _flight: Arc<()>,
+}
+
+impl DeliveryChangePublicationJob {
+    /// The checkout admitted with this publication.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub(super) fn new(git: Git, request: Request, prepared: Prepared, flight: Arc<()>) -> Self {
+        let root = git.root().to_owned();
+        Self { git, request, prepared: Some(prepared), flight, root }
+    }
+
+    pub fn run(mut self) -> DeliveryChangePublicationCompletion {
+        let prepared = self.prepared.take().expect("one admitted delivery publication");
+        DeliveryChangePublicationCompletion {
+            request: self.request,
+            result: publish(&self.git, prepared),
+            root: self.root,
+            _flight: self.flight,
+        }
+    }
+
+    /// The worker stopped after admission. If it had a commit to publish, the ref or checkout may
+    /// have changed; report that as uncertain instead of a success or a safe retry.
+    pub fn unavailable(&self) -> DeliveryChangePublicationCompletion {
+        let target = self.request.target.clone();
+        let result = match self.prepared.as_ref().and_then(|prepared| prepared.commit.clone()) {
+            Some(commit) => DeliveryChangeOutcome::Uncertain {
+                target,
+                commit,
+                error: super::PageError::incomplete("the delivery publication worker stopped"),
+            },
+            None => DeliveryChangeOutcome::NoChange,
+        };
+        DeliveryChangePublicationCompletion {
+            request: self.request.clone(), result, root: self.root.clone(), _flight: self.flight.clone(),
+        }
+    }
+}
+
 impl DeliveryChangeConfirmCompletion {
     /// The local branch this confirmation will publish to, for the owner's live guard.
     pub fn target(&self) -> &str {
         &self.request.target
+    }
+}
+
+impl DeliveryChangePublicationCompletion {
+    /// The checkout that admitted this publication, for the owner's hold and reload.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 }
 
@@ -213,7 +306,10 @@ impl DeliveryChangeConfirmJob {
     pub fn unavailable(self) -> DeliveryChangeConfirmCompletion {
         DeliveryChangeConfirmCompletion {
             request: self.review.view.request,
-            result: Err(refused("the delivery confirmation worker is unavailable")),
+            result: Err(DeliveryChangeOutcome::Refused {
+                error: super::PageError::unknown("the delivery confirmation worker is unavailable"),
+                identity: false,
+            }),
             _flight: self.flight,
         }
     }
@@ -282,6 +378,7 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     let revisions = read.parents(&request.commit)?;
     let ([parent] | [parent, _]) = revisions.as_slice() else {
         return Err(refused(
+            super::RefusalReason::CannotUndo,
             "the verified delivery does not have a supported parent list",
         ));
     };
@@ -300,14 +397,14 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
         DeliveryChange::Restore { version, path } => {
             safe_path(path)?;
             if !inverse.iter().any(|entry| &entry.path == path) {
-                return Err(refused("choose a file changed by this delivery"));
+                return Err(refused(super::RefusalReason::SelectItem, "choose a file changed by this delivery"));
             }
             let source = match version {
                 DeliveryVersion::Delivery => &request.commit,
                 DeliveryVersion::TargetParent => parent,
             };
             let after = regular_file(&read, source, path)?
-                .ok_or_else(|| refused("the chosen version does not contain this regular file"))?;
+                .ok_or_else(|| refused(super::RefusalReason::ItemUnavailable, "the chosen version does not contain this regular file"))?;
             let before = regular_file(&read, &request.tip, path)?;
             (
                 vec![DeliveryPathChange {
@@ -499,8 +596,8 @@ fn prepare(
     use DeliveryChangeOutcome::Stale;
     let view = &review.view;
     let request = &view.request;
-    let until = Instant::now() + Duration::from_secs(30);
-    let read = git.bounded_reads(until, 192);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     if !unchanged(&read, view)? {
         return Err(Stale);
     }
@@ -585,7 +682,7 @@ fn prepare(
         &message,
     ])?;
     if read.parents(&commit)? != [request.tip.clone()] || read.commit_tree(&commit)? != tree {
-        return Err(refused("could not verify the prepared delivery change"));
+        return Err(refused(super::RefusalReason::TryAgain, "could not verify the prepared delivery change"));
     }
     match &request.operation {
         DeliveryChange::Restore { .. } if delta(&read, &request.tip, &commit)? == view.paths => {}
@@ -593,11 +690,15 @@ fn prepare(
             if deliver::has_inverse_delta(&read, &commit, &request.commit).map_err(
                 |error| match error {
                     deliver::DeliveryError::Git(error) => DeliveryChangeOutcome::from(error),
-                    _ => refused(error.to_string()),
+                    _ => DeliveryChangeOutcome::Refused {
+                        error: super::PageError::new(super::Situation::from(&error), error.to_string()),
+                        identity: error.is_identity(),
+                    },
                 },
             )? => {}
         _ => {
             return Err(refused(
+                super::RefusalReason::TryAgain,
                 "the prepared commit did not exactly match the reviewed change",
             ));
         }
@@ -770,10 +871,13 @@ impl PrivateGit {
             paths.insert(path.to_owned());
         }
         Ok(if paths.is_empty() {
-            refused(format!(
-                "Git could not prepare a clean undo: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
+            refused(
+                super::RefusalReason::CannotUndo,
+                format!(
+                    "Git could not prepare a clean undo: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            )
         } else {
             DeliveryChangeOutcome::Conflict {
                 paths: paths.into_iter().collect(),
@@ -805,12 +909,15 @@ fn publish_with_ack(
     let Prepared { review, commit } = prepared;
     let view = &review.view;
     let request = &view.request;
-    let until = Instant::now() + Duration::from_secs(5);
-    let read = git.bounded_reads(until, 64);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     if !unchanged(&read, view)? {
         return Ok(Stale);
     }
     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+    // The publication below uses the caller's unbounded handle, not this bounded read handle.
+    // Its repository-fact cache may predate the lock, so clear it on the handle that publishes.
+    git.clear_facts();
     write_admission(&read, &request.target, until)?;
     let Some(commit) = commit else {
         return Ok(if unchanged(&read, view)? {
@@ -855,6 +962,26 @@ fn publish_with_ack(
         ), Vec::new())
     };
     let target = update.name;
+    let old = view.request.tip.clone();
+    // Recovery takes the writer lock; this function's admission lock must be released first.
+    drop(_lock);
+    let checked_out_outcome = |git: &Git| -> Result<DeliveryChangeOutcome, GitError> {
+        match super::action::finish_checked_out_publication(git, &target, &old, &commit) {
+            Ok(super::action::PublicationCompletion::Complete { paths }) => {
+                Ok(Recorded { target: target.clone(), commit: commit.clone(), paths })
+            }
+            Ok(super::action::PublicationCompletion::NeedsRecovery) => {
+                Ok(DeliveryChangeOutcome::RecordedNeedsRecovery {
+                    target: target.clone(),
+                    commit: commit.clone(),
+                    error: super::PageError::incomplete(
+                        "the delivery ref advanced but its checkout or journal needs recovery",
+                    ),
+                })
+            }
+            Err(error) => Err(GitError::Repository(error.to_string())),
+        }
+    };
     Ok(match ack {
         Err(DefinitionRefError::BeforeCommit(_))
             if unchanged(&read, view).is_ok_and(|same| !same) =>
@@ -862,16 +989,28 @@ fn publish_with_ack(
             Stale
         }
         Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => Uncertain {
-            target,
-            commit,
-            error: error.to_string(),
-        },
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if checked_out {
+                checked_out_outcome(git)?
+            } else if git.ref_published(&target, &commit).unwrap_or(false) {
+                Recorded { target, commit, paths: Vec::new() }
+            } else {
+                Uncertain { target, commit, error: super::PageError::interrupted(error.to_string()) }
+            }
+        }
+        // A checked-out publication must prove its journal, index and work tree even when the
+        // ref already names the published commit; a `direct` ref alone is not success there.
+        Ok(()) if checked_out => checked_out_outcome(git)?,
         Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
+        Ok(()) if git.ref_published(&target, &commit).unwrap_or(false) => {
+            Recorded { target, commit, paths: Vec::new() }
+        }
         Ok(()) => Uncertain {
             target,
             commit,
-            error: "Git acknowledged publication but the exact ref could not be verified".into(),
+            error: super::PageError::interrupted(
+                "Git acknowledged publication but the exact ref could not be verified",
+            ),
         },
     })
 }
@@ -879,9 +1018,128 @@ fn publish_with_ack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::action::{PublicationCompletion, finish_checked_out_publication};
+
+    fn publication_child_revision(root: &std::path::Path) -> (String, String, String) {
+        let git = Git::open(root).unwrap();
+        std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "old model"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+        let incoming = git.commit_object(&tree, &[base.clone()], "incoming\n").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
+            .env("INTCAD_TEST_ACTION_ROOT", root)
+            .env("INTCAD_TEST_ACTION_STOP", "publication-ref")
+            .env("INTCAD_TEST_PUBLICATION_REVISION", &incoming)
+            .status().unwrap();
+        assert_eq!(status.code(), Some(77), "the publication was not interrupted after its ref moved");
+        (base, incoming, "model.txt".into())
+    }
 
     #[test]
-    fn panel_delivery_change_lost_ack_remains_uncertain_after_real_ref_publication() {
+    fn a_checked_out_publication_with_a_changed_checkout_is_not_recorded_though_the_ref_is_direct() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"base\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(root.join("model.txt"), b"delivered\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "delivery"]).unwrap();
+        let delivery = git.resolve("HEAD").unwrap();
+        let target = "refs/heads/main";
+        let request = Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
+            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
+        assert!(prepared.commit.is_some(), "the undo prepares a real commit");
+        super::super::git::reset_test_fact_clear_count();
+        let handle_clears = git.test_clear_count();
+        let outcome = publish_with_ack(&git, prepared, |actual| {
+            actual.expect("the checked-out publication succeeded");
+            // The ref is now the exact published commit, so a `direct` ref check is true. A file
+            // changed after the write must still make this a needs-recovery result, never success.
+            std::fs::write(root.join("model.txt"), b"changed after publication\n").unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(super::super::git::test_fact_clear_count() >= 2,
+            "the publication handle's repository facts were not cleared under the lock");
+        assert!(git.test_clear_count() > handle_clears,
+            "the exact publication handle did not clear its own repository facts; only a split bounded-read handle did");
+        assert!(
+            matches!(outcome, DeliveryChangeOutcome::RecordedNeedsRecovery { .. }),
+            "a checked-out publication skipped its checkout verification: {outcome:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_left_publication_journal_recovers_on_a_bounded_handle() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, _incoming, path) = publication_child_revision(&root);
+        let git = crate::work_items::Git::open_bounded(
+            &root,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            2048,
+        ).unwrap();
+        let outcomes = crate::work_items::recover(&git).unwrap();
+        let installed = outcomes.iter().find_map(|outcome| match outcome {
+            crate::work_items::Recovery::PublicationCompleted { paths, .. } => Some(paths.clone()),
+            _ => None,
+        }).expect("the interrupted checkout reports installed paths");
+        assert_eq!(installed, vec![path.clone()], "recovery reports the relative installed path");
+        assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"new\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_publication_with_a_left_journal_recovers_before_reporting_recorded() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, _incoming, path) = publication_child_revision(&root);
+        let git = Git::open(&root).unwrap();
+        // The journal names the old and new commits; recover must retire it.
+        let journal_dir = git.private_read_path("journal");
+        let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
+        let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+        let old = journal["publication"]["old"].as_str().unwrap().to_owned();
+        let new = journal["publication"]["new"].as_str().unwrap().to_owned();
+        assert_eq!(git.resolve("HEAD").unwrap(), new);
+        let completion = finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap();
+        assert!(matches!(completion, PublicationCompletion::Complete { .. }), "{completion:?}");
+        assert!(!journal_path.exists(), "the recovered journal was left in place");
+        assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn a_publication_with_a_mismatched_checkout_needs_recovery_and_recovery_fixes_it() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, _incoming, path) = publication_child_revision(&root);
+        let git = Git::open(&root).unwrap();
+        let journal_dir = git.private_read_path("journal");
+        let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
+        let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+        let old = journal["publication"]["old"].as_str().unwrap().to_owned();
+        let new = journal["publication"]["new"].as_str().unwrap().to_owned();
+        std::fs::write(root.join(&path), b"mismatch\n").unwrap();
+        assert!(matches!(
+            finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap(),
+            PublicationCompletion::NeedsRecovery
+        ));
+        std::fs::write(root.join(&path), b"new\n").unwrap();
+        assert!(matches!(
+            finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap(),
+            PublicationCompletion::Complete { .. }
+        ));
+    }
+
+    #[test]
+    fn panel_delivery_change_lost_ack_is_recorded_after_a_fresh_ref_check() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let head = git.resolve("HEAD").unwrap();
@@ -925,6 +1183,8 @@ mod tests {
             review: Review { view },
             commit: Some(commit.clone()),
         };
+        super::super::git::set_test_facts_disabled(false);
+        super::super::git::reset_test_spawn_count();
         let outcome = publish_with_ack(&git, prepared, |actual| {
             actual.expect("real Git committed the transaction");
             Err(DefinitionRefError::PossiblyCommitted(invalid(
@@ -933,10 +1193,54 @@ mod tests {
         })
         .unwrap();
         assert!(
-            matches!(outcome, DeliveryChangeOutcome::Uncertain { target: reported, commit: candidate, .. }
+            matches!(outcome, DeliveryChangeOutcome::Recorded { target: reported, commit: candidate, .. }
             if reported == target && candidate == commit)
         );
         assert_eq!(git.resolve(target).unwrap(), commit);
+        eprintln!("undo publish spawns: {}", super::super::git::test_spawn_count());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn undo_prepare_and_publish_keep_their_spawn_budget() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"base\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(root.join("model.txt"), b"delivered\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "delivery"]).unwrap();
+        let delivery = git.resolve("HEAD").unwrap();
+        let target = "refs/heads/undo-target";
+        git.text(&["update-ref", target, &delivery]).unwrap();
+        let request = Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
+            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        let review = preview(&git, &request).unwrap();
+        super::super::git::reset_test_spawn_count();
+        let prepared = prepare(&git, review, None).unwrap();
+        let prepare_spawns = super::super::git::test_spawn_count();
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        let slow_preview = preview(&git, &request).unwrap();
+        assert!(prepare(&git, slow_preview, None).is_ok(),
+            "undo prepare must finish at 200 ms per Git spawn");
+        let timeout_review = preview(&git, &request).unwrap();
+        super::super::git::set_test_spawn_cost(Duration::from_secs(2));
+        assert!(matches!(prepare(&git, timeout_review, None), Err(DeliveryChangeOutcome::Limited)),
+            "an exhausted budget must be the typed slow outcome");
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        super::super::git::reset_test_spawn_count();
+        let outcome = publish(&git, prepared);
+        let publish_spawns = super::super::git::test_spawn_count();
+        eprintln!("undo prepare spawns: {prepare_spawns} publish spawns: {publish_spawns}");
+        assert!(matches!(outcome, DeliveryChangeOutcome::Recorded { .. }), "{outcome:?}");
+        assert!(prepare_spawns > 0 && prepare_spawns <= 48, "undo prepare spawn count grew: {prepare_spawns}");
+        assert!(publish_spawns > 0 && publish_spawns <= 51, "undo publish spawn count grew: {publish_spawns}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

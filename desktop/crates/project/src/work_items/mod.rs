@@ -30,6 +30,7 @@ mod panel_preview;
 mod panel_third;
 pub mod policy;
 pub mod store;
+mod situation;
 pub mod transport;
 
 #[cfg(test)]
@@ -48,11 +49,14 @@ pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_com
 pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
 #[cfg(feature = "test-support")]
 pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
+#[cfg(any(test, feature = "test-support"))]
+pub use action::test_sha256;
 pub use action::{
-    ActionError, ActionResult, RecordOutcome, Recovery, RecoveryArchive, RecoveryArchiveFile,
-    RestoreConflict, RestoreOutcome, SavedSnapshot, Writer, keep_recovery_archive, record_current,
-    record_saved, recover, recovery_archives, restore_recovery_archive, snapshot_saved,
-    unfinished_action, unrecorded_changes,
+    ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
+    RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
+    discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
+    recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+    unrecorded_changes, try_unrecorded_changes,
 };
 pub use actor::{Actor, ActorKind, actor_of_commit, append_trailers, attributed_message};
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
@@ -64,12 +68,15 @@ pub use deliver::{Confirm, Delivery, History, deliver_goal};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};
+#[cfg(feature = "test-support")]
+pub use git::{test_spawn_count as test_git_spawn_count, reset_test_spawn_count as test_reset_git_spawn_count};
 pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;
 pub use panel_definition::MAX_VOLUME_MM3;
 pub use store::{Confirmed, CreateDraft, Created, Discovery, Edited, Found, StoreError, WorkItems};
 pub use panel_goal::{GoalClosed, close_goal};
+pub use situation::{Action, FileName, PageError, RefusalReason, Situation};
 pub use transport::{Publish, PublishReport};
 
 /// Why a Work Items operation was refused.

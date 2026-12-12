@@ -6,15 +6,17 @@
 //! read-only until the person clicks **Record now**; the record worker re-reads the list right
 //! before recording, so no path is accepted from the page or from an older refresh.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use intcad_project::work_items::{
-    Git, Lock, Presence, Recovery, RecoveryArchive, RestoreConflict, RestoreOutcome, WorkItems,
+use intcad_project::work_items::{RefusalReason,
+    DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
+    RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
-    unrecorded_changes,
+    try_unrecorded_changes,
 };
 
 use crate::SolveApp;
@@ -32,7 +34,7 @@ pub struct InspectEntry {
 #[derive(Clone, Debug, Serialize)]
 pub struct LockNotice {
     pub pid: Option<u32>,
-    pub error: Option<String>,
+    pub error: Option<PageError>,
 }
 
 /// What an interrupted checked-out publication left for the person to see.
@@ -50,6 +52,118 @@ pub struct RecoveryNotice {
     pub undone: bool,
 }
 
+/// An interrupted publication recovery running on a worker, so the owner never blocks on Git.
+pub struct RecoveryRun {
+    root: PathBuf,
+    result: std::sync::mpsc::Receiver<RecoveryReply>,
+}
+
+struct RecoveryReply {
+    root: PathBuf,
+    result: Result<Vec<Recovery>, PageError>,
+}
+
+/// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
+pub struct InspectRun {
+    root: PathBuf,
+    started: std::time::Instant,
+    ctx: egui::Context,
+    result: std::sync::mpsc::Receiver<InspectReply>,
+}
+
+struct InspectReply {
+    root: PathBuf,
+    paths: Vec<String>,
+    result: Result<Vec<InspectEntry>, PageError>,
+}
+
+/// The lock Recover action proving and retiring a writer marker on a worker.
+pub struct LockRun {
+    root: PathBuf,
+    result: std::sync::mpsc::Receiver<LockReply>,
+}
+
+struct LockReply {
+    root: PathBuf,
+    result: Result<Vec<Recovery>, PageError>,
+}
+
+#[cfg(feature = "test-support")]
+static TEST_RECOVERY_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Host tests: outcomes a recovery worker returns for a checkout instead of reading a journal.
+#[cfg(feature = "test-support")]
+static TEST_RECOVERY_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_set_recovery_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
+    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").insert(root.to_owned(), outcomes);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_recovery_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
+    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").remove(root)
+}
+
+/// Host tests: outcomes a lock-recovery worker returns for a checkout.
+#[cfg(feature = "test-support")]
+static TEST_LOCK_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_set_lock_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
+    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").insert(root.to_owned(), outcomes);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_lock_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
+    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").remove(root)
+}
+
+#[cfg(feature = "test-support")]
+static TEST_INSPECT_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_inspect_gate() -> std::sync::mpsc::Sender<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    TEST_INSPECT_GATES.lock().expect("test inspect gates").push(receive);
+    send
+}
+
+#[cfg(feature = "test-support")]
+fn take_inspect_gate() -> Option<std::sync::mpsc::Receiver<()>> {
+    TEST_INSPECT_GATES.lock().expect("test inspect gates").pop()
+}
+
+/// Host tests: make the next recovery worker stop with an error instead of reading a journal.
+#[cfg(feature = "test-support")]
+static TEST_FAIL_NEXT_RECOVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_fail_next() {
+    TEST_FAIL_NEXT_RECOVERY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_failure() -> bool {
+    TEST_FAIL_NEXT_RECOVERY.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_gate() -> std::sync::mpsc::Sender<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    TEST_RECOVERY_GATES.lock().expect("test recovery gates").push(receive);
+    send
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_gate() -> Option<std::sync::mpsc::Receiver<()>> {
+    TEST_RECOVERY_GATES.lock().expect("test recovery gates").pop()
+}
+
 /// The saved changes banner, read once per project open or panel refresh.
 #[derive(Default)]
 pub struct State {
@@ -61,8 +175,12 @@ pub struct State {
     pub archives: Vec<RecoveryArchive>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
     pub restore_confirm: Option<Vec<RestoreConflict>>,
+    /// An unfinished delivery waiting for the person's explicit discard confirmation.
+    pub discard_confirm: Option<DiscardConfirmation>,
     pub inspect: Option<Vec<InspectEntry>>,
-    pub error: Option<String>,
+    pub error: Option<PageError>,
+    /// Late worker errors kept with the checkout that admitted the work, never shown on another.
+    pub(crate) owner_errors: BTreeMap<PathBuf, PageError>,
     /// A live or interrupted writer lock the page must show with its **Recover** action.
     pub lock: Option<LockNotice>,
     /// A checked-out publication this scan finished or restored.
@@ -75,20 +193,71 @@ pub struct State {
     pub wait: Option<RecoveryWait>,
     /// The signed-in Recover anyway action asked to run despite the writer.
     pub(crate) force_recovery: bool,
+    /// Every root with at least one design open in this window. A close/reopen is a new open.
+    pub(crate) open_roots: BTreeSet<PathBuf>,
+    /// Roots whose one automatic project-open recovery is still available.
+    pub(crate) project_open: BTreeSet<PathBuf>,
+    /// Roots whose admitted write or explicit recovery waits for the first real scan.
+    pub(crate) pending_recovery: BTreeSet<PathBuf>,
+    /// The page's Recover action after an incomplete publication, running on a worker.
+    pub recovering: Option<RecoveryRun>,
+    /// The page's Inspect action, reading the reported blobs on a worker.
+    pub inspecting: Option<InspectRun>,
+    /// The page's lock Recover action, proving and retiring a writer marker on a worker.
+    pub locking: Option<LockRun>,
     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
     #[cfg(feature = "test-support")]
     pub test_recovery: Option<Vec<Recovery>>,
 }
 
-/// Read the banner again after a save recorded, a recovery ran, or the project changed.
+/// Read the banner again after a save recorded, a recovery ran, or the project changed. A
+/// data-changing event invalidates the pending decisions its scan produced.
 pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.restore_confirm = None;
+    app.tickets.work_items_record.discard_confirm = None;
+}
+
+/// A write that ran on `root` may have left a journal. Its first real rescan of that root may
+/// resolve it; a deferred scan or another root must not consume this admission.
+pub fn changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
+    changed(app);
+    app.tickets.work_items_record.pending_recovery.insert(root.to_owned());
+}
+
+/// Read the banner again for a read retry or panel refresh. This is not a write: pending
+/// restore/discard decisions stay visible, and recovery is not admitted by the rescan.
+pub fn refresh(app: &mut SolveApp) {
+    app.tickets.work_items_record.scanned = None;
+    app.tickets.work_items_record.inspect = None;
+}
+
+/// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
+/// transient no-snapshot frame are not opens; closing every design of a root and opening it later
+/// is. Also drops stale write admissions when their root closes.
+fn sync_open_roots(app: &mut SolveApp) {
+    let roots: BTreeSet<PathBuf> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| session.path.as_deref())
+        .filter_map(|path| intcad_project::project::Project::locate(std::path::Path::new(path)))
+        .collect();
+    let state = &mut app.tickets.work_items_record;
+    let closed: Vec<PathBuf> = state.open_roots.difference(&roots).cloned().collect();
+    for root in closed {
+        state.project_open.remove(&root);
+        state.pending_recovery.remove(&root);
+    }
+    let opened: Vec<PathBuf> = roots.difference(&state.open_roots).cloned().collect();
+    for root in opened {
+        state.project_open.insert(root);
+    }
+    state.open_roots = roots;
 }
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
 pub fn tick(app: &mut SolveApp) {
+    sync_open_roots(app);
+    poll_background(app);
     if app.tickets.work_items.snapshot().is_none() {
         clear(&mut app.tickets.work_items_record);
         return;
@@ -113,6 +282,18 @@ pub fn tick(app: &mut SolveApp) {
             state.wait = None;
             return;
         }
+        // A banner scan must not run beside an Inspect or recovery worker that is replacing or
+        // reading the same files. Its completion clears `scanned` and the next frame reads again.
+        let same_root = |worker_root: &std::path::Path| {
+            intcad_project::path::relative_within(worker_root, root.as_path()).is_some()
+                || intcad_project::path::relative_within(root.as_path(), worker_root).is_some()
+        };
+        if state.recovering.as_ref().is_some_and(|run| same_root(&run.root))
+            || state.inspecting.as_ref().is_some_and(|run| same_root(&run.root))
+            || state.locking.as_ref().is_some_and(|run| same_root(&run.root))
+        {
+            return;
+        }
     }
     // A save, record job or file load in this checkout may still write the files recovery would
     // replace. Defer the due scan; the next frame retries once the writer settles.
@@ -135,10 +316,13 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.deferred_since = None;
     app.tickets.work_items_record.wait = None;
     app.tickets.work_items_record.force_recovery = false;
+    // This is a real scan attempt: the automatic project-open admission is consumed even if the
+    // store cannot be opened. A write admission survives until a successful scan of its root.
+    let project_open = app.tickets.work_items_record.project_open.remove(root.as_path());
+    let pending_recovery = app.tickets.work_items_record.pending_recovery.contains(root.as_path());
     app.tickets.work_items_record.scanned = Some(key);
-    // A rescan, including a project/root change with the same archive id, invalidates a
-    // confirmation whose digests came from the previous scan.
-    app.tickets.work_items_record.restore_confirm = None;
+    // A read rescan keeps pending restore/discard decisions. They are cleared only when the
+    // scan is invalidated by a write or a project change, and are revalidated below otherwise.
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.manual.clear();
     app.tickets.work_items_record.error = None;
@@ -146,13 +330,27 @@ pub fn tick(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_record;
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
-        Err(_) => {
+        Err(error) => {
             state.paths.clear();
+            state.error = Some(PageError::of_store_read(&error));
             return;
         }
     };
+    state.pending_recovery.remove(root.as_path());
+    let admitted = project_open || pending_recovery;
     let git = store.git();
-    let journals = journal_exists(git);
+    let (journals, journal_error) = match journal_exists(git) {
+        Ok(found) => (found, None),
+        Err(error) => (false, Some(PageError::new(
+            Situation::Unknown,
+            format!("the saved-changes journal could not be read: {error}"),
+        ))),
+    };
+    if let Some(error) = journal_error.as_ref() {
+        state.error = Some(error.clone());
+    }
+    // Only an automatic project open, an admitted write of this root, or an explicit recovery
+    // may resolve an interrupted journal. Read scans do not.
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
@@ -162,21 +360,34 @@ pub fn tick(app: &mut SolveApp) {
         Ok(Presence::Stale { pid }) => {
             if journals {
                 Some(LockNotice { pid, error: None })
-            } else {
+            } else if let Some(error) = journal_error.clone() {
+                // An unread journal directory is a read failure, not proof that there is no
+                // journal. Recovery must not run over a state the page could not read.
+                Some(LockNotice { pid, error: Some(error) })
+            } else if admitted {
                 match store.recover() {
                     Ok(_) => None,
                     Err(error) => {
-                        state.error = Some(error.to_string());
-                        Some(LockNotice { pid, error: Some(error.to_string()) })
+                        let error = PageError::of_store(&error);
+                        state.error = Some(error.clone());
+                        Some(LockNotice { pid, error: Some(error) })
                     }
                 }
+            } else {
+                // A stale marker found by a later scan is shown for explicit recovery.
+                Some(LockNotice { pid, error: None })
             }
         }
         Err(error) => {
-            state.error = Some(error.to_string());
-            Some(LockNotice { pid: None, error: Some(error.to_string()) })
+            let error = PageError::new(Situation::Busy, error.to_string());
+            state.error = Some(error.clone());
+            Some(LockNotice { pid: None, error: Some(error) })
         }
     };
+    if lock.is_none() && journals && !admitted {
+        // A journal without a marker still needs the person's explicit Recover after a read.
+        lock = Some(LockNotice { pid: None, error: None });
+    }
     #[cfg(feature = "test-support")]
     let injected = state.test_recovery.take();
     #[cfg(not(feature = "test-support"))]
@@ -187,16 +398,17 @@ pub fn tick(app: &mut SolveApp) {
     // a second record for the person to make. With no journal this only reads a directory.
     let recovered = if let Some(outcomes) = injected {
         outcomes
-    } else if journals {
+    } else if journals && admitted {
         match store.recover() {
             Ok(outcomes) => {
                 lock = None;
                 outcomes
             }
             Err(error) => {
-                state.error = Some(error.to_string());
+                let error = PageError::of_store(&error);
+                state.error = Some(error.clone());
                 if let Some(notice) = lock.as_mut() {
-                    notice.error = Some(error.to_string());
+                    notice.error = Some(error);
                 }
                 Vec::new()
             }
@@ -204,34 +416,59 @@ pub fn tick(app: &mut SolveApp) {
     } else {
         Vec::new()
     };
+    if !recovered.is_empty() {
+        app.tickets.work_items.clear_recovery_holds(&root);
+    }
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
     state.recovered = notice;
     state.manual.extend(recovery_directories(git));
     state.manual.sort();
     state.manual.dedup();
-    state.archives = recovery_archives(git).unwrap_or_default();
-    if state.restore_confirm.as_ref().is_some_and(|files| {
-        files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
-    }) {
-        state.restore_confirm = None;
+    match recovery_archives(git) {
+        Ok(archives) => {
+            state.archives = archives;
+            if state.restore_confirm.as_ref().is_some_and(|files| {
+                files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+            }) {
+                state.restore_confirm = None;
+            }
+            if state.discard_confirm.as_ref().is_some_and(|confirm| {
+                !state.archives.iter().any(|archive| archive.action == confirm.action)
+            }) {
+                state.discard_confirm = None;
+            }
+        }
+        Err(error) => {
+            // An unread archive area is a read failure; it proves neither an empty list nor that
+            // a pending decision is stale, so keep both prompts and the last verified archives.
+            state.error.get_or_insert_with(|| PageError::of_action_read(&error));
+        }
     }
-    state.paths = unrecorded_changes(git);
+    state.paths = match try_unrecorded_changes(git) {
+        Ok(paths) => paths,
+        Err(error) => {
+            // A failed status or HEAD read is a typed read failure, never an empty banner.
+            state.error.get_or_insert_with(|| PageError::of_git_read(&error));
+            Vec::new()
+        }
+    };
     if !reload_paths.is_empty() {
-        app.tickets.reload_paths = Some(reload_paths);
+        crate::tickets::queue_reload_paths(app, &root, reload_paths);
     }
 }
 
 /// Whether an unfinished action journal waits for recovery. Reading it must not create the
-/// private state directories (a plain project open stays read-only).
-fn journal_exists(git: &Git) -> bool {
+/// private state directories (a plain project open stays read-only). A directory this cannot
+/// read is an error, never proof that no journal exists.
+fn journal_exists(git: &Git) -> Result<bool, std::io::Error> {
     let directory = git.git_dir().join("intcad-work-items").join("journal");
     match std::fs::read_dir(directory) {
-        Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
+        Ok(entries) => Ok(entries.filter_map(Result::ok).any(|entry| {
             entry.path().extension().is_some_and(|extension| extension == "json")
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
+        })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -258,6 +495,20 @@ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Opt
     ((notice.completed || notice.undone).then_some(notice), reload_paths)
 }
 
+/// The installed design paths in recovery outcomes, so a late recovery for another checkout can
+/// still queue its reload without touching the current banner.
+pub(crate) fn recovery_reload_paths(outcomes: &[Recovery]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            Recovery::PublicationCompleted { paths: installed, .. }
+            | Recovery::PublicationRestored { paths: installed, .. } => paths.extend(installed.clone()),
+            _ => {}
+        }
+    }
+    paths
+}
+
 fn clear(state: &mut State) {
     state.scanned = None;
     state.recovered = None;
@@ -268,8 +519,10 @@ fn clear(state: &mut State) {
     state.manual.clear();
     state.archives.clear();
     state.restore_confirm = None;
+    state.discard_confirm = None;
     state.inspect = None;
     state.error = None;
+    state.owner_errors.clear();
     state.lock = None;
 }
 
@@ -291,16 +544,21 @@ fn recovery_directories(git: &Git) -> Vec<String> {
 /// The banner and the last record status, as `TicketsState` in host.ts reads them.
 pub fn page(app: &SolveApp) -> Value {
     let state = &app.tickets.work_items_record;
+    let active_error = state.error.clone().or_else(|| {
+        app.tickets.root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
+    });
     json!({
         "paths": state.paths,
         "manual": state.manual,
         "inspect": state.inspect,
-        "error": state.error,
+        "error": active_error,
         "lock": state.lock,
         "recovered": state.recovered,
         "recoveryWait": state.wait,
+        "recoveryRunning": state.recovering.is_some() || state.inspecting.is_some() || state.locking.is_some(),
         "recoveryArchives": state.archives,
         "restoreConfirm": state.restore_confirm,
+        "discardConfirm": state.discard_confirm,
     })
 }
 
@@ -308,45 +566,104 @@ pub fn page(app: &SolveApp) -> Value {
 /// `engine.execute`, the Assistant, the control channel or MCP. Every one requires the same
 /// signed-in native host as a Work Items comment (`workItemsCanComment`): the account port is
 /// installed and the host carries a non-empty account. The page supplies no identity.
-pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
+pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
     let context = action.get("context").and_then(Value::as_str).unwrap_or_default();
     if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
         return Err("the Work Items selection is no longer current".into());
     }
+    app.tickets.work_items_record.error = None;
     if !crate::save_job::panel_write_allowed(app) {
         let error = if kind == "ticket_work_items_lock_recover" {
-            "sign in to recover Work Items writes".to_string()
+            "sign in to recover Work Items writes"
         } else {
-            "sign in to record saved Work Items changes".to_string()
+            "sign in to record saved Work Items changes"
         };
+        let error = PageError::refused(RefusalReason::SignIn, error);
         app.tickets.work_items_record.error = Some(error.clone());
-        return Err(error);
+        return Err(error.details().to_string());
+    }
+    let owner_gated = matches!(
+        kind,
+        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+            | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
+            | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
+    );
+    if owner_gated && owner_operation_busy(app) {
+        let error = owner_wait();
+        app.tickets.work_items_record.error = Some(error.clone());
+        return Err(error.details().to_string());
+    }
+    let save_gated = matches!(
+        kind,
+        "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
+    );
+    if save_gated
+        && let Some(root) = crate::tickets::root(app)
+        && let Some(error) = save_or_edit_busy(app, &root)
+    {
+        app.tickets.work_items_record.error = Some(error.clone());
+        return Err(error.details().to_string());
     }
     let result = match kind {
         "ticket_work_items_recovery_force" => force_recovery(app),
-        "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep" => {
-            recovery_archive(app, kind, &action)
-        }
+        "ticket_work_items_recovery_restore"
+        | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => recovery_archive(app, kind, &action),
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app),
-        "ticket_work_items_record_now" => crate::save_job::record_now(app),
-        "ticket_work_items_record_inspect" => inspect(app),
-        "ticket_work_items_lock_recover" => recover_lock(app),
-        _ => Err(format!("unknown Work Items record action {kind}")),
+        "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::TryAgain, message)),
+        "ticket_work_items_record_inspect" => inspect(app, ctx),
+        "ticket_work_items_recovery_run" => recovery_now(app, ctx),
+        "ticket_work_items_lock_recover" => recover_lock(app, ctx),
+        _ => Err(PageError::refused(RefusalReason::Unspecified, format!("unknown Work Items record action {kind}"))),
     };
-    if let Err(error) = &result {
-        // The page has no request/response channel for these routes; the banner's error line is
-        // the one place a native refusal can be read.
-        app.tickets.work_items_record.error = Some(error.clone());
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // The page has no request/response channel for these routes; the banner's error line
+            // is the one place a native refusal can be read.
+            app.tickets.work_items_record.error = Some(error.clone());
+            Err(error.details().to_string())
+        }
     }
-    result
 }
 
-/// Restore a saved adoption archive, or keep the work-tree bytes and retire it. A design open
-/// with unsaved edits refuses Restore through the same window guard as delivery.
-fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let id = action.get("action").and_then(Value::as_str).ok_or("no recovery archive")?;
-    let git = Git::open(&root).map_err(|error| error.to_string())?;
+/// Restore a saved adoption archive, keep the work-tree bytes, or discard an unfinished delivery.
+/// A design open with unsaved edits refuses every write through the same window guard as delivery.
+fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    let id = action.get("action").and_then(Value::as_str)
+        .ok_or_else(|| PageError::refused(RefusalReason::NothingToRecover, "no recovery archive"))?;
+    let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
+    let live_guard = || -> Result<(), (RefusalReason, String)> {
+        if crate::save_job::save_in_progress_within(app, &root)
+            || app.save_record.busy()
+            || app.file_load.busy_paths().any(|path| {
+                intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+            })
+        {
+            return Err((RefusalReason::WaitForSave, crate::i18n::format_reading("ui.work_items_session_busy", &[])));
+        }
+        let archives = recovery_archives(&git)
+            .map_err(|error| (RefusalReason::TryAgain, error.to_string()))?;
+        let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
+            return Err((RefusalReason::ItemNoLongerListed, "the recovery archive is no longer current".into()));
+        };
+        for file in &archive.files {
+            let path = root.join(&file.path);
+            if crate::documents::open_sessions(app).iter().any(|session| {
+                session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
+                    && session.is_dirty()
+            }) {
+                let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
+                return Err((RefusalReason::SaveOrDiscardChanges, crate::i18n::format_reading(
+                    "ui.work_items_session_dirty",
+                    &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
+                )));
+            }
+        }
+        Ok(())
+    };
     if kind == "ticket_work_items_recovery_restore" {
         let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
         let expected = action.get("currentSha256").and_then(Value::as_object).map(|pins| {
@@ -354,40 +671,16 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                 Some((path.clone(), value.as_str().map(str::to_string)))
             }).collect::<std::collections::BTreeMap<_, _>>()
         });
-        let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || {
-            if crate::save_job::save_in_progress_within(app, &root)
-                || app.save_record.busy()
-                || app.file_load.busy_paths().any(|path| {
-                    intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
-                })
-            {
-                return Err(crate::i18n::format_reading("ui.work_items_session_busy", &[]));
-            }
-            let archives = recovery_archives(&git).map_err(|error| error.to_string())?;
-            let Some(archive) = archives.iter().find(|archive| archive.action == id) else {
-                return Err("the recovery archive is no longer current".into());
-            };
-            for file in &archive.files {
-                let path = root.join(&file.path);
-                if crate::documents::open_sessions(app).iter().any(|session| {
-                    session.path.as_deref().is_some_and(|open| crate::documents::same_path(open, &path.to_string_lossy()))
-                        && session.is_dirty()
-                }) {
-                    let relative = intcad_project::path::relative_within(&path, &root).unwrap_or(path);
-                    return Err(crate::i18n::format_reading(
-                        "ui.work_items_session_dirty",
-                        &[("path", &format!("\u{2068}{}\u{2069}", relative.display()))],
-                    ));
-                }
-            }
-            Ok(())
-        }).map_err(|error| error.to_string())?;
+        let outcome = restore_recovery_archive(&git, id, confirm, expected.as_ref(), || live_guard())
+            .map_err(|error| PageError::of_action(&error))?;
         match outcome {
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
-                app.tickets.work_items_record.error = Some(
-                    "The current file differs from the archive's base. Confirm replacing it with the saved version.".into(),
+                let error = PageError::refused(
+                    RefusalReason::ConfirmReplacement,
+                    "The current file differs from the archive's base. Confirm replacing it with the saved version.",
                 );
+                app.tickets.work_items_record.error = Some(error.clone());
                 return Ok(());
             }
             RestoreOutcome::Restored { paths } => {
@@ -399,21 +692,161 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
                 }
             }
         }
+    } else if kind == "ticket_work_items_recovery_discard" {
+        let confirm = action.get("confirm").and_then(Value::as_bool) == Some(true);
+        let outcome = discard_publication_archive(&git, id, confirm, || live_guard())
+            .map_err(|error| PageError::of_action(&error))?;
+        match outcome {
+            DiscardOutcome::ConfirmationRequired { action, paths } => {
+                app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
+                return Ok(());
+            }
+            DiscardOutcome::Discarded { .. } => {
+                app.tickets.work_items_record.discard_confirm = None;
+            }
+        }
     } else {
-        keep_recovery_archive(&git, id).map_err(|error| error.to_string())?;
+        keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
-    changed(app);
+    changed_for_root(app, &root);
     tick(app);
     Ok(())
 }
 
+/// The page's Recover action after an incomplete publication: run recovery now and clear the
+/// earlier hold once the journal is gone or archived. Recovery runs on a worker; its result is
+/// reconciled on a later frame even if the page is closed.
+fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_project::work_items::PageError> {
+    use intcad_project::work_items::PageError;
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(intcad_project::work_items::RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    if app.tickets.work_items_record.recovering.is_some() {
+        return Err(PageError::refused(
+            intcad_project::work_items::RefusalReason::WaitForOperation,
+            "recovery is already running",
+        ));
+    }
+    let (send, result) = std::sync::mpsc::channel();
+    #[cfg(feature = "test-support")]
+    let gate = take_test_gate();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new().name("work-item-recovery".into()).spawn({
+        let root = root.clone();
+        move || {
+            #[cfg(feature = "test-support")]
+            if let Some(gate) = gate { let _ = gate.recv(); }
+            #[cfg(feature = "test-support")]
+            if take_test_failure() {
+                let _ = send.send(RecoveryReply { root, result: Err(PageError::incomplete("the recovery worker stopped")) });
+                repaint.request_repaint();
+                return;
+            }
+            #[cfg(feature = "test-support")]
+            let injected = take_test_recovery_outcomes(&root);
+            #[cfg(not(feature = "test-support"))]
+            let injected: Option<Vec<Recovery>> = None;
+            let result = if let Some(outcomes) = injected {
+                Ok(outcomes)
+            } else {
+                WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
+                    .map_err(|error| PageError::of_store(&error))
+                    .and_then(|store| intcad_project::work_items::recover(store.git())
+                        .map_err(|error| PageError::of_action(&error)))
+            };
+            let _ = send.send(RecoveryReply { root, result });
+            repaint.request_repaint();
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result });
+            app.tickets.work_items_record.error = None;
+            changed_for_root(app, &root);
+            Ok(())
+        }
+        Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
+    }
+}
+
+/// Take a finished recovery result on the owner. Holds are cleared for the recovered checkout
+/// even when the page has moved on; banner state is applied only to the current checkout.
+pub(crate) fn poll_recovery(app: &mut SolveApp) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(run) = app.tickets.work_items_record.recovering.as_ref() else { return };
+    let reply = match run.result.try_recv() {
+        Ok(reply) => reply,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => RecoveryReply {
+            root: run.root.clone(),
+            result: Err(PageError::incomplete("the recovery worker stopped")),
+        },
+    };
+    app.tickets.work_items_record.recovering = None;
+    let current = crate::tickets::root(app);
+    match reply.result {
+        Ok(outcomes) => {
+            // Proven success: only this checkout's holds may be released.
+            app.tickets.work_items.clear_recovery_holds(&reply.root);
+            // Installed paths belong to the checkout that admitted the recovery, even when the
+            // page has moved to another project.
+            let reload_paths = recovery_reload_paths(&outcomes);
+            if !reload_paths.is_empty() {
+                crate::tickets::queue_reload_paths(app, &reply.root, reload_paths);
+            }
+            if current.as_deref() != Some(reply.root.as_path()) {
+                // Do not reread or rewrite the current project's banner for another checkout.
+                return;
+            }
+            let state = &mut app.tickets.work_items_record;
+            state.error = None;
+            let (notice, _) = apply_recovery(state, outcomes);
+            state.recovered = notice;
+            changed_for_root(app, &reply.root);
+        }
+        Err(error) => {
+            // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
+            // to its checkout, never to the project now on screen. Keep the failure visible
+            // instead of letting the next scan erase it.
+            if current.as_deref() == Some(reply.root.as_path()) {
+                let key = scanned_key(app, &reply.root);
+                let state = &mut app.tickets.work_items_record;
+                state.error = Some(error);
+                state.scanned = Some(key);
+            } else {
+                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+            }
+        }
+    }
+}
+
+/// Host test: start the page's recovery worker directly, without the page's dispatch invalidation.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn test_start_recovery(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    recovery_now(app, ctx).map_err(|error| error.details().to_string())
+}
+
+/// Host test: start the page's lock-recovery worker directly.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn test_start_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    recover_lock(app, ctx).map_err(|error| error.details().to_string())
+}
+
+/// Host test: age the running Inspect job past its deadline.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn test_age_inspect(app: &mut SolveApp) {
+    if let Some(run) = app.tickets.work_items_record.inspecting.as_mut() {
+        run.started = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    }
+}
+
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
-fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
+fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
     let waited = app.tickets.work_items_record.deferred_since
         .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30));
     if !waited {
-        return Err("Recovery has not waited 30 seconds for the save or file load".into());
+        return Err(PageError::refused(RefusalReason::WaitForSave, "Recovery has not waited 30 seconds for the save or file load"));
     }
     if crate::save_job::save_in_progress_within(app, &root)
         || app.save_record.busy()
@@ -423,68 +856,327 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), String> {
     {
         app.tickets.work_items_record.force_recovery = true;
     }
-    changed(app);
+    changed_for_root(app, &root);
     tick(app);
     Ok(())
 }
 
 /// The page's **Recover** action for the writer-lock banner. `recover` takes the guard and proves
-/// the marker stale under it; a live writer's lock is refused, never retired.
-fn recover_lock(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
-    if let Err(error) = store.recover() {
-        let message = error.to_string();
-        app.tickets.work_items_record.error = Some(message.clone());
-        changed(app);
-        tick(app);
-        return Err(message);
+/// the marker stale under it; a live writer's lock is refused, never retired. It runs on a worker.
+fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    if app.tickets.work_items_record.locking.is_some() {
+        return Err(owner_wait());
     }
-    changed(app);
-    tick(app);
-    Ok(())
+    let (send, result) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new().name("work-item-lock-recovery".into()).spawn({
+        let root = root.clone();
+        move || {
+            #[cfg(feature = "test-support")]
+            let injected = take_test_lock_outcomes(&root);
+            #[cfg(not(feature = "test-support"))]
+            let injected: Option<Vec<Recovery>> = None;
+            let result = if let Some(outcomes) = injected {
+                Ok(outcomes)
+            } else {
+                WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
+                    .map_err(|error| PageError::of_store(&error))
+                    .and_then(|store| intcad_project::work_items::recover(store.git())
+                        .map_err(|error| PageError::of_action(&error)))
+            };
+            let _ = send.send(LockReply { root, result });
+            repaint.request_repaint();
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            app.tickets.work_items_record.locking = Some(LockRun { root, result });
+            app.tickets.work_items_record.error = None;
+            Ok(())
+        }
+        Err(error) => Err(PageError::unknown(format!("the lock recovery worker could not start: {error}"))),
+    }
+}
+
+/// Take a finished lock-recovery result on the owner.
+fn poll_lock(app: &mut SolveApp) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(run) = app.tickets.work_items_record.locking.as_ref() else { return };
+    let reply = match run.result.try_recv() {
+        Ok(reply) => reply,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => LockReply {
+            root: run.root.clone(),
+            result: Err(PageError::incomplete("the lock recovery worker stopped")),
+        },
+    };
+    app.tickets.work_items_record.locking = None;
+    let current = crate::tickets::root(app);
+    match reply.result {
+        Ok(outcomes) => {
+            if current.as_deref() != Some(reply.root.as_path()) {
+                // A proven recovery for another checkout releases only its holds and keeps its
+                // installed files queued there; the current banner is untouched.
+                app.tickets.work_items.clear_recovery_holds(&reply.root);
+                let paths = recovery_reload_paths(&outcomes);
+                if !paths.is_empty() {
+                    crate::tickets::queue_reload_paths(app, &reply.root, paths);
+                }
+                return;
+            }
+            app.tickets.work_items.clear_recovery_holds(&reply.root);
+            let state = &mut app.tickets.work_items_record;
+            state.error = None;
+            let (notice, paths) = apply_recovery(state, outcomes);
+            state.recovered = notice;
+            if !paths.is_empty() {
+                crate::tickets::queue_reload_paths(app, &reply.root, paths);
+            }
+            changed_for_root(app, &reply.root);
+        }
+        Err(error) => {
+            if current.as_deref() == Some(reply.root.as_path()) {
+                let key = scanned_key(app, &reply.root);
+                let state = &mut app.tickets.work_items_record;
+                state.error = Some(error);
+                state.scanned = Some(key);
+            } else {
+                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+            }
+        }
+    }
 }
 
 /// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
 /// reread the banner, then show each path's committed and current blob. No object is written: the
-/// current bytes are hashed without `-w`.
-fn inspect(app: &mut SolveApp) -> Result<(), String> {
-    let root = crate::tickets::root(app).ok_or("the open design is not in a project")?;
-    let store = WorkItems::open(&root).map_err(|error| error.to_string())?;
-    let git = store.git();
-    // Recovery may turn an unfinished journal into "saved changes not recorded"; the rescan must
-    // happen before the path list is read, or Inspect would act on a stale, empty banner.
-    if journal_exists(git) {
-        store.recover().map_err(|error| error.to_string())?;
-        changed(app);
-        tick(app);
+/// current bytes are hashed without `-w`. All of it runs on a worker.
+fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    if app.tickets.work_items_record.inspecting.is_some() {
+        return Err(owner_wait());
     }
     let paths = app.tickets.work_items_record.paths.clone();
     if paths.is_empty() {
         return Ok(());
     }
-    let branch = git.branch().map_err(|error| error.to_string())?;
-    let base = git
-        .resolve(&format!("refs/heads/{branch}"))
-        .map_err(|error| error.to_string())?;
-    let mut entries = Vec::with_capacity(paths.len());
-    for path in paths {
-        let base = git.blob(&base, &path).ok().flatten().and_then(|bytes| hash_bytes(git, &bytes));
-        let current = std::fs::read(root.join(&path)).ok().and_then(|bytes| hash_bytes(git, &bytes));
-        entries.push(InspectEntry { path, base, current });
+    let (send, result) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    #[cfg(feature = "test-support")]
+    let gate = take_inspect_gate();
+    let spawned = std::thread::Builder::new().name("work-item-inspect".into()).spawn({
+        let root = root.clone();
+        move || {
+            #[cfg(feature = "test-support")]
+            if let Some(gate) = gate { let _ = gate.recv(); }
+            let reply = inspect_paths(&root, paths);
+            let _ = send.send(reply);
+            repaint.request_repaint();
+        }
+    });
+    match spawned {
+        Ok(_) => {
+            app.tickets.work_items_record.inspecting = Some(InspectRun {
+                root, started: std::time::Instant::now(), ctx: ctx.clone(), result,
+            });
+            app.tickets.work_items_record.error = None;
+            Ok(())
+        }
+        Err(error) => Err(PageError::unknown(format!("the inspect worker could not start: {error}"))),
     }
-    app.tickets.work_items_record.inspect = Some(entries);
-    Ok(())
+}
+
+/// How long a read-only Inspect may hold the owner before its slot is released with a typed error.
+const INSPECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+/// The bounded handle for the worker's read-only store opening and Git reads.
+const BACKGROUND_READ_COMMANDS: usize = 2048;
+const BACKGROUND_READ_SECONDS: u64 = 60;
+
+/// One worker's read-only Inspect: list what is still unrecorded and show each path's base and
+/// current blob. An unfinished journal is refused, never resolved by this read-only action.
+fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
+    let work = || -> Result<(Vec<String>, Vec<InspectEntry>), PageError> {
+        let store = WorkItems::open_bounded(
+            root,
+            std::time::Instant::now() + std::time::Duration::from_secs(BACKGROUND_READ_SECONDS),
+            BACKGROUND_READ_COMMANDS,
+        )
+        .map_err(|error| PageError::of_store_read(&error))?;
+        let git = store.git();
+        match journal_exists(git) {
+            Ok(true) => return Err(PageError::refused(
+                RefusalReason::TryAgain,
+                "recover the unfinished saved change before inspecting the saved changes",
+            )),
+            Ok(false) => {}
+            Err(error) => return Err(PageError::new(
+                intcad_project::work_items::Situation::Unknown,
+                format!("the saved-changes journal could not be read: {error}"),
+            )),
+        }
+        let paths = try_unrecorded_changes(git).map_err(|error| PageError::of_git_read(&error))?;
+        if paths.is_empty() {
+            return Ok((paths, Vec::new()));
+        }
+        let branch = git.branch().map_err(|error| PageError::of_git_read(&error))?;
+        let base = git
+            .resolve(&format!("refs/heads/{branch}"))
+            .map_err(|error| PageError::of_git_read(&error))?;
+        let mut entries = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let base = match git.blob(&base, path).map_err(|error| PageError::of_git_read(&error))? {
+                Some(bytes) => Some(hash_bytes(git, &bytes)?),
+                None => None,
+            };
+            let current = match std::fs::read(root.join(path)) {
+                Ok(bytes) => Some(hash_bytes(git, &bytes)?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(PageError::new(
+                    intcad_project::work_items::Situation::Slow,
+                    format!("the saved file {path} could not be read: {error}"),
+                )),
+            };
+            entries.push(InspectEntry { path: path.clone(), base, current });
+        }
+        Ok((paths, entries))
+    };
+    match work() {
+        Ok((paths, entries)) => InspectReply { root: root.to_owned(), paths, result: Ok(entries) },
+        Err(error) => InspectReply { root: root.to_owned(), paths: Vec::new(), result: Err(error) },
+    }
+}
+
+/// Take a finished Inspect result on the owner, keyed by the checkout that asked.
+fn poll_inspect(app: &mut SolveApp) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(run) = app.tickets.work_items_record.inspecting.as_ref() else { return };
+    let root = run.root.clone();
+    if run.started.elapsed() >= INSPECT_DEADLINE {
+        app.tickets.work_items_record.inspecting = None;
+        let error = PageError::new(
+            intcad_project::work_items::Situation::Slow,
+            "reading the saved changes took too long; try again",
+        );
+        if crate::tickets::root(app).as_deref() == Some(root.as_path()) {
+            app.tickets.work_items_record.error = Some(error);
+        } else {
+            app.tickets.work_items_record.owner_errors.insert(root, error);
+        }
+        return;
+    }
+    let reply = match run.result.try_recv() {
+        Ok(reply) => reply,
+        Err(TryRecvError::Empty) => {
+            run.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        Err(TryRecvError::Disconnected) => InspectReply {
+            root,
+            paths: Vec::new(),
+            result: Err(PageError::incomplete("the inspect worker stopped")),
+        },
+    };
+    app.tickets.work_items_record.inspecting = None;
+    let current = crate::tickets::root(app);
+    let same_checkout = current.as_deref() == Some(reply.root.as_path());
+    match reply.result {
+        Ok(entries) if same_checkout => {
+            let shown = (!entries.is_empty()).then_some(entries);
+            let key = scanned_key(app, &reply.root);
+            let state = &mut app.tickets.work_items_record;
+            state.error = None;
+            state.paths = reply.paths;
+            state.inspect = shown;
+            // The worker already reread this checkout; do not rescan it on the next frame.
+            state.scanned = Some(key);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            if same_checkout {
+                app.tickets.work_items_record.error = Some(error);
+            } else {
+                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+            }
+        }
+    }
+}
+
+/// The key `tick` uses to decide whether the banner for a checkout was already read.
+fn scanned_key(app: &SolveApp, root: &std::path::Path) -> String {
+    format!("{}|{}", root.display(), app.session.path.as_deref().unwrap_or_default())
+}
+
+/// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+pub(crate) fn poll_background(app: &mut SolveApp) {
+    poll_recovery(app);
+    poll_inspect(app);
+    poll_lock(app);
+}
+
+/// The one owner-operation refusal shared by record, inspect, lock recovery and confirmation
+/// routes while a publication or recovery worker runs.
+fn owner_wait() -> PageError {
+    PageError::refused(RefusalReason::WaitForOperation, crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]))
+}
+
+/// Whether a publication or recovery worker currently owns the checkout.
+pub(crate) fn owner_operation_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.recovering.is_some()
+        || app.tickets.work_items_record.inspecting.is_some()
+        || app.tickets.work_items_record.locking.is_some()
+        || crate::tickets::work_items_publication_busy(app)
+}
+
+/// The checkout a recovery or lock-recovery worker owns, if one is running.
+pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
+    app.tickets.work_items_record.recovering.as_ref().map(|run| run.root.clone())
+        .or_else(|| app.tickets.work_items_record.locking.as_ref().map(|run| run.root.clone()))
+}
+
+/// Whether the page's Inspect action is running on a worker.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn inspect_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.inspecting.is_some()
+}
+
+/// Whether the page's lock Recover action is running on a worker.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn lock_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.locking.is_some()
+}
+
+/// Whether a save or load is writing, or a record job or a design edit is in flight, in this checkout.
+pub(crate) fn save_or_edit_busy(app: &SolveApp, root: &std::path::Path) -> Option<PageError> {
+    if crate::save_job::save_in_progress_within(app, root)
+        || app.save_record.busy()
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+        })
+    {
+        return Some(PageError::refused(RefusalReason::WaitForSave, crate::i18n::format_reading("ui.work_items_session_busy", &[])));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if super::edit_in_flight(app) {
+        return Some(PageError::refused(RefusalReason::FinishEditing, crate::i18n::format_reading("ui.work_items_session_edit_busy", &[])));
+    }
+    None
 }
 
 /// A Git blob id for bytes already read, computed without writing an object.
-fn hash_bytes(git: &Git, bytes: &[u8]) -> Option<String> {
-    let output = git.output_stdin(&["hash-object", "--stdin"], bytes).ok()?;
+fn hash_bytes(git: &Git, bytes: &[u8]) -> Result<String, PageError> {
+    let output = git.output_stdin(&["hash-object", "--stdin"], bytes)
+        .map_err(|error| PageError::of_git_read(&error))?;
+    let invalid = || PageError::new(
+        intcad_project::work_items::Situation::Slow,
+        "the saved blob could not be read; try again",
+    );
     if !output.status.success() {
-        return None;
+        return Err(invalid());
     }
-    let object = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    (!object.is_empty()).then_some(object)
+    let object = String::from_utf8(output.stdout).map_err(|_| invalid())?.trim().to_string();
+    (!object.is_empty()).then_some(object).ok_or_else(invalid)
 }
 
 /// The directory shape a recovery keeps, for host tests and diagnostics.

@@ -110,24 +110,24 @@ pub enum RequirementResult {
     },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// The typed identity refusal flag the page reads; never present on other refusals.
         identity: bool,
     },
     Uncertain {
         #[serde(flatten)]
         publication: RequirementEvidence,
-        error: String,
+        error: super::PageError,
     },
 }
 
 impl RequirementResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into(), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
-        Self::Refused { error: error.to_string(), identity: error.is_identity() }
+        Self::Refused { error: super::PageError::of_work_items(error), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -166,6 +166,10 @@ impl RequirementEvidence {
                 .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.requirement_blob))
     }
 
+    fn is_ref_published(&self, git: &Git) -> bool {
+        git.ref_published(&self.reference, &self.commit).unwrap_or(false)
+    }
+
     fn recorded(&self) -> RequirementResult {
         RequirementResult::Recorded {
             item: self.item.clone(),
@@ -197,24 +201,24 @@ pub enum DefinitionResult {
     Recorded { item: String, reference: String, commit: String },
     Stale,
     Refused {
-        error: String,
+        error: super::PageError,
         /// The typed identity refusal flag the page reads; never present on other refusals.
         identity: bool,
     },
     Uncertain {
         #[serde(flatten)]
         publication: PublicationEvidence,
-        error: String,
+        error: super::PageError,
     },
 }
 
 impl DefinitionResult {
-    pub(super) fn refused(error: impl Into<String>) -> Self {
-        Self::Refused { error: error.into(), identity: false }
+    pub(super) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+        Self::Refused { error: super::PageError::refused(reason, message), identity: false }
     }
 
     pub(super) fn refused_error(error: &WorkItemsError) -> Self {
-        Self::Refused { error: error.to_string(), identity: error.is_identity() }
+        Self::Refused { error: super::PageError::of_work_items(error), identity: error.is_identity() }
     }
 
     pub(super) fn reconcile(&mut self, git: &Git) {
@@ -251,6 +255,10 @@ impl PublicationEvidence {
                 .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.blob))
     }
 
+    fn is_ref_published(&self, git: &Git) -> bool {
+        git.ref_published(&self.reference, &self.commit).unwrap_or(false)
+    }
+
     fn recorded(&self) -> DefinitionResult {
         DefinitionResult::Recorded { item: self.item.clone(), reference: self.reference.clone(), commit: self.commit.clone() }
     }
@@ -260,10 +268,19 @@ pub(super) fn finish_publication(
     git: &Git, publication: PublicationEvidence, result: Result<(), DefinitionRefError>,
 ) -> DefinitionResult {
     let error = match result {
-        Err(DefinitionRefError::BeforeCommit(error)) => return DefinitionResult::refused(error.to_string()),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => format!("{error}; refresh to verify the local branch before retrying"),
-        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
-        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
+        Err(DefinitionRefError::BeforeCommit(error)) => {
+            return DefinitionResult::Refused { error: super::PageError::of_git(&error), identity: error.is_identity() }
+        }
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if publication.is_ref_published(git) {
+                return publication.recorded();
+            }
+            super::PageError::interrupted(format!("{error}; refresh to verify the local branch before retrying"))
+        }
+        Ok(()) if publication.is_exact_tip(git) || publication.is_ref_published(git) => return publication.recorded(),
+        Ok(()) => super::PageError::interrupted(
+            "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying",
+        ),
     };
     DefinitionResult::Uncertain { publication, error }
 }
@@ -368,7 +385,7 @@ impl AddVolumeRequirement {
 }
 
 fn refused(error: impl Into<String>) -> WorkItemsError {
-    ActionError::Verification(error.into()).into()
+    ActionError::refused(super::RefusalReason::InvalidInput, error).into()
 }
 
 fn symbolic_target(git: &Git, name: &str) -> Result<Option<String>, GitError> {
@@ -653,12 +670,19 @@ fn finish_requirement_publication(
     git: &Git, publication: RequirementEvidence, result: Result<(), DefinitionRefError>,
 ) -> RequirementResult {
     let error = match result {
-        Err(DefinitionRefError::BeforeCommit(error)) => return RequirementResult::refused(error.to_string()),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => {
-            format!("{error}; refresh to verify the local branch before retrying")
+        Err(DefinitionRefError::BeforeCommit(error)) => {
+            return RequirementResult::Refused { error: super::PageError::of_git(&error), identity: error.is_identity() }
         }
-        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
-        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if publication.is_ref_published(git) {
+                return publication.recorded();
+            }
+            super::PageError::interrupted(format!("{error}; refresh to verify the local branch before retrying"))
+        }
+        Ok(()) if publication.is_exact_tip(git) || publication.is_ref_published(git) => return publication.recorded(),
+        Ok(()) => super::PageError::interrupted(
+            "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying",
+        ),
     };
     RequirementResult::Uncertain { publication, error }
 }
@@ -667,7 +691,8 @@ pub(super) fn record_requirement(
     store: &WorkItems, actor: &Actor, draft: &AddVolumeRequirement,
 ) -> Result<RequirementResult, WorkItemsError> {
     draft.validate().map_err(refused)?;
-    let git = store.git();
+    let git = store.git().operation();
+    let git = &git;
     let _lock = Lock::acquire(git)?;
     available(git)?;
     action::require_no_unfinished_action(git)?;
@@ -737,7 +762,8 @@ pub(super) fn record_requirement(
 }
 
 pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
-    let git = store.git();
+    let git = store.git().operation();
+    let git = &git;
     let _lock = Lock::acquire(git)?;
     available(git)?;
     action::require_no_unfinished_action(git)?;
@@ -993,7 +1019,11 @@ mod tests {
         assert_eq!(review.view.max_mm3, Some(25.0));
         assert_eq!(review.view.check.as_ref().unwrap().measured, Some(24.0));
         let prepared = panel_goal::GoalConfirmJob::new(&git, request(), review).run().prepared.unwrap();
+        super::super::git::reset_test_spawn_count();
         let published = panel_goal::publish(&git, prepared);
+        let publish_spawns = super::super::git::test_spawn_count();
+        assert!(publish_spawns > 0 && publish_spawns <= 45,
+            "the goal publish spawn count grew: {publish_spawns}");
         assert!(matches!(published, panel_goal::GoalPublication::Recorded { .. }), "{published:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1189,7 +1219,7 @@ mod tests {
                 goal_blob: git.hash_blob(&goal).unwrap(),
                 requirement_blob: git.hash_blob(&requirement_bytes).unwrap(),
             },
-            error: "the acknowledgement was lost".into(),
+            error: crate::work_items::PageError::interrupted("the acknowledgement was lost"),
         };
         result.reconcile(&git);
         assert!(matches!(&result, RequirementResult::Recorded { commit: recorded, .. } if recorded == &commit),

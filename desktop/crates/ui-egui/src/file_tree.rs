@@ -321,6 +321,13 @@ pub(crate) struct FileTree {
     pub(crate) modal: Option<Modal>,
     /// Designs waiting for the discard-and-reload question, oldest first.
     pub(crate) reloads: VecDeque<ReloadRequest>,
+    /// Designs whose person chose to keep their edits when asked about a reload.
+    pub(crate) reload_kept: BTreeSet<String>,
+    /// Designs the person explicitly closed, so absence is not mistaken for a failed reload.
+    pub(crate) reload_closed: BTreeSet<String>,
+    /// Designs a pending-install reload closed itself; a later absence is a failed load, not a
+    /// person's explicit close.
+    pub(crate) reload_automatic: BTreeSet<String>,
     pub(crate) report: Option<Report>,
     /// A line under the tree: what just happened, or why something could not be done.
     pub(crate) notice: Option<(String, bool)>,
@@ -508,6 +515,9 @@ impl FileTree {
             clip: None,
             modal: None,
             reloads: VecDeque::new(),
+            reload_kept: BTreeSet::new(),
+            reload_closed: BTreeSet::new(),
+            reload_automatic: BTreeSet::new(),
             report: None,
             notice: None,
             notice_reveal: None,
@@ -575,10 +585,9 @@ impl FileTree {
             );
         }
         self.root = root;
-        self.reloads.clear();
-        if matches!(self.modal, Some(Modal::DiscardReload)) {
-            self.modal = None;
-        }
+        // Pending reload questions belong to their designs, not to the folder now browsed: a
+        // project switch must not discard them.
+
         self.root_started = self.root.as_ref().map(|_| std::time::Instant::now());
         self.root_ms = None;
         self.dirs.clear();
@@ -1668,6 +1677,9 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context, now: f64) {
 /// other file with the system's default program.
 pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
     let text = path.to_string_lossy();
+    // Reopening a design is the person's own reconciliation after a failed reload.
+    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, &text));
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, &text));
     if solidcraft_engine::io::is_design_path(&text) {
         match crate::documents::reuse_path(app, &text) {
             Ok(true) => {}
@@ -1700,6 +1712,17 @@ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
 /// delete can remove the originals without losing work. Each design's tab follows its copy.
 /// Answers the copies made, or the failures that stopped the delete.
 pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize, String> {
+    // A publication or recovery owns this checkout: do not write a stale dirty design beside it.
+    if let Some(owner) = crate::tickets::work_items_running_owner(app)
+        && crate::documents::open_sessions(app).into_iter().any(|session| {
+            session.is_dirty()
+                && session.path.as_deref().is_some_and(|path| {
+                    intcad_project::path::relative_within(std::path::Path::new(path), &owner).is_some()
+                })
+        })
+    {
+        return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+    }
     let mut copies = Vec::new();
     for session in crate::documents::open_sessions(app) {
         if !session.is_dirty() {
@@ -1721,11 +1744,14 @@ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize
         copies.push((path, folder, name.to_owned()));
     }
     for (from, folder, name) in &copies {
-        let Some(session) = crate::documents::session_at_mut(app, from) else { continue };
         // The name is looked up now, after the copies before it were written: two tabs with the
         // same file name under one deleted subtree otherwise chose one free name before the
         // first save, so the second save replaced the first.
         let to = files::unique_path(folder, name);
+        if crate::tickets::work_items_save_blocked(app, "file.save_as", &serde_json::json!({"path": to.to_string_lossy()})) {
+            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+        }
+        let Some(session) = crate::documents::session_at_mut(app, from) else { continue };
         session
             .execute("file.save_as", &serde_json::json!({"path": to.to_string_lossy(), "cache": false}))
             .map_err(|e| format!("{}: {e}", to.display()))?;
@@ -1759,6 +1785,49 @@ fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
     show_next_reload(app);
 }
 
+/// Whether this design already waits for its reload question.
+pub(crate) fn reload_queued(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path))
+}
+
+/// Whether the person explicitly kept this design's edits instead of reloading.
+pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
+}
+
+fn mark_reload_kept(app: &mut SolveApp, path: &str) {
+    if !reload_kept(app, path) {
+        app.file_tree.reload_kept.insert(path.to_string());
+    }
+}
+
+/// A new install supersedes an earlier Keep, prompt or in-flight load for the same checkout.
+pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path, cancel_reloads: bool) {
+    let within = |path: &str| {
+        intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+    };
+    app.file_tree.reload_kept.retain(|path| !within(path));
+    // An absence this install caused itself is superseded by the next install. One the person
+    // chose explicitly outlives it: the second loop must not reopen a deliberately closed tab.
+    let automatic = app.file_tree.reload_automatic.clone();
+    app.file_tree.reload_automatic.retain(|path| !within(path));
+    app.file_tree.reload_closed.retain(|path| !within(path)
+        || !automatic.iter().any(|closed| crate::documents::same_path(closed, path)));
+    let removed_modal = matches!(app.file_tree.modal, Some(Modal::DiscardReload))
+        && app.file_tree.reloads.front().is_some_and(|request| within(&request.path));
+    app.file_tree.reloads.retain(|request| !within(&request.path));
+    if removed_modal {
+        app.file_tree.modal = None;
+        show_next_reload(app);
+    }
+    // A load begun before this install can only produce the previous file. Cancel it only when
+    // every active read belongs to this checkout and this install owns it; an unrelated read,
+    // insert or export keeps running.
+    if cancel_reloads {
+        app.file_load.cancel();
+    }
+}
+
 fn show_next_reload(app: &mut SolveApp) {
     if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
         app.file_tree.modal = Some(Modal::DiscardReload);
@@ -1774,7 +1843,14 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
         session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
     });
     if discard && open {
+        app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, &request.path));
         reload_now(app, &request.path);
+        if request.missing {
+            settle_removed(app, &request.path);
+        }
+    } else if open {
+        // An explicit keep: the pending-reload guard ends here, with the person's decision.
+        mark_reload_kept(app, &request.path);
     }
     show_next_reload(app);
 }
@@ -1782,8 +1858,35 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
 /// A tab closed: its queued reload must not reopen it, and its question must go.
 pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
     app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
+    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
+    app.file_tree.reload_closed.insert(path.to_string());
     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
         app.file_tree.modal = None;
+    }
+}
+
+/// Whether the person explicitly closed this design rather than losing it to a failed reload.
+pub(crate) fn reload_was_closed(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reload_closed.iter().any(|closed| crate::documents::same_path(closed, path))
+}
+
+/// Whether this absence came from a reload that closed the tab itself, not the person.
+pub(crate) fn reload_was_automatic(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reload_automatic.iter().any(|automatic| crate::documents::same_path(automatic, path))
+}
+
+/// A failed automatic load: treat the closed marker as ours and allow the one reopen attempt.
+pub(crate) fn clear_automatic_close(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+}
+
+/// The person explicitly discarded a removed design's edits: its absence is settled, not a
+/// failed reload of a present file.
+pub(crate) fn settle_removed(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
+    if !reload_was_closed(app, path) {
+        app.file_tree.reload_closed.insert(path.to_string());
     }
 }
 
@@ -1794,9 +1897,13 @@ pub(crate) fn reload_queue(app: &SolveApp) -> Vec<ReloadRequest> {
 }
 
 pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
     if let Some(index) = crate::documents::index_at(app, path) {
         crate::documents::close(app, index, true);
     }
+    // Closing our own stale tab is not the person's explicit close.
+    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+    app.file_tree.reload_automatic.insert(path.to_string());
     app.file_tree.dismiss_path(path);
     app.file_tree.external.retain(|e| e.path != path);
     if Path::new(path).exists() {

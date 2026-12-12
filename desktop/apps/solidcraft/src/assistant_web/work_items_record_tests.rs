@@ -171,6 +171,15 @@ impl Host {
         }
     }
 
+    fn wait_recovery(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while ui::tickets::work_items_recovery_busy(&self.app) {
+            ui::tickets::tick(&mut self.app);
+            assert!(Instant::now() < deadline, "the recovery worker did not finish");
+            std::thread::yield_now();
+        }
+    }
+
     fn state(&mut self) -> Value {
         ui::tickets::pass_host(&mut self.app);
         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
@@ -273,6 +282,323 @@ impl AccountPort for WindowAccount {
     fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
     fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
+}
+
+#[test]
+fn a_failed_recovery_keeps_the_goal_hold_and_a_successful_one_clears_it() {
+    let mut host = Host::new("recovery-holds");
+    let context = host.context();
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "the test hold was not recorded");
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_fail_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"),
+        "a failed recovery cleared the uncertain goal hold");
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_object(),
+        "a failed recovery must show an uncertain notice: {state}");
+    // A later, successful recovery of this checkout clears only its own hold.
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!ui::tickets::test_goal_held(&host.app, "goal"),
+        "a successful recovery did not clear this checkout's hold");
+}
+
+#[test]
+fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path() {
+    let mut host = Host::new("hidden-recovery");
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    // Home skips the Tickets frame and the painted window; only the always-run logic remains.
+    host.app.home.open = true;
+    host.app.preferences.right_rail_open.clear();
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline,
+            "a hidden view never reconciled the recovery from the always-run frame path");
+        std::thread::yield_now();
+    }
+    assert!(!ui::tickets::work_items_recovery_busy(&host.app));
+}
+
+/// Open a second real project with `Box.sc` and make it the active tab.
+fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
+    let root = std::env::temp_dir().join(format!(
+        "intcad-record-second-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["config", "user.name", "Second Project"]);
+    git(&["config", "user.email", "second@example.invalid"]);
+    let path = root.join("Box.sc");
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    intcad_project::project::attach(&path).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "second"]);
+    session.path = Some(path.to_string_lossy().into_owned());
+    session.mark_saved();
+    let uid = session.uid;
+    ui::documents::open_tab(app, session).unwrap();
+    let index = ui::documents::open_sessions(app).len() - 1;
+    ui::documents::switch(app, index);
+    (root, uid)
+}
+
+#[test]
+fn a_late_inspect_does_not_clobber_another_projects_banner() {
+    let mut host = Host::new("inspect-stale");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app));
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    ui::tickets::test_set_record_error(&mut host.app,
+        intcad_project::work_items::PageError::refused(
+            intcad_project::work_items::RefusalReason::TryAgain, "B banner error marker"));
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the late inspect did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["error"]["details"], "B banner error marker", "{state}");
+    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(),
+        "A's inspected rows clobbered B's banner: {state}");
+    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn an_inspect_worker_past_its_deadline_is_released_with_a_typed_error() {
+    let mut host = Host::new("inspect-deadline");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app));
+    ui::tickets::test_age_inspect_worker(&mut host.app);
+    host.app.logic(&host.ctx);
+    assert!(!ui::tickets::work_items_inspect_busy(&host.app),
+        "a hung Inspect kept owner_operation_busy forever");
+    let state = host.state();
+    let details = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default();
+    assert!(details.contains("Inspect") || details.contains("inspect") || details.contains("too long"),
+        "the released Inspect did not leave a typed error: {details}");
+    drop(gate);
+}
+
+#[test]
+fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
+    let mut host = Host::new("recovery-late-root");
+    let root_a = host.root.clone();
+    ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "late-a".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the late recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
+        "A's recovery reload was discarded when B was current");
+    assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
+    let mut host = Host::new("lock-late-root");
+    let root_a = host.root.clone();
+    ui::tickets::test_set_lock_worker_outcomes(&root_a, vec![
+        intcad_project::work_items::Recovery::PublicationRestored {
+            action: "late-lock".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::test_start_lock_worker(&mut host.app, &host.ctx).unwrap();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the late lock recovery did not finish");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
+        "A's lock-recovery path install was discarded when B was current");
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn inspect_reads_the_reported_blobs_on_a_worker() {
+    let mut host = Host::new("inspect-worker");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(),
+        "the fixture did not report an unrecorded change");
+    let gate = ui::tickets::test_stall_next_inspect_worker();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    assert!(ui::tickets::work_items_inspect_busy(&host.app),
+        "Inspect ran on the window thread instead of a worker");
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
+        "the page must show its reading state while Inspect runs: {state}");
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the inspect worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["inspect"].as_array().is_some_and(|entries| !entries.is_empty()),
+        "Inspect did not show the reported blobs: {state}");
+}
+
+#[test]
+fn a_recovery_request_waits_for_a_save_that_owns_the_checkout() {
+    let mut host = Host::new("recovery-during-save");
+    let context = host.context();
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    let error = host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap_err();
+    assert!(error.contains("Wait"), "recovery started while a save was writing: {error}");
+    assert!(!ui::tickets::work_items_recovery_busy(&host.app));
+    ui::save_job::end_test_save(&mut host.app);
+}
+
+#[test]
+fn a_save_waits_for_a_recovery_that_owns_the_checkout() {
+    let mut host = Host::new("save-during-recovery");
+    host.change_design();
+    let published = std::fs::read(&host.design).unwrap();
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})),
+        "a save started while recovery owned the design");
+    assert!(host.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "the refused save must show a plain wait status");
+    assert_eq!(std::fs::read(&host.design).unwrap(), published,
+        "the refused save changed the design file during recovery");
+    gate.send(()).unwrap();
+    host.wait_recovery();
+}
+
+#[test]
+fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
+    let mut host = Host::new("recovery-worker");
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], true,
+        "recovery did not start on a worker: {}", state["workItemsUnrecorded"]);
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    let duplicate = host.send(json!({"type":"ticket_work_items_recovery_run","context":context}));
+    assert!(duplicate.is_err(), "a visible running recovery refuses a second submission");
+    assert!(duplicate.unwrap_err().contains("Wait"),
+        "one owner-operation refusal covers a second recovery");
+    let error = host.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap_err();
+    assert!(error.contains("file operation is in progress"), "recovery must gate design edits: {error}");
+    host.app.preferences.right_rail_open.clear();
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        ui::tickets::tick(&mut host.app);
+        assert!(Instant::now() < deadline, "recovery did not reconcile after the view closed");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["recoveryRunning"], false);
+    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{}", state["workItemsUnrecorded"]);
+}
+
+#[test]
+fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
+    let mut state = json!({
+        "error": {
+            "situation": "refused",
+            "refusal": "save_or_discard_changes",
+            "details": "raw git -c core.hooksPath=/tmp/x add -- Box.sc",
+            "summary": "forged summary",
+            "next": "forged next",
+            "action": "recover",
+            "file": "C:\\x\\evil\u{202E}.sc"
+        }
+    });
+    ui::tickets::localize_for_test(&mut state, "en");
+    let error = &state["error"];
+    assert_eq!(error["summary"], "Your changes to \u{2068}evil.sc\u{2069} have not been saved.");
+    assert_eq!(error["next"], "Save or discard them, then try again.");
+    assert_eq!(error["action"], "none");
+    assert_eq!(error["file"], "evil.sc");
+    assert!(!error["summary"].as_str().unwrap().contains("forged"), "{error}");
+}
+
+#[test]
+fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
+    let mut host = Host::new("notice-actions");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    app.agent_chat.open = false;
+    ui::tickets::receive(&mut app, &egui::Context::default(), r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
+    assert!(app.agent_chat.open, "the notice Sign in action opens the Assistant account entry");
+}
+
+#[test]
+fn tickets_copy_message_reaches_the_clipboard() {
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    let ctx = egui::Context::default();
+    ui::tickets::receive(&mut app, &ctx, r#"{"type":"copy","text":"Technical details: git add failed"}"#).unwrap();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let copied = output.platform_output.commands.iter().any(|command| matches!(
+        command,
+        egui::OutputCommand::CopyText(text) if text == "Technical details: git add failed"
+    ));
+    output.textures_delta.clear();
+    assert!(copied, "the Tickets copy message must reach egui's clipboard command");
 }
 
 #[test]
@@ -428,8 +754,12 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     assert_eq!(host.count(), base, "nothing was recorded while another tracked file was modified");
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
-    let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
-    assert!(reason.contains("notes.txt"), "{reason}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert_eq!(reason["situation"], "foreign_changes", "{reason}");
+    assert_eq!(reason["action"], "retry", "a retryable foreign-change record offers Retry: {reason}");
+    assert!(reason["next"].as_str().unwrap().contains("Retry"), "the next step names its action: {reason}");
+    assert!(reason["details"].as_str().unwrap().contains("notes.txt"), "{reason}");
+    assert!(!reason["summary"].as_str().unwrap().contains("git "), "{reason}");
     assert_eq!(state["workItemsRecord"]["retryable"], true);
     // Only tracked regular native designs are proposed for adoption; the unrelated notes file
     // blocks the record by name but is never listed as adoptable.
@@ -441,6 +771,29 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     host.wait_record();
     assert_eq!(host.count(), base + 1, "Retry records after the other change is fixed");
     assert_eq!(host.commit_paths("HEAD"), vec![host.relative()]);
+}
+
+#[test]
+fn a_record_blocked_by_a_locked_index_is_busy_and_hides_the_git_command_in_details() {
+    let mut host = Host::new("record-busy");
+    host.change_design();
+    std::fs::write(host.root.join(".git/index.lock"), b"").unwrap();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert!(
+        matches!(reason["situation"].as_str(), Some("busy" | "not_recorded")),
+        "a failed record is busy or saved-but-not-recorded: {reason}"
+    );
+    let details = reason["details"].as_str().expect("the technical details");
+    assert!(details.contains("git "), "the Git command line is in details: {details}");
+    let summary = reason["summary"].as_str().expect("the plain summary");
+    for forbidden in ["git ", "fatal:", "refs/", ".git", "`"] {
+        assert!(!summary.contains(forbidden), "the summary must not show {forbidden:?}: {summary}");
+    }
+    assert!(!summary.split(|c: char| c.is_ascii_hexdigit()).any(|part| part.len() >= 40),
+        "the summary must not show a 40-character hash: {summary}");
 }
 
 #[test]
@@ -456,7 +809,7 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
     let status = ui::save_job::record_status(&host.app).expect("a record attempt was reported");
     assert_eq!(status.path.as_deref(), host.design.to_str());
     match &status.view {
-        ui::save_job::RecordStateView::NotRecorded { reason: got, retryable, identity } => {
+        ui::save_job::RecordStateView::NotRecorded { reason: got, retryable, identity, .. } => {
             assert_eq!(got, &reason);
             assert!(retryable, "a later save may be recorded after the design shrinks");
             assert!(!identity);
@@ -465,7 +818,8 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
     }
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
-    assert_eq!(state["workItemsRecord"]["reason"], reason, "{state}");
+    assert_eq!(state["workItemsRecord"]["reason"]["situation"], "not_recorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["reason"]["details"], reason, "{state}");
     assert!(!host.app.session.is_dirty(), "the save itself stays made");
     assert!(host.app.status.as_ref().is_some_and(|(_, _, error)| !*error),
         "not a failed save: {:?}", host.app.status);
@@ -514,8 +868,9 @@ fn record_missing_identity_child() {
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
     assert_eq!(state["workItemsRecord"]["identity"], true, "{state}");
-    let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
-    assert!(reason.to_ascii_lowercase().contains("identity"), "{reason}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert_eq!(reason["situation"], "identity", "{reason}");
+    assert!(reason["details"].as_str().unwrap().to_ascii_lowercase().contains("identity"), "{reason}");
 
     // The page's identity action opens the form; its OK button (the real window action) writes
     // the repository-local identity and retries the record by itself.
@@ -594,6 +949,12 @@ fn record_reopen_banner_lists_saved_changes_and_record_now_commits() {
 
     let context = host.context();
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the inspect worker did not finish");
+        std::thread::yield_now();
+    }
     let state = host.state();
     let entry = &state["workItemsUnrecorded"]["inspect"][0];
     assert_eq!(entry["path"], host.relative());
@@ -660,6 +1021,96 @@ fn record_interrupted_adoption_journal_is_recovered_without_a_second_commit() {
 }
 
 #[test]
+fn a_read_retry_does_not_recover_a_journal_or_dismiss_a_pending_decision() {
+    let mut host = Host::new("read-retry-journal");
+    // A pending restore decision must survive every kind of read retry.
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "retryconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"retryconfirm"})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the fixture pins a decision");
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+
+    // The first scan was clean; a crashed record leaves a journal after it.
+    let journal_bytes = design_bytes(6.0);
+    let journal = adoption_journal(&host, "readretryjournal", &journal_bytes);
+    let head = host.head();
+    let count = host.count();
+    let published = std::fs::read(&host.design).unwrap();
+
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 {
+        host.app.logic(&host.ctx);
+    }
+    let state = host.state();
+    assert!(journal.exists(), "an accepted read retry recovered the journal: {state}");
+    assert_eq!(host.head(), head, "a read retry moved the recorded version");
+    assert_eq!(host.count(), count, "a read retry recorded a version");
+    assert_eq!(std::fs::read(&host.design).unwrap(), published, "a read retry changed the design");
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a read retry cleared an uncertain-goal hold");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a read retry dismissed a pending decision");
+
+    // A deferred scan runs after the save settles, and still does not recover.
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.app.logic(&host.ctx);
+    assert!(journal.exists(), "the retry ran recovery while a save was writing");
+    ui::save_job::end_test_save(&mut host.app);
+    for _ in 0..6 {
+        host.app.logic(&host.ctx);
+    }
+    assert!(journal.exists(), "the deferred read retry recovered once the save settled");
+    assert_eq!(host.head(), head);
+    assert_eq!(host.count(), count);
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"));
+}
+
+#[test]
+fn an_explicit_recovery_still_resolves_a_journal_after_a_clean_scan() {
+    let mut host = Host::new("explicit-recovery");
+    host.state();
+    let journal = adoption_journal(&host, "explicitjournal", &design_bytes(6.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
+}
+
+#[test]
+fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
+    let mut host = Host::new("stale-read-retry");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "staleconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"staleconfirm"})).unwrap();
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    let journal_bytes = design_bytes(6.0);
+    let journal = adoption_journal(&host, "stalejournal", &journal_bytes);
+    let head = host.head();
+    let count = host.count();
+    let published = std::fs::read(&host.design).unwrap();
+
+    let error = host.send(json!({"type":"ticket_work_items_refresh","context":"outdated"})).unwrap_err();
+    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
+    for _ in 0..3 {
+        host.app.logic(&host.ctx);
+    }
+    let state = host.state();
+    assert!(journal.exists(), "a rejected read retry recovered the journal: {state}");
+    assert_eq!(host.head(), head);
+    assert_eq!(host.count(), count);
+    assert_eq!(std::fs::read(&host.design).unwrap(), published);
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a rejected message cleared a hold");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a rejected message dismissed a decision");
+}
+
+#[test]
 fn record_third_result_editor_save_never_records() {
     let mut host = Host::new("third-editor");
     let base = host.count();
@@ -673,6 +1124,100 @@ fn record_third_result_editor_save_never_records() {
     host.save("file.save", json!({}));
     assert_eq!(host.count(), base, "the third-result editor's scratch model never records");
     assert!(ui::save_job::record_status(&host.app).is_none());
+}
+
+#[test]
+fn a_retry_without_the_matching_failed_save_never_records() {
+    let mut host = Host::new("unmatched-retry");
+    let base = host.count();
+    let head = host.head();
+    let branch = host.git_text(&["symbolic-ref", "--short", "HEAD"]);
+    // An unrecorded edit to the open design, with no save or record failure to retry.
+    let mut changed = host.app.session.scratch();
+    changed.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("failed save") || error.contains("retry") || error.contains("changed"), "{error}");
+    assert_eq!(host.count(), base, "a page retry without a failed save records nothing");
+    assert_eq!(host.head(), head, "the branch did not move");
+    assert_eq!(host.git_text(&["symbolic-ref", "--short", "HEAD"]), branch, "the checkout did not change");
+    assert_eq!(host.app.session.path.as_deref(), Some(host.design.to_string_lossy().as_ref()), "the open design did not change");
+    assert!(!ui::save_job::record_busy(&host.app));
+    // The read retry a read-only notice now uses is a real read and never a write.
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), base, "a read retry records nothing");
+    assert_eq!(host.head(), head);
+}
+
+#[test]
+fn a_record_retry_records_only_the_matching_save_and_open_design() {
+    let mut host = Host::new("matching-retry");
+    let base = host.count();
+    let notes = host.root.join("notes.txt");
+    let baseline_notes = std::fs::read(&notes).unwrap();
+    std::fs::write(&notes, b"unrelated change\n").unwrap();
+    host.change_design();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["retryable"], true, "{state}");
+    assert_eq!(host.count(), base, "nothing was recorded while another tracked file was modified");
+
+    // The failure belongs to Box.sc. Opening another design must not retry it there.
+    let other = host.root.join("Other.sc");
+    std::fs::write(&other, std::fs::read(&host.design).unwrap()).unwrap();
+    host.app.session.path = Some(other.to_string_lossy().into_owned());
+    host.app.session.mark_saved();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("changed") || error.contains("open design") || error.contains("belongs"), "{error}");
+    assert_eq!(host.count(), base, "a stale design does not record another file");
+
+    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    host.app.session.mark_saved();
+    std::fs::write(&notes, baseline_notes).unwrap();
+    std::fs::remove_file(&other).unwrap();
+    let stale = host.send(json!({"type":"ticket_work_items_record_retry","context":"stale"}));
+    assert!(stale.is_err(), "a stale page context is rejected before any retry");
+    host.wait_record();
+    assert_eq!(host.count(), base, "a stale context records nothing");
+    assert!(!ui::save_job::record_busy(&host.app));
+    host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap();
+    host.wait_record();
+    assert_eq!(host.count(), base + 1, "the matching failed save is recorded");
+    assert_eq!(host.commit_paths("HEAD"), vec![host.relative()]);
+}
+
+#[test]
+fn a_nonretryable_record_failure_is_not_offered_as_a_retry() {
+    let mut host = Host::with_identity("nonretryable-retry", false, true);
+    let base = host.count();
+    host.change_design();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["retryable"], false, "{state}");
+    assert_eq!(state["workItemsRecord"]["identity"], true, "{state}");
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+    host.wait_record();
+    assert!(error.contains("identity") || error.contains("Git name") || error.contains("retry") || error.contains("cannot"), "{error}");
+    assert_eq!(host.count(), base, "a nonretryable failure does not start a second record");
+    assert!(!ui::save_job::record_busy(&host.app));
+}
+
+#[test]
+fn a_read_refresh_without_a_work_items_snapshot_is_a_real_read() {
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    let ctx = egui::Context::default();
+    ui::tickets::receive(&mut app, &ctx, r#"{"type":"ticket_work_items_refresh","context":"1"}"#)
+        .expect("a read refresh in a view without a Work Items snapshot is answered");
+    let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut app)).unwrap();
+    assert!(state.get("workItems").is_none(), "the view still has no Work Items snapshot: {state}");
 }
 
 #[test]
@@ -829,7 +1374,7 @@ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
     assert!(error.contains("unknown") || error.contains("not"), "{error}");
     assert!(intcad_project::command::find("ticket_work_items_recovery_force").is_none());
     let signed_out_context = signed_out.context();
-    for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep"] {
+    for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard"] {
         let error = signed_out.send(json!({"type":route,"context":signed_out_context,"action":"test"})).unwrap_err();
         assert!(error.contains("sign in"), "{route}: {error}");
         let message = json!({"type":route,"context":"1","action":"test"}).to_string();
@@ -895,6 +1440,137 @@ fn adoption_archive(host: &mut Host, action: &str, files: &[(&str, &[u8], &[u8],
     let state = host.state();
     assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
         .any(|archive| archive["action"] == action), "{state}");
+}
+
+fn publication_archive(host: &mut Host, action: &str) -> String {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let old = git.resolve("HEAD").unwrap();
+    let path = ".intcad/work-items/abc/item.json".to_string();
+    let item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+    let tree = git.tree_from(Some(&old), &[(path.clone(), Some(item.to_vec()))]).unwrap();
+    let new = git.commit_object(&tree, &[old.clone()], "candidate\n").unwrap();
+    git.text(&["read-tree", &new]).unwrap();
+    std::fs::create_dir_all(host.root.join(".intcad/work-items/abc")).unwrap();
+    std::fs::write(host.root.join(&path), String::from_utf8(item.to_vec()).unwrap().replace('\n', "\r\n")).unwrap();
+    let journal = json!({
+        "kind": "install",
+        "action": action,
+        "branch": "main",
+        "base": old,
+        "commit": new,
+        "tree": tree,
+        "paths": [{
+            "path": path,
+            "new_sha256": sha256_hex(item),
+            "old_exists": false,
+            "old_symlink": false,
+            "new_symlink": false,
+        }],
+        "publication": {"reference": "refs/heads/main", "old": old, "new": new, "verify": []},
+        "started_unix_nanos": 0,
+    });
+    let manifest = json!({
+        "action": action,
+        "files": [{"path": path, "sha256": sha256_hex(item), "mode": "100644", "kind": "install", "label": "new"}],
+        "journal": journal,
+    });
+    let directory = git.private(&format!("recovery/{action}")).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("action.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    // The archive was written outside the scan that listed the previous archives.
+    ui::tickets::work_items_record_refreshed(&mut host.app);
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == action), "{state}");
+    path
+}
+
+#[test]
+fn publication_archive_can_be_discarded_only_after_confirmation() {
+    let mut host = Host::new("discard-publication");
+    let path = publication_archive(&mut host, "pubstuck");
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck"})).unwrap();
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["discardConfirm"]["action"], "pubstuck", "{state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"]["paths"].as_array().unwrap()
+        .iter().any(|entry| entry == &json!(path)), "{state}");
+    host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstuck","confirm":true})).unwrap();
+    let state = host.state();
+    assert!(!state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+        .any(|archive| archive["action"] == "pubstuck"), "{state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_null(), "{state}");
+    assert!(!host.root.join(&path).exists(), "the discarded checkout still holds the delivered file");
+    assert_eq!(host.git_text(&["write-tree"]), host.git_text(&["rev-parse", "HEAD^{tree}"]), "the index was not reset");
+    assert!(host.root.join(".git/intcad-work-items/recovery/resolved/pubstuck").is_dir());
+}
+
+#[test]
+fn publication_archive_discard_refuses_a_staged_edit_hidden_by_the_old_bytes() {
+    let mut host = Host::new("discard-publication-staged");
+    let path = publication_archive(&mut host, "pubstaged");
+    // A person stages an edit at the journal path and then restores the work tree to the old
+    // version. The work-tree bytes alone would look discardable; the index would be overwritten.
+    std::fs::write(host.root.join(&path), b"staged edit\n").unwrap();
+    host.git_text(&["add", "--", &path]);
+    std::fs::remove_file(host.root.join(&path)).unwrap();
+    let staged = host.git_text(&["rev-parse", &format!(":{}", path)]);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstaged","confirm":true})).unwrap_err();
+    assert!(error.contains("neither the unfinished delivery's old nor new version"), "{error}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/pubstaged").is_dir(), "the archive was retired after a refusal");
+    assert_eq!(host.git_text(&["rev-parse", &format!(":{}", path)]), staged, "the staged edit did not survive");
+    assert!(!host.root.join(&path).exists(), "the old work-tree bytes were left alone");
+}
+
+#[test]
+fn publication_archive_discard_refuses_bytes_that_are_neither_version() {
+    let mut host = Host::new("discard-publication-external");
+    let path = publication_archive(&mut host, "pubexternal");
+    std::fs::write(host.root.join(&path), b"someone else's bytes\n").unwrap();
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubexternal","confirm":true})).unwrap_err();
+    assert!(error.contains(&path), "{error}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/pubexternal").is_dir(), "the archive was retired after a refusal");
+    assert_eq!(std::fs::read(host.root.join(&path)).unwrap(), b"someone else's bytes\n");
+}
+
+
+#[test]
+fn a_pending_edit_blocks_updates_and_prompts_before_the_reload() {
+    let mut host = Host::new("pending-edit");
+    let root = host.root.clone();
+    host.app.deferred_queue.push(("solid.box".into(), json!({})));
+    let blocker = ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main")
+        .expect("a queued edit command is dirty");
+    assert!(blocker.contains("Finish or cancel the edit in"), "{blocker}");
+    assert!(blocker.contains("Box.sc"), "{blocker}");
+    let relative = host.relative();
+    ui::tickets::test_reload_after_delivery(&mut host.app, &[relative]);
+    assert!(ui::tickets::test_reload_modal_open(&host.app), "a pending edit must ask before the reload");
+    host.app.deferred_queue.clear();
+}
+
+#[test]
+fn a_chat_context_dialog_is_not_an_edit_of_the_active_design() {
+    let mut host = Host::new("chat-dialog");
+    let root = host.root.clone();
+    host.app.dialog = Some(ui::dialogs::Dialog::chat_context(&[]));
+    assert!(ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main").is_none(),
+        "a picker that only selects chat context cannot change the design");
+}
+
+#[test]
+fn a_confirmed_delivery_rechecks_the_live_edit() {
+    let mut host = Host::new("confirm-edit");
+    let root = host.root.clone();
+    host.app.deferred_queue.push(("solid.box".into(), json!({})));
+    // The same live guard the confirmation route calls, not only the review route.
+    let blocker = ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main")
+        .expect("the confirmation's live guard refuses");
+    assert!(blocker.contains("Finish or cancel the edit in"), "{blocker}");
+    host.app.deferred_queue.clear();
+    assert!(ui::tickets::test_session_update_blocker(&host.app, &root, "refs/heads/main").is_none());
 }
 
 #[test]
@@ -963,10 +1639,253 @@ fn recovery_archive_restore_refuses_a_save_in_progress_and_a_held_lock() {
     drop(held);
 }
 
+/// Write a valid interrupted adoption journal for the open design, leaving the work tree bytes.
+fn adoption_journal(host: &Host, action: &str, bytes: &[u8]) -> PathBuf {
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    std::fs::write(&host.design, bytes).unwrap();
+    let head = host.head();
+    let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
+    let object = git.write_blob(bytes).unwrap();
+    let journal = json!({
+        "kind": "adoption", "action": action, "branch": "main", "base": head,
+        "commit": null, "tree": null,
+        "paths": [{
+            "path": host.relative(), "new_sha256": sha256_hex(bytes), "old_exists": true,
+            "object": object, "old_object": old_object, "old_mode": "100644",
+        }],
+        "started_unix_nanos": 0,
+    });
+    let path = git.private("journal").unwrap().join(format!("{action}.json"));
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    path
+}
+
 fn design_bytes(diameter: f64) -> Vec<u8> {
     let mut session = Session::default();
     session.execute("solid.sphere", &json!({"diameter": diameter})).unwrap();
     solidcraft_engine::io::write_design_container(&session.doc).unwrap()
+}
+
+/// Make Git root discovery fail for this checkout: `.git` is present but not a repository.
+/// Returns the moved real repository so the test can restore it.
+fn break_git_root(root: &PathBuf) -> PathBuf {
+    let moved = root.join(".git-real");
+    std::fs::rename(root.join(".git"), &moved).unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    moved
+}
+
+fn restore_git_root(root: &PathBuf, moved: &PathBuf) {
+    std::fs::remove_dir(root.join(".git")).unwrap();
+    std::fs::rename(moved, root.join(".git")).unwrap();
+}
+
+/// Make the design under `root` the active tab again.
+fn activate_root(app: &mut SolveApp, root: &std::path::Path) {
+    let index = ui::documents::open_sessions(app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(root)))
+        .expect("the root still has an open design");
+    ui::documents::switch(app, index);
+}
+
+#[test]
+fn inspect_is_a_read_even_when_unsigned_or_stale() {
+    let mut unsigned = Host::signed_out("inspect-unsigned");
+    unsigned.state();
+    let journal = adoption_journal(&unsigned, "unsignedinspect", &design_bytes(5.0));
+    let context = unsigned.context();
+    unsigned.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("sign in"), "{error}");
+    assert!(journal.exists(), "an unsigned Inspect recovered a journal");
+    // Signed in later, an Inspect with a stale message is still a read.
+    unsigned.app.account = ui::account::State::with_port(Box::new(Account));
+    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":"outdated"})).unwrap_err();
+    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
+    for _ in 0..2 { unsigned.app.logic(&unsigned.ctx); }
+    assert!(journal.exists(), "a stale Inspect recovered a journal");
+}
+
+#[test]
+fn a_valid_inspect_does_not_recover_and_explicit_recovery_does() {
+    let mut host = Host::new("inspect-read-only");
+    host.state();
+    let journal = adoption_journal(&host, "validinspect", &design_bytes(5.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a valid read-only Inspect admitted recovery");
+    // Save- and owner-gated Inspect messages are reads too and must not admit recovery.
+    let uid = host.app.session.uid;
+    ui::save_job::begin_test_save(&mut host.app, uid);
+    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("Wait") || error.contains("save"), "{error}");
+    ui::save_job::end_test_save(&mut host.app);
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
+    assert!(error.contains("in progress") || error.contains("Wait"), "{error}");
+    assert!(journal.exists(), "an owner-gated Inspect recovered a journal");
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
+}
+
+#[test]
+fn a_failed_first_scan_does_not_leave_a_project_open_admission() {
+    let mut host = Host::new("first-scan-fails");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    let moved = break_git_root(&host.root);
+    let failed = host.state();
+    assert_eq!(failed["workItemsUnrecorded"]["error"]["situation"], "unknown", "{failed}");
+    restore_git_root(&host.root, &moved);
+    let journal = adoption_journal(&host, "failedopen", &design_bytes(5.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a failed first open left a free recovery admission");
+}
+
+fn private_entries(root: &std::path::Path) -> Vec<String> {
+    let directory = root.join(".git/intcad-work-items");
+    let mut entries = std::fs::read_dir(directory).map(|entries| entries.filter_map(Result::ok)
+        .map(|entry| format!("{}:{:?}", entry.file_name().to_string_lossy(), entry.file_type().map(|kind| kind.is_dir())))
+        .collect::<Vec<_>>()).unwrap_or_default();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn a_failed_optional_probe_still_offers_the_goal_view() {
+    let mut host = Host::new("goal-probe-view");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let goal = intcad_project::work_items::Item::new("goal".into(), "goal", "Bounded goal".into());
+    let tree = git.tree_from(Some(&head), &[
+        (intcad_project::work_items::Item::path("goal"),
+         Some(intcad_project::work_items::format::item_bytes(&goal).unwrap())),
+    ]).unwrap();
+    let tip = git.commit_object(&tree, &[head], "goal").unwrap();
+    git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    intcad_project::work_items::git::set_test_fail_command_after("for-each-ref", 0);
+    host.send(json!({"type":"ticket_work_items_open","context":context,"id":"goal"})).unwrap();
+    let state = host.state();
+    let detail = &state["workItems"]["detail"];
+    assert!(detail["error"].is_null(), "an optional probe hid the goal view: {detail}");
+    assert_eq!(detail["definition"]["id"], "goal", "{detail}");
+    assert!(!detail["locations"].as_array().unwrap().is_empty());
+    assert_eq!(detail["probeError"]["situation"], "unknown", "the probe error is separate: {detail}");
+    assert_eq!(detail["probeError"]["action"], "retry_read", "{detail}");
+}
+
+
+#[test]
+fn a_read_scan_does_not_create_private_state() {
+    let mut host = Host::new("scan-no-state");
+    let before = private_entries(&host.root);
+    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir(), "fixture starts without recovery state");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    assert_eq!(private_entries(&host.root), before, "a read scan created private state directories");
+    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir());
+}
+
+#[test]
+fn an_archive_read_failure_keeps_pending_decisions() {
+    let mut host = Host::new("archive-read-error");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "archivefailure", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    let context = host.context();
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "archivefailure");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert_eq!(host.state()["workItemsUnrecorded"]["discardConfirm"]["action"], "archivefailure");
+    let recovery = host.root.join(".git/intcad-work-items/recovery");
+    std::fs::remove_dir_all(&recovery).unwrap();
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    let before = private_entries(&host.root);
+    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    let state = host.state();
+    assert_eq!(state["workItemsUnrecorded"]["error"]["situation"], "unknown", "an archive read failure is a read: {state}");
+    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the restore decision was dropped: {state}");
+    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "the discard decision was dropped: {state}");
+    assert_eq!(private_entries(&host.root), before, "the failed read created private state");
+}
+
+#[test]
+fn switching_roots_is_not_a_new_project_open() {
+    let mut host = Host::new("switch-roots");
+    host.state();
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let journal = adoption_journal(&host, "switchjournal", &design_bytes(5.0));
+    activate_root(&mut host.app, &host.root);
+    for _ in 0..4 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "returning to A admitted another automatic recovery");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+#[test]
+fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
+    let mut host = Host::new("inspect-open-read");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    ui::tickets::tick(&mut host.app);
+    let context = host.context();
+    assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(), "the fixture has a saved change");
+    let moved = break_git_root(&host.root);
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_inspect_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the failed Inspect worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "an Inspect read never claims a partial write: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
+    restore_git_root(&host.root, &moved);
+}
+
+#[test]
+fn a_failed_banner_open_is_a_read_error_not_a_silent_empty_list() {
+    let mut host = Host::new("banner-open-read");
+    host.change_design();
+    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    let before = host.state();
+    assert!(!before["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{before}");
+    let moved = break_git_root(&host.root);
+    ui::tickets::work_items_record_changed(&mut host.app);
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "a failed banner open is a read failure: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{state}");
+    restore_git_root(&host.root, &moved);
+}
+
+#[test]
+fn an_unreadable_journal_directory_is_a_read_error_not_a_journal() {
+    let mut host = Host::new("journal-read-error");
+    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+    let journal = git.private("journal").unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::write(&journal, b"not a directory").unwrap();
+    ui::tickets::work_items_record_changed(&mut host.app);
+    let state = host.state();
+    let error = &state["workItemsUnrecorded"]["error"];
+    assert_eq!(error["situation"], "unknown", "a journal read failure is a read error: {state}");
+    assert_eq!(error["action"], "retry_read", "{state}");
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "{state}");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"not a directory", "recovery must not run on an unread journal");
 }
 
 #[test]
@@ -1093,11 +2012,10 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
     missing.remove("Box.sc");
     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
-    // A rescan drops the stale confirmation; ask again and pin the digest it shows now.
+    // A read-only retry keeps a pending decision; the confirmation is revalidated, not discarded.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
-    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null(), "a rescan clears the pinned confirmation");
-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
-    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
+    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array()
+        .expect("a read retry keeps the pending confirmation").clone();
     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
@@ -1287,15 +2205,36 @@ fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
     assert_eq!(lock["pid"], holder.0.id());
     assert!(marker.is_file(), "the live lock marker stays");
     let context = host.context();
-    let error = host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the lock recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    let error = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default().to_string();
     assert!(error.contains("another writer") || error.contains("holds the project lock"), "{error}");
     assert!(marker.is_file(), "the Recover action never steals a live lock");
 
     holder.0.kill().unwrap();
     holder.0.wait().unwrap();
+    // A read retry does not authorize retiring the dead writer's marker.
     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
     let state = host.state();
-    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the killed writer's marker is recovered on refresh: {state}");
+    assert!(state["workItemsUnrecorded"]["lock"].is_object(),
+        "a refresh is not permission to retire a dead writer's marker: {state}");
+    assert!(marker.is_file(), "the refreshed page keeps the interrupted marker");
+    // The explicit Recover action is separately admitted and retires it.
+    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_lock_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline, "the explicit lock recovery did not finish");
+        std::thread::yield_now();
+    }
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the explicit recovery left the lock notice: {state}");
     assert!(!marker.exists());
 }
 
@@ -1394,7 +2333,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
+fn record_recovery_refusal_keeps_inspect_read_only_until_explicit_recovery() {
     let mut host = Host::new("recovery-inspect");
     let base = host.count();
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
@@ -1426,7 +2365,7 @@ fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
     host.wait_record();
     let status = ui::save_job::record_status(&host.app).expect("a record attempt ran");
     match &status.view {
-        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity } => {
+        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity, .. } => {
             assert!(!retryable, "a fresh retry cannot succeed: {reason}");
             assert!(!identity, "{reason}");
             assert!(reason.contains("recover"), "the refusal names recovery: {reason}");
@@ -1435,11 +2374,15 @@ fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
     }
     assert_eq!(host.count(), base, "nothing is committed by the refused record");
 
-    // Inspect is the page's recovery action for this state: it resolves the journal and rereads
-    // the banner instead of failing because the banner list is empty.
+    // Inspect is a read. Only the explicit Recover route may resolve the journal.
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
-    assert!(!journal_dir.join("recoverytest.json").exists(), "Inspect resolved the unfinished journal");
+    for _ in 0..2 { host.app.logic(&host.ctx); }
+    assert!(journal_dir.join("recoverytest.json").exists(), "a read-only Inspect resolved the unfinished journal");
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!journal_dir.join("recoverytest.json").exists(), "the explicit recovery did not resolve the journal");
     assert_eq!(host.count(), base, "recovery never makes a second commit");
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     let state = host.state();
     assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]), "the saved bytes are offered now: {state}");
     assert_eq!(host.git_text(&["status", "--porcelain", "--untracked-files=no"]), "M Box.sc",

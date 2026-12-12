@@ -160,6 +160,8 @@ pub struct Found {
     pub source: Source,
     pub item: Option<Item>,
     pub error: Option<String>,
+    /// The typed situation that belongs with `error`; `Changed` when there is none.
+    pub error_situation: super::Situation,
 }
 
 /// A local or fetched ref.
@@ -303,6 +305,15 @@ impl WorkItems {
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let root = project.root();
         let git = Git::open(root)?;
+        Ok(Self { git })
+    }
+
+    /// Open a project and give every later read one bounded Git handle. Background readers use
+    /// this so a hung command ends with a typed error instead of holding the owner slot forever.
+    pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
+        let project = crate::project::Project::open(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let git = Git::open_bounded(project.root(), until, commands)?;
         Ok(Self { git })
     }
 
@@ -1004,6 +1015,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(format!("no definition at `{path}`")),
+                error_situation: super::Situation::ProjectUnusable,
             },
             Ok(Some(bytes)) => match format::parse_item(&bytes) {
                 Ok(item) if item.id == id => Found {
@@ -1012,6 +1024,7 @@ impl WorkItems {
                     source,
                     item: Some(item),
                     error: None,
+                    error_situation: super::Situation::Changed,
                 },
                 Ok(item) => Found {
                     ref_name: ref_name.into(),
@@ -1022,6 +1035,7 @@ impl WorkItems {
                         "the definition's id `{}` does not match the ref's `{id}`",
                         item.id
                     )),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
                 Err(error) => Found {
                     ref_name: ref_name.into(),
@@ -1029,6 +1043,7 @@ impl WorkItems {
                     source,
                     item: None,
                     error: Some(error.to_string()),
+                    error_situation: super::Situation::ProjectUnusable,
                 },
             },
             Err(error) => Found {
@@ -1037,6 +1052,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(error.to_string()),
+                error_situation: super::Situation::of_git_read(&error),
             },
         }
     }
@@ -1245,6 +1261,9 @@ impl WorkItems {
     ) -> Result<Edited, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
+        // The test pause sits where a caller's seen tip is already stale: before the lock.
+        #[cfg(any(test, feature = "test-support"))]
+        test_before_edit_commit();
         let Some(tip) = self.git.ref_target(&ref_name)? else {
             return Err(StoreError::Missing(item.id.clone()));
         };
@@ -1309,6 +1328,8 @@ impl WorkItems {
         };
         #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_checked_commit();
+        // The commit helper compares this exact tip under the writer lock. All authorization
+        // above used bytes from this immutable revision, not a second read of the branch.
         let commit = self.commit_on_reviewed_tip(
             &ref_name,
             &tip,
@@ -2776,5 +2797,26 @@ mod tests {
         );
         assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+// Host tests: run one closure after a caller supplied a seen tip and before an edit takes the
+// writer lock, so a competing commit can be placed deterministically in the gap.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BEFORE_EDIT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_before_edit_commit(hook: Box<dyn FnOnce()>) {
+    TEST_BEFORE_EDIT_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_before_edit_commit() {
+    if let Some(hook) = TEST_BEFORE_EDIT_COMMIT.with(|slot| slot.borrow_mut().take()) {
+        hook();
     }
 }

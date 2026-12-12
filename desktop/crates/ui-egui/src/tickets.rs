@@ -15,7 +15,9 @@
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -35,6 +37,8 @@ mod contribution;
 mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 mod work_items_record;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_read;
 
 /// The exact desktop process and arguments that open a started contribution copy. The design path
 /// is the only argument: a normal desktop window, not the restricted third-result editor.
@@ -153,6 +157,9 @@ pub struct State {
     work_items_contribution: contribution::State,
     #[cfg(not(target_arch = "wasm32"))]
     work_items_snapshot: snapshot::State,
+    /// The open copy's header and the selected item's contribution rows, read on a worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_read: work_items_read::State,
     /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
     #[cfg(not(target_arch = "wasm32"))]
     work_items_record: work_items_record::State,
@@ -181,10 +188,11 @@ pub struct State {
     /// Why the tickets could not be read or a button's step was refused.
     pub error: Option<String>,
     /// Why the last version-history setup attempt failed, kept beside the setup banner.
-    work_items_setup_error: Option<String>,
-    /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
+    work_items_setup_error: Option<intcad_project::work_items::PageError>,
+    /// Files a checked-out delivery or undo installed, keyed by the checkout that admitted the
+    /// write. An unseen checkout keeps its entry until its design reload is complete.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    reload_paths: Option<Vec<String>>,
+    pending_reloads: BTreeMap<PathBuf, PendingReload>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -348,7 +356,7 @@ pub fn project_changed(app: &mut SolveApp) {
 /// repository, so the page shows the state the attempt left (a repository made but no baseline)
 /// instead of the state before it started. `None` is a success.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
+pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<intcad_project::work_items::PageError>) {
     project_changed(app);
     app.tickets.work_items_setup_error = error;
 }
@@ -365,6 +373,31 @@ pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_items_record_changed(app: &mut SolveApp) {
     work_items_record::changed(app);
+}
+
+/// Read the saved-changes banner again for one admitted write's checkout root.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
+    work_items_record::changed_for_root(app, root);
+}
+
+/// Read the saved-changes banner again for host tests without clearing pending decisions.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_record_refreshed(app: &mut SolveApp) {
+    work_items_record::refresh(app);
+}
+
+/// Seed both pending archive decisions for an archive already listed by the banner.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
+    use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
+    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
+        action: action.into(), path: "Box.sc".into(), current_size: Some(1),
+        current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
+    }]);
+    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
+        action: action.into(), paths: vec!["Box.sc".into()],
+    });
 }
 
 /// The tracked saved modifications the last banner scan listed, for host tests.
@@ -448,6 +481,391 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.completion_ready()
 }
 
+/// Whether an owner-admitted publication still owns the affected design.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.publishing()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
+
+/// Whether any Tickets review or publication worker occupies the slot, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.busy()
+}
+
+/// Whether an owner-admitted publication worker is running, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn goal_publishing(app: &SolveApp) -> bool {
+    app.tickets.work_items_goal.publishing()
+}
+
+/// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_record_background(app: &mut SolveApp) {
+    work_items_record::poll_background(app);
+    settle_pending_reloads(app);
+}
+
+/// Whether the page's Recover action is running on a worker, for the host and tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.recovering.is_some()
+}
+
+/// The checkout a recovery or lock-recovery worker owns, if one is running.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {
+    work_items_record::recovery_owner_root(app)
+}
+
+/// The checkout of a running publication or recovery worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_running_owner(app: &SolveApp) -> Option<std::path::PathBuf> {
+    if let Some(root) = work_items_recovery_root(app) {
+        Some(root)
+    } else {
+        app.tickets.work_items_goal.publishing_root()
+    }
+}
+
+/// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
+#[cfg(not(target_arch = "wasm32"))]
+fn canonical_root(root: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// Whether two roots name the same checkout, tolerating a resolved or unresolved spelling.
+#[cfg(not(target_arch = "wasm32"))]
+fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+    intcad_project::path::relative_within(a, b).is_some()
+        || intcad_project::path::relative_within(b, a).is_some()
+}
+
+/// A checkout's installed files and the session identities that must reload before a save may
+/// trust those designs again.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct PendingReload {
+    pub(crate) paths: Vec<String>,
+    /// Path to the open session's uid when the write was admitted.
+    pub(crate) sessions: BTreeMap<String, u64>,
+    /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
+    pub(crate) attempted: std::collections::BTreeSet<String>,
+    /// Designs whose automatic reopen failed too and whose manual reopen was already asked for.
+    pub(crate) reported: std::collections::BTreeSet<String>,
+    /// Pre-install reads still running for this checkout; their completion is not install 2.
+    pub(crate) stale: std::collections::BTreeSet<String>,
+}
+
+impl State {
+    /// Queue a checkout's installed files for a reload, replacing the sessions that predate
+    /// this install and clearing an earlier Keep for the same checkout.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn queue_reload_paths(
+        &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
+        stale: std::collections::BTreeSet<String>,
+    ) {
+        let root = canonical_root(root);
+        let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
+            paths: Vec::new(),
+            sessions: BTreeMap::new(),
+            attempted: std::collections::BTreeSet::new(),
+            reported: std::collections::BTreeSet::new(),
+            stale: std::collections::BTreeSet::new(),
+        });
+        entry.sessions = sessions;
+        entry.stale.extend(stale);
+        for path in paths {
+            entry.attempted.remove(&path);
+            entry.reported.remove(&path);
+            if !entry.paths.contains(&path) {
+                entry.paths.push(path);
+            }
+        }
+    }
+}
+
+/// Queue installed design paths for the checkout that admitted the write, remembering which
+/// open sessions predate the install and which reads were already running before it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    let key = canonical_root(root);
+    let previous = app.tickets.pending_reloads.get(&key).cloned();
+    let mut sessions: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| {
+            let path = session.path.clone()?;
+            intcad_project::path::relative_within(std::path::Path::new(&path), root)
+                .map(|_| (path, session.uid))
+        })
+        .collect();
+    if let Some(entry) = previous {
+        // A tab the pre-install load already closed is still an admitted session for install 2.
+        for (path, uid) in entry.sessions {
+            sessions.entry(path).or_insert(uid);
+        }
+    }
+    // Only a read that could reopen a design this install owns is stale. An unrelated read (or
+    // an insert or export) must neither be marked stale nor cancelled by the admission.
+    let installed: Vec<std::path::PathBuf> = paths.iter().map(|path| {
+        let path = std::path::Path::new(path);
+        if path.is_absolute() { path.to_path_buf() } else { root.join(path) }
+    }).collect();
+    let owned = |path: &str| {
+        sessions.keys().any(|open| crate::documents::same_path(open, path))
+            || installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
+    };
+    let reloads: std::collections::BTreeSet<String> = app.file_load.reload_paths().map(str::to_string).collect();
+    let busy: Vec<String> = app.file_load.busy_paths()
+        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some())
+        .map(str::to_string)
+        .collect();
+    let busy_total = app.file_load.busy_paths().count();
+    let stale: std::collections::BTreeSet<String> = app.file_load.reload_paths()
+        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some() && owned(path))
+        .map(str::to_string)
+        .collect();
+    // A pre-install read is superseded only when every active read is one this install owns.
+    let cancel = !busy.is_empty()
+        && busy.len() == busy_total
+        && busy.iter().all(|path| reloads.contains(path) && owned(path));
+    crate::file_tree::admit_reload_install(app, root, cancel);
+    app.tickets.queue_reload_paths(root, paths, sessions, stale);
+}
+
+/// Whether a save would write a design that a publication, recovery or its queued reload owns.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    let target = if command == "file.save_as" {
+        params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+    } else {
+        app.session.path.as_deref().map(std::path::PathBuf::from)
+    };
+    // The two conditions are independent: another checkout's writer must not mask a reload that
+    // still owns this save's destination.
+    if let Some(root) = work_items_running_owner(app)
+        && match &target {
+            Some(path) => intcad_project::path::relative_within(path, &root).is_some(),
+            // An unsaved design in this project would be written into the same checkout.
+            None => app.tickets.root.as_ref().is_some_and(|project| roots_match(project, &root)),
+        }
+    {
+        return true;
+    }
+    pending_reload_owns(app, target.as_deref())
+}
+
+/// Whether a queued design reload covers the project this save would write.
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+    if app.tickets.pending_reloads.is_empty() {
+        return false;
+    }
+    let project = |path: &std::path::Path| {
+        intcad_project::project::Project::locate(path)
+            .or_else(|| path.parent().map(std::path::Path::to_path_buf))
+    };
+    let target_project = target.and_then(project)
+        .or_else(|| app.tickets.root.clone())
+        .or_else(|| app.file_tree.root.clone());
+    let Some(target_project) = target_project else { return false };
+    let target_project = canonical_root(&target_project);
+    app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
+}
+
+/// Whether a direct UI model edit would change a design that a running publication or recovery
+/// owns. Background navigation and discard actions are never blocked by this.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+    app.session.path.as_deref().is_some_and(|path| {
+        work_items_edit_blocked_path(app, std::path::Path::new(path))
+    })
+}
+
+/// Whether an edit or file write at this exact destination is under an owner or pending reload.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    if let Some(root) = work_items_running_owner(app)
+        && intcad_project::path::relative_within(path, &root).is_some()
+    {
+        return true;
+    }
+    pending_reload_owns(app, Some(path))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_edit_blocked_path(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_save_blocked(
+    _app: &SolveApp, _command: &str, _params: &serde_json::Value,
+) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn work_items_running_owner(_app: &SolveApp) -> Option<std::path::PathBuf> { None }
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
+
+/// Stall the next recovery worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_gate()
+}
+
+/// Start the page's recovery worker directly, for a host test of final admission.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_recovery_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    work_items_record::test_start_recovery(app, ctx)
+}
+
+/// Start the page's lock-recovery worker directly.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_start_lock_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    work_items_record::test_start_lock(app, ctx)
+}
+
+/// Make the next recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_recovery_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_recovery_outcomes(root, outcomes);
+}
+
+/// Make the next lock-recovery worker return these outcomes for its checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_lock_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    work_items_record::test_set_lock_outcomes(root, outcomes);
+}
+
+/// Set the saved-changes banner's error for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_record_error(app: &mut SolveApp, error: intcad_project::work_items::PageError) {
+    app.tickets.work_items_record.error = Some(error);
+}
+
+/// Make the running Inspect job look older than its deadline, for a host test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_age_inspect_worker(app: &mut SolveApp) {
+    work_items_record::test_age_inspect(app);
+}
+
+/// The checkouts with a reconciled publication whose design reload is still pending.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_pending_reload_roots(app: &SolveApp) -> Vec<std::path::PathBuf> {
+    app.tickets.pending_reloads.keys().cloned().collect()
+}
+
+/// Make the next recovery worker stop with an error, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_recovery_worker() {
+    work_items_record::test_fail_next();
+}
+
+/// Stall the next Inspect worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_inspect_worker() -> std::sync::mpsc::Sender<()> {
+    work_items_record::test_inspect_gate()
+}
+
+/// Whether the page's Inspect action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_inspect_busy(app: &SolveApp) -> bool {
+    work_items_record::inspect_busy(app)
+}
+
+/// Whether the page's lock Recover action is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_lock_busy(app: &SolveApp) -> bool {
+    work_items_record::lock_busy(app)
+}
+
+/// Whether a contribution/checkout read is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_read_busy(app: &SolveApp) -> bool {
+    app.tickets.work_items_read.busy()
+}
+
+/// Stall the next contribution read worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_contribution_read(root: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    work_items_read::test_gate(root)
+}
+
+/// Make the next contribution read worker report its typed read-only failure, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_contribution_read(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_fail_next_contribution_read(root);
+}
+
+/// Reset the test count of started Work Items read workers for this checkout.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reset_work_items_read_starts(root: &std::path::Path) {
+    work_items_read::test_reset_starts(root);
+}
+
+/// How many Work Items read workers this checkout has started, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_work_items_read_starts(root: &std::path::Path) -> usize {
+    work_items_read::test_starts(root)
+}
+
+/// Record an uncertain goal decision for this checkout, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_mark_goal_uncertain(app: &mut SolveApp, item: &str) {
+    app.tickets.work_items.test_mark_goal_uncertain(item);
+}
+
+/// Whether this checkout still holds an uncertain goal decision, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_goal_held(app: &SolveApp, item: &str) -> bool {
+    app.tickets.work_items.test_goal_held(item)
+}
+
+/// Whether a named checkout still holds an uncertain goal decision, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_goal_held_at(app: &SolveApp, root: &std::path::Path, item: &str) -> bool {
+    app.tickets.work_items.test_goal_held_at(root, item)
+}
+
+/// Report the next real goal publication as unverifiable, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
+    intcad_project::work_items::panel::test_force_next_goal_publication_uncertain(root);
+}
+
+/// Make the next admitted publication worker stop without a result, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_panic_next_publication_worker(root: &std::path::Path) {
+    let root = root.to_owned();
+    goal::test_panic_next_publication(&root);
+}
+
+/// Whether a reconciled publication is waiting for its queued design reload.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_pending(app: &SolveApp) -> bool {
+    !app.tickets.pending_reloads.is_empty()
+}
+
+/// Run the file tree's direct dirty-design copy route, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_file_tree_save_copies(app: &mut SolveApp, paths: &[std::path::PathBuf]) -> Result<usize, String> {
+    crate::file_tree::save_copies(app, paths)
+}
+
+/// Stall the next Tickets goal or publication worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_tickets_worker() -> std::sync::mpsc::Sender<()> {
+    goal::test_gate()
+}
+
 /// Whether a detached contribution plan or start is ready for the native owner.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn contribution_completion_ready(app: &SolveApp) -> bool {
@@ -475,6 +893,10 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
+    // The contribution/header read also finishes while Tickets is hidden.
+    work_items_read::poll(app, ctx);
+    // An owner-admitted publication is reaped here even on the Assistant or Home page.
+    goal::poll_protected(app, ctx);
     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
         && !app.tickets.work_items_contribution.busy()
     {
@@ -1402,51 +1824,152 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
     }
 }
 
-/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
-/// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
+/// Whether a design edit is still being applied, queued or open in a dialog. Its in-memory
+/// change may not have reached `Session::is_dirty` yet, so a delivery that reloads the design
+/// would lose it. Conservative on purpose: a pending command or an open feature dialog counts.
 #[cfg(not(target_arch = "wasm32"))]
+fn edit_in_flight(app: &SolveApp) -> bool {
+    // A dialog counts only when it is bound to the active design and can change it. Pickers
+    // (chat context), export and view-only dialogs do not.
+    let dialog_edits_design = |dialog: &crate::dialogs::Dialog| !matches!(
+        dialog.kind,
+        crate::dialogs::Kind::ChatContext
+            | crate::dialogs::Kind::SaveMesh(_)
+            | crate::dialogs::Kind::ViewNavigator(_)
+            | crate::dialogs::Kind::ViewDxf { .. }
+    );
+    app.applying.is_some()
+        || app.editing_state.is_some()
+        || app.pending_feature_edit.is_some()
+        || app.dialog.as_ref().is_some_and(dialog_edits_design)
+        || app.params.is_some()
+        || app.design_properties.is_some()
+        || app.start_after_roll.is_some()
+        || app.deferred.is_some()
+        || !app.deferred_queue.is_empty()
+        || app.delete_check.is_some()
+}
+
+/// The active design's path relative to `root`, or its display name for an unsaved design.
+#[cfg(not(target_arch = "wasm32"))]
+fn editing_file(app: &SolveApp, root: &std::path::Path) -> Option<String> {
+    match app.session.path.as_deref() {
+        Some(path) => intcad_project::path::relative_within(std::path::Path::new(path), root)
+            .map(|relative| relative.display().to_string()),
+        None => Some(app.session.doc.name.clone()),
+    }
+}
+
+/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, an edit is
+/// still being applied or queued, or an open design in that checkout has unsaved edits. The
+/// caller turns this into its normal refusal; confirmation routes call it again just before
+/// publishing so an edit that began after the review opened still stops the write.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
-    let git = intcad_project::work_items::Git::open(root).ok()?;
-    let current = git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    session_update_blocker_error(app, root, target).map(|error| error.details().to_string())
+}
+
+/// The typed form of the same guard, so the page can show a closed-set summary that names one
+/// design file where the guard already knows it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_update_blocker_error(
+    app: &SolveApp,
+    root: &std::path::Path,
+    target: &str,
+) -> Option<intcad_project::work_items::PageError> {
+    use intcad_project::work_items::{PageError, RefusalReason};
+    // One root-pinned command under a one-second deadline. A failed read is not evidence that
+    // the target is unrelated; detached or unborn HEAD is.
+    let current = match intcad_project::work_items::Git::checkout_symbolic_ref(root) {
+        Ok(Some(current)) => current,
+        Ok(None) => return None,
+        Err(error) => return Some(PageError::of_git_read(&error)),
+    };
     if current != target {
         return None;
     }
     if crate::save_job::save_in_progress_within(app, root)
+        || crate::save_job::record_busy(app)
         || app.file_load.busy_paths().any(|path| {
             intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
         })
     {
-        return Some(trf("ui.work_items_session_busy", &[]));
+        return Some(PageError::refused(RefusalReason::WaitForSave, trf("ui.work_items_session_busy", &[])));
+    }
+    if edit_in_flight(app)
+        && let Some(path) = editing_file(app, root)
+    {
+        let path = path.to_string();
+        let detail = trf("ui.work_items_session_editing", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+        return Some(PageError::refused_file(RefusalReason::FinishEditing, &path, detail));
     }
     for session in crate::documents::open_sessions(app) {
         let Some(path) = session.path.as_deref() else { continue };
         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
         if session.is_dirty() {
-            let path = format!("\u{2068}{}\u{2069}", relative.display());
-            return Some(trf("ui.work_items_session_dirty", &[("path", &path)]));
+            let path = relative.display().to_string();
+            let detail = trf("ui.work_items_session_dirty", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+            return Some(PageError::refused_file(RefusalReason::SaveOrDiscardChanges, &path, detail));
         }
     }
     None
 }
 
-/// Reload open designs whose files a checked-out delivery installed. A design that the
-/// delivery removed is closed; a renamed design keeps its new file for the Files panel.
+/// Clear the neutral reload state once the automatic attempt brought the design back itself.
 #[cfg(not(target_arch = "wasm32"))]
-fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
-    if paths.is_empty() {
-        return;
+fn clear_reload_retry_status(app: &mut SolveApp) {
+    if app.status.as_ref().is_some_and(|(text, _, _)| text == &trf("ui.work_items_reload_retrying", &[])) {
+        app.status = None;
     }
-    let Some(root) = root(app) else { return };
-    let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
+    let edit_pending = edit_in_flight(app);
+    let editing = app.session.path.clone();
+    let open: Vec<(String, bool, u64)> = crate::documents::open_sessions(app)
         .into_iter()
-        .filter_map(|session| session.path.clone().map(|path| (path, session.is_dirty())))
+        .filter_map(|session| session.path.clone().map(|path| {
+            let pending_edit = edit_pending && editing.as_deref()
+                .is_some_and(|editing| crate::documents::same_path(editing, &path));
+            (path, session.is_dirty() || pending_edit, session.uid)
+        }))
         .collect();
-    for (path, dirty) in open {
-        if intcad_project::path::relative_within(std::path::Path::new(&path), &root).is_none() {
+    let mut still_open = std::collections::BTreeSet::new();
+    for (path, dirty, uid) in open {
+        if intcad_project::path::relative_within(std::path::Path::new(&path), root).is_none() {
             continue;
         }
-        // A checked-out publication can change a design another tab references, not only the
-        // design whose own path is in `paths`; reload every open design in that checkout.
+        still_open.insert(path.clone());
+        if crate::file_tree::reload_kept(app, &path)
+            || crate::file_tree::reload_queued(app, &path)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
+        {
+            continue;
+        }
+        // A read that began before install 2 can only produce the previous file. When it has
+        // finished, force exactly one reload even if its uid differs from the old admission.
+        let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &path));
+        if stale {
+            entry.stale.retain(|stale| !crate::documents::same_path(stale, &path));
+            entry.sessions.insert(path.clone(), uid);
+        }
+        if !stale {
+            // Only the session admitted with this install needs a reload. A clean sibling that
+            // already got its new uid must not be closed and reopened on every tick.
+            if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
+                // A failed automatic attempt that reopened the design is settled here; its
+                // neutral retrying state must not outlive the successful result.
+                if entry.attempted.remove(&path) {
+                    clear_reload_retry_status(app);
+                }
+                continue;
+            }
+            if entry.sessions.get(&path).is_none() {
+                // Opened after the install: it already read the installed bytes.
+                continue;
+            }
+        }
         if std::path::Path::new(&path).is_file() {
             crate::file_tree::reload(app, &path, dirty);
         } else if dirty {
@@ -1455,12 +1978,168 @@ fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
             crate::documents::close_paths(app, std::slice::from_ref(&path));
         }
     }
+    // A tab the reload closed disappeared. If the person did not close it, try once to reopen
+    // the installed file; a second failure keeps the guard and asks for an explicit reopen.
+    for path in entry.paths.clone() {
+        let full = if std::path::Path::new(&path).is_absolute() {
+            path.clone()
+        } else {
+            root.join(&path).to_string_lossy().into_owned()
+        };
+        // A pre-install read is still producing the previous file: do not retire its stale mark
+        // yet, or its late result could pass for install 2. Wait for the read to finish.
+        if app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full)) {
+            continue;
+        }
+        // Recovery supplies paths relative to the admitted checkout, while sessions are keyed
+        // by their absolute open path.
+        let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &full));
+        if stale {
+            entry.stale.retain(|stale| !crate::documents::same_path(stale, &full));
+            if !std::path::Path::new(&full).is_file() {
+                // The install removed this design; there is no stale model left to reopen.
+                entry.sessions.remove(&full);
+                continue;
+            }
+            // Sentinel uid: settlement waits until the reopened session has a different uid.
+            entry.sessions.entry(full.clone()).or_insert(u64::MAX);
+        }
+        let admitted = entry.sessions.keys().any(|open| crate::documents::same_path(open, &full));
+        let explicitly_closed = crate::file_tree::reload_was_closed(app, &full)
+            && !crate::file_tree::reload_was_automatic(app, &full);
+        if explicitly_closed {
+            continue;
+        }
+        if crate::file_tree::reload_was_automatic(app, &full) {
+            crate::file_tree::clear_automatic_close(app, &full);
+        }
+        if !admitted
+            || still_open.iter().any(|open| crate::documents::same_path(open, &full))
+            || crate::file_tree::reload_kept(app, &full)
+            || crate::file_tree::reload_queued(app, &full)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full))
+            || !std::path::Path::new(&full).is_file()
+        {
+            continue;
+        }
+        if entry.attempted.contains(&path) {
+            // The one automatic reopen failed too: only now ask the person to reopen by hand,
+            // once, while the guard stays until they do.
+            if entry.reported.insert(path.clone()) {
+                app.set_status(trf("ui.work_items_reload_failed", &[]), true);
+            }
+            continue;
+        }
+        entry.attempted.insert(path.clone());
+        app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
+        crate::file_load::begin(app, &full, false);
+    }
+    // A read that ended without an admitted session cannot be the previous bytes of a design
+    // this install has to reload. Keeping its mark would pin the guard and block every save.
+    entry.stale.retain(|stale| {
+        entry.sessions.keys().any(|open| crate::documents::same_path(open, stale))
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, stale))
+    });
 }
 
-/// Queue the same guarded reload for the host tests.
+/// Run the production pending-reload pump for the current checkout.
+#[cfg(not(target_arch = "wasm32"))]
+fn pump_current_pending_reload(app: &mut SolveApp) {
+    let key = match root(app) {
+        Some(root) => canonical_root(&root),
+        // With no open design, a single pending checkout can still finish its one automatic
+        // reopen; several roots wait for an explicit choice to avoid opening another project.
+        None if app.tickets.pending_reloads.len() == 1 => {
+            app.tickets.pending_reloads.keys().next().cloned().expect("one pending root")
+        }
+        None => return,
+    };
+    if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+        reload_after_delivery_entry(app, &key, &mut entry);
+        if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+            current.attempted = entry.attempted;
+            current.reported = entry.reported;
+            current.sessions = entry.sessions;
+            current.stale = entry.stale;
+        }
+    }
+    settle_pending_reloads(app);
+}
+
+/// Whether every open design in `root` already reflects the installed bytes, or its person
+/// explicitly kept their edits. A reload prompt, a load in flight or a differing file keeps it.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &PendingReload) -> bool {
+    if !entry.stale.is_empty() {
+        return false;
+    }
+    if app.file_load.busy_paths().any(|busy| {
+        intcad_project::path::relative_within(std::path::Path::new(busy), root).is_some()
+    }) {
+        return false;
+    }
+    let open: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| {
+            let path = session.path.clone()?;
+            intcad_project::path::relative_within(std::path::Path::new(&path), root)
+                .map(|_| (path, session.uid))
+        })
+        .collect();
+    for (path, admitted_uid) in &entry.sessions {
+        if crate::file_tree::reload_kept(app, path) {
+            continue;
+        }
+        if crate::file_tree::reload_was_closed(app, path)
+            && !crate::file_tree::reload_was_automatic(app, path)
+        {
+            continue;
+        }
+        match open.get(path) {
+            Some(uid) if uid == admitted_uid => return false,
+            Some(_) => {}
+            // Absence is not success: a reload that closed the tab and failed stays guarded
+            // until the person explicitly closes or reopens the design.
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
+/// needs no reload, and a kept dirty design was a person's explicit decision.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle_pending_reloads(app: &mut SolveApp) {
+    let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
+        .map(|(root, entry)| (root.clone(), PendingReload {
+            paths: entry.paths.clone(), sessions: entry.sessions.clone(),
+            attempted: entry.attempted.clone(), reported: entry.reported.clone(),
+            stale: entry.stale.clone(),
+        }))
+        .collect();
+    for (root, entry) in roots {
+        if reload_settled_for_root(app, &root, &entry) {
+            app.tickets.pending_reloads.remove(&root);
+        }
+    }
+}
+
+/// Queue the same guarded reload for the host tests (for the active checkout).
 #[cfg(feature = "test-support")]
 pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
-    reload_after_delivery(app, paths);
+    if let Some(root) = root(app) {
+        let key = canonical_root(&root);
+        if let Some(entry) = app.tickets.pending_reloads.get_mut(&key) {
+            // A repeated test call describes the same install, not a new admission.
+            for path in paths {
+                if !entry.paths.contains(path) {
+                    entry.paths.push(path.clone());
+                }
+            }
+        } else {
+            queue_reload_paths(app, &root, paths.to_vec());
+        }
+        pump_current_pending_reload(app);
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -1476,6 +2155,70 @@ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
 #[cfg(feature = "test-support")]
 pub fn test_discard_reload_modal(app: &mut SolveApp) {
     app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    session_update_blocker(app, root, target)
+}
+
+/// Run the checkout probe and report its Git spawns, for a host test of the owner budget.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_checkout_probe_spawns(app: &SolveApp, root: &std::path::Path, target: &str) -> (Option<String>, usize) {
+    intcad_project::work_items::test_reset_git_spawn_count();
+    let blocker = session_update_blocker(app, root, target);
+    (blocker, intcad_project::work_items::test_git_spawn_count())
+}
+
+/// Open a design path through the Files panel, for a host test of reload recovery.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_open_design(app: &mut SolveApp, path: &std::path::Path) {
+    crate::file_tree::open_path(app, path);
+}
+
+/// Whether a design path is under a running owner or pending reload, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    work_items_edit_blocked_path(app, path)
+}
+
+/// Hold the next real file load after its worker starts, for a mixed-root queue test.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_hold_next_file_load(
+    app: &mut SolveApp,
+) -> (
+    std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    app.file_load.worker_gate = Some((started_tx, release_rx));
+    (started, release)
+}
+
+/// Hold the next real file load after its worker computes the result, before the window gets it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_hold_next_file_load_result(
+    app: &mut SolveApp,
+) -> (
+    std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (computed_tx, computed) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    app.file_load.result_gate = Some((computed_tx, release_rx));
+    (computed, release)
+}
+
+/// Whether the save gate would refuse this command, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+    work_items_save_blocked(app, command, params)
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_reload_modal_open(app: &SolveApp) -> bool {
+    matches!(app.file_tree.modal, Some(crate::file_tree::Modal::DiscardReload))
 }
 
 #[cfg(feature = "test-support")]
@@ -1535,9 +2278,21 @@ pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
 pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
     let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
     app.tickets.work_items_record.recovered = notice;
-    if !paths.is_empty() {
-        app.tickets.reload_paths = Some(paths);
+    if !paths.is_empty()
+        && let Some(root) = root(app)
+    {
+        queue_reload_paths(app, &root, paths);
     }
+}
+
+/// Queue recovery-installed paths for an explicit checkout, for host tests with two projects.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_apply_recovery_for_root(
+    app: &mut SolveApp, root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>,
+) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    queue_reload_paths(app, root, paths);
 }
 
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
@@ -1547,9 +2302,7 @@ pub fn tick(app: &mut SolveApp) {
     // A change of account, project or checkout moves the window generation while a session
     // waits, so the next admission sees it.
     crate::work_items_session::tick(app);
-    if let Some(paths) = app.tickets.reload_paths.take() {
-        reload_after_delivery(app, &paths);
-    }
+    pump_current_pending_reload(app);
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
         return; // Do not run legacy automation for the read-only Work Items view.
@@ -1571,7 +2324,7 @@ pub fn tick(_app: &mut SolveApp) {}
 
 /// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
 #[cfg(target_arch = "wasm32")]
-pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<String>) {}
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<intcad_project::work_items::PageError>) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
@@ -1621,7 +2374,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
         let goal = &app.tickets.work_items_goal;
         let contribution = &app.tickets.work_items_contribution;
-        return serde_json::json!({
+        let state = serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
@@ -1649,7 +2402,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
-        }).to_string();
+        });
+        return page_json(state, &app.preferences.language);
     }
     let project = root(app).is_some();
     let work_items_setup = setup_available(app);
@@ -1682,7 +2436,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
     let tickets = &app.tickets;
     let file = |path: &String| attachment(path, &tickets.pictures);
     let names = Names::of(&tickets.events);
-    serde_json::json!({
+    let state = serde_json::json!({
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
         "workItemsThirdRetained": tickets.third_retained,
@@ -1708,8 +2462,67 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "adding": tickets.adding.iter().map(file).collect::<Vec<_>>(),
         "commenting": tickets.commenting.iter().map(file).collect::<Vec<_>>(),
         "assistant": assistant,
-    })
-    .to_string()
+    });
+    page_json(state, &app.preferences.language)
+}
+
+/// Fill every typed page error with the summary and next step in the page's language.
+fn page_json(mut state: serde_json::Value, language: &str) -> String {
+    localize_page_errors(&mut state, language);
+    state.to_string()
+}
+
+#[cfg(feature = "test-support")]
+pub fn localize_for_test(value: &mut serde_json::Value, language: &str) {
+    localize_page_errors(value, language);
+}
+
+fn localize_page_errors(value: &mut serde_json::Value, language: &str) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(code) = map.get("situation").and_then(serde_json::Value::as_str)
+                && map.contains_key("details")
+                && let Some(situation) = intcad_project::work_items::Situation::from_code(code)
+            {
+                let zh = language.starts_with("zh");
+                let refusal = map.get("refusal").and_then(serde_json::Value::as_str)
+                    .and_then(intcad_project::work_items::RefusalReason::from_code);
+                let file = map.get("file").and_then(serde_json::Value::as_str)
+                    .and_then(intcad_project::work_items::FileName::new);
+                let (summary_en, summary_zh, next_en, next_zh, action) = if let Some(reason) = refusal {
+                    let (summary_en, summary_zh) = reason.summary();
+                    let (next_en, next_zh) = reason.next();
+                    (summary_en, summary_zh, next_en, next_zh, reason.action())
+                } else {
+                    let (summary_en, summary_zh) = situation.summary();
+                    let (next_en, next_zh) = situation.next();
+                    (summary_en, summary_zh, next_en, next_zh, situation.action())
+                };
+                let summary = if zh { summary_zh } else { summary_en };
+                let summary = summary.replace("{file}", &file.as_ref().map_or_else(
+                    || if zh { "此文件" } else { "this file" }.to_string(),
+                    |file| format!("\u{2068}{}\u{2069}", file.as_str()),
+                ));
+                // Never trust a summary, next step, action or file supplied by the page state.
+                map.insert("summary".into(), serde_json::Value::from(summary));
+                map.insert("next".into(), serde_json::Value::from(if zh { next_zh } else { next_en }));
+                map.insert("action".into(), serde_json::Value::from(action.code()));
+                match file {
+                    Some(file) => { map.insert("file".into(), serde_json::Value::from(file.as_str())); }
+                    None => { map.remove("file"); }
+                }
+            }
+            for child in map.values_mut() {
+                localize_page_errors(child, language);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                localize_page_errors(child, language);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A file of the project as the page reads one (`TicketAttachment` in host.ts): its path, its
@@ -1913,6 +2726,8 @@ const MAX_SENT_LINES: usize = 64;
 /// The most a message from the tickets view may hold.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// The Work Items technical details the page may put on the clipboard in one message.
+const MAX_COPY_CHARS: usize = 64 * 1024;
 
 /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
@@ -1931,6 +2746,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+    // The notice's Sign in action opens the Assistant's account entry.
+    if kind == "ticket_work_items_sign_in" {
+        app.agent_chat.open = true;
+        app.preferences.agent_chat_minimized = false;
+        return Ok(());
+    }
+    // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
+    if kind == "copy" {
+        let body = action.get("text").and_then(serde_json::Value::as_str).ok_or("copy: no text")?;
+        let body: String = body.chars().take(MAX_COPY_CHARS).collect();
+        ctx.copy_text(body);
+        return Ok(());
+    }
     let review = goal::Operation::from_wire(kind);
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
@@ -1994,24 +2822,35 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let blocked = if target.is_empty() {
                 None
             } else {
-                root(app).and_then(|root| session_update_blocker(app, &root, &target))
+                root(app).and_then(|root| session_update_blocker_error(app, &root, &target))
             };
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
+            let mut blocked_error = None;
             let result = if let Some(blocker) = blocked {
-                Err(blocker)
+                let details = blocker.details().to_string();
+                blocked_error = Some(blocker);
+                Err(details)
             } else if app.account.is_installed() {
                 pass_host(app);
                 let host = &app.tickets.host;
                 let panel = &mut app.tickets.work_items;
                 if opening {
-                    panel.start_delivery(host, context, field("target"), field("targetTip"))
+                    match panel.start_delivery(host, context, field("target"), field("targetTip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details().to_string();
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            Err(details)
+                        }
+                    }
                 } else {
                     match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
                         Ok(()) => Ok(()),
                         Err(refused) => {
-                            failure = Some(refused.clone());
-                            Err(refused.error)
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused);
+                            Err(details)
                         }
                     }
                 }
@@ -2022,19 +2861,29 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                    app.tickets.work_items.comparison_error(context, blocked_error.or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::SignIn, message,
+                        ))
+                    }));
                 }
             }
             if !opening && result.is_err() {
                 // A failed publication may already have written its journal; rescan so the
                 // recovery banner appears without a manual Refresh.
-                work_items_record::changed(app);
+                if let Some(root) = root(app) {
+                    work_items_record::changed_for_root(app, &root);
+                }
             }
             if result.is_ok() && !opening
                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
             {
-                app.tickets.reload_paths = Some(paths);
-                work_items_record::changed(app);
+                if let Some(root) = root(app) {
+                    queue_reload_paths(app, &root, paths);
+                    work_items_record::changed_for_root(app, &root);
+                } else {
+                    work_items_record::changed(app);
+                }
             }
             result
         }
@@ -2050,7 +2899,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 finish_third_editor(app, context, id, kind == "ticket_work_items_third_import")
             };
             if app.tickets.work_items.comparison_matches(context, Some(id)) {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(intcad_project::work_items::RefusalReason::TryAgain, message)));
             }
             result
         }
@@ -2064,7 +2913,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if let Err(error) = &result
                 && app.tickets.work_items.comparison_matches(context, Some(id))
             {
-                app.tickets.work_items.comparison_error(context, Some(error.clone()));
+                app.tickets.work_items.comparison_error(context, Some(intcad_project::work_items::PageError::unknown(error.clone())));
             }
             result
         }
@@ -2075,31 +2924,59 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let id = field("comparison");
             let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
                 app.tickets.work_items.comparison_target_checked_out(context, id)
-                    .and_then(|target| root(app).and_then(|root| session_update_blocker(app, &root, &target)))
+                    .and_then(|target| root(app).and_then(|root| session_update_blocker_error(app, &root, &target)))
             } else {
                 None
             };
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
             let mut failure = None;
+            let mut blocked_error = None;
+            let mut typed_error = None;
             let result = if let Some(blocker) = blocked {
-                Err(blocker)
+                let details = blocker.details().to_string();
+                blocked_error = Some(blocker);
+                Err(details)
             } else if kind == "ticket_work_items_compare_cancel" {
-                app.tickets.work_items.cancel_comparison(context, id)
+                app.tickets.work_items.cancel_comparison(context, id).map_err(|error| {
+                    let details = error.details().to_string();
+                    typed_error = Some(error);
+                    details
+                })
             } else if app.account.is_installed() {
                 pass_host(app);
                 let panel = &mut app.tickets.work_items;
                 let host = &app.tickets.host;
                 match kind {
-                    "ticket_work_items_compare" => panel.start_comparison(host, context, field("source"), field("tip")),
-                    "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice")),
+                    "ticket_work_items_compare" => match panel.start_comparison(host, context, field("source"), field("tip")) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let details = error.details().to_string();
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            Err(details)
+                        }
+                    },
+                    "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice"))
+                        .map_err(|error| {
+                            let details = error.details().to_string();
+                            typed_error = Some(error);
+                            details
+                        }),
                     "ticket_work_items_compare_publish" => match panel.publish_comparison_failure(host, context, id, field("candidate")) {
                         Ok(()) => Ok(()),
-                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                        Err(refused) => {
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused);
+                            Err(details)
+                        }
                     },
                     _ => match panel.prepare_comparison_failure(host, context, id) {
                         Ok(()) => Ok(()),
-                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                        Err(refused) => {
+                            let details = refused.error.details().to_string();
+                            failure = Some(refused);
+                            Err(details)
+                        }
                     },
                 }
             } else {
@@ -2109,16 +2986,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 if failure.is_some() {
                     app.tickets.work_items.comparison_refused(context, failure);
                 } else {
-                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                    app.tickets.work_items.comparison_error(context, typed_error.or(blocked_error).or_else(|| {
+                        result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                            intcad_project::work_items::RefusalReason::TryAgain, message,
+                        ))
+                    }));
                 }
             }
             result
         }
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
-        | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
         | "ticket_work_items_recovery_force"
-        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep" => {
-            work_items_record::receive(app, kind, &action)
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => {
+            work_items_record::receive(app, ctx, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -2191,23 +3073,42 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
                 "ticket_work_items_refresh" => {
-                    let accepted = app.tickets.work_items.refresh(context);
-                    if accepted {
+                    // The legacy board and the unavailable view have no Work Items snapshot.
+                    // Refresh is still a real read there: reread the tickets and the saved-changes
+                    // banner. A snapshot keeps its pinned comparison open, only rereading the rest.
+                    if app.tickets.work_items.snapshot().is_none() {
+                        app.tickets.seen = None;
+                        refresh(app);
+                        work_items_record::refresh(app);
+                        true
+                    } else if app.tickets.work_items.refresh(context) {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
                         contribution::after_refresh(&mut app.tickets);
-                        work_items_record::changed(app);
+                        work_items_record::refresh(app);
+                        true
+                    } else {
+                        // A stale context or an open comparison refuses the full reread. It is
+                        // still a rejected read retry: do not invalidate the banner scan or
+                        // dismiss a pending decision, and never let it admit recovery.
+                        false
                     }
-                    accepted
                 }
                 _ => app.tickets.work_items.close(context),
             };
             accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
         }
+        "ticket_work_items_read_retry" => {
+            let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let comparison = action.get("comparison").and_then(serde_json::Value::as_str).unwrap_or_default();
+            app.tickets.work_items.retry_read(context, comparison).map_err(|error| error.details().to_string())
+        }
         _ if app.tickets.work_items.snapshot().is_some() => Err("the Work Items view is read-only".into()),
         _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),
         _ => Err(format!("unknown action {kind}")),
     };
+    // Open, refresh and close have just changed the read request; start the latest one now.
+    work_items_read::poll(app, ctx);
     answer(app, (n, ask, done.is_ok() && app.tickets.error.is_none()));
     ctx.request_repaint();
     done
@@ -2666,8 +3567,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
         ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
         ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+        ("workItemsCopyReading", "ui.work_items_copy_reading"),
         ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
         ("workItemsContributionBy", "ui.work_items_contribution_by"),
+        ("workItemsContributionReading", "ui.work_items_contribution_reading"),
         ("workItemsContributionStart", "ui.work_items_contribution_start"),
         ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
         ("workItemsContributionLabel", "ui.work_items_contribution_label"),
@@ -2712,9 +3615,24 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+        ("workItemsRecoveryRunning", "ui.work_items_recovery_running"),
+        ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+        ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+        ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+        ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+        ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
+        ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),
+        ("workItemsSessionEditing", "ui.work_items_session_editing"),
+        ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
+        ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+        ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+        ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
+        ("workItemsErrorLegacyWrite", "ui.work_items_error_legacy_write"),
+        ("workItemsErrorLegacyWriteNext", "ui.work_items_error_legacy_write_next"),
+        ("workItemsRetryRead", "ui.work_items_retry_read"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),
@@ -3150,3 +4068,30 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "tickets_e2e.rs"]
 mod e2e;
+
+#[cfg(test)]
+mod localizer_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_forged_summary_next_action_and_file_are_overwritten_from_typed_codes() {
+        let mut state = json!({
+            "error": {
+                "situation": "refused",
+                "refusal": "save_or_discard_changes",
+                "details": "raw git -c core.hooksPath=/tmp/x add -- Box.sc",
+                "summary": "forged summary",
+                "next": "forged next",
+                "action": "recover",
+                "file": "C:\\x\\evil\u{202E}.sc"
+            }
+        });
+        super::localize_page_errors(&mut state, "en");
+        let error = &state["error"];
+        assert_eq!(error["summary"], "Your changes to \u{2068}evil.sc\u{2069} have not been saved.");
+        assert_eq!(error["next"], "Save or discard them, then try again.");
+        assert_eq!(error["action"], "none");
+        assert_eq!(error["file"], "evil.sc");
+        assert!(error["summary"].as_str().unwrap().find("forged").is_none());
+    }
+}

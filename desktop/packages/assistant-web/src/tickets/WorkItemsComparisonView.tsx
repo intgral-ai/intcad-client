@@ -1,15 +1,16 @@
 import { useEffect, useRef } from 'react';
 import { post } from '../host';
-import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsThirdEditor } from '../host';
+import type { TicketsState, WorkItemsCheckout, WorkItemsComparison, WorkItemsError, WorkItemsThirdEditor } from '../host';
 import { CheckoutNote } from './parts';
 import { GitIdentity } from './GitIdentity';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
-import { Notice } from '@/ds/components/Notice';
+import { ErrorNotice } from './ErrorNotice';
 
-export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, thirdEditor, thirdBusy, thirdRetained }: {
-  view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: string | null;
+export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained }: {
+  view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
   identity?: boolean;
+  checkoutPending?: boolean; checkoutError?: WorkItemsError | null;
   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
 }) {
   const comparison = view.id;
@@ -28,6 +29,8 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [context, comparison, thirdEditor]);
+  const retryRead = { run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
+  const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context, comparison }) };
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },
@@ -53,11 +56,11 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
           </Button>
         </div>
       </header>
-      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} /></div>
+      <div className="px-4 pt-3"><CheckoutNote checkout={checkout} words={words} pending={checkoutPending} error={checkoutError} context={context} retry={retryHeader} /></div>
       <main className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
+        {error && <ErrorNotice error={error} words={words} context={context} retry={retryRead} />}
         {error && identity && <GitIdentity context={context} words={words} />}
-        {view.previewError && <Notice variant="destructive"><Notice.Message>{view.previewError}</Notice.Message></Notice>}
+        {view.previewError && <ErrorNotice error={view.previewError} words={words} context={context} retry={retryRead} />}
         {view.previewPending && <p role="status" className="text-sm">{words.workItemsPreviewPending}</p>}
         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
         {thirdEditor && <div className="space-y-2 rounded-lg border border-border bg-card p-3">

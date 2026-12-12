@@ -11,6 +11,7 @@ import { GROUPS, StateMark, goalMark } from './icons';
 import { byState, day, fill, goalWord, names, refusalText, stateWord, subCount, subsOf } from './shared';
 import type { Full, Words } from './shared';
 import { useAccept, useDelete, usePurge } from './steps';
+import { LegacyErrorNotice } from './ErrorNotice';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
@@ -18,7 +19,6 @@ import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Meter } from '@/ds/components/Meter';
-import { Notice } from '@/ds/components/Notice';
 
 interface Ctx {
   state: TicketsState;
@@ -199,9 +199,7 @@ function SetAside({ state, tickets, onBack }: { state: TicketsState; tickets: Fu
         </Breadcrumb>
       </header>
       {state.error && (
-        <Notice variant="destructive" className="mx-4 mt-3">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {empty && <EmptyState iconSlot={null} titleSlot={words.noSetAside} className="py-16" />}
@@ -328,9 +326,7 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
         </div>
       )}
       {state.error && (
-        <Notice variant="destructive" className="mx-4 mt-3">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mx-4 mt-3"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!goals.length && !groups.length ? (

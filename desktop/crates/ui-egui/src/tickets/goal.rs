@@ -4,8 +4,10 @@ use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, 
 
 use intcad_project::work_items::panel::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
-    GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+    DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, GoalClosure, GoalConfirmCompletion, GoalPublication, GoalPublicationCompletion,
+    GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
 };
+use intcad_project::work_items::{PageError, RefusalReason};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -14,6 +16,38 @@ use super::{SolveApp, pass_host, root, snapshot, tickets};
 // An accepted ID may be replayed after its reply is gone. Never evict a live
 // generation's IDs; a new page generation revokes their entire IPC scope.
 const MAX_REQUESTS_PER_GENERATION: usize = 512;
+
+// Host tests stall a worker before it runs, so owner progress and interleavings are observed
+// without timing a real Git command.
+#[cfg(feature = "test-support")]
+static TEST_WORKER_GATES: std::sync::Mutex<Vec<mpsc::Receiver<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Host tests: make the next admitted publication worker for this checkout stop without a result.
+#[cfg(feature = "test-support")]
+static TEST_PANIC_NEXT_PUBLICATION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_panic_next_publication(root: &PathBuf) {
+    TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").insert(root.clone());
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_panic_publication(root: &PathBuf) -> bool {
+    TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").remove(root)
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_gate() -> mpsc::Sender<()> {
+    let (send, receive) = mpsc::channel();
+    TEST_WORKER_GATES.lock().expect("test worker gates").push(receive);
+    send
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_gate() -> Option<mpsc::Receiver<()>> {
+    TEST_WORKER_GATES.lock().expect("test worker gates").pop()
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -41,7 +75,7 @@ struct Live {
 #[derive(Serialize)]
 pub(super) struct Uncertain {
     receipt: GoalReceipt,
-    error: String,
+    error: PageError,
 }
 
 impl State {
@@ -53,8 +87,18 @@ impl State {
         self.worker.is_some()
     }
 
+    /// An owner-admitted publication worker still owns the affected design and result.
+    pub(super) fn publishing(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.protected)
+    }
+
     pub(super) fn completion_ready(&self) -> bool {
         self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
+    }
+
+    /// The checkout an owner-admitted publication owns, fixed at admission.
+    pub(super) fn publishing_root(&self) -> Option<PathBuf> {
+        self.worker.as_ref().filter(|worker| worker.protected).and_then(|worker| worker.root.clone())
     }
 
     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
@@ -118,15 +162,17 @@ enum Outcome {
     DeliveryReady { review: DeliveryChangePreview },
     DeliveryResult { result: DeliveryChangeOutcome },
     Stale,
-    Failed { error: String },
+    Failed { error: PageError },
 }
 
 enum Completion {
     Review(GoalReviewCompletion),
     Confirm(GoalConfirmCompletion),
-    History(Result<Vec<GoalClosure>, String>),
+    Publish(GoalPublicationCompletion),
+    History(Result<Vec<GoalClosure>, PageError>),
     DeliveryPreview(DeliveryChangePreviewCompletion),
     DeliveryConfirm(DeliveryChangeConfirmCompletion),
+    DeliveryPublish(DeliveryChangePublicationCompletion),
 }
 
 struct Worker {
@@ -134,6 +180,11 @@ struct Worker {
     result: mpsc::Receiver<Completion>,
     epoch: u64,
     request: Request,
+    /// An admitted publication runs to completion and is reconciled even if the view is gone.
+    protected: bool,
+    /// The checkout admitted with a protected publication; later observation cannot change it.
+    root: Option<PathBuf>,
+    unavailable: Option<Completion>,
 }
 
 fn dismiss(state: &mut super::State) {
@@ -282,6 +333,21 @@ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
     }
 }
 
+/// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
+/// preparations are never completed here: they belong to the visible page's own frame.
+pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
+        return;
+    };
+    if !worker.thread.is_finished() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+        return;
+    }
+    let worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
+    complete_publication(app, worker);
+    ctx.request_repaint();
+}
+
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && app.tickets.work_items_goal.reply.is_some() {
@@ -299,20 +365,33 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
         ctx.request_repaint_after(Duration::from_millis(50));
         return;
     }
+    let protected = goal.worker.as_ref().is_some_and(|worker| worker.protected);
+    if protected {
+        // Once admitted, the publication cannot be cancelled by navigation, a page generation
+        // or an account change. The owner takes its result now and reconciles it even hidden.
+        let worker = goal.worker.take().expect("observed protected goal worker");
+        complete_publication(app, worker);
+        ctx.request_repaint();
+        return;
+    }
+    if !shown {
+        // An unadmitted preparation belongs to the revoked view; dropping it publishes nothing.
+        goal.worker.take();
+        ctx.request_repaint();
+        return;
+    }
     // Logic does not know the result of this turn's rail controls or layout.
     // Keep a ready worker in the slot until the visible frame resolves that.
-    if shown && !frame_settled {
+    if !frame_settled {
         ctx.request_repaint();
         return;
     }
     let worker = goal.worker.take().expect("observed goal worker");
-    if shown {
-        complete(app, worker);
-    }
+    complete(app, worker, ctx);
     ctx.request_repaint();
 }
 
-fn complete(app: &mut SolveApp, worker: Worker) {
+fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     {
         let goal = &app.tickets.work_items_goal;
         if !goal.ready || goal.epoch != worker.epoch
@@ -323,66 +402,194 @@ fn complete(app: &mut SolveApp, worker: Worker) {
     }
     let Ok(completion) = worker.result.try_recv() else {
         dismiss(&mut app.tickets);
-        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::incomplete("the Tickets worker stopped"),
+        } });
         return;
     };
     // A save, load or dirty edit may have started after the request was admitted; check the
-    // owner's live window again right before this deferred publication.
-    if let Completion::DeliveryConfirm(completion) = &completion
-        && let Some(root) = app.tickets.work_items_goal.checkout.clone()
-        && let Some(blocker) = super::session_update_blocker(app, &root, completion.target())
+    // owner's live window again right before this deferred publication admission.
+    if matches!(&completion, Completion::DeliveryConfirm(_))
+        && super::work_items_record::owner_operation_busy(app)
     {
-        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: blocker } });
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: PageError::refused(RefusalReason::WaitForOperation,
+                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])),
+        } });
         return;
     }
-    let state = &mut app.tickets;
-    // Only here, on the native owner after observe() has checked the live
-    // checkout and account, may the consumed human decision publish.
-    let host = live_host(state);
-    let outcome = match completion {
-        Completion::Review(result) => match state.work_items.complete_goal_review(&host, result) {
-            Ok(review) => Outcome::Ready { review, stale: false },
-            Err(error) => Outcome::Failed { error },
-        },
-        Completion::Confirm(result) => {
-            let publication = state.work_items.complete_goal_confirmation(&host, result);
-            if let GoalPublication::Uncertain { receipt, error } = &publication
-                && let Some(root) = &state.work_items_goal.checkout
-            {
-                state.work_items_goal.uncertain.insert((root.clone(), worker.request.item.clone()), Uncertain {
-                    receipt: receipt.clone(), error: error.clone(),
-                });
+    if let Completion::DeliveryConfirm(completion) = &completion
+        && let Some(root) = app.tickets.work_items_goal.checkout.clone()
+        && let Some(blocker) = super::session_update_blocker_error(app, &root, completion.target())
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: blocker,
+        } });
+        return;
+    }
+    // A goal confirmation admitted earlier must also wait for a save that started meanwhile,
+    // and for any publication or recovery worker that now owns the checkout.
+    if matches!(&completion, Completion::Confirm(_))
+        && let Some(blocker) = super::work_items_record::owner_operation_busy(app)
+            .then(|| PageError::refused(RefusalReason::WaitForOperation,
+                crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+            .or_else(|| app.tickets.work_items_goal.checkout.clone()
+                .and_then(|root| super::work_items_record::save_or_edit_busy(app, &root)))
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+            error: blocker,
+        } });
+        return;
+    }
+    enum Admitted {
+        Reply(Outcome),
+        Goal(GoalPublicationJob),
+        Delivery(DeliveryChangePublicationJob),
+    }
+    let mut reply_is_write = false;
+    let mut reply_root: Option<std::path::PathBuf> = None;
+    let admitted = {
+        let state = &mut app.tickets;
+        // Only here, on the native owner after observe() has checked the live
+        // checkout and account, may the consumed human decision be admitted.
+        let host = live_host(state);
+        match completion {
+            Completion::Review(result) => Admitted::Reply(match state.work_items.complete_goal_review(&host, result) {
+                Ok(review) => Outcome::Ready { review, stale: false },
+                Err(error) => Outcome::Failed { error },
+            }),
+            Completion::Confirm(result) => match state.work_items.begin_goal_publication(&host, result) {
+                Ok(job) => Admitted::Goal(job),
+                Err(publication) => {
+                    if let Some(root) = state.work_items_goal.checkout.clone() {
+                        record_goal_publication(state, &worker.request.item, &publication, &root);
+                    }
+                    // Refresh is a separate Tickets action. It must never turn
+                    // history, reachability, or an uncertain write into a receipt.
+                    Admitted::Reply(Outcome::Publication { publication })
+                }
+            },
+            Completion::History(_) if !pin_is_selected(state, &worker.request) => Admitted::Reply(Outcome::Stale),
+            Completion::History(result) => Admitted::Reply(match result {
+                Ok(closures) => Outcome::History { closures },
+                Err(error) => Outcome::Failed { error },
+            }),
+            Completion::DeliveryPreview(result) => Admitted::Reply(match state.work_items.complete_delivery_change_preview(&host, result) {
+                Ok(review) => Outcome::DeliveryReady { review },
+                Err(result) => Outcome::DeliveryResult { result },
+            }),
+            Completion::DeliveryConfirm(completion) => match state.work_items.begin_delivery_change_publication(&host, completion) {
+                Ok(job) => Admitted::Delivery(job),
+                Err(result) => {
+                    // The admitted delivery publication ran; its failed rescan may resolve the
+                    // journal it left. The other replies in this match are reads.
+                    reply_is_write = true;
+                    if let Some(root) = state.work_items_goal.checkout.clone() {
+                        reply_root = Some(root.clone());
+                        record_delivery_publication(state, &result, &root);
+                    }
+                    Admitted::Reply(Outcome::DeliveryResult { result })
+                }
+            },
+            Completion::Publish(_) | Completion::DeliveryPublish(_) => return,
+        }
+    };
+    match admitted {
+        Admitted::Reply(outcome) => {
+            app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+            if reply_is_write {
+                if let Some(root) = reply_root {
+                    super::work_items_record::changed_for_root(app, &root);
+                } else {
+                    super::work_items_record::changed(app);
+                }
+            } else {
+                super::work_items_record::refresh(app);
             }
-            // Refresh is a separate Tickets action. It must never turn
-            // history, reachability, or an uncertain write into a receipt.
+        }
+        Admitted::Goal(job) => {
+            let root = job.root().to_owned();
+            let unavailable = Completion::Publish(job.unavailable());
+            spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable);
+        }
+        Admitted::Delivery(job) => {
+            let root = job.root().to_owned();
+            let unavailable = Completion::DeliveryPublish(job.unavailable());
+            spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable);
+        }
+    }
+}
+
+/// The owner takes an admitted publication's result exactly once. It is reconciled even when the
+/// page left the view: an uncertain result keeps its hold, and a checked-out delivery queues its
+/// guarded reload. The page text is set only while its own pending reply is still current.
+fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
+    let completion = worker.result.try_recv().ok()
+        .or_else(|| worker.unavailable.take())
+        .expect("an admitted publication always has an unavailable result");
+    apply_publication(app, worker.request, completion);
+}
+
+/// The owner takes one admitted publication result. `request` is the page's corroborating
+/// request; reconciliation does not depend on the view still showing it.
+fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
+    let state = &mut app.tickets;
+    let mut reload = None;
+    let mut publication_root: Option<std::path::PathBuf> = None;
+    let outcome = match completion {
+        Completion::Publish(result) => {
+            let root = result.root().to_owned();
+            publication_root = Some(root.clone());
+            let publication = state.work_items.complete_goal_publication(result);
+            record_goal_publication(state, &request.item, &publication, &root);
             Outcome::Publication { publication }
         }
-        Completion::History(_) if !pin_is_selected(state, &worker.request) => Outcome::Stale,
-        Completion::History(result) => match result {
-            Ok(closures) => Outcome::History { closures },
-            Err(error) => Outcome::Failed { error },
-        },
-        Completion::DeliveryPreview(result) => match state.work_items.complete_delivery_change_preview(&host, result) {
-            Ok(review) => Outcome::DeliveryReady { review },
-            Err(result) => Outcome::DeliveryResult { result },
-        },
-        Completion::DeliveryConfirm(completion) => {
-            let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
+        Completion::DeliveryPublish(result) => {
+            let root = result.root().to_owned();
+            publication_root = Some(root.clone());
+            let result = state.work_items.complete_delivery_change_publication(result);
             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
                 && !paths.is_empty()
             {
-                state.reload_paths = Some(paths.clone());
+                reload = Some((root.clone(), paths.clone()));
             }
-            if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
-                && let Some(root) = &state.work_items_goal.checkout
-            {
-                state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
-            }
+            record_delivery_publication(state, &result, &root);
             Outcome::DeliveryResult { result }
         }
+        Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
+        | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
     };
-    state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
-    super::work_items_record::changed(app);
+    if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+        state.work_items_goal.reply = Some(Reply { request, outcome });
+    }
+    if let Some((root, paths)) = reload {
+        crate::tickets::queue_reload_paths(app, &root, paths);
+    }
+    // A revoked page reply loses only its text; the hold and reload above remain recorded.
+    if let Some(root) = publication_root {
+        super::work_items_record::changed_for_root(app, &root);
+    } else {
+        super::work_items_record::changed(app);
+    }
+}
+
+fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
+    if let GoalPublication::Uncertain { receipt, error } = publication {
+        state.work_items_goal.uncertain.insert((root.to_owned(), item.to_owned()), Uncertain {
+            receipt: receipt.clone(), error: error.clone(),
+        });
+    }
+}
+
+fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &std::path::Path) {
+    match result {
+        DeliveryChangeOutcome::Recorded { .. } => {}
+        DeliveryChangeOutcome::Uncertain { target, .. }
+        | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } => {
+            state.work_items_goal.delivery_holds.insert((root.to_owned(), target.clone()), result.clone());
+        }
+        _ => {}
+    }
 }
 
 fn spawn(
@@ -391,18 +598,59 @@ fn spawn(
 ) {
     let (send, result) = mpsc::channel();
     let repaint = ctx.clone();
+    #[cfg(feature = "test-support")]
+    let gate = take_test_gate();
     let thread = thread::Builder::new().name("work-item-review".into()).spawn(move || {
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = gate { let _ = gate.recv(); }
         let _ = send.send(run());
         repaint.request_repaint();
     });
     let epoch = state.work_items_goal.epoch;
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
-        Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
+        Ok(thread) => state.work_items_goal.worker = Some(Worker {
+            thread, result, epoch, request, protected: false, root: None, unavailable: None,
+        }),
         Err(_) => {
             dismiss(state);
-            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the Tickets worker could not start".into() } });
+            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
+                error: PageError::unknown("the Tickets worker could not start"),
+            } });
         }
+    }
+}
+
+/// Start the owner-admitted publication. Its result is reconciled on a later frame even when the
+/// page is hidden; a thread that cannot start is reported through the same reconciliation.
+fn spawn_publication(
+    app: &mut SolveApp, ctx: &egui::Context, request: Request, root: PathBuf,
+    run: impl FnOnce() -> Completion + Send + 'static, unavailable: Completion,
+) {
+    let (send, result) = mpsc::channel();
+    let repaint = ctx.clone();
+    #[cfg(feature = "test-support")]
+    let gate = take_test_gate();
+    #[cfg(feature = "test-support")]
+    let panic_root = root.clone();
+    let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = gate { let _ = gate.recv(); }
+        #[cfg(feature = "test-support")]
+        if take_test_panic_publication(&panic_root) {
+            repaint.request_repaint();
+            panic!("test publication worker stopped without a result");
+        }
+        let _ = send.send(run());
+        repaint.request_repaint();
+    });
+    let epoch = app.tickets.work_items_goal.epoch;
+    app.tickets.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+    match thread {
+        Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
+            thread, result, epoch, request, protected: true, root: Some(root), unavailable: Some(unavailable),
+        }),
+        Err(_) => apply_publication(app, request, unavailable),
     }
 }
 
@@ -435,8 +683,22 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
     }
-    let blocked = if matches!(operation, DeliveryPreview | DeliveryConfirm) {
-        super::root(app).and_then(|root| super::session_update_blocker(app, &root, field("target")))
+    let blocked = if matches!(operation, Confirm | DeliveryConfirm)
+        && super::work_items_record::owner_operation_busy(app)
+    {
+        Some(PageError::refused(RefusalReason::WaitForOperation,
+            crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[])))
+    } else if matches!(operation, DeliveryPreview | DeliveryConfirm) {
+        let target = if operation == DeliveryConfirm {
+            app.tickets.work_items.delivery_change_target(field("context"), field("generation"))
+                .unwrap_or_else(|| field("target").to_string())
+        } else {
+            field("target").to_string()
+        };
+        super::root(app).and_then(|root| super::session_update_blocker_error(app, &root, &target))
+    } else if operation == Confirm {
+        // A confirmation may not be admitted while a save or queued edit still writes that design.
+        super::root(app).and_then(|root| super::work_items_record::save_or_edit_busy(app, &root))
     } else {
         None
     };
@@ -458,8 +720,9 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(());
     }
     if let Some(blocker) = blocked {
-        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
-        return Err(blocker);
+        let message = blocker.details().to_string();
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker } });
+        return Err(message);
     }
     let accepted = &mut state.work_items_goal.accepted;
     if accepted.contains(&request.request) {
@@ -479,7 +742,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     {
         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
             state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
-                error: "another Tickets operation is already running".into(),
+                error: PageError::refused(RefusalReason::WaitForOperation, "another Tickets operation is already running"),
             } });
         }
         return Ok(());
@@ -577,8 +840,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             return Ok(());
         }
         History => Outcome::Stale,
-        _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
-        _ => Outcome::Failed { error: "this goal action is not available".into() },
+        _ if held => Outcome::Failed {
+            error: PageError::interrupted("a goal confirmation may have been recorded; do not submit it again"),
+        },
+        _ => Outcome::Failed { error: PageError::refused(RefusalReason::ItemNoLongerListed, "this goal action is not available") },
     };
     state.work_items_goal.reply = Some(Reply { request, outcome });
     Ok(())

@@ -1,0 +1,89 @@
+import { useId, useState } from 'react';
+import { post } from '../host';
+import type { TicketsState, WorkItemsError } from '../host';
+
+/** A view's own read retry, for a notice whose read can be repeated exactly. */
+export type ErrorRetry = { label?: string; run: () => void };
+
+/** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
+ * its read. The record Retry route is never reachable from a read-only notice. */
+const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
+  switch (action) {
+    case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+    case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
+    case 'retry_read': return retry === null ? null
+      : retry ? { label: retry.label ?? words.workItemsRetryRead, run: retry.run }
+      : { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+    case 'refresh': return { label: words.workItemsRefresh, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+    case 'record_now': return { label: words.workItemsRecordNow, run: () => post({ type: 'ticket_work_items_record_now', context }) };
+    case 'sign_in': return { label: words.workItemsRecordSignIn, run: () => post({ type: 'ticket_work_items_sign_in' }) };
+    case 'identity': return { label: words.workItemsRecordIdentity, run: () => post({ type: 'ticket_work_items_identity', context }) };
+    case 'none': return null;
+  }
+};
+
+/** One Work Items failure, as a person reads it: the plain sentence, one action that matches its
+ * next step, and the original technical text behind a collapsed disclosure. */
+export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
+  error: WorkItemsError;
+  words: TicketsState['strings'];
+  role?: 'alert' | 'status';
+  context?: string;
+  retry?: ErrorRetry | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const details = useId();
+  const action = actionButton(error.action, words, context, retry);
+  return (
+    <div className="w-full break-words text-xs">
+      <div role={role}>
+        <p>{error.summary}</p>
+        {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
+        {action && <button
+          type="button"
+          onClick={action.run}
+          className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+        >
+          {action.label}
+        </button>}
+      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={details}
+        onClick={() => setOpen(value => !value)}
+        className="mt-1 inline-flex items-center gap-1 text-start underline underline-offset-2"
+      >
+        {words.workItemsTechnicalDetails}
+      </button>
+      {open && (
+        <div id={details} data-error-details className="mt-1">
+          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{error.details}</pre>
+          <button
+            type="button"
+            onClick={() => post({ type: 'copy', text: error.details })}
+            className="mt-1 inline-flex text-start underline underline-offset-2"
+          >
+            {words.workItemsTechnicalCopy}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A legacy Tickets surface error. These are action results, not Work Items writes, so the notice
+ * says the action was not completed and offers the real legacy Refresh route. */
+export function LegacyErrorNotice({ text, words, context }: {
+  text: string;
+  words: TicketsState['strings'];
+  context?: string;
+}) {
+  return <ErrorNotice words={words} context={context} error={{
+    situation: 'incomplete',
+    action: 'refresh',
+    summary: words.workItemsErrorLegacyWrite,
+    next: words.workItemsErrorLegacyWriteNext,
+    details: text,
+  }} />;
+}

@@ -11,6 +11,7 @@ import { ask, pictureUrl, post } from '../host';
 import { StateMark, goalMark } from './icons';
 import { Feed, Files, Person, Prop, Reason } from './parts';
 import { fill, goalWord, moment, refusalText } from './shared';
+import { LegacyErrorNotice } from './ErrorNotice';
 import type { Full, Words } from './shared';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
@@ -18,7 +19,6 @@ import { Button } from '@/ds/components/Button';
 import { Dialog, DialogContent, DialogTitle } from '@/ds/components/Dialog';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Meter } from '@/ds/components/Meter';
-import { Notice } from '@/ds/components/Notice';
 
 interface View {
   state: TicketsState;
@@ -214,9 +214,7 @@ function Content({ view, narrow }: { view: View; narrow: boolean }) {
   return (
     <>
       {state.error && (
-        <Notice variant="destructive" className="mb-4">
-          <Notice.Message>{refusalText(state)}</Notice.Message>
-        </Notice>
+        <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
       )}
       <div className="mb-4 flex size-10 items-center justify-center rounded-lg bg-fill text-muted-foreground">
         <GoalIcon className="size-5" aria-hidden />

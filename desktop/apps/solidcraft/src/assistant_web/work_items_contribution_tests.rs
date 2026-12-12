@@ -115,6 +115,7 @@ impl Contribution {
         let context = snapshot["workItemsContext"].as_str().unwrap().to_string();
         let item = fixture.item.clone();
         fixture.post(json!({"type":"ticket_work_items_open", "context":context, "id":item}));
+        fixture.settle_read();
         fixture
     }
 
@@ -124,6 +125,19 @@ impl Contribution {
 
     fn post(&mut self, payload: Value) {
         self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
+    }
+
+    fn settle_read(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.web.logic(&mut self.app, &self.ctx);
+            ui::tickets::poll_background(&mut self.app, &self.ctx);
+            if !ui::tickets::work_items_read_busy(&self.app) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the contribution read worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn settle(&mut self) {
@@ -201,8 +215,10 @@ fn contribution_busy_reply_reaches_the_page() {
     let state = host.state();
     assert_eq!(state["workItemsContributionPlan"]["request"], "plan-busy-second", "{state}");
     assert_eq!(state["workItemsContributionPlan"]["status"], "refused", "{state}");
-    assert!(state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("running")
-        || state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("already"), "{state}");
+    assert!(state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("running")
+        || state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("already"), "{state}");
+    assert_eq!(state["workItemsContributionPlan"]["error"]["situation"], "refused", "{state}");
+    assert_eq!(state["workItemsContributionPlan"]["error"]["refusal"], "wait_for_operation", "{state}");
 }
 
 #[test]
@@ -224,7 +240,8 @@ fn contribution_open_refusal_reaches_the_page() {
         "item": host.item, "request": "start-open-error",
     }));
     let state = host.state();
-    assert_eq!(state["workItemsContributionOpenError"], "no display is available", "{state}");
+    assert_eq!(state["workItemsContributionOpenError"]["details"], "no display is available", "{state}");
+    assert_eq!(state["workItemsContributionOpenError"]["situation"], "unknown", "{state}");
 }
 
 #[test]
@@ -312,6 +329,7 @@ fn contribution_row_open_launches_the_registered_copy_and_ignores_a_page_path() 
     // The detail was read before the branch existed; refresh lists the new row.
     let context = host.state()["workItemsContext"].as_str().unwrap().to_string();
     host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    host.settle_read();
     let state = host.state();
     let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
         .find(|row| row["reference"] == reference).expect("the started copy is a row");
@@ -338,6 +356,7 @@ fn contribution_row_open_launches_the_registered_copy_and_ignores_a_page_path() 
     // Without its design file the copy is still a row, but it offers no Open.
     std::fs::remove_file(&design).unwrap();
     host.post(json!({"type": "ticket_work_items_refresh", "context": context}));
+    host.settle_read();
     let state = host.state();
     let row = state["workItems"]["detail"]["contributions"].as_array().unwrap().iter()
         .find(|row| row["reference"] == reference).unwrap();

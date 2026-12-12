@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::git_history_process::{bounded_ref_transaction, capture_history_output};
+use super::git_history_process::{bounded_ref_transaction, capture_history_output, capture_history_output_stdin};
 
 /// A Git command that did not succeed, or Git that is not installed.
 #[derive(Debug)]
@@ -21,6 +21,12 @@ pub enum GitError {
     Unavailable(String),
     /// A command returned a non-zero status.
     Failed {
+        command: String,
+        status: Option<i32>,
+        stderr: String,
+    },
+    /// A command failed because another process holds Git's index or HEAD lock.
+    Busy {
         command: String,
         status: Option<i32>,
         stderr: String,
@@ -45,6 +51,11 @@ impl fmt::Display for GitError {
                 command,
                 status,
                 stderr,
+            }
+            | Self::Busy {
+                command,
+                status,
+                stderr,
             } => {
                 let code = status
                     .map(|code| code.to_string())
@@ -57,7 +68,7 @@ impl fmt::Display for GitError {
             }
             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
-            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
+            Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
         }
     }
 }
@@ -130,21 +141,257 @@ pub struct Git {
     index: Option<PathBuf>,
     exact_local_objects: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+    facts: RepoFacts,
+}
+
+/// Repository facts that cannot change during one operation: static hostile content is the
+/// threat, while concurrent same-user processes that rewrite config, replace the repository or
+/// toggle shallow/promisor state are out of scope. A `Git` handle is created per operation and
+/// cloned into that operation's reads, so the cache never outlives the work it describes.
+#[derive(Clone, Debug, Default)]
+struct RepoFacts {
+    common_dir: Arc<Mutex<Option<PathBuf>>>,
+    partial_clone: Arc<Mutex<Option<bool>>>,
+    shallow: Arc<Mutex<Option<bool>>>,
+    configs: Arc<Mutex<std::collections::BTreeMap<String, Vec<ConfigEntry>>>>,
+    /// A host test can prove that this exact handle, not only the split bounded-read handle
+    /// beside it, had its cache cleared under the writer lock.
+    #[cfg(any(test, feature = "test-support"))]
+    clears: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Bounds apply to verification as well as traversal, including probes of malformed events.
-/// Each scan has a best-effort 5 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
-/// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
-/// short deadline so a limited scan can still report a ref race.
+/// Each scan has a best-effort 30 s I/O deadline, 129 commands, 16 MiB total stdout/stderr,
+/// and at most 1 MiB captured per command. The final ref probe alone keeps a 1 s deadline, so a
+/// limited scan can still report a ref race. The command cap is the measured 43-command goal
+/// review ×3; the wall clock is that count × 200 ms × 3 (25.8 s, rounded up to 30 s), the
+/// measured Windows spawn cost. Long scans get their whole remaining deadline per command: the
+/// earlier 1 s per-command cap aborted a review after 12.6 s while its total budget had 32 s
+/// left.
 #[derive(Debug)]
 struct HistoryBudget {
     until: Instant,
     commands: usize,
     bytes: usize,
+    /// At most this long for one command. Long off-thread scans use their whole remaining
+    /// deadline: a single slow `git.exe` start must not abort an operation that still has time.
+    command_time: Duration,
+    /// Unit tests: a simulated per-command cost, so a small real repository can prove the
+    /// wall-clock budget at the measured Windows spawn rate without sleeping for it.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated: Duration,
 }
 
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
+
+fn new_history_budget(until: Instant, commands: usize, command_time: Duration) -> Arc<Mutex<HistoryBudget>> {
+    Arc::new(Mutex::new(HistoryBudget {
+        until,
+        commands,
+        bytes: 16 * HISTORY_COMMAND_BYTES,
+        command_time,
+        #[cfg(any(test, feature = "test-support"))]
+        simulated: Duration::ZERO,
+    }))
+}
+
+/// One command charged to an already-created allowance, shared by startup probes and later reads.
+fn budget_output<S: AsRef<OsStr>>(
+    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
+) -> Result<Output, GitError> {
+    let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+    budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let cost = test_spawn_cost();
+        if !cost.is_zero() {
+            budget.simulated += cost;
+            if Instant::now() + budget.simulated >= budget.until {
+                return Err(GitError::ReadLimited);
+            }
+        }
+    }
+    let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
+    let until = budget.until.min(Instant::now() + budget.command_time);
+    note_budgeted_spawn();
+    let output = bounded_history_output(directory, args, cap, until)?;
+    budget.bytes -= output.stdout.len() + output.stderr.len();
+    Ok(output)
+}
+
+/// A bounded startup path probe, trimmed and canonicalized.
+fn bounded_text_path<S: AsRef<OsStr>>(
+    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
+) -> Result<PathBuf, GitError> {
+    let output = budget_output(budget, directory, args)?;
+    if !output.status.success() {
+        return Err(git_failed(display_command(args), &output));
+    }
+    canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))
+}
+
+
+// Tests count every Git spawn and can charge a simulated spawn cost, matching the measured
+// 95–207 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see each
+// other's fake clock.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_SPAWN_COST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_spawn() {
+    TEST_SPAWNS.with(|count| count.set(count.get() + 1));
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn note_spawn() {}
+
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn reset_test_spawn_count() {
+    TEST_SPAWNS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn test_spawn_count() -> usize {
+    TEST_SPAWNS.with(std::cell::Cell::get)
+}
+
+// Spawns charged to a `bounded_reads`/`bounded_history` budget. A test can prove that every
+// command in a scan used the one bounded handle.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BUDGETED_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_test_budgeted_spawn_count() {
+    TEST_BUDGETED_SPAWNS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_budgeted_spawn_count() -> usize {
+    TEST_BUDGETED_SPAWNS.with(std::cell::Cell::get)
+}
+#[cfg(any(test, feature = "test-support"))]
+fn note_budgeted_spawn() {
+    TEST_BUDGETED_SPAWNS.with(|count| count.set(count.get() + 1));
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn note_budgeted_spawn() {}
+
+// Repository-fact cache clears. A test can prove the handle that publishes had its cache
+// cleared, not only a split bounded-read handle.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FACT_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_test_fact_clear_count() {
+    TEST_FACT_CLEARS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_fact_clear_count() -> usize {
+    TEST_FACT_CLEARS.with(std::cell::Cell::get)
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_spawn_cost(cost: Duration) {
+    TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn test_spawn_cost() -> Duration {
+    Duration::from_millis(TEST_SPAWN_COST_MS.with(std::cell::Cell::get))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FACTS_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_facts_disabled(disabled: bool) {
+    TEST_FACTS_DISABLED.with(|value| value.set(disabled));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn test_facts_disabled() -> bool {
+    TEST_FACTS_DISABLED.with(std::cell::Cell::get)
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn test_facts_disabled() -> bool { false }
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Host tests: make every blob read report a typed failed Git command.
+    static TEST_FAIL_BLOBS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Host tests: pass this many partial-clone probes, then report a failed Git command.
+    static TEST_FAIL_PARTIAL_CLONE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Host tests: pass this many runs of one Git subcommand, then report a failed command.
+    static TEST_FAIL_COMMAND_AFTER: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_fail_blobs(fail: bool) {
+    TEST_FAIL_BLOBS.with(|value| value.set(fail));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_test_fail_partial_clone_after(passes: usize) {
+    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|value| value.set(Some(passes)));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_test_fail_command_after(command: &str, passes: usize) {
+    TEST_FAIL_COMMAND_AFTER.with(|value| *value.borrow_mut() = Some((command.to_owned(), passes)));
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_blob_failure() -> Option<GitError> {
+    TEST_FAIL_BLOBS.with(|fail| fail.get()).then(|| injected_read_failure("cat-file blob"))
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_partial_clone_failure() -> Option<GitError> {
+    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|remaining| match remaining.get() {
+        Some(0) => {
+            remaining.set(None);
+            Some(injected_read_failure("config --get extensions.partialclone"))
+        }
+        Some(passes) => {
+            remaining.set(Some(passes - 1));
+            None
+        }
+        None => None,
+    })
+}
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_command_failure<S: AsRef<OsStr>>(args: &[S]) -> Option<GitError> {
+    let matches = |name: &str| args.iter().any(|arg| arg.as_ref() == OsStr::new(name));
+    TEST_FAIL_COMMAND_AFTER.with(|failure| {
+        let mut failure = failure.borrow_mut();
+        let (command, passes) = failure.as_mut()?;
+        if !matches(command.as_str()) {
+            return None;
+        }
+        if *passes == 0 {
+            let command = command.clone();
+            *failure = None;
+            return Some(injected_read_failure(&format!("read {command}")));
+        }
+        *passes -= 1;
+        None
+    })
+}
+#[cfg(any(test, feature = "test-support"))]
+fn injected_read_failure(command: &str) -> GitError {
+    GitError::Failed {
+        command: command.into(),
+        status: Some(128),
+        stderr: "injected read failure".into(),
+    }
+}
 
 /// Configuration that makes a repository untrusted for Work Items writes. It can run a program
 /// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
@@ -192,7 +439,59 @@ impl Git {
             index: None,
             exact_local_objects: false,
             history_budget: None,
+            facts: RepoFacts::default(),
         })
+    }
+
+    /// Open a project with one bounded allowance covering version discovery and both root
+    /// probes, so a hung startup cannot outlive the background read budget.
+    pub fn open_bounded(root: &Path, until: Instant, commands: usize) -> Result<Self, GitError> {
+        let root = canonical(root)?;
+        let budget = new_history_budget(until, commands, until.saturating_duration_since(Instant::now()));
+        let version_output = budget_output(&budget, &root, &["version"])?;
+        let version = require_version(version_from_output(&version_output)?)?;
+        let toplevel = bounded_text_path(&budget, &root, &["rev-parse", "--show-toplevel"])?;
+        if toplevel != root {
+            return Err(GitError::Repository(format!(
+                "`{}` is not the root of its Git repository (`{}` is); create the project at the repository root or use a separate repository",
+                root.display(),
+                toplevel.display()
+            )));
+        }
+        let git_dir = bounded_text_path(&budget, &root, &["rev-parse", "--absolute-git-dir"])?;
+        Ok(Self {
+            root,
+            toplevel,
+            git_dir,
+            version,
+            index: None,
+            exact_local_objects: true,
+            history_budget: Some(budget),
+            facts: RepoFacts::default(),
+        })
+    }
+
+    /// The symbolic `HEAD` of this exact checkout, with no parent-repository discovery and one
+    /// command under a one-second deadline. `Ok(None)` is a detached or unborn checkout; any read
+    /// failure is an error, never “unrelated”.
+    pub fn checkout_symbolic_ref(root: &Path) -> Result<Option<String>, GitError> {
+        let root = canonical(root)?;
+        let metadata = std::fs::symlink_metadata(root.join(".git")).map_err(|_| {
+            GitError::Repository(format!("no Git directory at `{}`", root.display()))
+        })?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(GitError::Repository(format!("`{}` has no usable Git directory", root.display())));
+        }
+        let mut command = git_command(&root, None, true)?;
+        command.args(["symbolic-ref", "--quiet", "HEAD"]);
+        let output = capture_history_output(
+            &mut command, HISTORY_COMMAND_BYTES, Instant::now() + HISTORY_COMMAND_TIME,
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim_end().to_string())),
+            Some(1) => Ok(None),
+            _ => Err(git_failed("symbolic-ref", &output)),
+        }
     }
 
     /// The root Work Items treats as the project.
@@ -208,10 +507,21 @@ impl Git {
     /// index and HEAD but share this one; the writer lock lives here so two worktrees cannot
     /// write at once. Journals and other per-worktree state stay under [`Git::private`].
     pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        if !test_facts_disabled() && let Some(path) = self.facts.common_dir.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+            .clone()
+        {
+            return Ok(path);
+        }
         let text = self.text(&["rev-parse", "--git-common-dir"])?;
         let path = Path::new(text.trim());
         let path = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
-        canonical(&path)
+        let path = canonical(&path)?;
+        if !test_facts_disabled() {
+            *self.facts.common_dir.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(path.clone());
+        }
+        Ok(path)
     }
     /// The installed Git version.
     pub fn version(&self) -> Version {
@@ -264,6 +574,13 @@ impl Git {
 
     /// Run a command and return its trimmed standard output; a non-zero status is an error.
     pub fn text<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
+        // A configuration command can change the repository facts this handle cached. This
+        // app's own writes are visible immediately; another process is outside the threat model.
+        if args.first().is_some_and(|arg| arg.as_ref() == OsStr::new("config"))
+            && let Ok(mut configs) = self.facts.configs.lock()
+        {
+            configs.clear();
+        }
         let output = self.output(args)?;
         if !output.status.success() {
             return Err(git_failed(display_command(args), &output));
@@ -275,11 +592,26 @@ impl Git {
 
     /// Run a command and return its complete output without judging the status.
     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_command_failure(args) {
+            return Err(error);
+        }
         if let Some(budget) = &self.history_budget {
             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let cost = test_spawn_cost();
+                if !cost.is_zero() {
+                    budget.simulated += cost;
+                    if Instant::now() + budget.simulated >= budget.until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+            }
             let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
-            let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
+            let until = budget.until.min(Instant::now() + budget.command_time);
+            note_budgeted_spawn();
             let output = bounded_history_output(&self.toplevel, args, cap, until)?;
             budget.bytes -= output.stdout.len() + output.stderr.len();
             return Ok(output);
@@ -293,7 +625,59 @@ impl Git {
         args: &[S],
         input: &[u8],
     ) -> Result<Output, GitError> {
+        if let Some(budget) = &self.history_budget {
+            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let cost = test_spawn_cost();
+                if !cost.is_zero() {
+                    budget.simulated += cost;
+                    if Instant::now() + budget.simulated >= budget.until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+            }
+            if input.len() > budget.bytes {
+                return Err(GitError::ReadLimited);
+            }
+            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
+            let until = budget.until.min(Instant::now() + budget.command_time);
+            note_budgeted_spawn();
+            let output = bounded_history_output_stdin(&self.toplevel, args, input, cap, until)?;
+            budget.bytes = budget.bytes.saturating_sub(input.len() + output.stdout.len() + output.stderr.len());
+            return Ok(output);
+        }
         run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
+    }
+
+    /// Drop every cached repository fact. Called when the writer lock is acquired, so no fact
+    /// cached before a writer-lock release can be reused after it.
+    pub(crate) fn clear_facts(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        TEST_FACT_CLEARS.with(|count| count.set(count.get() + 1));
+        #[cfg(any(test, feature = "test-support"))]
+        self.facts.clears.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut common) = self.facts.common_dir.lock() { *common = None; }
+        if let Ok(mut partial) = self.facts.partial_clone.lock() { *partial = None; }
+        if let Ok(mut shallow) = self.facts.shallow.lock() { *shallow = None; }
+        if let Ok(mut configs) = self.facts.configs.lock() { configs.clear(); }
+    }
+
+    /// How many times this handle's own repository-fact cache was cleared, for host tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn test_clear_count(&self) -> usize {
+        self.facts.clears.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at
+    /// admission; facts then cannot go stale across operations that reuse the store's handle.
+    pub(crate) fn operation(&self) -> Self {
+        let mut git = self.clone();
+        git.facts = RepoFacts::default();
+        git.history_budget = None;
+        git
     }
 
     /// Read exact Git objects without replacement refs or lazy network fetches.
@@ -303,17 +687,28 @@ impl Git {
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
-        let until = Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) };
-        self.bounded_reads(until, if final_probe { 1 } else { 512 })
+        let now = Instant::now();
+        let until = now
+            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(60) };
+        self.bounded_reads_with_command_time(
+            until,
+            if final_probe { 1 } else { 2048 },
+            until.saturating_duration_since(now),
+        )
     }
 
     pub(super) fn bounded_reads(&self, until: Instant, commands: usize) -> Self {
-        let mut git = self.clone().exact_local_objects();
-        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
-            until,
-            commands,
-            bytes: 16 * HISTORY_COMMAND_BYTES,
-        })));
+        self.bounded_reads_with_command_time(until, commands, until.saturating_duration_since(Instant::now()))
+    }
+
+    /// One final, bounded owner-thread probe: a 1 s deadline and a single Git command.
+    pub fn final_probe(&self) -> Self {
+        self.bounded_history(true)
+    }
+
+    fn bounded_reads_with_command_time(&self, until: Instant, commands: usize, command_time: Duration) -> Self {
+        let mut git = self.operation().exact_local_objects();
+        git.history_budget = Some(new_history_budget(until, commands, command_time));
         git
     }
 
@@ -375,12 +770,41 @@ impl Git {
     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
     /// on a path that promises not to fetch, even on the supported Git floor.
     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_partial_clone_failure() {
+            return Err(error);
+        }
+        if !test_facts_disabled() && let Some(answer) = *self.facts.partial_clone.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+        {
+            return Ok(answer);
+        }
         let extension = self.output(&["config", "--get", "extensions.partialclone"])?;
         let remotes = self.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
         if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
             return Err(GitError::Repository("could not verify the repository's partial clone configuration".into()));
         }
-        Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
+        let answer = extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true"));
+        if !test_facts_disabled() {
+            *self.facts.partial_clone.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
+        }
+        Ok(answer)
+    }
+
+    /// Whether the repository is shallow. Complete-local checks ask this more than once.
+    pub(super) fn is_shallow(&self) -> Result<bool, GitError> {
+        if !test_facts_disabled() && let Some(answer) = *self.facts.shallow.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+        {
+            return Ok(answer);
+        }
+        let answer = self.text(&["rev-parse", "--is-shallow-repository"])? == "true";
+        if !test_facts_disabled() {
+            *self.facts.shallow.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
+        }
+        Ok(answer)
     }
 
     /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
@@ -565,7 +989,20 @@ impl Git {
         &self,
         pattern: &str,
     ) -> Result<Vec<ConfigEntry>, GitError> {
-        untrusted_configuration(&self.toplevel, pattern)
+        if !test_facts_disabled() && let Some(found) = self.facts.configs.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+            .get(pattern)
+            .cloned()
+        {
+            return Ok(found);
+        }
+        let found = untrusted_configuration(&self.toplevel, pattern)?;
+        if !test_facts_disabled() {
+            self.facts.configs.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+                .insert(pattern.to_string(), found.clone());
+        }
+        Ok(found)
     }
 
     /// Set the repository's own author and committer identity; never the user's global one.
@@ -665,6 +1102,10 @@ impl Git {
 
     /// Read a blob from a revision and path. Returns `None` when the path does not exist there.
     pub fn blob(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = take_test_blob_failure() {
+            return Err(error);
+        }
         let spec = format!("{revision}:{path}");
         let output = self.output(&["cat-file", "blob", &spec])?;
         if output.status.success() {
@@ -1083,6 +1524,16 @@ impl Git {
         self.text(&command)
     }
 
+    /// Whether a publication's compare-and-swap landed, checked with one cheap command in a
+    /// fresh 10 s / 4-command budget. Never reuse an exhausted read budget here: a slow
+    /// verification must not turn a successful ref update into an "uncertain" result.
+    pub(super) fn ref_published(&self, reference: &str, expected: &str) -> Result<bool, GitError> {
+        let read = self.bounded_reads(Instant::now() + Duration::from_secs(10), 4);
+        let output = read.output(&["rev-parse", "--verify", "--quiet", reference])?;
+        Ok(output.status.success()
+            && String::from_utf8_lossy(&output.stdout).trim_end() == expected)
+    }
+
     /// The object id a ref currently points to, or `None` when absent.
     pub fn ref_target(&self, name: &str) -> Result<Option<String>, GitError> {
         // A test-only switch: an adoption that already advanced its ref must not treat a later
@@ -1358,6 +1809,10 @@ pub fn version() -> Result<Version, GitError> {
         .env("LC_ALL", "C")
         .output()
         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    version_from_output(&output)
+}
+
+fn version_from_output(output: &Output) -> Result<Version, GitError> {
     if !output.status.success() {
         return Err(GitError::Unavailable("`git version` failed".into()));
     }
@@ -1439,6 +1894,18 @@ fn run_git_with<S: AsRef<OsStr>>(
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
+    let mut command = bounded_history_command(directory, args)?;
+    capture_history_output(&mut command, cap, until)
+}
+
+fn bounded_history_output_stdin<S: AsRef<OsStr>>(
+    directory: &Path, args: &[S], input: &[u8], cap: usize, until: Instant,
+) -> Result<Output, GitError> {
+    let mut command = bounded_history_command(directory, args)?;
+    capture_history_output_stdin(&mut command, input, cap, until)
+}
+
+fn bounded_history_command<S: AsRef<OsStr>>(directory: &Path, args: &[S]) -> Result<Command, GitError> {
     let mut command = git_command(directory, None, true)?;
     command
         // Do not invoke signature verification, transport helpers (even on old Git),
@@ -1458,7 +1925,7 @@ fn bounded_history_output<S: AsRef<OsStr>>(
         }
         _ => { command.args(args); }
     }
-    capture_history_output(&mut command, cap, until)
+    Ok(command)
 }
 
 /// A private temporary index path in the ordinary spelling. `GIT_INDEX_FILE` with a `\\?\`
@@ -1477,6 +1944,7 @@ fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
 /// (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`); this layer never adds
 /// the verbatim prefix back itself.
 fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Result<Command, GitError> {
+    note_spawn();
     let mut command = crate::path::git_command_in(directory)
         .map_err(|error| GitError::Repository(error.to_string()))?;
     command.args(["-c", "core.quotepath=false", "--no-pager"]);
@@ -1681,10 +2149,14 @@ fn parse_untrusted_config(stdout: &[u8]) -> Result<Vec<ConfigEntry>, GitError> {
 }
 
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
-    GitError::Failed {
-        command: command.into(),
-        status: output.status.code(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let command = command.into();
+    let status = output.status.code();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // Git's own lock refusal, not any stderr that merely names a .lock path.
+    if stderr.contains("Unable to create") && stderr.contains(".lock") && stderr.contains("File exists") {
+        GitError::Busy { command, status, stderr }
+    } else {
+        GitError::Failed { command, status, stderr }
     }
 }
 
@@ -1698,6 +2170,44 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounded_open_counts_version_and_both_root_probes_in_one_allowance() {
+        let root = crate::work_items::test_support::scratch_repo();
+        // Version, `--show-toplevel`, and `--absolute-git-dir` are three commands. A two-command
+        // allowance must fail before the handle is returned, not reset after opening.
+        let error = Git::open_bounded(&root, Instant::now() + Duration::from_secs(60), 2)
+            .expect_err("a two-command allowance opened a three-command project");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stdin_reads_use_the_history_budget() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let read = git.bounded_reads(Instant::now() + Duration::from_secs(1), 0);
+        let error = read.output_stdin(&["hash-object", "--stdin"], b"design\n")
+            .expect_err("an exhausted budget still ran a stdin read");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_gits_own_lock_refusal_is_busy() {
+        let mut output = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "refs/heads/definitely-missing"])
+            .output()
+            .expect("git runs");
+        assert!(!output.status.success());
+        output.stderr = b"error: could not read refs/heads/x/index.lock\n".to_vec();
+        assert!(matches!(git_failed("rev-parse", &output), GitError::Failed { .. }),
+            "a mere .lock mention is not Git's lock refusal");
+        output.stderr = b"fatal: Unable to create '/home/x/.git/index.lock': File exists.\n".to_vec();
+        assert!(matches!(git_failed("add", &output), GitError::Busy { .. }),
+            "Git's own lock refusal is busy");
+    }
+
 
     #[test]
     fn worktree_paths_with_newlines_are_read_literally() {
@@ -2213,6 +2723,24 @@ mod tests {
             "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
         );
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn acquiring_the_writer_lock_drops_cached_repository_facts() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert!(git.unsafe_configuration().unwrap().is_empty());
+        // Bypass Git::text, which invalidates its own config cache, to model a fact changed by
+        // something other than this handle.
+        let status = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["config", "filter.fixture.smudge", "cat"])
+            .status().unwrap();
+        assert!(status.success());
+        let _lock = crate::work_items::Lock::acquire(&git).unwrap();
+        assert!(git.unsafe_configuration().unwrap().iter().any(|entry| entry.contains("filter.fixture.smudge")),
+            "the writer lock must start with fresh repository facts");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

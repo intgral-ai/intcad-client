@@ -228,6 +228,10 @@ fn start_gtk() -> bool {
 #[cfg(all(target_os = "linux", test))]
 static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether [`start_gtk_now`] selected core device events through GDK's own API, for the test.
+#[cfg(all(target_os = "linux", test))]
+static CORE_DEVICE_EVENTS_SELECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// [`start_gtk`]'s one start.
 #[cfg(target_os = "linux")]
 fn start_gtk_now() -> bool {
@@ -236,6 +240,14 @@ fn start_gtk_now() -> bool {
     // In a Wayland session the app's window is an XWayland one, and GDK left to choose opens the
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
+    // Ordinary core pointer and keyboard events, before any display opens. XI2-emulated button
+    // 4/5 wheel events from remote desktops are not forwarded by GDK's XI2 path into the embedded
+    // WebKitGTK child; core events deliver them. This is GDK's public opt-in, not a process
+    // environment switch. Tradeoff: with multidevice disabled GDK exposes only core devices, so
+    // separate XI2 touch and pen devices are not available to the web view either.
+    gtk::gdk::DeviceManager::disable_multidevice();
+    #[cfg(test)]
+    CORE_DEVICE_EVENTS_SELECTED.store(true, std::sync::atomic::Ordering::SeqCst);
     // GTK would set the process to the user's locale; the app reads and writes numbers in C's.
     gtk::disable_setlocale();
     match gtk::init() {
@@ -1265,16 +1277,29 @@ mod work_items_record_tests;
 #[cfg(test)]
 #[path = "assistant_web/work_items_contribution_tests.rs"]
 mod work_items_contribution_tests;
+#[cfg(test)]
+#[path = "assistant_web/work_items_read_tests.rs"]
+mod work_items_read_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Both web views (the Assistant's and the Tickets panel's) start GTK; the process may start it
-    /// only once. A second start called `gtk::disable_setlocale` after `gtk::init` and panicked
-    /// (#128). Without a display GTK cannot start, and the count shows the second call did not try
-    /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
-    /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
+    /// Core device events are selected through GDK's API before GTK starts; the process
+    /// environment is not a switch and is never mutated. GDK then exposes only core pointer and
+    /// keyboard devices: XI2 touch and pen devices are not separate GDK devices (the documented
+    /// tradeoff for wheel buttons from XI2-emulating remote desktops).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn core_device_events_are_selected_through_the_gtk_api_without_environment_mutation() {
+        let previous = std::env::var_os("GDK_CORE_DEVICE_EVENTS");
+        let _ = super::start_gtk();
+        assert!(super::CORE_DEVICE_EVENTS_SELECTED.load(std::sync::atomic::Ordering::SeqCst),
+            "GTK started without selecting core device events");
+        assert_eq!(std::env::var_os("GDK_CORE_DEVICE_EVENTS"), previous,
+            "GTK start mutated the process environment");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn gtk_starts_once_for_both_web_views() {

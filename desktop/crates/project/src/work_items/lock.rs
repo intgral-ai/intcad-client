@@ -291,6 +291,7 @@ impl Lock {
                             && identity.is_none_or(|identity| record.guard_identity == Some(identity)))
                         .ok_or_else(|| busy(&path))?;
                     // Keep the old marker in place so legacy writers cannot enter during recovery.
+                    git.clear_facts();
                     return Ok(Self {
                         path, token, _guard: guard, retire_marker: false,
                         held: Held { pid: record.pid, started_unix_nanos: record.started_unix_nanos },
@@ -330,7 +331,10 @@ impl Lock {
         });
         let _ = std::fs::remove_file(&temporary);
         match result {
-            Ok(()) => Ok(Self { path, held, token, _guard: guard, retire_marker: true }),
+            Ok(()) => {
+                git.clear_facts();
+                Ok(Self { path, held, token, _guard: guard, retire_marker: true })
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(busy(&path)),
             Err(error) => Err(LockError::Io {
                 path,

@@ -57,11 +57,12 @@ impl FileView {
         ui.painter().galley(rect.min, galley, t.file_dim);
     }
 
-    pub(crate) fn detail(ui: &mut Ui, text: &str) {
+    pub(crate) fn detail(ui: &mut Ui, text: &str) -> Response {
         let t = Tokens::get();
         let galley = ui.painter().layout(text.to_owned(), FontId::proportional(t.font_label), t.file_dim, dimension(ui.available_width()));
-        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
         ui.painter().galley(rect.min, galley, t.file_dim);
+        response
     }
 
     pub(crate) fn section<R>(ui: &mut Ui, title: &str, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
