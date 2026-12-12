@@ -4999,6 +4999,459 @@ fn window_contract_waiver_round_trip() {
 }
 
 #[test]
+fn window_contract_provenance_rejects_incomplete_measurement_inputs() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+
+    let mut design = Session::default();
+    design
+        .execute(
+            "solid.box",
+            &json!({"length": 10, "width": 20, "height": 30}),
+        )
+        .unwrap();
+    std::fs::write(
+        path.join("Bracket.sc"),
+        solidcraft_io::write_design(&design.doc),
+    )
+    .unwrap();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    git.text(&["add", "--", "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "measurable baseline"]).unwrap();
+    let base = git.resolve("HEAD").unwrap();
+
+    let goal = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "goal", "title": "Measure a local candidate"}),
+    );
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = goal["commit"].as_str().unwrap().to_string();
+    let requirement = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Volume limit",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 1.0}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    call(
+        &mut session,
+        &human,
+        "work_item.confirm_requirement",
+        json!({"id": requirement_id, "seen": requirement_tip}),
+    );
+    call(
+        &mut session,
+        &human,
+        "work_item.link_requirement",
+        json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
+    );
+
+    // The candidate copies the goal definition but carries a permissive
+    // requirement that is not the definition on the requirement's own branch.
+    let goal_bytes = git
+        .blob(&goal_tip, &intcad_project::work_items::Item::path(&goal_id))
+        .unwrap()
+        .unwrap();
+    let requirement_tip = git
+        .resolve(&format!("refs/heads/task/{requirement_id}"))
+        .unwrap();
+    let requirement_bytes = git
+        .blob(
+            &requirement_tip,
+            &intcad_project::work_items::Item::path(&requirement_id),
+        )
+        .unwrap()
+        .unwrap();
+    let mut forged_requirement: serde_json::Value =
+        serde_json::from_slice(&requirement_bytes).unwrap();
+    forged_requirement["volume_limit"]["max_mm3"] = json!(999_999.0);
+    let forged_tree = git
+        .tree_from(
+            Some(&base),
+            &[
+                (
+                    intcad_project::work_items::Item::path(&goal_id),
+                    Some(goal_bytes),
+                ),
+                (
+                    intcad_project::work_items::Item::path(&requirement_id),
+                    Some(serde_json::to_vec(&forged_requirement).unwrap()),
+                ),
+            ],
+        )
+        .unwrap();
+    let forged = git
+        .commit_object(&forged_tree, &[base.clone()], "forged local inputs\n")
+        .unwrap();
+    let checks_before = git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.measure_volume",
+        &json!({
+            "item": goal_id, "candidate": forged, "requirement": requirement_id
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("incomplete local measurement input"),
+        "{refused}"
+    );
+    assert_eq!(
+        git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap(),
+        checks_before,
+        "no partial evidence is recorded"
+    );
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_refuses_duplicate_top_level_members() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    for (label, duplicate) in [
+        ("kind", "{\"kind\":\"goal\","),
+        ("links", "{\"links\":[],"),
+    ] {
+        let created = command::execute(
+            &mut session,
+            &human,
+            "work_item.create",
+            &json!({"kind": "ticket", "title": format!("Duplicate {label}")}),
+        )
+        .unwrap()
+        .unwrap();
+        let id = created["item"]["id"].as_str().unwrap().to_string();
+        let tip = created["commit"].as_str().unwrap().to_string();
+        let item_path = intcad_project::work_items::Item::path(&id);
+        let original = git.blob(&tip, &item_path).unwrap().unwrap();
+        let text = String::from_utf8(original).unwrap();
+        let broken = format!("{duplicate}{}", &text[1..]);
+        let tree = git
+            .tree_from(Some(&tip), &[(item_path, Some(broken.into_bytes()))])
+            .unwrap();
+        let commit = git
+            .commit_object(&tree, &[tip.clone()], "duplicate top-level member\n")
+            .unwrap();
+        git.text(&["update-ref", &format!("refs/heads/task/{id}"), &commit, &tip])
+            .unwrap();
+        let refused = command::execute(
+            &mut session,
+            &signed_out(),
+            "work_item.inspect",
+            &json!({"id": id}),
+        )
+        .unwrap()
+        .unwrap_err();
+        let text = refused.to_string();
+        assert!(
+            text.contains(&format!("`{label}`")) && text.contains("more than once"),
+            "{label}: {text}"
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_lists_malformed_decisions_like_the_gate() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let goal = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Find every open decision"}),
+    )
+    .unwrap()
+    .unwrap();
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let decision_id = "mismatched-decision";
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let base = git.resolve("refs/heads/main").unwrap();
+    let bytes = serde_json::to_vec(&json!({
+        "v": 1,
+        "id": "another-decision",
+        "kind": "decision",
+        "title": "Mismatched identity",
+        "links": [{"rel": "resolves", "id": goal_id}],
+        "alternatives": [{"id": "a1", "title": "Keep it", "note": "one option"}]
+    }))
+    .unwrap();
+    let tree = git
+        .tree_from(
+            Some(&base),
+            &[(
+                intcad_project::work_items::Item::path(decision_id),
+                Some(bytes),
+            )],
+        )
+        .unwrap();
+    let commit = git
+        .commit_object(&tree, &[base], "mismatched decision identity\n")
+        .unwrap();
+    git.text(&[
+        "update-ref",
+        &format!("refs/heads/task/{decision_id}"),
+        &commit,
+    ])
+    .unwrap();
+
+    let gate = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.gate",
+        &json!({"goal": goal_id}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        gate["openDecisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == decision_id),
+        "{gate}"
+    );
+    let opened = command::execute(
+        &mut session,
+        &signed_out(),
+        "work_item.open_decisions",
+        &json!({"ids": [goal_id]}),
+    )
+    .unwrap()
+    .unwrap();
+    let decisions = opened["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1, "{opened}");
+    assert_eq!(decisions[0]["id"], decision_id, "{opened}");
+    assert!(
+        decisions[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not match"),
+        "{opened}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_preserves_event_actor_and_proposer() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let ticket = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Attributed ticket"}),
+    );
+    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
+
+    let first = call(
+        &mut session,
+        &agent,
+        "work_item.comment",
+        json!({"id": ticket_id, "text": "First note", "action": "same-comment"}),
+    );
+    assert_eq!(first["recorded"], true);
+    assert_eq!(first["actor"], "agent claude for alice");
+    let repeated = call(
+        &mut session,
+        &human,
+        "work_item.comment",
+        json!({"id": ticket_id, "text": "Second note", "action": "same-comment"}),
+    );
+    assert_eq!(repeated["recorded"], false);
+    assert_eq!(
+        repeated["actor"], "agent claude for alice",
+        "a replay reports the original event's actor"
+    );
+
+    let first_check = call(
+        &mut session,
+        &agent,
+        "work_item.check",
+        json!({
+            "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
+            "action": "same-check"
+        }),
+    );
+    assert_eq!(first_check["recorded"], true);
+    assert_eq!(first_check["actor"], "agent claude for alice");
+    let repeated_check = call(
+        &mut session,
+        &human,
+        "work_item.check",
+        json!({
+            "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
+            "action": "same-check"
+        }),
+    );
+    assert_eq!(repeated_check["recorded"], false);
+    assert_eq!(
+        repeated_check["actor"], "agent claude for alice",
+        "a replayed check is not credited to its caller"
+    );
+
+    let requirement = call(
+        &mut session,
+        &agent,
+        "work_item.create",
+        json!({
+            "kind": "requirement", "title": "Proposed by the agent",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 1.0}}}
+        }),
+    );
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let inspected = call(
+        &mut session,
+        &signed_out(),
+        "work_item.inspect",
+        json!({"id": requirement_id}),
+    );
+    assert_eq!(
+        inspected["typed"]["proposedBy"], "agent claude for alice",
+        "the proposal names the agent, not only the account"
+    );
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+        command::execute(session, host, name, &params).unwrap().unwrap()
+    };
+    let goal = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "goal", "title": "Protect the project record"}),
+    );
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = goal["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let task = format!("refs/heads/task/{goal_id}");
+
+    // A contribution that changes protected project metadata and adds a
+    // non-regular `.intcad` entry must not land through automatic integration.
+    let scratch = path.parent().unwrap().join(format!(
+        "intcad-wi-provenance-{}",
+        intcad_project::work_items::format::new_id()
+    ));
+    git.worktree_add(&scratch, &goal_tip).unwrap();
+    std::fs::write(
+        scratch.join(".intcad/project.toml"),
+        b"# forged project settings\n",
+    )
+    .unwrap();
+    let head = git.resolve(&goal_tip).unwrap();
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&scratch)
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},.intcad/private-module"),
+    ]);
+    run_git(&["add", "--", ".intcad/project.toml"]);
+    run_git(&["commit", "-qm", "protected metadata"]);
+    let bad_commit = {
+        let output = Command::new("git")
+            .current_dir(&scratch)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git.text(&["worktree", "remove", "--force", &scratch.to_string_lossy()])
+        .unwrap();
+    let bad_work = format!("refs/heads/work/{goal_id}/protected");
+    git.text(&["update-ref", &bad_work, &bad_commit]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        &json!({"source": bad_work, "target": task, "item": goal_id}),
+    )
+    .unwrap()
+    .unwrap_err();
+    let text = refused.to_string();
+    assert!(
+        text.contains("project metadata") || text.contains("non-regular"),
+        "{text}"
+    );
+    assert_eq!(git.resolve(&task).unwrap(), goal_tip, "nothing landed");
+
+    // A normal contribution still integrates and publishes to the task.
+    let valid_tree = git
+        .tree_from(
+            Some(&goal_tip),
+            &[("notes.txt".into(), Some(b"valid contribution\n".to_vec()))],
+        )
+        .unwrap();
+    let valid = git
+        .commit_object(&valid_tree, &[goal_tip.clone()], "valid contribution\n")
+        .unwrap();
+    let valid_work = format!("refs/heads/work/{goal_id}/valid");
+    git.text(&["update-ref", &valid_work, &valid]).unwrap();
+    let review = call(
+        &mut session,
+        &agent,
+        "work_item.integrate",
+        json!({"source": valid_work, "target": task, "item": goal_id}),
+    );
+    let published = call(
+        &mut session,
+        &agent,
+        "work_item.integrate_publish",
+        json!({
+            "item": goal_id, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    );
+    assert_eq!(published["commit"], review["commit"]);
+    assert_eq!(git.resolve(&task).unwrap(), review["commit"].as_str().unwrap());
+    assert_eq!(
+        git.blob(&git.resolve(&task).unwrap(), "notes.txt")
+            .unwrap()
+            .unwrap(),
+        b"valid contribution\n"
+    );
+
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn inspect_shows_the_typed_members_and_a_malformed_reason() {
     let (path, mut session) = project();
     let created = command::execute(

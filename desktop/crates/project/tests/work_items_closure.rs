@@ -1362,6 +1362,69 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
 }
 
 #[test]
+fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+    let project = Project::new("moved-task-delivery");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+
+    let root = project.root.clone();
+    let requirement_ref = WorkItems::task_ref_for(ENVELOPE);
+    let moved_to = candidate.commit.clone();
+    intcad_project::work_items::set_test_before_delivery_publication(Box::new(move || {
+        let git = Git::open(&root).unwrap();
+        let old = git.ref_target(&requirement_ref).unwrap().unwrap();
+        git.text(&["update-ref", &requirement_ref, &moved_to, &old])
+            .unwrap();
+    }));
+    let main_before = project.git.ref_target("refs/heads/main").unwrap();
+    let refused = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": candidate.review,
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("changed during delivery"),
+        "{refused}"
+    );
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        main_before,
+        "the target is not published"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        closed["commit"].as_str().unwrap(),
+        "the goal branch is unchanged"
+    );
+}
+
+#[test]
 fn a_promisor_pack_blocks_delivery_before_publication() {
     let project = Project::new("delivery-promisor");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
