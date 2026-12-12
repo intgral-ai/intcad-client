@@ -17,7 +17,6 @@ const GOAL: &str = "goal-1";
 const VOLUME: &str = "requirement-1";
 const ENVELOPE: &str = "requirement-2";
 const TICKET: &str = "ticket-1";
-const DECISION: &str = "decision-1";
 
 struct Project {
     root: PathBuf,
@@ -266,36 +265,6 @@ fn ticket(parent: &str) -> Item {
     item
 }
 
-fn waived_decision(requirement: &str, tree: &str) -> Item {
-    let mut item = Item::new(DECISION.into(), "decision", "Waive the miss".into());
-    item.links.push(Link {
-        rel: "resolves".into(),
-        id: requirement.into(),
-        extra: Default::default(),
-    });
-    kinds::set_decision(
-        &mut item,
-        &kinds::DecisionSpec {
-            alternatives: vec![kinds::Alternative {
-                id: "a1".into(),
-                title: "Ship anyway".into(),
-                candidate: None,
-                note: "the goal only needs stiffness".into(),
-            }],
-            choice: Some(kinds::Choice {
-                alternative: "a1".into(),
-                by: "alice".into(),
-                reason: "the goal only needs stiffness".into(),
-                waiver: Some(kinds::Waiver {
-                    candidate_tree: tree.into(),
-                    requirements: vec![requirement.into()],
-                }),
-            }),
-        },
-    );
-    item
-}
-
 fn envelope(limit: [f64; 3]) -> kinds::Constraint {
     kinds::Constraint::Envelope {
         path: "Bracket.sc".into(),
@@ -491,17 +460,79 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
         "a refused closure records nothing"
     );
 
-    project.task(
-        DECISION,
-        &project.base,
-        &waived_decision(ENVELOPE, &candidate.tree),
-        human(),
+    // The frozen delivery candidate is the alternative, not a caller's assertion.
+    let association = project.store.open_decision(
+        &agent_actor(),
+        "Accept the miss",
+        "",
+        std::slice::from_ref(&ENVELOPE.to_string()),
+        vec![kinds::Alternative {
+            id: "a1".into(),
+            title: "Ship anyway".into(),
+            candidate: Some(candidate.commit.clone()),
+            review: Some(candidate.review.clone()),
+            note: "the goal only needs stiffness".into(),
+        }],
     );
+    assert!(
+        association
+            .as_ref()
+            .map_err(|error| error.to_string())
+            .unwrap_err()
+            .contains("a frozen review alternative must belong to one of the decision's work items"),
+        "{association:?}"
+    );
+
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Accept the miss",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![kinds::Alternative {
+                id: "a1".into(),
+                title: "Ship anyway".into(),
+                candidate: Some(candidate.commit.clone()),
+                review: Some(candidate.review.clone()),
+                note: "the goal only needs stiffness".into(),
+            }],
+        )
+        .unwrap();
+    let decision = opened.item.id.clone();
+    let chosen = project
+        .store
+        .choose_decision(
+            &human_actor(),
+            &decision,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            Some(kinds::Waiver {
+                candidate_tree: candidate.tree.clone(),
+                requirements: vec![ENVELOPE.to_string()],
+            }),
+        )
+        .unwrap();
+    let chosen_bytes = project
+        .git
+        .blob(&chosen.commit, &Item::path(&decision))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::decision(&chosen_bytes).unwrap();
+    let choice = spec.choice.expect("the person chose");
+    assert_eq!(choice.alternative, "a1");
+    assert_eq!(
+        choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
+        Some(candidate.tree.as_str()),
+        "the waiver names the review's exact candidate tree"
+    );
+
     let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
     assert!(closed.report.satisfied, "{:?}", closed.report.reasons());
     let closure = project.closure(&closed.commit);
     assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "waived");
-    assert_eq!(verdict(&closure, ENVELOPE)["decision"], DECISION);
+    assert_eq!(verdict(&closure, ENVELOPE)["decision"], decision);
 
     let delivery = deliver_goal(
         &project.root,
@@ -512,6 +543,92 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     )
     .unwrap();
     assert_eq!(project.receipt(&delivery).extra["decision"], "evidence");
+}
+
+#[test]
+fn a_changed_candidate_cannot_reuse_a_waiver() {
+    let project = Project::new("changed-waiver");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Accept the miss",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![kinds::Alternative {
+                id: "a1".into(),
+                title: "Ship anyway".into(),
+                candidate: Some(candidate.commit.clone()),
+                review: Some(candidate.review.clone()),
+                note: "the goal only needs stiffness".into(),
+            }],
+        )
+        .unwrap();
+    project
+        .store
+        .choose_decision(
+            &human_actor(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            Some(kinds::Waiver {
+                candidate_tree: candidate.tree.clone(),
+                requirements: vec![ENVELOPE.to_string()],
+            }),
+        )
+        .unwrap();
+    assert!(gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap().satisfied);
+
+    // One more commit on the goal branch changes the frozen candidate's tree.
+    project.advance(
+        GOAL,
+        &[(
+            Item::event_path(GOAL, "after-the-waiver"),
+            Some(
+                format::event_bytes(&Event::new("comment", "alice".into(), Some("changed".into())))
+                    .unwrap(),
+            ),
+        )],
+        "Work Items: comment on goal-1",
+        human(),
+    );
+    let changed = project.freeze(GOAL, "refs/heads/main");
+    assert_ne!(changed.tree, candidate.tree);
+    let report = gate::evaluate(&project.git, GOAL, &changed.commit).unwrap();
+    assert!(
+        report.requirements.iter().any(|(id, verdict, _)| {
+            id == ENVELOPE && verdict == &gate::RequirementVerdict::Miss
+        }),
+        "the old waiver does not cover the changed tree: {report:?}"
+    );
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &changed.review).unwrap_err();
+    assert!(
+        refused.to_string().contains("misses its limit"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        goal_tip,
+        "the refused closure leaves the goal branch alone"
+    );
 }
 
 #[test]
