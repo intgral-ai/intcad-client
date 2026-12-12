@@ -527,6 +527,8 @@ pub(crate) struct PendingReload {
     pub(crate) sessions: BTreeMap<String, u64>,
     /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
     pub(crate) attempted: std::collections::BTreeSet<String>,
+    /// Designs whose automatic reopen failed too and whose manual reopen was already asked for.
+    pub(crate) reported: std::collections::BTreeSet<String>,
     /// Pre-install reads still running for this checkout; their completion is not install 2.
     pub(crate) stale: std::collections::BTreeSet<String>,
 }
@@ -544,12 +546,14 @@ impl State {
             paths: Vec::new(),
             sessions: BTreeMap::new(),
             attempted: std::collections::BTreeSet::new(),
+            reported: std::collections::BTreeSet::new(),
             stale: std::collections::BTreeSet::new(),
         });
         entry.sessions = sessions;
         entry.stale.extend(stale);
         for path in paths {
             entry.attempted.remove(&path);
+            entry.reported.remove(&path);
             if !entry.paths.contains(&path) {
                 entry.paths.push(path);
             }
@@ -1857,6 +1861,14 @@ pub(crate) fn session_update_blocker_error(
     None
 }
 
+/// Clear the neutral reload state once the automatic attempt brought the design back itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_reload_retry_status(app: &mut SolveApp) {
+    if app.status.as_ref().is_some_and(|(text, _, _)| text == &trf("ui.work_items_reload_retrying", &[])) {
+        app.status = None;
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
     let edit_pending = edit_in_flight(app);
@@ -1892,6 +1904,11 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
             // Only the session admitted with this install needs a reload. A clean sibling that
             // already got its new uid must not be closed and reopened on every tick.
             if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
+                // A failed automatic attempt that reopened the design is settled here; its
+                // neutral retrying state must not outlive the successful result.
+                if entry.attempted.remove(&path) {
+                    clear_reload_retry_status(app);
+                }
                 continue;
             }
             if entry.sessions.get(&path).is_none() {
@@ -1915,6 +1932,11 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
         } else {
             root.join(&path).to_string_lossy().into_owned()
         };
+        // A pre-install read is still producing the previous file: do not retire its stale mark
+        // yet, or its late result could pass for install 2. Wait for the read to finish.
+        if app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full)) {
+            continue;
+        }
         // Recovery supplies paths relative to the admitted checkout, while sessions are keyed
         // by their absolute open path.
         let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &full));
@@ -1947,10 +1969,15 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
             continue;
         }
         if entry.attempted.contains(&path) {
+            // The one automatic reopen failed too: only now ask the person to reopen by hand,
+            // once, while the guard stays until they do.
+            if entry.reported.insert(path.clone()) {
+                app.set_status(trf("ui.work_items_reload_failed", &[]), true);
+            }
             continue;
         }
         entry.attempted.insert(path.clone());
-        app.set_status(trf("ui.work_items_reload_failed", &[]), true);
+        app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
         crate::file_load::begin(app, &full, false);
     }
 }
@@ -1971,6 +1998,7 @@ fn pump_current_pending_reload(app: &mut SolveApp) {
         reload_after_delivery_entry(app, &key, &mut entry);
         if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
             current.attempted = entry.attempted;
+            current.reported = entry.reported;
             current.sessions = entry.sessions;
             current.stale = entry.stale;
         }
@@ -2024,7 +2052,8 @@ fn settle_pending_reloads(app: &mut SolveApp) {
     let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
         .map(|(root, entry)| (root.clone(), PendingReload {
             paths: entry.paths.clone(), sessions: entry.sessions.clone(),
-            attempted: entry.attempted.clone(), stale: entry.stale.clone(),
+            attempted: entry.attempted.clone(), reported: entry.reported.clone(),
+            stale: entry.stale.clone(),
         }))
         .collect();
     for (root, entry) in roots {
