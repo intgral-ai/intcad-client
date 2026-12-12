@@ -1,6 +1,8 @@
 //! Pinned comparison state owned by the native Tickets view.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -17,11 +19,221 @@ pub(super) struct Branch {
     pub(super) tip: String,
 }
 
-pub(super) fn contributions(store: &WorkItems, id: &str) -> Result<Vec<Branch>, IntegrationError> {
+/// A local delivery destination. `open` means this window's project checkout has it checked
+/// out, so confirming will install the delivered files there and reload the session.
+#[derive(Serialize)]
+pub(super) struct DeliveryTarget {
+    pub(super) reference: String,
+    pub(super) tip: String,
+    pub(super) open: bool,
+}
+
+/// A contribution branch with the person it is named for and the latest author.
+#[derive(Serialize)]
+pub(super) struct Contribution {
+    pub(super) reference: String,
+    pub(super) tip: String,
+    pub(super) label: Option<String>,
+    pub(super) author: Option<String>,
+    /// Git registers a worktree for this exact branch and its folder holds the design file.
+    pub(super) open: bool,
+}
+
+/// Labels and authors already read for one `(reference, tip)`, so a snapshot or a refresh does
+/// not run Git again for every row on the owner thread. Bounded; a full cache starts over.
+pub(super) type ContributionCache = HashMap<(String, String), (Option<String>, Option<String>)>;
+
+/// More rows than a person can reasonably compare; beyond it the cache is emptied, not grown.
+const MAX_CONTRIBUTION_CACHE: usize = 256;
+/// A person's name is shown beside their contribution; a hostile commit can make it arbitrarily
+/// long or multi-line.
+const MAX_AUTHOR_CHARS: usize = 64;
+const START_SUBJECT: &str = "Work Items: start contribution";
+/// The newest commits one label lookup reads. The branch's start commit is normally the first,
+/// and a bounded look keeps a hostile or enormous history from stalling the snapshot.
+const MAX_LABEL_COMMITS: usize = 512;
+
+pub(super) fn contributions(
+    store: &WorkItems,
+    id: &str,
+    cache: &mut ContributionCache,
+) -> Result<Vec<Contribution>, IntegrationError> {
     let prefix = format!("refs/heads/work/{id}/");
-    Ok(store.git().refs(&[prefix.trim_end_matches('/')])?.into_iter()
-        .filter(|(reference, _)| reference.starts_with(&prefix))
-        .map(|(reference, tip)| Branch { reference, tip }).collect())
+    let task = WorkItems::task_ref_for(id);
+    let git = store.git();
+    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+    let task_tip = git.ref_target(&task).ok().flatten();
+    let design = task_tip
+        .as_deref()
+        .and_then(|tip| super::contribution::primary_design(git, tip).ok());
+    let worktrees = git.worktrees().unwrap_or_default();
+    Ok(git.refs(&[prefix.trim_end_matches('/')])?.into_iter()
+        .filter(|(reference, _)| reference.starts_with(&prefix)
+            && contribution_uuid(&reference[prefix.len()..]))
+        .map(|(reference, tip)| {
+            let (label, author) = cached_contribution(&bounded, cache, &reference, &tip, &task);
+            // The window's own checkout is not a copy it can open again.
+            let open = design.as_ref().is_some_and(|design| worktrees.iter().any(|entry| {
+                entry.branch.as_deref() == Some(reference.as_str())
+                    && !super::contribution::same_path(&entry.path, git.root())
+                    && copy_present(&entry.path, design)
+            }));
+            Contribution { reference, tip, label, author, open }
+        }).collect())
+}
+
+/// Whether one registered worktree folder holds the project's primary design as real files.
+fn copy_present(directory: &Path, design: &str) -> bool {
+    let Ok(root) = std::fs::symlink_metadata(directory) else { return false };
+    if !root.is_dir() || root.file_type().is_symlink() || super::git::metadata_is_reparse(&root) {
+        return false;
+    }
+    std::fs::symlink_metadata(directory.join(design)).is_ok_and(|metadata| {
+        metadata.is_file() && !metadata.file_type().is_symlink() && !super::git::metadata_is_reparse(&metadata)
+    })
+}
+
+/// The label and author for one contribution row, from `(reference, tip)` when already read.
+/// `git` must carry a history budget: a refused read leaves the row unlabelled.
+pub(super) fn cached_contribution(
+    git: &Git,
+    cache: &mut ContributionCache,
+    reference: &str,
+    tip: &str,
+    task: &str,
+) -> (Option<String>, Option<String>) {
+    let key = (reference.to_string(), tip.to_string());
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let label = contribution_label(git, reference, task);
+    let author = latest_author(git, tip);
+    if cache.len() >= MAX_CONTRIBUTION_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, (label.clone(), author.clone()));
+    (label, author)
+}
+
+/// Whether `name` is a canonical version-4 UUID, the only contribution segment this release
+/// writes. A branch such as `work/t01/feature` is someone else's branch, not a contribution.
+pub(super) fn contribution_uuid(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            14 => byte.eq_ignore_ascii_case(&b'4'),
+            19 => matches!(*byte, b'8' | b'9' | b'a' | b'b' | b'A' | b'B'),
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// The item id in a `refs/heads/work/<item>/<uuid>` reference, when the UUID is canonical.
+fn contribution_item(reference: &str) -> Option<&str> {
+    let rest = reference.strip_prefix("refs/heads/work/")?;
+    let (item, uuid) = rest.split_once('/')?;
+    (format::safe_id(item).is_ok() && contribution_uuid(uuid)).then_some(item)
+}
+
+/// The label lives on the start commit, found by its shape anywhere in the contribution branch's
+/// bounded history: the subject `Work Items: start contribution`, exactly one label trailer, one
+/// parent, the parent's tree, and a parent that holds this item's definition (a Work Item task
+/// tip). The shape survives publication, when the task contains the start commit and a plain
+/// `rev-list <ref> --not task` is empty. Reads are bounded; a limited or malformed read leaves
+/// the row unlabelled rather than failing the snapshot.
+pub(super) fn contribution_label(git: &Git, reference: &str, task: &str) -> Option<String> {
+    let item = contribution_item(reference)?;
+    let _ = task;
+    let count = format!("--max-count={MAX_LABEL_COMMITS}");
+    let output = git.text(&[
+        "log", "--topo-order", &count, "--no-show-signature",
+        "--format=%x1e%H%x1f%T%x1f%P%x1f%s%x1f%(trailers:key=IntCAD-Contribution-Label,valueonly)",
+        reference,
+    ]).ok()?;
+    let mut trees: HashMap<String, String> = HashMap::new();
+    let mut records: Vec<(String, String, String)> = Vec::new();
+    for record in output.split('\u{1e}').skip(1) {
+        let fields: Vec<&str> = record.splitn(5, '\u{1f}').collect();
+        if fields.len() != 5 {
+            continue;
+        }
+        let hash = fields[0].trim().to_string();
+        let tree = fields[1].trim().to_string();
+        let parent = fields[2].split_whitespace().collect::<Vec<_>>();
+        let subject = fields[3];
+        let trailers = fields[4].trim_end_matches(['\r', '\n']);
+        if !object_id(&hash) || !object_id(&tree) {
+            continue;
+        }
+        if subject == START_SUBJECT && parent.len() == 1 && object_id(parent[0]) {
+            records.push((tree.clone(), parent[0].to_string(), trailers.to_string()));
+        }
+        trees.insert(hash, tree);
+    }
+    let mut label = None;
+    for (tree, parent, trailers) in records {
+        // Topo order is newest first; the last matching record is the branch's oldest start.
+        let parent_tree = match trees.get(&parent) {
+            Some(tree) => Some(tree.clone()),
+            None => git.text(&["show", "-s", "--no-show-signature", "--format=%T", &parent]).ok()
+                .map(|tree| tree.trim().to_string()),
+        };
+        if parent_tree.as_deref() != Some(tree.as_str()) {
+            continue;
+        }
+        let mut lines = trailers.lines().filter(|line| !line.trim().is_empty());
+        let (Some(raw), None) = (lines.next(), lines.next()) else { continue };
+        let Some(clean) = sanitize_label(raw) else { continue };
+        // The parent must be a Work Item task tip: it holds this item's definition. A branch
+        // built from `main` with the same empty commit shape is not a contribution.
+        let Some((mode, blob)) = git.tree_entry(&parent, &format::Item::path(item)).ok().flatten() else { continue };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            continue;
+        }
+        let Ok(bytes) = git.history_blob(&blob) else { continue };
+        let Ok(found) = format::parse_item(&bytes) else { continue };
+        if found.id != item {
+            continue;
+        }
+        label = Some(clean);
+    }
+    label
+}
+
+fn object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// One trimmed line of at most 64 characters, with no control, bidi, format or line-separator
+/// characters. The write side and the read side share this one rule.
+pub(super) fn sanitize_label(raw: &str) -> Option<String> {
+    let label = raw.trim();
+    (!label.is_empty()
+        && label.chars().count() <= 64
+        && !label.chars().any(|character| character.is_control() || is_bidi_or_format(character)))
+        .then(|| label.to_owned())
+}
+
+/// The characters that can reorder or hide the text around a label. Unicode `Cf` has no stable
+/// standard-library predicate, so the format characters this page can meet are named here.
+pub(super) fn is_bidi_or_format(character: char) -> bool {
+    matches!(character,
+        '\u{00ad}' | '\u{061c}' | '\u{070f}' | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{180e}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
+}
+
+fn latest_author(git: &Git, tip: &str) -> Option<String> {
+    let name = git.text(&["show", "-s", "--no-show-signature", "--format=%an", tip]).ok()?;
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().any(|character| character.is_control() || is_bidi_or_format(character))
+    {
+        return None;
+    }
+    Some(name.chars().take(MAX_AUTHOR_CHARS).collect())
 }
 
 #[derive(Serialize)]
@@ -223,7 +435,7 @@ impl Comparison {
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self, root: &Path, actor: &str) -> Result<(), IntegrationError> {
+    pub(super) fn prepare(&mut self, root: &Path, actor: &super::Actor) -> Result<(), IntegrationError> {
         if self.has_third_editor() {
             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
         }
@@ -234,6 +446,7 @@ impl Comparison {
         }
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
+        integration.bind_actor(actor);
         self.choices_locked = true;
         let result = (|| {
             for conflict in integration.conflicts()? {
@@ -250,13 +463,13 @@ impl Comparison {
                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
                 }
             }
-            integration.finish_review(Some(&self.item), "Work Items: prepare a comparison result\n")
+            integration.finish_review(Some(&self.item), actor, "Work Items: prepare a comparison result\n")
         })();
         match result {
             Ok(result) => {
                 self.checkpoint = None;
                 let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
-                    parents: result.parents, reviewer: actor.into(), files: None, models: None };
+                    parents: result.parents, reviewer: actor.label(), files: None, models: None };
                 if self.formal_delivery {
                     let validation = (|| {
                         let git = Git::open(root)?.exact_local_objects();
@@ -278,7 +491,7 @@ impl Comparison {
         }
     }
 
-    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
+    pub(super) fn publish(&mut self, root: &Path, seen: &str, actor: &super::Actor) -> Result<(), IntegrationError> {
         if self.formal_delivery {
             return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
         }
@@ -289,7 +502,7 @@ impl Comparison {
             return Ok(());
         }
         let shown = self.review(candidate);
-        publish_panel_task(root, &self.item, &candidate.review, &shown)?;
+        publish_panel_task(root, actor, &self.item, &candidate.review, &shown)?;
         self.published = true;
         Ok(())
     }
@@ -303,18 +516,18 @@ impl Comparison {
         }
     }
 
-    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), String> {
+    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &super::Actor) -> Result<(), super::panel::ComparisonFailure> {
         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
-            .ok_or("confirm only a validated frozen delivery and the target version shown in this comparison")?;
-        if candidate.reviewer != actor {
-            return Err("sign in with the account that prepared this delivery review".into());
+            .ok_or_else(|| super::panel::ComparisonFailure::message("confirm only a validated frozen delivery and the target version shown in this comparison"))?;
+        if candidate.reviewer != actor.label() {
+            return Err(super::panel::ComparisonFailure::message("sign in with the account that prepared this delivery review"));
         }
         if self.delivery.is_some() {
             return Ok(()); // A replay must not write another receipt.
         }
         if self.delivery_blocked {
-            return Err("this delivery review is no longer eligible; close it and review again".into());
+            return Err(super::panel::ComparisonFailure::message("this delivery review is no longer eligible; close it and review again"));
         }
         let shown = self.review(candidate);
         let confirm = Confirm { review: candidate.review.clone(), item: self.item.clone(),
@@ -323,12 +536,22 @@ impl Comparison {
         // Any failed attempt requires a fresh review, even if a branch later
         // returns to its previous OID. Do not rebase or retry the old approval.
         self.delivery_blocked = true;
-        self.delivery = Some(deliver::deliver_panel(root, &confirm, &shown, actor).map_err(|error| error.to_string())?);
+        self.delivery = Some(deliver::deliver_panel(root, &confirm, &shown, actor)
+            .map_err(super::panel::ComparisonFailure::from_delivery)?);
         Ok(())
     }
 
     pub(super) fn was_published(&self) -> bool {
         self.published || self.delivery.is_some()
+    }
+
+    pub(super) fn target_ref(&self) -> &str {
+        &self.target_ref
+    }
+
+    /// Files a delivery installed in this window's checkout, for the session reload.
+    pub(super) fn delivered_paths(&self) -> Option<&[String]> {
+        self.delivery.as_ref().filter(|delivery| delivery.checked_out).map(|delivery| delivery.paths.as_slice())
     }
 
     pub(super) fn cancel(&mut self, root: &Path) -> Result<(), IntegrationError> {

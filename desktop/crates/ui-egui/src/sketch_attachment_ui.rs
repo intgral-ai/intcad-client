@@ -336,6 +336,9 @@ pub fn panel(app: &mut SolveApp, ctx: &egui::Context) {
         cancel |= closed || action == ui_kit::Action::Cancel;
         apply |= action == ui_kit::Action::Ok;
     });
+    if let Some(response) = &response {
+        crate::ui_kit::note_surface(ctx, response.response.rect, false);
+    }
     app.viewport.dialog_rect = response.map(|r| r.response.rect);
     if let Some(rect) = app.viewport.dialog_rect {
         crate::scenario::publish_rect("dialog:outer", rect);

@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     path::PathBuf,
-    process::{Command, Output},
+    process::Output,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -51,6 +51,8 @@ pub(super) struct Request {
     #[serde(skip)]
     pub receipt_undone: bool,
     pub actor: String,
+    #[serde(skip)]
+    pub trailers: String,
     #[serde(flatten)]
     pub operation: DeliveryChange,
 }
@@ -93,6 +95,9 @@ pub enum DeliveryChangeOutcome {
     Recorded {
         target: String,
         commit: String,
+        /// Files installed in this window's checked-out target; empty for another checkout.
+        #[serde(skip)]
+        paths: Vec<String>,
     },
     NoChange,
     Conflict {
@@ -102,6 +107,8 @@ pub enum DeliveryChangeOutcome {
     Limited,
     Refused {
         error: String,
+        /// Set only for Git's missing-author-identity refusal; the page offers the one form.
+        identity: bool,
     },
     /// Never retry this automatically: only the caller can inspect the live ref.
     Uncertain {
@@ -114,6 +121,7 @@ pub enum DeliveryChangeOutcome {
 pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
     DeliveryChangeOutcome::Refused {
         error: error.into(),
+        identity: false,
     }
 }
 
@@ -125,6 +133,7 @@ impl From<GitError> for DeliveryChangeOutcome {
     fn from(error: GitError) -> Self {
         match error {
             GitError::ReadLimited => Self::Limited,
+            GitError::Identity(message) => Self::Refused { error: format!("Git has no author identity: {message}"), identity: true },
             _ => refused(error.to_string()),
         }
     }
@@ -176,6 +185,13 @@ pub struct DeliveryChangeConfirmCompletion {
     pub(super) request: Request,
     pub(super) result: Result<Prepared, DeliveryChangeOutcome>,
     pub(super) _flight: Arc<()>,
+}
+
+impl DeliveryChangeConfirmCompletion {
+    /// The local branch this confirmation will publish to, for the owner's live guard.
+    pub fn target(&self) -> &str {
+        &self.request.target
+    }
 }
 
 pub(super) struct Prepared {
@@ -235,23 +251,17 @@ fn unchanged(git: &Git, view: &DeliveryChangePreview) -> Result<bool, GitError> 
         && checkout(git)? == (view.checkout_ref.clone(), view.checkout_tip.clone()))
 }
 
-fn require_unchecked(git: &Git, target: &str) -> Result<(), GitError> {
-    let listing = git.output(&["worktree", "list", "--porcelain"])?;
-    // Porcelain C-quotes paths containing unusual bytes. Branch records
-    // contain neither spaces nor newlines and name the resolved checkout ref.
-    if !listing.status.success() || !listing.stderr.is_empty() {
-        return Err(invalid(
-            "could not verify local worktree ownership of the delivery target",
-        ));
-    }
-    if listing.stdout.split(|&byte| byte == b'\n').any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        line.strip_prefix(b"branch ")
-            .is_some_and(|name| name.eq_ignore_ascii_case(target.as_bytes()))
-    }) {
-        return Err(invalid(
-            "the delivery target is checked out; switch off it before confirming",
-        ));
+fn require_delivery_target(git: &Git, target: &str) -> Result<(), GitError> {
+    let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
+    for entry in git.worktrees()? {
+        if entry.branch.as_deref() == Some(target)
+            && !super::contribution::same_path(&entry.path, git.root())
+        {
+            return Err(invalid(format!(
+                "`{branch}` is open in {}; deliver from the window that has it open",
+                entry.path.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -328,8 +338,9 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
     if !unchanged(&read, &view)? {
         return Err(Stale);
     }
-    // History can always be read while checked out; a write review cannot.
-    require_unchecked(&read, &request.target)?;
+    // History can always be read while checked out; a write review may target this window's
+    // own checkout, but not another worktree's.
+    require_delivery_target(&read, &request.target)?;
     Ok(Review { view })
 }
 
@@ -469,7 +480,7 @@ fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitErr
         action::ActionError::Git(error) => error,
         other => invalid(other.to_string()),
     })?;
-    require_unchecked(git, target)?;
+    require_delivery_target(git, target)?;
     if action::bounded_worktree_operation_owns(git, target, until)
         .map_err(|error| invalid(error.to_string()))?
     {
@@ -523,8 +534,10 @@ fn prepare(
                 return Err(scratch.revert_error(&output)?);
             }
             format!(
-                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
-                request.commit, request.commit
+                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n{}",
+                request.commit,
+                request.commit,
+                request.trailers
             )
         }
         DeliveryChange::Restore { .. } => {
@@ -544,10 +557,11 @@ fn prepare(
                 "copy the pinned file entry into the private index",
             )?;
             format!(
-                "Work Items: restore one file from {}\n",
+                "Work Items: restore one file from {}\n\n{}",
                 view.source_commit
                     .as_deref()
-                    .expect("restore pins a source")
+                    .expect("restore pins a source"),
+                request.trailers
             )
         }
     };
@@ -560,6 +574,7 @@ fn prepare(
     }
     // No ref is written by commit-tree. Disable configured signing programs.
     // Publication is a different owner-only phase.
+    read.require_identity().map_err(DeliveryChangeOutcome::from)?;
     let commit = read.text(&[
         "commit-tree",
         &tree,
@@ -604,17 +619,22 @@ struct PrivateGit {
 
 impl PrivateGit {
     fn create(git: &Git, until: Instant) -> Result<Self, GitError> {
-        let temp = std::env::temp_dir().canonicalize().map_err(scratch_io)?;
-        let common = git
-            .root()
-            .join(git.text(&["rev-parse", "--git-common-dir"])?)
-            .canonicalize()
-            .map_err(scratch_io)?;
-        let objects = git
-            .root()
-            .join(git.text(&["rev-parse", "--git-path", "objects"])?)
-            .canonicalize()
-            .map_err(scratch_io)?;
+        let plain = |path: std::path::PathBuf| {
+            crate::path::plain_path(&path).map_err(|error| scratch_io(std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())))
+        };
+        let temp = plain(std::env::temp_dir().canonicalize().map_err(scratch_io)?)?;
+        let common = plain(
+            git.root()
+                .join(git.text(&["rev-parse", "--git-common-dir"])?)
+                .canonicalize()
+                .map_err(scratch_io)?,
+        )?;
+        let objects = plain(
+            git.root()
+                .join(git.text(&["rev-parse", "--git-path", "objects"])?)
+                .canonicalize()
+                .map_err(scratch_io)?,
+        )?;
         if temp.starts_with(git.root())
             || temp.starts_with(git.git_dir())
             || temp.starts_with(&common)
@@ -662,7 +682,8 @@ impl PrivateGit {
         args: I,
         shared_objects: bool,
     ) -> Result<Output, GitError> {
-        let mut git = Command::new("git");
+        let mut git = crate::path::git_command_in(&self.path)
+            .map_err(|error| GitError::Repository(error.to_string()))?;
         // In particular, ignore injected config, templates, alternate object
         // paths and tracing destinations. Never consult system/global config.
         for (name, _) in std::env::vars_os() {
@@ -675,8 +696,7 @@ impl PrivateGit {
             }
         }
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        git.current_dir(&self.path)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        git.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", null)
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
@@ -804,18 +824,36 @@ fn publish_with_ack(
         new: commit.clone(),
         old: request.tip.clone(),
     };
-    // Other Git clients do not honor the Work Items lock. Confirmation requires
-    // exclusive repository editing access; also recheck ownership with the
-    // target and current checkout locked, immediately before the commit command.
-    let ack =
-        receive(
+    // A target checked out in this window is installed through the publication journal; another
+    // checkout was already refused by `write_admission`. Other Git clients do not honor the
+    // Work Items lock, so confirmation requires exclusive repository editing access.
+    let checked_out = action::current_ref(&read, &request.target);
+    let (ack, paths) = if checked_out {
+        match action::publish_target_outcome(git, update.clone(), &[]) {
+            Ok(publication) => (receive(Ok(())), publication.paths),
+            Err(error) => {
+                let error = match error {
+                    action::ActionError::Git(error) => error,
+                    other => GitError::Repository(other.to_string()),
+                };
+                let error = if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                    DefinitionRefError::PossiblyCommitted(error)
+                } else {
+                    DefinitionRefError::BeforeCommit(error)
+                };
+                (receive(Err(error)), Vec::new())
+            }
+        }
+    } else {
+        (receive(
             read.publish_definition_ref_bounded(&update, &view.checkout_tip, until, || {
                 if !unchanged(&read, view)? {
                     return Err(invalid("the target or checkout changed during publication"));
                 }
                 write_admission(&read, &request.target, until)
             }),
-        );
+        ), Vec::new())
+    };
     let target = update.name;
     Ok(match ack {
         Err(DefinitionRefError::BeforeCommit(_))
@@ -829,7 +867,7 @@ fn publish_with_ack(
             commit,
             error: error.to_string(),
         },
-        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit },
+        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
         Ok(()) => Uncertain {
             target,
             commit,
@@ -871,6 +909,7 @@ mod tests {
             receipt_parent: String::new(),
             receipt_undone: false,
             actor: "reviewer".into(),
+            trailers: crate::work_items::Actor::human("reviewer").unwrap().trailers(),
             operation: DeliveryChange::Undo,
         };
         let view = DeliveryChangePreview {

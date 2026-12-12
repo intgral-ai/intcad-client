@@ -15,7 +15,7 @@
 //! permanent delete, and unsaved designs are only deleted after their work is saved as a copy
 //! or explicitly discarded.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -264,8 +264,8 @@ pub(crate) enum Modal {
     Delete { paths: Vec<PathBuf>, dirty: Vec<String> },
     /// The trash is not usable here; deleting for good needs another, explicit answer.
     Permanent { paths: Vec<PathBuf>, reason: String },
-    /// Reloading an open design would throw away its unsaved edits.
-    DiscardReload { path: String },
+    /// Reloading open designs would throw away their unsaved edits; the queue holds each.
+    DiscardReload,
     /// Replacing a file that an open design with unsaved work owns. `replaceable` is carried
     /// through from the conflict answer so the same destinations stay the only replacements.
     ReplaceOpen { sources: Vec<PathBuf>, destination: PathBuf, cut: bool, dirty: Vec<String>, replaceable: Vec<ReplaceConsent> },
@@ -292,6 +292,13 @@ impl Report {
     }
 }
 
+/// One open design a delivery or undo changed, waiting for the person's answer when it is dirty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReloadRequest {
+    pub(crate) path: String,
+    pub(crate) missing: bool,
+}
+
 /// An open design whose file changed under it, or whose file is gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct External {
@@ -312,6 +319,8 @@ pub(crate) struct FileTree {
     pub(crate) editing: Option<Edit>,
     pub(crate) clip: Option<Clip>,
     pub(crate) modal: Option<Modal>,
+    /// Designs waiting for the discard-and-reload question, oldest first.
+    pub(crate) reloads: VecDeque<ReloadRequest>,
     pub(crate) report: Option<Report>,
     /// A line under the tree: what just happened, or why something could not be done.
     pub(crate) notice: Option<(String, bool)>,
@@ -498,6 +507,7 @@ impl FileTree {
             editing: None,
             clip: None,
             modal: None,
+            reloads: VecDeque::new(),
             report: None,
             notice: None,
             notice_reveal: None,
@@ -565,6 +575,10 @@ impl FileTree {
             );
         }
         self.root = root;
+        self.reloads.clear();
+        if matches!(self.modal, Some(Modal::DiscardReload)) {
+            self.modal = None;
+        }
         self.root_started = self.root.as_ref().map(|_| std::time::Instant::now());
         self.root_ms = None;
         self.dirs.clear();
@@ -1722,10 +1736,61 @@ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize
 /// Reload a design from its file. A design with unsaved edits asks first (the panel's modal).
 pub(crate) fn reload(app: &mut SolveApp, path: &str, dirty: bool) {
     if dirty {
-        app.file_tree.modal = Some(Modal::DiscardReload { path: path.to_string() });
+        queue_reload(app, path, false);
         return;
     }
     reload_now(app, path);
+}
+
+/// Close a design whose file the delivery removed, asking first when it has unsaved edits.
+pub(crate) fn reload_removed(app: &mut SolveApp, path: &str, dirty: bool) {
+    if dirty {
+        queue_reload(app, path, true);
+        return;
+    }
+    reload_now(app, path);
+}
+
+fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
+    if app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path)) {
+        return;
+    }
+    app.file_tree.reloads.push_back(ReloadRequest { path: path.to_string(), missing });
+    show_next_reload(app);
+}
+
+fn show_next_reload(app: &mut SolveApp) {
+    if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
+        app.file_tree.modal = Some(Modal::DiscardReload);
+    }
+}
+
+/// Answer the shown reload question: discard reloads (or closes a removed design) and moves to
+/// the next queued design; keeping leaves it as it is and moves on.
+pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
+    let Some(request) = app.file_tree.reloads.pop_front() else { return };
+    app.file_tree.modal = None;
+    let open = crate::documents::open_sessions(app).iter().any(|session| {
+        session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
+    });
+    if discard && open {
+        reload_now(app, &request.path);
+    }
+    show_next_reload(app);
+}
+
+/// A tab closed: its queued reload must not reopen it, and its question must go.
+pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
+    app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
+    if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
+        app.file_tree.modal = None;
+    }
+}
+
+/// The designs waiting for the reload question, for host tests.
+#[cfg(feature = "test-support")]
+pub(crate) fn reload_queue(app: &SolveApp) -> Vec<ReloadRequest> {
+    app.file_tree.reloads.iter().cloned().collect()
 }
 
 pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {

@@ -268,8 +268,7 @@ pub(super) struct ResultState {
 
 impl ResultState {
     pub(super) fn clear(&mut self) -> bool {
-        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
-        open
+        self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some()
     }
 }
 
@@ -942,7 +941,7 @@ mod tests {
                         selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                         units: "mm3".into(),
                     },
-                    measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Pass,
+                    measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Pass,
                 },
             },
         }));
@@ -977,7 +976,7 @@ mod tests {
         let mut activity = Vec::new();
         let mut changes = Vec::new();
         for _ in 0..2 {
-            let run = check::measure_volume(&root, &candidate, "item", "requirement").unwrap();
+            let run = check::measure_volume(&root, &crate::work_items::Actor::human("alice").unwrap(), &candidate, "item", "requirement").unwrap();
             let bytes = git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
             activity.push(DeliverySnapshotActivity {
                 path: run.event_path.clone(), event: format::parse_event(&bytes).unwrap(),
@@ -1024,7 +1023,7 @@ mod tests {
                 selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                 units: "mm3".into(),
             },
-            measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Miss,
+            measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Miss,
         };
         let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
         event.extra.insert("check".into(), serde_json::json!(check));

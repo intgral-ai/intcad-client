@@ -5,6 +5,7 @@ import { ask, post, ticketAnswer } from '../host';
 import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
 import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { CheckoutNote } from './parts';
 import type { SnapshotAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
@@ -141,6 +142,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
       {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
       </header>}
+      {!activeSnapshot && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} /></div>}
       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
         refusalOverflow={snapshotRefusalOverflow} onClose={() => {
@@ -148,6 +150,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
           setSnapshot(null);
         }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+        openInWindow={view.checkout?.branch === pin.reference}
         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired}
         snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals}
         snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy} onClose={() => {
@@ -184,7 +187,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
           {pickerMessage && <p>{pickerMessage}</p>}
           {historyMessage && <p>{historyMessage}</p>}
           {pinExpired && !historyMessage && <p>{words.workItemsHistoryStale}</p>}
-          {hold && <DeliveryResult words={words} result={{ ...hold, status: 'uncertain' }} />}
+          {hold && <DeliveryResult words={words} context={context} result={{ ...hold, status: 'uncertain' }} />}
         </div>
         {history?.status === 'receipts' && <ul className="space-y-2">
           {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>

@@ -71,6 +71,27 @@ struct OwnerRecord {
 const MAX_GUARD_BYTES: u64 = 128;
 const MAX_OWNER_BYTES: u64 = 4096;
 
+#[cfg(test)]
+thread_local! {
+    static IGNORE_GUARD_IDENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only: run `f` as a platform that has no stable guard file identity (Windows), so
+/// recovery must prove the marker by its token alone. Everywhere else the Unix dev/ino check
+/// stays in force.
+#[cfg(test)]
+pub(crate) fn ignore_guard_identity_for_test<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IGNORE_GUARD_IDENTITY.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = IGNORE_GUARD_IDENTITY.with(|flag| flag.replace(true));
+    let _restore = Restore(previous);
+    f()
+}
+
 fn read_lock_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes)?;
@@ -105,10 +126,67 @@ impl Drop for KernelGuard {
     }
 }
 
+/// A read-only view of the writer lock, for a project open or refresh. It neither creates the
+/// private state directories nor takes the lock, and it never retires anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// No marker file: no writer has published one, or the previous one was retired.
+    None,
+    /// A marker exists and this cannot prove its writer gone (its guard is held, or the guard
+    /// cannot be inspected). It may be a live writer in another window or process.
+    Live { pid: Option<u32> },
+    /// A marker exists but no process holds its guard: the writer exited between publishing the
+    /// marker and retiring it. Explicit recovery can safely retire it.
+    Stale { pid: Option<u32> },
+}
+
 impl Lock {
     /// Take the lock beside the repository's private Work Items state.
     pub fn acquire(git: &Git) -> Result<Self, LockError> {
         Self::acquire_inner(git, false)
+    }
+
+    /// What a project open can see of the writer lock, without creating or taking anything.
+    ///
+    /// Staleness is decided by the kernel lock on the writer guard, not by a PID: a live writer
+    /// holds it for its whole lock, so a guard this can lock has no live holder. A marker is also
+    /// never called stale when the guard cannot be checked. `acquire_for_recovery` repeats this
+    /// proof under the guard it locks and requires the marker's recorded guard token to equal the
+    /// token in that locked guard, plus its file identity where the platform has one (Unix), so an
+    /// explicit recovery cannot steal a live lock. Windows has no stable guard identity; the
+    /// token, read only under the guard lock, is the proof there.
+    pub fn presence(git: &Git) -> Result<Presence, LockError> {
+        let dir = lock_directory_read_only(git).map_err(|error| LockError::Io {
+            path: PathBuf::new(),
+            message: error.to_string(),
+        })?;
+        let path = dir.join("writer.lock");
+        let guard_path = dir.join("writer.guard");
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Ok(Presence::Live { pid: None }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Presence::None),
+            Err(error) => return Err(LockError::Io { path, message: error.to_string() }),
+        }
+        let pid = read_owner_bytes(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok())
+            .map(|held| held.pid);
+        if !std::fs::symlink_metadata(&guard_path).is_ok_and(|meta| meta.is_file()) {
+            return Ok(Presence::Live { pid });
+        }
+        let guard = match OpenOptions::new().read(true).write(true).open(&guard_path) {
+            Ok(guard) => guard,
+            Err(_) => return Ok(Presence::Live { pid }),
+        };
+        match guard.try_lock() {
+            Ok(()) => {
+                let _ = guard.unlock();
+                Ok(Presence::Stale { pid })
+            }
+            Err(TryLockError::WouldBlock) => Ok(Presence::Live { pid }),
+            Err(TryLockError::Error(error)) => Err(LockError::Io { path: guard_path, message: error.to_string() }),
+        }
     }
 
     /// Explicit recovery may retire the marker of a writer that no longer holds its guard.
@@ -117,7 +195,7 @@ impl Lock {
     }
 
     fn acquire_inner(git: &Git, recover: bool) -> Result<Self, LockError> {
-        let dir = git.private("lock").map_err(|error| LockError::Io {
+        let dir = lock_directory(git).map_err(|error| LockError::Io {
             path: PathBuf::new(),
             message: error.to_string(),
         })?;
@@ -172,6 +250,8 @@ impl Lock {
         };
         #[cfg(not(unix))]
         let identity = None;
+        #[cfg(test)]
+        let identity = if IGNORE_GUARD_IDENTITY.with(|flag| flag.get()) { None } else { identity };
         let token = read_lock_bytes(&mut guard.0, MAX_GUARD_BYTES).map_err(guard_io)?;
         let token = String::from_utf8(token)
             .map_err(|error| guard_io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
@@ -202,8 +282,13 @@ impl Lock {
                 Ok(meta) if meta.is_file() => {
                     let record = read_owner_bytes(&path).ok()
                         .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok())
-                        .filter(|record| identity.is_some() && record.guard_identity == identity
-                            && record.guard_token.as_deref() == Some(token.as_str()))
+                        // The token in the marker must equal the token in the guard this call
+                        // locked; that proves no other writer published it. Where the platform
+                        // gives the guard a stable file identity (Unix), the recorded identity
+                        // must match too, so a replaced guard holding copied bytes is refused.
+                        // Windows has no dev/ino pair here: the locked guard's token is its proof.
+                        .filter(|record| record.guard_token.as_deref() == Some(token.as_str())
+                            && identity.is_none_or(|identity| record.guard_identity == Some(identity)))
                         .ok_or_else(|| busy(&path))?;
                     // Keep the old marker in place so legacy writers cannot enter during recovery.
                     return Ok(Self {
@@ -270,6 +355,22 @@ impl Lock {
     }
 }
 
+/// The writer lock's directory under the repository's shared Git directory, so all linked
+/// worktrees of one repository serialize their writes. Every component is checked; a symlink or
+/// non-directory is refused instead of followed.
+fn lock_directory(git: &Git) -> Result<PathBuf, GitError> {
+    let mut path = git.common_dir()?.join("intcad-work-items");
+    super::git::ensure_private_directory(&path)?;
+    path.push("lock");
+    super::git::ensure_private_directory(&path)?;
+    Ok(path)
+}
+
+/// The same location without creating it, for a read-only presence check.
+fn lock_directory_read_only(git: &Git) -> Result<PathBuf, GitError> {
+    Ok(git.common_dir()?.join("intcad-work-items").join("lock"))
+}
+
 fn busy(path: &Path) -> LockError {
     let pid = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         read_owner_bytes(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
@@ -308,6 +409,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_linked_worktree_waits_for_the_shared_writer_lock() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let copy = root.parent().unwrap().join(format!("intcad-lock-worktree-{}", super::super::format::new_id()));
+        let text = copy.to_string_lossy().into_owned();
+        git.text(&["worktree", "add", "--detach", "--quiet", &text, "HEAD"]).unwrap();
+        let copy_git = Git::open(&copy).unwrap();
+        let first = Lock::acquire(&git).unwrap();
+        let second = Lock::acquire(&copy_git).unwrap_err();
+        assert!(matches!(second, LockError::Busy { .. }), "a linked worktree shares the repository's writer lock: {second}");
+        drop(first);
+        drop(Lock::acquire(&copy_git).unwrap());
+        let _ = git.text(&["worktree", "remove", "--force", &text]);
+        let _ = std::fs::remove_dir_all(&copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_second_acquire_is_busy_until_the_first_drops() {
         let repo = super::super::test_support::scratch_repo();
         let git = Git::open(&repo).unwrap();
@@ -315,6 +434,8 @@ mod tests {
         let second = Lock::acquire(&git).unwrap_err();
         assert!(matches!(second, LockError::Busy { .. }));
         assert!(super::super::action::recover(&git).is_err());
+        assert!(ignore_guard_identity_for_test(|| super::super::action::recover(&git)).is_err(),
+            "a live holder is never stolen, even where recovery proves the marker by token alone");
         assert!(!first.path().exists() || first.path().is_file());
         drop(first);
         let again = Lock::acquire(&git).unwrap();
@@ -388,6 +509,37 @@ mod tests {
     }
 
     #[test]
+    fn presence_distinguishes_a_live_lock_from_a_crashed_marker() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        let lock = Lock::acquire(&git).unwrap();
+        match Lock::presence(&git).unwrap() {
+            Presence::Live { pid } => assert_eq!(pid, Some(std::process::id()), "the live writer is reported"),
+            other => panic!("a held lock is live: {other:?}"),
+        }
+        let marker = lock.path().to_path_buf();
+        let record = std::fs::read(&marker).unwrap();
+        drop(lock);
+        std::fs::write(&marker, &record).unwrap();
+        assert!(matches!(Lock::presence(&git).unwrap(), Presence::Stale { .. }),
+            "a marker whose guard can be locked has no live writer");
+        assert!(super::super::action::recover(&git).unwrap().is_empty());
+        assert!(!marker.exists(), "recovery retires the interrupted marker");
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presence_does_not_create_private_state() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        assert_eq!(Lock::presence(&git).unwrap(), Presence::None);
+        assert!(!git.common_dir().unwrap().join("intcad-work-items").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn recovery_never_reclaims_a_legacy_lock_without_kernel_ownership_evidence() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
@@ -396,6 +548,23 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert!(super::super::action::recover(&git).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_refuses_a_marker_whose_guard_token_does_not_match() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let lock = Lock::acquire(&git).unwrap();
+        let marker = lock.path().to_path_buf();
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+        record["guard_token"] = serde_json::Value::from(super::super::format::new_id());
+        std::fs::write(&marker, serde_json::to_vec(&record).unwrap()).unwrap();
+        drop(lock);
+        let before = std::fs::read(&marker).unwrap();
+        assert!(ignore_guard_identity_for_test(|| super::super::action::recover(&git)).is_err(),
+            "a marker naming another guard is not retired");
+        assert_eq!(std::fs::read(&marker).unwrap(), before);
         std::fs::remove_dir_all(root).unwrap();
     }
 

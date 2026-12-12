@@ -9,9 +9,26 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::action::{self, ActionError};
+use super::actor::{Actor, actor_of_commit};
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
 use super::git::{Git, GitError};
+use super::kinds;
 use super::lock;
+use super::policy::{self, Change, KIND_CHANGE, Refusal};
+
+/// The most alternatives one decision may offer.
+const MAX_DECISION_ALTERNATIVES: usize = 16;
+/// The bounded decision history checked before attributing an alternative a person may waive.
+/// Measured with headroom: the worst scan uses one path log, one blob read per version and one
+/// actor log per candidate/review change, well inside the normal-operation spawn budget.
+const MAX_DECISION_PROPOSAL_HISTORY: usize = 64;
+/// The longest accepted reason in a decision choice, in bytes.
+const MAX_CHOICE_REASON_BYTES: usize = 2000;
+/// The most local task and contribution refs checked for one alternative's candidate.
+const MAX_CANDIDATE_REFS: usize = 1024;
+
+/// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
+type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
 
 /// Why the store refused an operation.
 #[derive(Debug)]
@@ -34,10 +51,16 @@ pub enum StoreError {
     },
     /// An action could not be recorded.
     Action(ActionError),
+    /// The policy refused the change, with its text unchanged.
+    Refused(String),
+    /// The definition on a branch is for a different item than the branch names.
+    Mismatch(String),
     /// Another writer holds the project lock.
     Lock(lock::LockError),
     /// A file could not be read or written.
     Io(String),
+    /// The `git` executable could not be started at all (usually it is not installed).
+    GitMissing(String),
 }
 
 impl fmt::Display for StoreError {
@@ -61,13 +84,27 @@ impl fmt::Display for StoreError {
                 "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
             ),
             Self::Action(error) => write!(f, "{error}"),
+            Self::Refused(message) => write!(f, "{message}"),
+            Self::Mismatch(message) => write!(f, "{message}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
+            Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
         }
     }
 }
 
 impl std::error::Error for StoreError {}
+
+impl StoreError {
+    /// Whether the refusal comes from Git having no author identity.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
 
 impl From<GitError> for StoreError {
     fn from(error: GitError) -> Self {
@@ -82,6 +119,11 @@ impl From<FormatError> for StoreError {
 impl From<ActionError> for StoreError {
     fn from(error: ActionError) -> Self {
         Self::Action(error)
+    }
+}
+impl From<Refusal> for StoreError {
+    fn from(error: Refusal) -> Self {
+        Self::Refused(error.0)
     }
 }
 impl From<lock::LockError> for StoreError {
@@ -150,6 +192,7 @@ impl Discovery {
     pub fn divergent(&self) -> bool {
         self.tips().len() > 1
     }
+
     /// The errors reported at any tip.
     pub fn errors(&self) -> Vec<String> {
         self.found
@@ -164,22 +207,38 @@ impl Discovery {
 pub struct InitPlan {
     pub root: PathBuf,
     pub create_repository: bool,
+    /// Whether confirmation writes a baseline commit. This is a root commit in an unborn
+    /// repository, and a "project files" commit on top of HEAD when an existing repository
+    /// already has history but not this project's files.
     pub create_baseline: bool,
     pub tracked_files: usize,
     /// Changes already in the work tree that must be inspected or committed first.
     pub pending: Vec<String>,
     pub exclusions: Vec<String>,
-    /// The exact first-baseline files, with their byte digests and Git modes.
+    /// The exact baseline files, with their byte digests and Git modes. In an unborn
+    /// repository this is the whole root commit; with existing history it is only the project
+    /// files that are untracked or differ from HEAD.
     pub baseline_files: BTreeMap<String, BaselineFile>,
     pub target_ref: Option<String>,
     additional_paths: Vec<String>,
     observed_head: Option<String>,
 }
 
+impl InitPlan {
+    /// Whether the baseline commit goes on top of an existing HEAD instead of being rootless.
+    pub fn project_files_commit(&self) -> bool {
+        self.create_baseline && self.observed_head.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BaselineFile {
     pub sha256: String,
     pub mode: String,
+    /// For a tracked file that differs from HEAD, the digest of the bytes HEAD holds. `None` for
+    /// a new file or an unborn baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_sha256: Option<String>,
 }
 
 impl InitPlan {
@@ -199,6 +258,38 @@ pub struct Commit {
     pub recorded: bool,
 }
 
+/// A confirmed requirement and the goal branches that received its definition.
+///
+/// `carried` holds one commit for each goal branch this call updated. `skipped` names every
+/// linked goal that could not be updated, every local ref that mentions this requirement but
+/// whose definition cannot be read, and any failure that applies to no single goal under `"*"`,
+/// with the reason. Unrelated broken refs are not listed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirmed {
+    pub requirement: Commit,
+    pub carried: Vec<Commit>,
+    pub skipped: Vec<(String, String)>,
+}
+
+/// One definition edit recorded for an actor.
+///
+/// `skipped` names every linked goal that could not receive a newly edited confirmed
+/// requirement, and any failure that applies to no single goal under `"*"`, with the reason.
+/// The edit itself is already committed: later failures are reported here, never as an `Err`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edited {
+    pub commit: Commit,
+    pub skipped: Vec<(String, String)>,
+}
+
+impl std::ops::Deref for Edited {
+    type Target = Commit;
+
+    fn deref(&self) -> &Self::Target {
+        &self.commit
+    }
+}
+
 /// A Work Items store over one repository. Cheap to reopen; no index is cached.
 #[derive(Debug)]
 pub struct WorkItems {
@@ -212,12 +303,6 @@ impl WorkItems {
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let root = project.root();
         let git = Git::open(root)?;
-        if git.version() < super::git::Version(2, 20, 0) {
-            return Err(StoreError::NotAProject(format!(
-                "Git {} is too old; Work Items needs 2.20 or newer",
-                git.version()
-            )));
-        }
         Ok(Self { git })
     }
 
@@ -248,21 +333,28 @@ impl WorkItems {
         let project = crate::project::Project::open(root)
             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
         let root = std::fs::canonicalize(project.root()).map_err(|error| StoreError::Io(error.to_string()))?;
-        let output = std::process::Command::new("git")
-            .current_dir(&root)
+        let root = crate::path::plain_path(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        let output = crate::path::git_command_in(&root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?
             .args(["rev-parse", "--show-toplevel"])
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env("LC_ALL", "C")
             .output()
             .map_err(|error| {
-                StoreError::NotAProject(format!(
-                    "could not run `git`: {error}; install Git to use versioned Work Items"
-                ))
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    StoreError::GitMissing(format!("could not run `git`: {error}"))
+                } else {
+                    StoreError::NotAProject(format!("could not run `git`: {error}"))
+                }
             })?;
         let create_repository = if output.status.success() {
             let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-            let toplevel = std::fs::canonicalize(&toplevel).unwrap_or(toplevel);
+            let toplevel = std::fs::canonicalize(&toplevel)
+                .ok()
+                .and_then(|path| crate::path::plain_path(&path).ok())
+                .unwrap_or(toplevel);
             if toplevel != root {
                 return Err(StoreError::NotAProject(format!(
                     "the project is inside another Git repository rooted at `{}`",
@@ -280,32 +372,54 @@ impl WorkItems {
             }
             true
         };
-        let (observed_head, target_ref, tracked_files, pending) = if create_repository {
-            (None, Some("refs/heads/main".into()), 0, Vec::new())
-        } else {
+        let mut observed_head = None;
+        let mut target_ref = create_repository.then(|| "refs/heads/main".to_string());
+        let mut tracked_files = 0;
+        let mut pending = Vec::new();
+        let mut existing_git = None;
+        if !create_repository {
             let git = Git::open(&root)?;
             let head = if git.has_head()? { Some(git.resolve("HEAD")?) } else { None };
-            let target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
+            target_ref = match git.text(&["symbolic-ref", "--quiet", "HEAD"]) {
                 Ok(target) => Some(target),
                 Err(_) if head.is_some() => None,
                 Err(error) => return Err(error.into()),
             };
-            let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
-            let pending = git.blocking_status()?
+            tracked_files = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
+            pending = git.blocking_status()?
                 .into_iter().map(|entry| format!("{} {}", entry.code, entry.path)).collect();
-            (head, target_ref, tracked, pending)
-        };
-        let create_baseline = observed_head.is_none();
+            observed_head = head;
+            existing_git = Some(git);
+        }
         let additional_paths: Vec<String> = additional_paths.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
-        let baseline_files = if create_baseline {
-            baseline_paths(&root, &project, &additional_paths)?.into_iter()
-                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
-                .collect::<Result<_, _>>()?
-        } else {
+        let (create_baseline, baseline_files) = if let Some(head) = observed_head.as_deref() {
+            // Existing history: include exactly the project baseline files that are untracked
+            // or differ from HEAD. Committing them is what makes Work Items writes possible;
+            // every other dirty path stays out of the commit (and blocks confirmation).
             if !additional_paths.is_empty() {
                 return Err(StoreError::NotAProject("an existing baseline cannot be extended by initialization".into()));
             }
-            BTreeMap::new()
+            let git = existing_git.as_ref().expect("an existing repository has a Git handle");
+            let mut files = BTreeMap::new();
+            for path in baseline_paths(&root, &project, &[])? {
+                let (mut file, bytes) = init_file(&root, &path)?;
+                let blob = git.hash_blob(&bytes)?;
+                let tracked = git.tree_entry(head, &path)?;
+                let same = matches!(
+                    &tracked,
+                    Some((mode, object)) if mode == &file.mode && object == &blob
+                );
+                if !same {
+                    file.old_sha256 = git.blob(head, &path)?.as_deref().map(init_digest);
+                    files.insert(path, file);
+                }
+            }
+            (!files.is_empty(), files)
+        } else {
+            let files = baseline_paths(&root, &project, &additional_paths)?.into_iter()
+                .map(|path| init_file(&root, &path).map(|(file, _)| (path, file)))
+                .collect::<Result<_, _>>()?;
+            (true, files)
         };
         let exclusions = vec![
             ".intcad/cache/ (local cache, never committed)".to_string(),
@@ -326,15 +440,67 @@ impl WorkItems {
         })
     }
 
+    /// Whether Git can name an author and committer for this project now, from its repository,
+    /// user or system configuration. An unborn repository has no local configuration to read yet.
+    pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+        let root = crate::path::plain_path(root)
+            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+        // Inside a repository, ask the same command path every writer uses: the answer must not
+        // differ from what `Git::require_identity` will decide when the person confirms.
+        if let Ok(git) = Git::open(&root) {
+            return Ok(git.require_identity().is_ok());
+        }
+        for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let output = crate::path::git_command_in(&root)
+                .map_err(|error| StoreError::NotAProject(error.to_string()))?
+                .args(["var", name])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        StoreError::GitMissing(format!("could not run `git`: {error}"))
+                    } else {
+                        StoreError::NotAProject(format!("could not run `git`: {error}"))
+                    }
+                })?;
+            if !output.status.success() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Write the repository-local author identity without touching a branch, HEAD or any
+    /// project file. Used by the desktop's "Set Git name and email" form, including on a
+    /// detached HEAD. In a linked worktree `git config --local` writes the shared repository
+    /// configuration, which is the identity every checkout of this repository uses.
+    pub fn set_local_identity(root: &Path, name: &str, email: &str) -> Result<(), StoreError> {
+        let git = Git::open(root)?;
+        let _guard = lock::Lock::acquire(&git)?;
+        git.set_local_identity(name, email)?;
+        Ok(())
+    }
+
     /// Apply a previewed initialization. A repository is made at the project root; a baseline
     /// commit is written before any task branch exists.
     pub fn apply_init(plan: &InitPlan) -> Result<Self, StoreError> {
+        Self::apply_init_with_identity(plan, None)
+    }
+
+    /// Apply a previewed initialization, optionally writing a name and email into the
+    /// repository's local configuration first. Global Git configuration is never changed.
+    pub fn apply_init_with_identity(
+        plan: &InitPlan,
+        identity: Option<(&str, &str)>,
+    ) -> Result<Self, StoreError> {
         if &Self::plan_init_with_paths(&plan.root, &plan.additional_paths)? != plan {
             return Err(StoreError::NotAProject("the project changed after the preview; review a new initialization plan".into()));
         }
         if plan.create_repository {
-            let output = std::process::Command::new("git")
-                .current_dir(&plan.root)
+            let output = crate::path::git_command_in(&plan.root)
+                .map_err(|error| StoreError::Io(error.to_string()))?
                 .args(["-c", "init.templateDir=", "init", "-q"])
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
@@ -353,6 +519,9 @@ impl WorkItems {
         if plan.create_repository && !git.has_head()? {
             git.text(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
         }
+        if let Some((name, email)) = identity {
+            git.set_local_identity(name, email)?;
+        }
         let unsafe_configuration = git.unsafe_configuration()?;
         if !unsafe_configuration.is_empty() {
             return Err(StoreError::Action(ActionError::UnsafeConfiguration(
@@ -365,31 +534,62 @@ impl WorkItems {
             return Err(StoreError::NotAProject("the project baseline moved after the preview".into()));
         }
         if plan.create_baseline {
-            let status = git.status()?;
-            if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
-                return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
-            }
             let mut selected = Vec::with_capacity(plan.baseline_files.len());
             for (path, reviewed) in &plan.baseline_files {
                 let (file, bytes) = init_file(&plan.root, path)?;
-                if file != *reviewed {
+                // The old digest describes HEAD, not the work-tree bytes; compare the bytes and
+                // mode that are about to be committed.
+                if file.sha256 != reviewed.sha256 || file.mode != reviewed.mode {
                     return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
                 }
                 selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
             }
-            let tree = git.baseline_tree(&selected)?;
-            let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
             let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
             if plan.target_ref.as_deref() != Some(branch.as_str()) {
                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
             }
-            git.update_ref(&super::git::RefUpdate {
-                name: branch,
-                new: commit.clone(),
-                old: "0".repeat(40),
-            })?;
-            git.text(&["read-tree", &tree])?;
-        } else {
+            if let Some(parent) = head.as_deref() {
+                // Existing history: commit exactly the previewed project files on top of HEAD.
+                // Anything else dirty in the repository refuses with the list; no other path is
+                // ever part of this commit.
+                let status = git.blocking_status()?;
+                let unexpected: Vec<_> = status
+                    .iter()
+                    .filter(|entry| {
+                        !plan.baseline_files.contains_key(&entry.path)
+                            || !matches!(entry.code.as_str(), " M" | "??")
+                    })
+                    .cloned()
+                    .collect();
+                if !unexpected.is_empty() {
+                    return Err(StoreError::Action(ActionError::Dirty(unexpected)));
+                }
+                let tree = git.tree_with_base(parent, &selected)?;
+                let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
+                git.update_ref(&super::git::RefUpdate {
+                    name: branch,
+                    new: commit,
+                    old: parent.to_string(),
+                })?;
+                git.text_without_hooks(&["read-tree", &tree])?;
+            } else {
+                let status = git.status()?;
+                if status.iter().any(|entry| entry.code != "??") || !git.text(&["ls-files", "-z"])?.is_empty() {
+                    return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
+                }
+                let tree = git.baseline_tree(&selected)?;
+                let commit = git.commit_object(&tree, &[], "Initialize the project baseline\n")?;
+                git.update_ref(&super::git::RefUpdate {
+                    name: branch,
+                    new: commit,
+                    old: "0".repeat(40),
+                })?;
+                git.text_without_hooks(&["read-tree", &tree])?;
+            }
+        } else if identity.is_none() {
+            // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
+            // the identity-only form must be usable precisely when a write is refused for a
+            // missing name and email, so writing the identity does not demand a clean tree.
             let dirty: Vec<_> = git.blocking_status()?;
             if !dirty.is_empty() {
                 return Err(StoreError::Action(ActionError::Dirty(dirty)));
@@ -404,8 +604,272 @@ impl WorkItems {
             .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
     }
 
-    /// Create one definition and its task branch in a single commit. The ref must not exist.
-    pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
+    /// Create one definition for an actor: authorize it, base it on the right branch, then
+    /// record it with the actor's trailers. The caller cannot choose the base.
+    pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
+        self.create_as_subject(actor, draft, None)
+    }
+
+    /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
+    /// generic `Work Items: create ...` subject; an operation whose subject the format fixes uses
+    /// its own. The base is always chosen here, never by the caller.
+    fn create_as_subject(
+        &self,
+        actor: &Actor,
+        draft: CreateDraft,
+        subject: Option<&str>,
+    ) -> Result<Created, StoreError> {
+        if let Some(member) = format::ITEM_MEMBERS
+            .iter()
+            .find(|member| draft.extra.contains_key(**member))
+        {
+            return Err(StoreError::NotAProject(format!(
+                "extra cannot set {member}"
+            )));
+        }
+        let (prepared, mut bytes, ref_name) = self.prepare_create(draft)?;
+        // These bytes are authoritative: parse them before any typed kind reader, so a caller
+        // that disagrees with them cannot get a different kind past the policy.
+        let mut item = format::parse_item(&bytes)?;
+        if item.id != prepared.id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        policy::authorize(
+            actor,
+            &Change::Create {
+                kind: &prepared.kind,
+                after: &bytes,
+            },
+        )?;
+        let mut delivery_target = if item.kind == "goal" {
+            kinds::goal(&bytes)
+                .map_err(|error| StoreError::Refused(error.to_string()))?
+                .delivery_target
+        } else {
+            None
+        };
+        // A goal with no explicit person target records the project default once. The app, not
+        // the agent, resolves it, and the branch starts from the exact commit that target names.
+        let default_base = if item.kind == "goal" && delivery_target.is_none() {
+            let (target, tip) = self.default_branch()?;
+            let spec = kinds::GoalSpec {
+                delivery_target: Some(target.clone()),
+            };
+            kinds::set_goal(&mut item, &spec);
+            bytes = format::item_bytes(&item)?;
+            let checked = format::parse_item(&bytes)?;
+            if checked.id != item.id || checked.kind != "goal" {
+                return Err(StoreError::Mismatch(
+                    "this definition is for another Work Item".into(),
+                ));
+            }
+            kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+            delivery_target = Some(target);
+            Some(tip)
+        } else {
+            None
+        };
+        let base = match default_base {
+            Some(tip) => tip,
+            None => self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?,
+        };
+        let message = match subject {
+            Some(subject) => super::actor::attributed_message(subject, actor)
+                .map_err(|reason| StoreError::Refused(reason.into()))?,
+            None => super::actor::attributed_message(
+                &format!(
+                    "Work Items: create {} {}: {}",
+                    item.kind,
+                    item.key.as_deref().unwrap_or(&item.id),
+                    item.title
+                ),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
+        };
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            Some(&base),
+            &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            true,
+        )?;
+        Ok(Created {
+            item,
+            branch: ref_name,
+            commit: result.commit,
+            tree: result.tree,
+        })
+    }
+
+    /// Open a decision for a person. An agent may open one; only a person chooses.
+    ///
+    /// Every id in `resolves` must name a local goal, ticket or requirement. The decision offers
+    /// 1 to 16 alternatives with unique, safe ids; a candidate must be a commit reachable from a
+    /// local `task/*` or `work/*` branch. It starts from the default branch and carries no choice.
+    pub fn open_decision(
+        &self,
+        actor: &Actor,
+        title: &str,
+        description: &str,
+        resolves: &[String],
+        mut alternatives: Vec<kinds::Alternative>,
+    ) -> Result<Created, StoreError> {
+        if resolves.is_empty() {
+            return Err(StoreError::Refused(
+                "a decision must say what it resolves".into(),
+            ));
+        }
+        let mut links = Vec::with_capacity(resolves.len());
+        for id in resolves {
+            if format::safe_id(id).is_err() {
+                return Err(StoreError::Refused(
+                    "a decision can only resolve an existing Work Item".into(),
+                ));
+            }
+            match self.local_item_kind(id)?.as_deref() {
+                Some("goal" | "ticket" | "requirement") => {}
+                Some("decision") => {
+                    return Err(StoreError::Refused(
+                        "a decision cannot resolve another decision".into(),
+                    ));
+                }
+                Some(_) => {
+                    return Err(StoreError::Refused(
+                        "a decision can only resolve a goal, a ticket or a requirement".into(),
+                    ));
+                }
+                None => {
+                    return Err(StoreError::Refused(
+                        "a decision can only resolve an existing Work Item".into(),
+                    ));
+                }
+            }
+            links.push(Link {
+                rel: "resolves".into(),
+                id: id.clone(),
+                extra: Map::new(),
+            });
+        }
+
+        if alternatives.is_empty() {
+            return Err(StoreError::Refused(
+                "a decision needs at least one alternative".into(),
+            ));
+        }
+        if alternatives.len() > MAX_DECISION_ALTERNATIVES {
+            return Err(StoreError::Refused(
+                "a decision offers at most 16 alternatives".into(),
+            ));
+        }
+        let resolved_ids: BTreeSet<String> = links.iter().map(|link| link.id.clone()).collect();
+        let mut alternative_ids = BTreeSet::new();
+        for alternative in &mut alternatives {
+            if format::safe_id(&alternative.id).is_err() {
+                return Err(StoreError::Refused(
+                    "an alternative id must be a safe name".into(),
+                ));
+            }
+            if !alternative_ids.insert(alternative.id.as_str()) {
+                return Err(StoreError::Refused(
+                    "each alternative needs its own id".into(),
+                ));
+            }
+            if let Some(review_id) = &alternative.review {
+                format::safe_id(review_id)?;
+                let review = super::deliver::read_review_record(&self.git, review_id)
+                    .map_err(|error| StoreError::Refused(error.to_string()))?;
+                if alternative
+                    .candidate
+                    .as_deref()
+                    .is_some_and(|candidate| candidate != review.commit)
+                {
+                    return Err(StoreError::Refused(
+                        "the alternative's candidate must be the frozen review's candidate".into(),
+                    ));
+                }
+                let Some(review_item) = review.item.as_deref() else {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                };
+                if !resolved_ids.contains(review_item) {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                }
+                if !super::deliver::is_panel_destination(&review.target_ref) {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must be a delivery review, not a task publication"
+                            .into(),
+                    ));
+                }
+                alternative.candidate = Some(review.commit);
+                continue;
+            }
+            if let Some(candidate) = &alternative.candidate
+                && !self.candidate_on_task_or_work(candidate)?
+            {
+                return Err(StoreError::Refused(
+                    "an alternative's candidate must be a commit on a task or contribution branch"
+                        .into(),
+                ));
+            }
+        }
+
+        // The draft carries only the typed members; `create_as_subject` generates the identity,
+        // key and base exactly as it does for every other creation.
+        let mut typed = Item::new(String::new(), "decision", String::new());
+        kinds::set_decision(
+            &mut typed,
+            &kinds::DecisionSpec {
+                alternatives,
+                choice: None,
+            },
+        );
+        let draft = CreateDraft {
+            kind: "decision".into(),
+            title: title.into(),
+            key: None,
+            description: description.into(),
+            links,
+            extra: typed.extra,
+        };
+        self.create_as_subject(actor, draft, Some("Work Items: open decision"))
+    }
+
+    /// Whether a candidate is a commit reachable from a local task or contribution branch.
+    fn candidate_on_task_or_work(&self, candidate: &str) -> Result<bool, StoreError> {
+        let well_formed = matches!(candidate.len(), 40 | 64)
+            && candidate
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
+        if !well_formed || self.git.object_kind(candidate)?.as_deref() != Some("commit") {
+            return Ok(false);
+        }
+        let refs = self
+            .git
+            .refs(&["refs/heads/task", "refs/heads/work"])?;
+        for (_, tip) in refs.iter().take(MAX_CANDIDATE_REFS) {
+            if self
+                .git
+                .output(&["merge-base", "--is-ancestor", candidate, tip])?
+                .status
+                .success()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Validate a draft and build its definition bytes without writing anything.
+    fn prepare_create(&self, draft: CreateDraft) -> Result<(Item, Vec<u8>, String), StoreError> {
         if !KINDS.contains(&draft.kind.as_str()) {
             return Err(StoreError::NotAProject(format!(
                 "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
@@ -433,7 +897,7 @@ impl WorkItems {
                 .filter(|key| !key.trim().is_empty())
                 .unwrap_or_else(|| format::next_key(&draft.kind, &taken)),
         );
-        let mut item = Item::new(id.clone(), &draft.kind, title.clone());
+        let mut item = Item::new(id.clone(), &draft.kind, title);
         item.key = key;
         item.description = draft.description;
         item.links = draft.links;
@@ -446,26 +910,69 @@ impl WorkItems {
                 "`{ref_name}` already exists"
             ))));
         }
-        let message = format!(
-            "Work Items: create {} {}: {}\n",
-            item.kind,
-            item.key.as_deref().unwrap_or(&id),
-            title
-        );
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            Some("HEAD"),
-            &[(Item::path(&id), Some(bytes))],
-            &message,
-            true,
-        )?;
-        Ok(Created {
-            item,
-            branch: ref_name,
-            commit: result.commit,
-            tree: result.tree,
-        })
+        Ok((item, bytes, ref_name))
+    }
+
+    /// The commit a new item starts from. A goal's typed delivery target is not part of
+    /// `kind`/`links`; [`Self::create_as`] supplies it through the private selection.
+    pub fn base_for(&self, kind: &str, links: &[Link]) -> Result<String, StoreError> {
+        self.base_for_target(kind, links, None)
+    }
+
+    fn base_for_target(
+        &self,
+        kind: &str,
+        links: &[Link],
+        delivery_target: Option<&str>,
+    ) -> Result<String, StoreError> {
+        match kind {
+            "goal" => match delivery_target {
+                Some(target) => Ok(self.git.resolve(target)?),
+                None => self.default_branch_tip(),
+            },
+            "ticket" => {
+                for link in links.iter().filter(|link| link.rel == "parent") {
+                    let ref_name = task_ref(&link.id);
+                    let Some(tip) = self.git.ref_target(&ref_name)? else {
+                        continue;
+                    };
+                    let Some(bytes) = self.git.blob(&tip, &Item::path(&link.id))? else {
+                        continue;
+                    };
+                    let parent = format::parse_item(&bytes)?;
+                    if parent.id == link.id && parent.kind == "goal" {
+                        return Ok(tip);
+                    }
+                }
+                self.default_branch_tip()
+            }
+            _ => self.default_branch_tip(),
+        }
+    }
+
+    /// The branch the main worktree has checked out, with its tip. A detached main worktree has
+    /// no project default branch.
+    fn default_branch(&self) -> Result<(String, String), StoreError> {
+        let worktrees = self.git.text(&["worktree", "list", "--porcelain"])?;
+        let mut lines = worktrees.lines().map(str::trim_end);
+        lines.next();
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            if let Some(branch) = line.strip_prefix("branch ") {
+                return Ok((branch.to_string(), self.git.resolve(branch)?));
+            }
+        }
+        Err(StoreError::Refused(
+            "the project has no default branch checked out".into(),
+        ))
+    }
+
+    /// The tip of the branch the main worktree has checked out. A detached main worktree has no
+    /// project default branch.
+    fn default_branch_tip(&self) -> Result<String, StoreError> {
+        Ok(self.default_branch()?.1)
     }
 
     /// Every item id under local and fetched task refs, with every tip that claims it.
@@ -561,6 +1068,59 @@ impl WorkItems {
         Ok(found)
     }
 
+    /// Every local unresolved decision whose `resolves` links name any of `ids`.
+    ///
+    /// Only local task refs are read. A decision whose typed members are malformed cannot be
+    /// known to be open, but it blocks the same work until a person repairs it: it is returned
+    /// with `error` set, as an unreadable definition is.
+    pub fn open_decisions_for(&self, ids: &[String]) -> Result<Vec<Found>, StoreError> {
+        let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut open = Vec::new();
+        for discovery in self.discover()? {
+            for found in &discovery.found {
+                if found.source != Source::Local {
+                    continue;
+                }
+                let path = Item::path(&discovery.id);
+                let Some(item) = &found.item else {
+                    // The gate keeps an unreadable or mismatched definition that mentions the
+                    // work item as an open decision. Do the same here rather than hiding it.
+                    let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                        continue;
+                    };
+                    if wanted.iter().any(|id| mentions(&bytes, id)) {
+                        open.push(found.clone());
+                    }
+                    continue;
+                };
+                if item.kind != "decision"
+                    || !item
+                        .links
+                        .iter()
+                        .any(|link| link.rel == "resolves" && wanted.contains(link.id.as_str()))
+                {
+                    continue;
+                }
+                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                    continue;
+                };
+                match kinds::decision(&bytes) {
+                    Ok(spec) if spec.choice.is_none() => open.push(found.clone()),
+                    Ok(_) => {}
+                    Err(error) => {
+                        let mut blocked = found.clone();
+                        blocked.error = Some(error.to_string());
+                        open.push(blocked);
+                    }
+                }
+            }
+        }
+        Ok(open)
+    }
+
     /// Read one definition at an explicit ref tip without checking the work tree out.
     pub fn load_at(&self, id: &str, tip: &str) -> Result<Item, StoreError> {
         format::safe_id(id)?;
@@ -571,10 +1131,9 @@ impl WorkItems {
             .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
         let item = format::parse_item(&bytes)?;
         if item.id != id {
-            return Err(StoreError::Format(FormatError::Missing(
-                "id",
-                format!("{} does not match {id}", item.id),
-            )));
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
         }
         Ok(item)
     }
@@ -619,10 +1178,11 @@ impl WorkItems {
     pub fn comment(
         &self,
         id: &str,
-        actor: &str,
+        actor: &Actor,
         text: &str,
         action: Option<&str>,
     ) -> Result<Commit, StoreError> {
+        super::policy::authorize(actor, &super::policy::Change::Comment)?;
         format::safe_id(id)?;
         let ref_name = task_ref(id);
         let Some(tip) = self.git.ref_target(&ref_name)? else {
@@ -644,9 +1204,14 @@ impl WorkItems {
                 recorded: false,
             });
         }
-        let event = Event::new("comment", actor.into(), Some(text.into()));
+        let event = Event::new("comment", actor.label(), Some(text.into()));
         let bytes = format::event_bytes(&event)?;
-        let message = format!("Work Items: comment on {id}\n");
+        let subject = format!("Work Items: comment on {id}");
+        let message = format!(
+            "{}\n\n{}",
+            subject,
+            actor.trailers()
+        );
         let result = action::commit_on_ref(
             &self.git,
             &ref_name,
@@ -663,13 +1228,21 @@ impl WorkItems {
         })
     }
 
-    /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
-    pub fn edit(
+    /// Replace one definition for an actor. The bytes before the edit come from the task tip,
+    /// never from the caller; a definition for another item or another kind is refused before
+    /// the policy sees it.
+    ///
+    /// When a person edits a requirement that is Confirmed after the edit, the exact committed
+    /// definition is carried to every linked local goal in this same call. A goal that cannot be
+    /// updated is reported in [`Edited::skipped`]; once the edit commit exists this is still
+    /// `Ok`, exactly as [`Self::confirm_requirement`] reports a partial carry.
+    pub fn edit_as(
         &self,
+        actor: &Actor,
         item: &Item,
         seen: Option<&str>,
         why: Option<&str>,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<Edited, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
         let Some(tip) = self.git.ref_target(&ref_name)? else {
@@ -684,30 +1257,876 @@ impl WorkItems {
                 found: tip,
             });
         }
+        let path = Item::path(&item.id);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{} at {tip}", item.id)))?;
+        let before = format::parse_item(&before_bytes)?;
+        if before.id != item.id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if before.kind != item.kind {
+            return Err(StoreError::Refused(KIND_CHANGE.into()));
+        }
         let bytes = format::item_bytes(item)?;
-        let message = match why {
-            Some(why) if !why.trim().is_empty() => format!(
-                "Work Items: edit {}: {}\n\n{}",
-                item.id,
-                item.title,
-                why.trim()
-            ),
-            _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
-        };
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            None,
-            &[(Item::path(&item.id), Some(bytes))],
-            &message,
-            false,
+        // The typed bytes are the ones the policy reads: parse them first so no kinds reader can
+        // choose a different top-level kind than the definition names.
+        let after = format::parse_item(&bytes)?;
+        if after.id != item.id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != item.kind {
+            return Err(StoreError::Refused(KIND_CHANGE.into()));
+        }
+        policy::authorize(
+            actor,
+            &Change::Edit {
+                before: &before_bytes,
+                after: &bytes,
+            },
         )?;
-        Ok(Commit {
-            ref_name,
-            commit: result.commit,
-            tree: result.tree,
-            recorded: result.recorded,
+        let message = match why {
+            Some(why) if !why.trim().is_empty() => super::actor::attributed_message(
+                &format!(
+                    "Work Items: edit {}: {}\n\n{}",
+                    item.id,
+                    item.title,
+                    why.trim()
+                ),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
+            _ => super::actor::attributed_message(
+                &format!("Work Items: edit {}: {}", item.id, item.title),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        test_hooks::before_checked_commit();
+        let commit = self.commit_on_reviewed_tip(
+            &ref_name,
+            &tip,
+            &[(path, Some(bytes.clone()))],
+            &message,
+        )?;
+        let mut skipped = Vec::new();
+        let confirmed = item.kind == "requirement"
+            && kinds::requirement(&bytes)
+                .map(|spec| spec.state == kinds::RequirementState::Confirmed)
+                .unwrap_or(false);
+        if commit.recorded && confirmed {
+            match self.linked_local_goals(&item.id) {
+                Ok((goals, goal_skipped)) => {
+                    skipped.extend(goal_skipped);
+                    for (goal, goal_tip) in goals {
+                        match self.carry_on_tip(actor, &goal, &goal_tip, &item.id, &bytes) {
+                            Ok(_) => {}
+                            Err(StoreError::Conflict { .. }) => {
+                                skipped.push((goal, "the goal changed; carry again".into()));
+                            }
+                            Err(error) => skipped.push((goal, error.to_string())),
+                        }
+                    }
+                }
+                Err(error) => skipped.push(("*".into(), error.to_string())),
+            }
+        }
+        Ok(Edited { commit, skipped })
+    }
+
+    /// Set a goal's delivery target to an existing local branch. Only a person may choose it.
+    ///
+    /// The target must pass the goal's typed `delivery_target` rules and exist as a local
+    /// branch. The write is one compare-and-swap commit against the reviewed goal tip with the
+    /// actor's trailers.
+    pub fn set_delivery_target(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        seen: &str,
+        target_ref: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        let ref_name = task_ref(goal);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(goal);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        let mut spec = kinds::goal(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        policy::authorize(actor, &Change::SetDeliveryTarget)?;
+        if !kinds::valid_delivery_target(target_ref) {
+            return Err(StoreError::Refused(format!(
+                "`{target_ref}` must name a branch under `refs/heads/`, outside `task/` and `work/`"
+            )));
+        }
+        if self.git.ref_target(target_ref)?.is_none() {
+            return Err(StoreError::Refused(format!(
+                "`{target_ref}` is not a local branch"
+            )));
+        }
+        spec.delivery_target = Some(target_ref.into());
+        kinds::set_goal(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        kinds::goal(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        let message = format!("Work Items: set delivery target\n\n{}", actor.trailers());
+        #[cfg(test)]
+        test_hooks::before_checked_commit();
+        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+    }
+
+    /// Record a person's choice in one open decision, optionally waiving named requirements for
+    /// the chosen candidate's exact tree.
+    ///
+    /// The decision is read at the caller's reviewed tip; a moved ref refuses with
+    /// [`StoreError::Conflict`] and records nothing. The policy already makes a resolved decision
+    /// read-only for everyone, so choosing twice is refused here. An agent may never choose.
+    pub fn choose_decision(
+        &self,
+        actor: &Actor,
+        id: &str,
+        seen: &str,
+        alternative: &str,
+        reason: &str,
+        waive: Option<kinds::Waiver>,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(id);
+        let exact_git = self.git.clone().exact_local_objects();
+        let before_bytes = exact_git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "decision" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a decision".into(),
+            ));
+        }
+        let mut spec = kinds::decision(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        policy::authorize(actor, &Change::ChooseDecision { before: &before_bytes })?;
+
+        let reason = reason.trim();
+        if reason.is_empty()
+            || reason.len() > MAX_CHOICE_REASON_BYTES
+            || reason
+                .chars()
+                .any(|character| character.is_control() && character != '\n')
+        {
+            return Err(StoreError::Refused(
+                "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines".into(),
+            ));
+        }
+        let Some(chosen) = spec
+            .alternatives
+            .iter()
+            .find(|candidate| candidate.id == alternative)
+        else {
+            return Err(StoreError::Refused(
+                "that alternative is not in this decision".into(),
+            ));
+        };
+        // The caller displays the replace-affected view. The exact object view above decides
+        // what is recorded; a different candidate/review identity means the person did not see
+        // the alternative that would be written, so fail closed and record nothing.
+        let displayed_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| {
+                StoreError::Refused(
+                    "the decision cannot be read consistently; reload it before recording".into(),
+                )
+            })?;
+        if displayed_bytes != before_bytes {
+            let displayed = kinds::decision(&displayed_bytes).map_err(|_| {
+                StoreError::Refused(
+                    "the decision cannot be read consistently; reload it before recording".into(),
+                )
+            })?;
+            let Some(displayed) = displayed
+                .alternatives
+                .iter()
+                .find(|candidate| candidate.id == alternative)
+            else {
+                return Err(StoreError::Refused(
+                    "the decision's alternative changed; reload it before recording".into(),
+                ));
+            };
+            if (displayed.candidate.clone(), displayed.review.clone())
+                != (chosen.candidate.clone(), chosen.review.clone())
+            {
+                return Err(StoreError::Refused(
+                    "the decision's alternative changed; reload it before recording".into(),
+                ));
+            }
+        }
+        if let Some(review_id) = &chosen.review {
+            format::safe_id(review_id)?;
+            let review = super::deliver::read_review_record(&exact_git, review_id)
+                .map_err(|error| StoreError::Refused(error.to_string()))?;
+            if chosen.candidate.as_deref() != Some(review.commit.as_str())
+                || review.tree != exact_git.commit_tree(&review.commit)?
+            {
+                return Err(StoreError::Refused(
+                    "the frozen review alternative no longer matches its candidate".into(),
+                ));
+            }
+            let Some(review_item) = review.item.as_deref() else {
+                return Err(StoreError::Refused(
+                    "a frozen review alternative must belong to one of the decision's work items"
+                        .into(),
+                ));
+            };
+            if !item
+                .links
+                .iter()
+                .any(|link| link.rel == "resolves" && link.id == review_item)
+            {
+                return Err(StoreError::Refused(
+                    "a frozen review alternative must belong to one of the decision's work items"
+                        .into(),
+                ));
+            }
+        }
+        if waive.is_some()
+            && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
+        {
+            return Err(StoreError::Refused(
+                "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
+            ));
+        }
+        if let Some(waiver) = &waive {
+            let tree = if let Some(review_id) = &chosen.review {
+                super::deliver::read_review_record(&exact_git, review_id)
+                    .map_err(|error| StoreError::Refused(error.to_string()))?
+                    .tree
+            } else {
+                let Some(candidate) = &chosen.candidate else {
+                    return Err(StoreError::Refused(
+                        "a waiver needs an alternative with a candidate".into(),
+                    ));
+                };
+                match exact_git.object_kind(candidate)?.as_deref() {
+                    Some("commit") => exact_git.commit_tree(candidate)?,
+                    _ => {
+                        return Err(StoreError::Refused(
+                            "the waiver must name the chosen candidate's tree".into(),
+                        ));
+                    }
+                }
+            };
+            if waiver.candidate_tree != tree {
+                return Err(StoreError::Refused(
+                    "the waiver must name the chosen candidate's tree".into(),
+                ));
+            }
+            if waiver.requirements.is_empty() {
+                return Err(StoreError::Refused(
+                    "a waiver needs at least one requirement".into(),
+                ));
+            }
+            let mut unique = BTreeSet::new();
+            for requirement in &waiver.requirements {
+                if !unique.insert(requirement.as_str()) {
+                    return Err(StoreError::Refused(
+                        "a waiver names each requirement once".into(),
+                    ));
+                }
+                let resolved = item
+                    .links
+                    .iter()
+                    .any(|link| link.rel == "resolves" && link.id == *requirement);
+                if !resolved
+                    || self.local_item_kind_with(&exact_git, requirement)?.as_deref()
+                        != Some("requirement")
+                {
+                    return Err(StoreError::Refused(
+                        "a waiver can only name a requirement this decision resolves".into(),
+                    ));
+                }
+            }
+        }
+
+        spec.choice = Some(kinds::Choice {
+            alternative: alternative.into(),
+            by: actor.account.clone(),
+            reason: reason.into(),
+            waiver: waive,
+        });
+        kinds::set_decision(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "decision" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a decision".into(),
+            ));
+        }
+        kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+        #[cfg(test)]
+        test_hooks::before_checked_commit();
+        commit_reviewed(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message)
+    }
+
+    /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
+    ///
+    /// Attribute the chosen alternative's candidate/review identity across a bounded path
+    /// history. A candidate or review introduced or last changed by an agent requires a review;
+    /// so do missing history, an unreadable blob or definition, a removal, more history than the
+    /// bound, and an unattributed commit. Title/note wording is deliberately ignored, so a
+    /// person's copy edit does not relabel an agent-supplied candidate.
+    fn alternative_needs_review_for_waiver(
+        &self,
+        tip: &str,
+        path: &str,
+        chosen: &kinds::Alternative,
+    ) -> Result<bool, StoreError> {
+        if chosen.review.is_some() {
+            return Ok(false);
+        }
+        // This scan is evidence: ignore replacement refs and lazy fetches, and refuse a shallow
+        // or incomplete local repository instead of reading a truncated boundary.
+        let git = self.git.clone().exact_local_objects();
+        git.require_complete_local_objects()?;
+        let versions = match super::gate::path_versions(
+            &git,
+            tip,
+            path,
+            MAX_DECISION_PROPOSAL_HISTORY,
+        ) {
+            Ok(versions) => versions,
+            Err(_) => return Ok(true),
+        };
+        if versions.is_empty() || versions.len() > MAX_DECISION_PROPOSAL_HISTORY {
+            return Ok(true);
+        }
+        let mut previous: Option<(Option<String>, Option<String>)> = None;
+        let mut needs_review = true;
+        for version in versions.iter().rev() {
+            if !matches!(version.mode.as_str(), "100644" | "100755")
+                || version.blob.bytes().all(|byte| byte == b'0')
+            {
+                return Ok(true);
+            }
+            let Ok(bytes) = super::check::read_object(&git, &version.blob) else {
+                return Ok(true);
+            };
+            let Ok(item) = format::parse_item(&bytes) else {
+                return Ok(true);
+            };
+            if item.kind != "decision" {
+                return Ok(true);
+            }
+            let Ok(spec) = kinds::decision(&bytes) else {
+                return Ok(true);
+            };
+            let Some(alternative) = spec
+                .alternatives
+                .iter()
+                .find(|alternative| alternative.id == chosen.id)
+            else {
+                previous = None;
+                needs_review = true;
+                continue;
+            };
+            let identity = (
+                alternative.candidate.clone(),
+                alternative.review.clone(),
+            );
+            if previous.as_ref() != Some(&identity) {
+                let message = git.text(&["log", "-1", "--format=%B", &version.commit])?;
+                needs_review = match actor_of_commit(&message) {
+                    Some(actor) => actor.is_agent(),
+                    None => true,
+                };
+                previous = Some(identity);
+            }
+        }
+        Ok(needs_review)
+    }
+
+    /// The local task branch's item kind, when its definition parses and names the same id.
+    fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
+        self.local_item_kind_with(&self.git, id)
+    }
+
+    /// The same read through a caller-supplied handle, so an exact-local decision view also
+    /// checks requirement kinds without replacement refs.
+    fn local_item_kind_with(&self, git: &Git, id: &str) -> Result<Option<String>, StoreError> {
+        let Some(tip) = git.ref_target(&task_ref(id))? else {
+            return Ok(None);
+        };
+        let Some(bytes) = git.blob(&tip, &Item::path(id))? else {
+            return Ok(None);
+        };
+        match format::parse_item(&bytes) {
+            Ok(item) if item.id == id => Ok(Some(item.kind)),
+            _ => Ok(None),
+        }
+    }    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
+    /// every local goal branch whose definition links `requires` to it.
+    ///
+    /// The confirmation is one compare-and-swap commit on the requirement's reviewed tip. Each
+    /// linked goal gets one commit with the same compare-and-swap rule; the definition carried
+    /// is the requirement branch tip, so a person's later edit of a confirmed requirement binds.
+    /// A goal that moved while the confirmation was being written is reported in
+    /// [`Confirmed::skipped`] and can be carried again with [`Self::carry_requirement`].
+    /// Once the confirmation commit exists this always returns `Ok`; every later failure is a
+    /// `skipped` entry instead of hiding the confirmation that was already committed.
+    pub fn confirm_requirement(
+        &self,
+        actor: &Actor,
+        id: &str,
+        seen: &str,
+    ) -> Result<Confirmed, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(id);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let mut spec = kinds::requirement(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        if spec.state == kinds::RequirementState::Confirmed {
+            return Err(StoreError::Refused(
+                "this requirement is already confirmed".into(),
+            ));
+        }
+        policy::authorize(actor, &Change::ConfirmRequirement { before: &before_bytes })?;
+        spec.state = kinds::RequirementState::Confirmed;
+        spec.confirmed_by = Some(actor.account.clone());
+        kinds::set_requirement(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        // The serialized bytes are authoritative: policy and the commit never see a different
+        // definition than the one the confirmation built.
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let message = format!("Work Items: confirm requirement\n\n{}", actor.trailers());
+        let requirement = self.commit_on_reviewed_tip(
+            &ref_name,
+            &tip,
+            &[(path.clone(), Some(after_bytes))],
+            &message,
+        )?;
+        #[cfg(test)]
+        test_hooks::after_confirmation_commit();
+        let mut skipped = Vec::new();
+        let mut carried = Vec::new();
+        match self.carried_requirement_bytes(id) {
+            Ok(confirmed_bytes) => match self.linked_local_goals(id) {
+                Ok((goals, goal_skipped)) => {
+                    skipped.extend(goal_skipped);
+                    for (goal, goal_tip) in goals {
+                        match self.carry_on_tip(actor, &goal, &goal_tip, id, &confirmed_bytes) {
+                            Ok(commit) if commit.recorded => carried.push(commit),
+                            Ok(_) => {}
+                            Err(StoreError::Conflict { .. }) => {
+                                skipped.push((goal, "the goal changed; carry again".into()));
+                            }
+                            Err(error) => skipped.push((goal, error.to_string())),
+                        }
+                    }
+                }
+                Err(error) => skipped.push(("*".into(), error.to_string())),
+            },
+            Err(error) => skipped.push(("*".into(), error.to_string())),
+        }
+        Ok(Confirmed {
+            requirement,
+            carried,
+            skipped,
         })
+    }
+
+    /// Copy an already confirmed requirement's exact definition onto one goal branch whose
+    /// definition links `requires` to it. Either actor may carry; the commit names the actor.
+    /// Carrying needs no policy authorization of its own: it only copies a definition a person
+    /// already confirmed, verbatim.
+    /// A goal that already holds those exact bytes makes no commit and returns its existing tip
+    /// with `recorded: false`.
+    pub fn carry_requirement(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        requirement: &str,
+        seen_goal: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        format::safe_id(requirement)?;
+        let goal_ref = task_ref(goal);
+        let Some(goal_tip) = self.git.ref_target(&goal_ref)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen_goal != goal_tip {
+            return Err(StoreError::Conflict {
+                ref_name: goal_ref,
+                expected: seen_goal.into(),
+                found: goal_tip,
+            });
+        }
+        let goal_path = Item::path(goal);
+        let goal_bytes = self
+            .git
+            .blob(&goal_tip, &goal_path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {goal_tip}")))?;
+        let goal_item = format::parse_item(&goal_bytes)?;
+        if goal_item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if goal_item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        kinds::goal(&goal_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        if !goal_item
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement)
+        {
+            return Err(StoreError::Refused(
+                "this goal does not require that requirement".into(),
+            ));
+        }
+        let bytes = self.carried_requirement_bytes(requirement)?;
+        self.carry_on_tip(actor, goal, &goal_tip, requirement, &bytes)
+    }
+
+    /// Add a `requires` link from a goal to a requirement. Both actors may add links. When the
+    /// requirement is already confirmed, its exact definition is carried in the same commit.
+    pub fn link_requirement(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        requirement: &str,
+        seen_goal: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        format::safe_id(requirement)?;
+        let goal_ref = task_ref(goal);
+        let Some(goal_tip) = self.git.ref_target(&goal_ref)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen_goal != goal_tip {
+            return Err(StoreError::Conflict {
+                ref_name: goal_ref,
+                expected: seen_goal.into(),
+                found: goal_tip,
+            });
+        }
+        let goal_path = Item::path(goal);
+        let goal_bytes = self
+            .git
+            .blob(&goal_tip, &goal_path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {goal_tip}")))?;
+        let mut goal_item = format::parse_item(&goal_bytes)?;
+        if goal_item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if goal_item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        if goal_item
+            .links
+            .iter()
+            .any(|link| link.rel == "requires" && link.id == requirement)
+        {
+            return Err(StoreError::Refused(
+                "this goal already requires that requirement".into(),
+            ));
+        }
+        let requirement_ref = task_ref(requirement);
+        let Some(requirement_tip) = self.git.ref_target(&requirement_ref)? else {
+            return Err(StoreError::Missing(requirement.into()));
+        };
+        let requirement_bytes = self
+            .git
+            .blob(&requirement_tip, &Item::path(requirement))?
+            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {requirement_tip}")))?;
+        let requirement_item = format::parse_item(&requirement_bytes)?;
+        if requirement_item.id != requirement {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if requirement_item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let spec = kinds::requirement(&requirement_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        goal_item.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.into(),
+            extra: Map::new(),
+        });
+        let after_bytes = format::item_bytes(&goal_item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        policy::authorize(
+            actor,
+            &Change::Edit {
+                before: &goal_bytes,
+                after: &after_bytes,
+            },
+        )?;
+        let mut changes = vec![(goal_path, Some(after_bytes))];
+        if spec.state == kinds::RequirementState::Confirmed {
+            self.require_person_authored_latest_definition(requirement, &requirement_tip)?;
+            changes.push((Item::path(requirement), Some(requirement_bytes)));
+        }
+        let message = format!("Work Items: link requirement\n\n{}", actor.trailers());
+        self.commit_on_reviewed_tip(&goal_ref, &goal_tip, &changes, &message)
+    }
+
+    /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
+    /// moved while the caller read and authorized those bytes is the store's existing conflict,
+    /// with the reviewed tip as the expected revision. Later attributed writes reuse this.
+    fn commit_on_reviewed_tip(
+        &self,
+        ref_name: &str,
+        reviewed_tip: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+        message: &str,
+    ) -> Result<Commit, StoreError> {
+        commit_reviewed(&self.git, ref_name, reviewed_tip, changes, message)
+    }
+
+    /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
+    /// tip it was read at. A recognisable goal whose typed members are malformed is reported
+    /// instead of being carried. A local task ref whose definition cannot be read is reported
+    /// when its raw bytes mention the requirement id; unrelated broken refs are not listed.
+    fn linked_local_goals(
+        &self,
+        requirement: &str,
+    ) -> Result<LinkedGoals, StoreError> {
+        let mut goals = Vec::new();
+        let mut skipped = Vec::new();
+        for discovery in self.discover()? {
+            for found in &discovery.found {
+                if found.source != Source::Local {
+                    continue;
+                }
+                let path = Item::path(&discovery.id);
+                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                    continue;
+                };
+                let Some(item) = &found.item else {
+                    if mentions(&bytes, requirement) {
+                        skipped.push((
+                            discovery.id.clone(),
+                            "its definition cannot be read".into(),
+                        ));
+                    }
+                    continue;
+                };
+                if item.kind != "goal" {
+                    continue;
+                }
+                if !item
+                    .links
+                    .iter()
+                    .any(|link| link.rel == "requires" && link.id == requirement)
+                {
+                    continue;
+                }
+                if let Err(error) = kinds::goal(&bytes) {
+                    skipped.push((
+                        discovery.id.clone(),
+                        format!("the goal definition is malformed: {error}"),
+                    ));
+                    continue;
+                }
+                goals.push((discovery.id.clone(), found.tip.clone()));
+            }
+        }
+        Ok((goals, skipped))
+    }
+
+    /// Read the requirement definition a carry copies from the branch tip. The tip must still be
+    /// a Confirmed requirement, and the commit that last changed that `item.json` must not be
+    /// attributed to an agent: a person's latest edit of a confirmed requirement binds.
+    fn carried_requirement_bytes(&self, requirement: &str) -> Result<Vec<u8>, StoreError> {
+        let requirement_ref = task_ref(requirement);
+        let Some(tip) = self.git.ref_target(&requirement_ref)? else {
+            return Err(StoreError::Missing(requirement.into()));
+        };
+        let path = Item::path(requirement);
+        let bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {tip}")))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != requirement {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let spec = kinds::requirement(&bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        if spec.state != kinds::RequirementState::Confirmed {
+            return Err(StoreError::Refused(
+                "this requirement is not confirmed".into(),
+            ));
+        }
+        self.require_person_authored_latest_definition(requirement, &tip)?;
+        Ok(bytes)
+    }
+
+    /// Refuse to copy a requirement definition whose latest change at `tip` is attributed to an
+    /// agent. The check reads the commit message, not the author Git configuration.
+    fn require_person_authored_latest_definition(
+        &self,
+        requirement: &str,
+        tip: &str,
+    ) -> Result<(), StoreError> {
+        let path = Item::path(requirement);
+        let Some(last) = latest_definition_commit(&self.git, tip, &path)? else {
+            return Ok(());
+        };
+        if commit_is_agent_authored(&self.git, &last)? {
+            return Err(StoreError::Refused(
+                "this requirement's latest definition was written by an agent; a person must confirm it"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// One carry commit on a goal branch, compare-and-swap against the tip whose definition was
+    /// read. The bytes are copied verbatim; a goal that already holds them records nothing.
+    fn carry_on_tip(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        goal_tip: &str,
+        requirement: &str,
+        bytes: &[u8],
+    ) -> Result<Commit, StoreError> {
+        let message = format!(
+            "Work Items: carry confirmed requirement {requirement}\n\n{}",
+            actor.trailers()
+        );
+        #[cfg(test)]
+        test_hooks::before_carry_commit();
+        self.commit_on_reviewed_tip(
+            &task_ref(goal),
+            goal_tip,
+            &[(Item::path(requirement), Some(bytes.to_vec()))],
+            &message,
+        )
     }
 
     /// `refs/heads/task/<id>` for a new or existing item.
@@ -719,6 +2138,79 @@ impl WorkItems {
     pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
         action::recover(&self.git).map_err(StoreError::Action)
     }
+}
+
+/// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`.
+///
+/// This is the store's compare-and-swap used by attributed writes, including a gated goal
+/// closure recorded from another module. A moved ref is [`StoreError::Conflict`].
+pub(super) fn commit_reviewed(
+    git: &Git,
+    ref_name: &str,
+    reviewed_tip: &str,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+) -> Result<Commit, StoreError> {
+    let lock = super::lock::Lock::acquire(git)?;
+    commit_reviewed_locked(git, &lock, ref_name, reviewed_tip, changes, message)
+}
+
+/// The same reviewed-tip commit while the caller already holds the project writer lock.
+pub(super) fn commit_reviewed_locked(
+    git: &Git,
+    lock: &super::lock::Lock,
+    ref_name: &str,
+    reviewed_tip: &str,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+) -> Result<Commit, StoreError> {
+    let result = match action::commit_on_ref_expecting_held(
+        git,
+        lock,
+        ref_name,
+        None,
+        Some(reviewed_tip),
+        changes,
+        message,
+        false,
+    ) {
+        Ok(result) => result,
+        Err(ActionError::RefMoved {
+            ref_name,
+            expected,
+            found,
+        }) => {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected,
+                found,
+            });
+        }
+        Err(error) => return Err(StoreError::Action(error)),
+    };
+    Ok(Commit {
+        ref_name: ref_name.into(),
+        commit: result.commit,
+        tree: result.tree,
+        recorded: result.recorded,
+    })
+}
+
+/// The commit that last changed one definition path at `revision`, when it has one.
+pub(super) fn latest_definition_commit(
+    git: &Git,
+    revision: &str,
+    path: &str,
+) -> Result<Option<String>, GitError> {
+    let last = git.text(&["log", "--no-show-signature", "--max-count=1", "--format=%H", revision, "--", path])?;
+    Ok((!last.is_empty()).then_some(last))
+}
+
+/// Whether a commit's final trailers attribute it to an agent. The check reads the commit
+/// message, never the author Git configuration.
+pub(super) fn commit_is_agent_authored(git: &Git, commit: &str) -> Result<bool, GitError> {
+    let message = git.text(&["log", "-1", "--format=%B", commit])?;
+    Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
 }
 
 fn task_ref(id: &str) -> String {
@@ -735,6 +2227,12 @@ pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
         return None;
     }
     Some((Source::Remote(remote.to_string()), id.to_string()))
+}
+
+/// Whether raw definition bytes mention an id, used to report an unreadable ref that names the
+/// requirement without flooding `skipped` with every unrelated broken branch.
+pub(super) fn mentions(bytes: &[u8], id: &str) -> bool {
+    !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
 
 fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
@@ -792,8 +2290,25 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
             #[cfg(not(unix))]
             let executable = false;
             let mode = if executable { "100755" } else { "100644" }.into();
-            let bytes = std::fs::read(&file).map_err(|error| StoreError::Io(format!("could not read `{path}`: {error}")))?;
-            return Ok((BaselineFile { sha256: init_digest(&bytes), mode }, bytes));
+            const MAX_BASELINE_BYTES: u64 = 64 * 1024 * 1024;
+            let cap = if solidcraft_io::is_design_path(path) {
+                solidcraft_io::limits::Kind::Design.limit()
+            } else {
+                MAX_BASELINE_BYTES
+            };
+            let bytes = action::read_contained_worktree_file(root, &file, Some(cap))
+                .map_err(|error| {
+                    let text = error.to_string();
+                    if text.contains("larger than") {
+                        StoreError::NotAProject(format!(
+                            "`{path}` is larger than the {} MiB baseline limit",
+                            cap / (1024 * 1024)
+                        ))
+                    } else {
+                        StoreError::Io(format!("could not read `{path}`: {text}"))
+                    }
+                })?;
+            return Ok((BaselineFile { sha256: init_digest(&bytes), mode, old_sha256: None }, bytes));
         }
     }
     Err(StoreError::NotAProject(format!("`{path}` does not name a regular file")))
@@ -809,4 +2324,457 @@ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
 
 fn init_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Test-only interruption points for otherwise impossible interleavings.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_EDIT_LOAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static BEFORE_CLOSURE_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Run once, after a command loaded an item and before it calls the store edit.
+    pub fn set_before_edit_load(hook: Box<dyn FnOnce()>) {
+        BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn before_edit_load() {
+        let hook = BEFORE_EDIT_LOAD.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run once, immediately before the gated goal closure commit.
+    pub fn set_before_closure_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CLOSURE_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn before_closure_commit() {
+        let hook = BEFORE_CLOSURE_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
+    pub fn set_before_checked_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CHECKED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    /// Run once, immediately before one carry commit in [`super::WorkItems::carry_on_tip`].
+    pub fn set_before_carry_commit(hook: Box<dyn FnOnce()>) {
+        BEFORE_CARRY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    /// Run once, after the confirmation commit and before its goals are read.
+    pub fn set_after_confirmation_commit(hook: Box<dyn FnOnce()>) {
+        AFTER_CONFIRMATION_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    pub(super) fn before_checked_commit() {
+        let hook = BEFORE_CHECKED_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn before_carry_commit() {
+        let hook = BEFORE_CARRY_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn after_confirmation_commit() {
+        let hook = AFTER_CONFIRMATION_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_items::actor::Actor;
+    use crate::work_items::kinds::{Alternative, RequirementState};
+    use crate::work_items::test_support;
+    use serde_json::json;
+
+    fn project_fixture() -> (PathBuf, Git) {
+        let root = test_support::scratch_repo();
+        crate::project::attach(&root.join("README.md")).expect("a project can be attached");
+        let git = Git::open(&root).expect("the repository opens");
+        git.text(&["add", "-A"]).expect("the project files stage");
+        git.text(&["commit", "-qm", "project files"])
+            .expect("the project files commit");
+        (root, git)
+    }
+
+    #[test]
+    fn edit_as_refuses_a_ref_that_moved_after_authorization() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let agent = Actor::agent("alice", "claude").unwrap();
+        let mut draft = CreateDraft {
+            kind: "requirement".into(),
+            title: "Keep the bracket light".into(),
+            ..Default::default()
+        };
+        draft.extra.insert("state".into(), json!("pending"));
+        let created = store.create_as(&agent, draft).unwrap();
+        let reviewed_tip = created.commit.clone();
+        let path = Item::path(&created.item.id);
+
+        // A person confirms the requirement after the edit read and authorized `reviewed_tip`.
+        let mut confirmed = created.item.clone();
+        confirmed.extra.remove("state");
+        let confirmed_bytes = format::item_bytes(&confirmed).unwrap();
+        let hook_git = git.clone();
+        let hook_ref = created.branch.clone();
+        let hook_path = path.clone();
+        test_hooks::set_before_checked_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[(hook_path, Some(confirmed_bytes))],
+                "Work Items: confirm requirement\n",
+                false,
+            )
+            .unwrap();
+        }));
+
+        let mut edit = created.item.clone();
+        edit.title = "Relaxed".into();
+        let error = store
+            .edit_as(&agent, &edit, Some(&reviewed_tip), None)
+            .unwrap_err();
+        let StoreError::Conflict {
+            ref_name,
+            expected,
+            found,
+        } = error
+        else {
+            panic!("expected a conflict, got {error}");
+        };
+        assert_eq!(ref_name, created.branch);
+        assert_eq!(expected, reviewed_tip);
+        assert_ne!(found, reviewed_tip);
+        assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), found);
+        let bytes = git.blob(&found, &path).unwrap().unwrap();
+        assert_eq!(
+            kinds::requirement(&bytes).unwrap().state,
+            RequirementState::Confirmed,
+            "the confirmed requirement is unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn choose_decision_refuses_a_ref_that_moved_after_it_was_read() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let decision = store
+            .open_decision(
+                &claude,
+                "Which bracket",
+                "",
+                &[requirement.item.id.clone()],
+                vec![Alternative {
+                    id: "a1".into(),
+                    title: "Thin bracket".into(),
+                    candidate: None,
+                    review: None,
+                    note: String::new(),
+                }],
+            )
+            .unwrap();
+        let reviewed_tip = decision.commit.clone();
+
+        let hook_git = git.clone();
+        let hook_ref = decision.branch.clone();
+        test_hooks::set_before_checked_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[("moved.txt".into(), Some(b"moved\n".to_vec()))],
+                "Move the decision branch\n",
+                false,
+            )
+            .unwrap();
+        }));
+
+        let error = store
+            .choose_decision(
+                &alice,
+                &decision.item.id,
+                &reviewed_tip,
+                "a1",
+                "it is enough",
+                None,
+            )
+            .unwrap_err();
+        let StoreError::Conflict {
+            ref_name,
+            expected,
+            found,
+        } = error
+        else {
+            panic!("expected a conflict, got {error}");
+        };
+        assert_eq!(ref_name, decision.branch);
+        assert_eq!(expected, reviewed_tip);
+        assert_ne!(found, reviewed_tip);
+        assert_eq!(git.ref_target(&decision.branch).unwrap().unwrap(), found);
+        let bytes = git
+            .blob(&found, &Item::path(&decision.item.id))
+            .unwrap()
+            .unwrap();
+        assert!(
+            kinds::decision(&bytes).unwrap().choice.is_none(),
+            "a moved ref leaves no choice"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn pending_requirement(store: &WorkItems, agent: &Actor) -> Created {
+        let mut draft = CreateDraft {
+            kind: "requirement".into(),
+            title: "Keep the bracket light".into(),
+            ..Default::default()
+        };
+        draft.extra.insert("state".into(), json!("pending"));
+        store.create_as(agent, draft).unwrap()
+    }
+
+    #[test]
+    fn a_goal_that_moves_during_the_carry_is_skipped_and_can_be_carried_again() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+
+        // The goal moves after the confirmation read its tip and before the carry's compare-and-swap.
+        let hook_git = git.clone();
+        let hook_ref = goal.branch.clone();
+        test_hooks::set_before_carry_commit(Box::new(move || {
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[("goal-moved.txt".into(), Some(b"moved\n".to_vec()))],
+                "Move the goal branch\n",
+                false,
+            )
+            .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1);
+        assert_eq!(confirmed.skipped[0].0, goal.item.id);
+        assert_eq!(confirmed.skipped[0].1, "the goal changed; carry again");
+        let moved_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+        assert_ne!(moved_tip, goal.commit, "the hook moved the goal branch");
+
+        let carried = store
+            .carry_requirement(&alice, &goal.item.id, &requirement.item.id, &moved_tip)
+            .unwrap();
+        assert!(carried.recorded);
+        assert_eq!(git.parents(&carried.commit).unwrap(), vec![moved_tip]);
+        let confirmed_bytes = git
+            .blob(
+                &confirmed.requirement.commit,
+                &Item::path(&requirement.item.id),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            git.blob(&carried.commit, &Item::path(&requirement.item.id))
+                .unwrap()
+                .unwrap(),
+            confirmed_bytes
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_goal_with_a_malformed_typed_definition_is_reported_as_skipped() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+
+        let goal_id = "goal-malformed";
+        let mut goal = Item::new(goal_id.into(), "goal", "Ship the bracket".into());
+        goal.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        goal.extra.insert("delivery_target".into(), json!(3));
+        let goal_bytes = format::item_bytes(&goal).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let goal_ref = WorkItems::task_ref_for(goal_id);
+        action::commit_on_ref(
+            &git,
+            &goal_ref,
+            Some(&base),
+            &[(Item::path(goal_id), Some(goal_bytes))],
+            "A goal whose typed member is malformed\n",
+            true,
+        )
+        .unwrap();
+        let goal_tip = git.ref_target(&goal_ref).unwrap().unwrap();
+
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1);
+        assert_eq!(confirmed.skipped[0].0, goal_id);
+        assert!(
+            confirmed.skipped[0].1.contains("malformed"),
+            "{:?}",
+            confirmed.skipped
+        );
+        assert_eq!(
+            git.ref_target(&goal_ref).unwrap().unwrap(),
+            goal_tip,
+            "a malformed goal is left unchanged"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_non_conflict_carry_failure_is_reported_after_the_confirmation() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+
+        // The carry itself fails for a reason that is not a moved ref.
+        let hook_git = git.clone();
+        test_hooks::set_before_carry_commit(Box::new(move || {
+            hook_git
+                .text(&["config", "filter.demo.clean", "cat"])
+                .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.requirement.recorded);
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+        assert_eq!(confirmed.skipped[0].0, goal.item.id);
+        assert!(
+            confirmed.skipped[0].1.contains("content rewriting"),
+            "{:?}",
+            confirmed.skipped
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_rewrite_after_the_confirmation_is_reported_after_the_confirmation() {
+        let (root, git) = project_fixture();
+        let store = WorkItems::open(&root).unwrap();
+        let alice = Actor::human("alice").unwrap();
+        let claude = Actor::agent("alice", "claude").unwrap();
+        let requirement = pending_requirement(&store, &claude);
+        let mut goal_draft = CreateDraft {
+            kind: "goal".into(),
+            title: "Ship the bracket".into(),
+            ..Default::default()
+        };
+        goal_draft.links.push(Link {
+            rel: "requires".into(),
+            id: requirement.item.id.clone(),
+            extra: Map::new(),
+        });
+        let goal = store.create_as(&alice, goal_draft).unwrap();
+        let goal_tip = goal.commit.clone();
+
+        // A hostile writer rewrites the confirmed requirement as an agent before the carry reads it.
+        let hook_git = git.clone();
+        let hook_ref = requirement.branch.clone();
+        let path = Item::path(&requirement.item.id);
+        let id = requirement.item.id.clone();
+        let agent = claude.clone();
+        test_hooks::set_after_confirmation_commit(Box::new(move || {
+            let tip = hook_git.ref_target(&hook_ref).unwrap().unwrap();
+            let mut item = format::parse_item(&hook_git.blob(&tip, &path).unwrap().unwrap()).unwrap();
+            item.title = "Agent rewrite".into();
+            let bytes = format::item_bytes(&item).unwrap();
+            let message = format!(
+                "Work Items: edit {id}: {}\n\n{}",
+                item.title,
+                agent.trailers()
+            );
+            action::commit_on_ref(
+                &hook_git,
+                &hook_ref,
+                None,
+                &[(path.clone(), Some(bytes))],
+                &message,
+                false,
+            )
+            .unwrap();
+        }));
+        let confirmed = store
+            .confirm_requirement(&alice, &requirement.item.id, &requirement.commit)
+            .unwrap();
+        assert!(confirmed.requirement.recorded);
+        assert!(confirmed.carried.is_empty());
+        assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+        assert_eq!(confirmed.skipped[0].0, "*");
+        assert_eq!(
+            confirmed.skipped[0].1,
+            "this requirement's latest definition was written by an agent; a person must confirm it"
+        );
+        assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -15,7 +15,7 @@
 //! Experiment (branch `experiment/part-tickets`, 2026-11-26): the demo of the part-ticket loop.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -30,7 +30,83 @@ use crate::i18n::{format_reading as trf, tr_reading as tr};
 #[cfg(not(target_arch = "wasm32"))]
 mod goal;
 #[cfg(not(target_arch = "wasm32"))]
+mod contribution;
+#[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+mod work_items_record;
+
+/// The exact desktop process and arguments that open a started contribution copy. The design path
+/// is the only argument: a normal desktop window, not the restricted third-result editor.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub current_dir: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ContributionLaunch {
+    pub fn from_environment(design: &Path, directory: &Path) -> Result<Self, String> {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("could not find the desktop executable: {error}"))?;
+        // Windows may hand the app a verbatim `\\?\` path; a child process and the page show the
+        // ordinary spelling. The check above used the canonical path for containment.
+        let design = native_display_path(design);
+        let design = design
+            .to_str()
+            .ok_or("the contribution design path is not UTF-8")?
+            .to_string();
+        Ok(Self { program, args: vec![design], current_dir: native_display_path(directory) })
+    }
+
+    /// The command that opens the copy: the desktop binary with the design path only, in its own
+    /// process group, with every control-port and storage override removed. A spawned window is
+    /// a normal desktop, not a second endpoint for this window's control channel or profile.
+    pub fn spawn_command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.args)
+            .current_dir(&self.current_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .env_remove("CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_PORT")
+            .env_remove("SOLIDCRAFT_CONTROL_DIR")
+            .env_remove("SOLIDCRAFT_CONTROL_TOKEN")
+            .env_remove("SOLIDCRAFT_SETTINGS_DIR")
+            .env_remove("SOLIDCRAFT_RECOVERY_DIR");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        }
+        command
+    }
+
+    /// Start the copy in its own process group and do not wait for it.
+    pub fn spawn(&self) -> Result<(), String> {
+        self.spawn_command()
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not open the contribution in a new window: {error}"))
+    }
+}
+
+/// The Windows canonical path without its verbatim prefix, in the one spelling Git and the page
+/// share; unchanged elsewhere. A form that only the verbatim API can name stays as it is here.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_display_path(path: &Path) -> PathBuf {
+    intcad_project::path::plain_path_or_self(path)
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkItemsPicture {
@@ -74,7 +150,12 @@ pub struct State {
     #[cfg(not(target_arch = "wasm32"))]
     work_items_goal: goal::State,
     #[cfg(not(target_arch = "wasm32"))]
+    work_items_contribution: contribution::State,
+    #[cfg(not(target_arch = "wasm32"))]
     work_items_snapshot: snapshot::State,
+    /// Saved changes not recorded yet, and the recovery banner's read-only inspection.
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record: work_items_record::State,
     #[cfg(not(target_arch = "wasm32"))]
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -99,6 +180,11 @@ pub struct State {
     events: Vec<Event>,
     /// Why the tickets could not be read or a button's step was refused.
     pub error: Option<String>,
+    /// Why the last version-history setup attempt failed, kept beside the setup banner.
+    work_items_setup_error: Option<String>,
+    /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    reload_paths: Option<Vec<String>>,
     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
     pub refusal: Option<serde_json::Value>,
     /// The project folder the tickets were read from.
@@ -202,6 +288,11 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
     let (rect, layer) = app.tickets.web_place.take()?;
+    if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
+        || crate::ui_kit::web_view_hidden(ctx, rect)
+    {
+        return None;
+    }
     if open_large(app) {
         let window = ctx.content_rect();
         // The rail begins under the application bar: so does the ticket opened large.
@@ -238,6 +329,62 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
     app.tickets.root.clone()
 }
 
+/// A project was made, or its version history was initialized: detect the project and read the
+/// Work Items view again in this same session, without reopening the design.
+pub fn project_changed(app: &mut SolveApp) {
+    app.tickets.path = None;
+    app.tickets.root = None;
+    app.tickets.seen = None;
+    app.tickets.last_states = None;
+    app.tickets.started_bodies.clear();
+    app.tickets.work_items_setup_error = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    app.tickets.work_items.observe(None);
+    #[cfg(not(target_arch = "wasm32"))]
+    work_items_record::changed(app);
+}
+
+/// A version-history setup attempt finished: keep `error` beside the setup banner and re-read the
+/// repository, so the page shows the state the attempt left (a repository made but no baseline)
+/// instead of the state before it started. `None` is a success.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_setup_changed(app: &mut SolveApp, error: Option<String>) {
+    project_changed(app);
+    app.tickets.work_items_setup_error = error;
+}
+
+/// The repository identity was saved: clear a comparison's identity refusal without closing it,
+/// but only in the project whose identity was saved.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.clear_comparison_identity(root, &context);
+}
+
+/// Read the saved-changes banner again after a record, recovery or refresh.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_changed(app: &mut SolveApp) {
+    work_items_record::changed(app);
+}
+
+/// The tracked saved modifications the last banner scan listed, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_unrecorded(app: &SolveApp) -> Vec<String> {
+    work_items_record::unrecorded(app).to_vec()
+}
+
+/// The recovery directories the last banner scan found, for host tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_manual_directories(app: &SolveApp) -> Vec<String> {
+    work_items_record::manual_directories(app).to_vec()
+}
+
+/// Whether the project is known but has no repository at its root yet, so version history can be
+/// started from the Tickets view.
+pub fn setup_available(app: &mut SolveApp) -> bool {
+    root(app).is_some_and(|root| !root.join(".git").exists())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_work_items(app: &mut SolveApp) {
     let root = root(app);
@@ -260,23 +407,31 @@ fn observe_work_items(app: &mut SolveApp) {
         let _ = app.tickets.work_items.complete_preview(&picture.context, &picture.comparison, result);
         app.tickets.work_items_picture = None;
     }
+    work_items_record::tick(app);
+    contribution::observe(app);
 }
 
 /// The Tickets WebView lifecycle, independently of the Assistant's page.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
     goal::reset(&mut app.tickets, ready);
+    contribution::reset(&mut app.tickets, ready);
 }
 
 /// Explicit account transitions revoke even if the new sign-in has the same label.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
+    contribution::account_changed(&mut app.tickets);
+    crate::save_job::clear_record_state(app);
+    // An explicit sign-out or switch moves the bound conversation's generation now.
+    crate::work_items_session::tick(app);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
     goal::visibility(app, visible);
+    contribution::visibility(app, visible);
 }
 
 /// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
@@ -284,6 +439,7 @@ pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
     goal::invalidate(&mut app.tickets);
+    contribution::quit_intent(&mut app.tickets);
 }
 
 /// Whether a detached Tickets review result is ready for the native owner.
@@ -292,17 +448,26 @@ pub fn goal_completion_ready(app: &SolveApp) -> bool {
     app.tickets.work_items_goal.completion_ready()
 }
 
+/// Whether a detached contribution plan or start is ready for the native owner.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn contribution_completion_ready(app: &SolveApp) -> bool {
+    app.tickets.work_items_contribution.completion_ready()
+}
+
 /// Poll workers while the app is not painting. Only revoked results can be reaped here.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
     goal::poll(app, ctx, false);
+    contribution::poll(app, ctx, false);
 }
 
 /// Only this post-layout WebView path may finish a live review request.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
     goal::visibility(app, visible);
+    contribution::visibility(app, visible);
     goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
+    contribution::poll(app, ctx, inbox_settled && !ctx.will_discard());
 }
 
 /// Reap Tickets workers and scratch editors even when Tickets is hidden.
@@ -310,10 +475,13 @@ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
     use intcad_project::work_items::panel::ThirdEditorStatus;
-    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none() {
+    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
+        && !app.tickets.work_items_contribution.busy()
+    {
         return;
     }
     observe_work_items(app);
+    contribution::poll_hidden(app);
     if app.tickets.work_items_history.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -1112,6 +1280,13 @@ pub fn pass_host(app: &mut SolveApp) {
     }
 }
 
+/// The agent the host records Work Items as, when an agent rather than the person acts. Set by
+/// native host composition; no page message, control method or tool parameter names it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_host_agent(app: &mut SolveApp, agent: Option<&str>) {
+    app.tickets.host.agent = agent.map(str::to_owned);
+}
+
 /// The computer user's full name, read once: the account record's full name on macOS (the source
 /// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
 /// Windows (its full name is not read yet). None in the browser.
@@ -1227,10 +1402,154 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
     }
 }
 
+/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
+/// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
+    let git = intcad_project::work_items::Git::open(root).ok()?;
+    let current = git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    if current != target {
+        return None;
+    }
+    if crate::save_job::save_in_progress_within(app, root)
+        || app.file_load.busy_paths().any(|path| {
+            intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+        })
+    {
+        return Some(trf("ui.work_items_session_busy", &[]));
+    }
+    for session in crate::documents::open_sessions(app) {
+        let Some(path) = session.path.as_deref() else { continue };
+        let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
+        if session.is_dirty() {
+            let path = format!("\u{2068}{}\u{2069}", relative.display());
+            return Some(trf("ui.work_items_session_dirty", &[("path", &path)]));
+        }
+    }
+    None
+}
+
+/// Reload open designs whose files a checked-out delivery installed. A design that the
+/// delivery removed is closed; a renamed design keeps its new file for the Files panel.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(root) = root(app) else { return };
+    let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
+        .into_iter()
+        .filter_map(|session| session.path.clone().map(|path| (path, session.is_dirty())))
+        .collect();
+    for (path, dirty) in open {
+        if intcad_project::path::relative_within(std::path::Path::new(&path), &root).is_none() {
+            continue;
+        }
+        // A checked-out publication can change a design another tab references, not only the
+        // design whose own path is in `paths`; reload every open design in that checkout.
+        if std::path::Path::new(&path).is_file() {
+            crate::file_tree::reload(app, &path, dirty);
+        } else if dirty {
+            crate::file_tree::reload_removed(app, &path, true);
+        } else {
+            crate::documents::close_paths(app, std::slice::from_ref(&path));
+        }
+    }
+}
+
+/// Queue the same guarded reload for the host tests.
+#[cfg(feature = "test-support")]
+pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+    reload_after_delivery(app, paths);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_reload_queue(app: &SolveApp) -> Vec<(String, bool)> {
+    crate::file_tree::reload_queue(app).into_iter().map(|request| (request.path, request.missing)).collect()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
+    crate::file_tree::answer_reload(app, discard);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_discard_reload_modal(app: &mut SolveApp) {
+    app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_clear_file_tree_modal(app: &mut SolveApp) {
+    app.file_tree.modal = None;
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    app.tickets.work_items_record.test_recovery = Some(outcomes);
+    work_items_record::changed(app);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_pending(app: &SolveApp) -> bool {
+    app.tickets.work_items_record.test_recovery.is_some()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_set_file_tree_root(app: &mut SolveApp, root: Option<std::path::PathBuf>) {
+    app.file_tree.set_root(root);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_file_load_busy(app: &mut SolveApp, path: Option<&str>) {
+    app.file_load.test_busy_path = path.map(str::to_string);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_web_placements_at(app: &mut SolveApp, ctx: &egui::Context, assistant: egui::Rect, tickets: egui::Rect) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((assistant, layer));
+    app.tickets.web_place = Some((tickets, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_web_placements(app: &mut SolveApp, ctx: &egui::Context) -> (Option<egui::Rect>, Option<egui::Rect>) {
+    let rect = ctx.content_rect();
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-web"));
+    app.agent_chat.web_place = Some((rect, layer));
+    app.tickets.web_place = Some((rect, layer));
+    (crate::agent_chat::web::placement(app, ctx), placement(app, ctx))
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_age_recovery_wait(app: &mut SolveApp) {
+    app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
+    work_items_record::page(app)
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    if !paths.is_empty() {
+        app.tickets.reload_paths = Some(paths);
+    }
+}
+
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
+    // A change of account, project or checkout moves the window generation while a session
+    // waits, so the next admission sees it.
+    crate::work_items_session::tick(app);
+    if let Some(paths) = app.tickets.reload_paths.take() {
+        reload_after_delivery(app, &paths);
+    }
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
         return; // Do not run legacy automation for the read-only Work Items view.
@@ -1249,6 +1568,16 @@ pub fn tick(app: &mut SolveApp) {
 
 #[cfg(target_arch = "wasm32")]
 pub fn tick(_app: &mut SolveApp) {}
+
+/// Work Items writes are native-only; the wasm shell keeps the baseline form compiling.
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<String>) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn work_items_record_changed(_app: &mut SolveApp) {}
 
 /// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
@@ -1291,11 +1620,15 @@ pub fn page_state(app: &mut SolveApp) -> String {
     if let Some(work_items) = app.tickets.work_items.snapshot() {
         let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
         let goal = &app.tickets.work_items_goal;
+        let contribution = &app.tickets.work_items_contribution;
         return serde_json::json!({
             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
             "language": app.preferences.language, "strings": page_strings(),
             "workItemsContext": app.tickets.work_items.context(),
+            "workItemsSetupError": app.tickets.work_items_setup_error,
             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+            "workItemsRecord": crate::save_job::record_page(app),
+            "workItemsUnrecorded": work_items_record::page(app),
             "expanded": app.tickets.work_items.has_open_comparison(),
             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
@@ -1304,6 +1637,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsGoalBusy": goal.busy(),
             "workItemsGoal": goal.reply(false),
             "workItemsGoalUncertain": goal.uncertain(&work_items),
+            "workItemsContributionPage": contribution.page(),
+            "workItemsContributionPlan": contribution.plan(),
+            "workItemsContribution": contribution.started(),
+            "workItemsContributionOpenError": contribution.open_error(),
             "workItemsDeliveryChange": goal.reply(true),
             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
             "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
@@ -1315,6 +1652,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
         }).to_string();
     }
     let project = root(app).is_some();
+    let work_items_setup = setup_available(app);
     refresh(app);
     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
         app.tickets.selected = None;
@@ -1348,6 +1686,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
         "view": "tickets",
         "workItemsContext": tickets.work_items.context(),
         "workItemsThirdRetained": tickets.third_retained,
+        "workItemsSetup": work_items_setup,
+        "workItemsSetupError": tickets.work_items_setup_error,
         "dark": crate::theme::is_dark(),
         "language": app.preferences.language,
         "strings": page_strings(),
@@ -1595,9 +1935,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
         return Err("unknown Tickets review action".into());
     }
+    if let Some(operation) = contribution::Operation::from_wire(kind) {
+        let result = contribution::receive(app, ctx, operation, &action);
+        ctx.request_repaint();
+        return result;
+    }
     observe_work_items(app);
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
+        answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();
         return result;
     }
@@ -1640,21 +1986,55 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let context = field("context");
             let opening = kind == "ticket_work_items_delivery_open";
             let id = field("comparison");
+            let target = if opening {
+                field("target").to_string()
+            } else {
+                app.tickets.work_items.comparison_target_checked_out(context, id).unwrap_or_default()
+            };
+            let blocked = if target.is_empty() {
+                None
+            } else {
+                root(app).and_then(|root| session_update_blocker(app, &root, &target))
+            };
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
-            let result = if app.account.is_installed() {
+            let mut failure = None;
+            let result = if let Some(blocker) = blocked {
+                Err(blocker)
+            } else if app.account.is_installed() {
                 pass_host(app);
                 let host = &app.tickets.host;
                 let panel = &mut app.tickets.work_items;
                 if opening {
                     panel.start_delivery(host, context, field("target"), field("targetTip"))
                 } else {
-                    panel.confirm_delivery(host, context, id, field("targetTip"), field("tree"))
+                    match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => {
+                            failure = Some(refused.clone());
+                            Err(refused.error)
+                        }
+                    }
                 }
             } else {
                 Err("sign in to review a formal delivery".into())
             };
             if response_current {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                }
+            }
+            if !opening && result.is_err() {
+                // A failed publication may already have written its journal; rescan so the
+                // recovery banner appears without a manual Refresh.
+                work_items_record::changed(app);
+            }
+            if result.is_ok() && !opening
+                && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+            {
+                app.tickets.reload_paths = Some(paths);
+                work_items_record::changed(app);
             }
             result
         }
@@ -1693,9 +2073,18 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             let context = field("context");
             let id = field("comparison");
+            let blocked = if matches!(kind, "ticket_work_items_compare_prepare" | "ticket_work_items_compare_publish") {
+                app.tickets.work_items.comparison_target_checked_out(context, id)
+                    .and_then(|target| root(app).and_then(|root| session_update_blocker(app, &root, &target)))
+            } else {
+                None
+            };
             let response_current = app.tickets.work_items.comparison_matches(context,
                 (kind != "ticket_work_items_compare").then_some(id));
-            let result = if kind == "ticket_work_items_compare_cancel" {
+            let mut failure = None;
+            let result = if let Some(blocker) = blocked {
+                Err(blocker)
+            } else if kind == "ticket_work_items_compare_cancel" {
                 app.tickets.work_items.cancel_comparison(context, id)
             } else if app.account.is_installed() {
                 pass_host(app);
@@ -1704,16 +2093,33 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 match kind {
                     "ticket_work_items_compare" => panel.start_comparison(host, context, field("source"), field("tip")),
                     "ticket_work_items_compare_choose" => panel.choose_comparison(host, context, id, field("path"), field("choice")),
-                    "ticket_work_items_compare_publish" => panel.publish_comparison(host, context, id, field("candidate")),
-                    _ => panel.prepare_comparison(host, context, id),
+                    "ticket_work_items_compare_publish" => match panel.publish_comparison_failure(host, context, id, field("candidate")) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                    },
+                    _ => match panel.prepare_comparison_failure(host, context, id) {
+                        Ok(()) => Ok(()),
+                        Err(refused) => { failure = Some(refused.clone()); Err(refused.error) }
+                    },
                 }
             } else {
                 Err("sign in to prepare a local comparison".into())
             };
             if response_current {
-                app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                if failure.is_some() {
+                    app.tickets.work_items.comparison_refused(context, failure);
+                } else {
+                    app.tickets.work_items.comparison_error(context, result.as_ref().err().cloned());
+                }
             }
             result
+        }
+        "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover"
+        | "ticket_work_items_recovery_force"
+        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
+        | "ticket_work_items_recovery_discard" => {
+            work_items_record::receive(app, kind, &action)
         }
         "ticket_work_items_create" | "ticket_work_items_edit" => {
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -1736,6 +2142,24 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 serde_json::from_value(draft).map(|draft| panel.submit_edit(host, context, field("request"), draft))
             }.map_err(|error| format!("invalid Work Item definition draft: {error}"))
         }
+        "ticket_work_items_requirement_add" => {
+            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let context = field("context");
+            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
+                return Ok(()); // Delayed IPC from a different activation.
+            }
+            let signed_in_host = app.account.is_installed();
+            if signed_in_host {
+                pass_host(app);
+            }
+            let unavailable = tickets::Host::default();
+            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
+            let panel = &mut app.tickets.work_items;
+            let draft = action.get("draft").cloned().unwrap_or_default();
+            serde_json::from_value(draft)
+                .map(|draft| panel.submit_requirement(host, context, field("request"), draft))
+                .map_err(|error| format!("invalid Work Item requirement draft: {error}"))
+        }
         "ticket_work_items_comment" if app.account.is_installed() => {
             // Re-read the native signed-in identity at dispatch. No account,
             // ref, or file path is accepted from the embedded page.
@@ -1743,6 +2167,23 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
             app.tickets.work_items.submit_comment(&app.tickets.host, field("context"), field("id"),
                 field("tip"), field("request"), field("text"));
+            Ok(())
+        }
+        "ticket_work_items_setup" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open(app, &root);
+            Ok(())
+        }
+        // The view offers "Set Git name and email" when a Work Items write or a save record is
+        // refused for a missing identity. It opens the same baseline form; on a repository that
+        // already has a baseline the form writes `user.name` and `user.email` locally only.
+        "ticket_work_items_identity" => {
+            let Some(root) = crate::tickets::root(app) else {
+                return Err("the open design is not in a project".into());
+            };
+            crate::new_project_baseline::open_identity(app, &root);
             Ok(())
         }
         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
@@ -1755,6 +2196,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     if accepted {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
+                        contribution::after_refresh(&mut app.tickets);
+                        work_items_record::changed(app);
                     }
                     accepted
                 }
@@ -2218,6 +2661,65 @@ fn show_parts(app: &mut SolveApp, id: &str) {
 fn page_strings() -> serde_json::Map<String, serde_json::Value> {
     [
         ("workItemsTitle", "ui.work_items_title"),
+        ("workItemsCopyRegion", "ui.work_items_copy_region"),
+        ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
+        ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),
+        ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
+        ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
+        ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+        ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
+        ("workItemsContributionBy", "ui.work_items_contribution_by"),
+        ("workItemsContributionStart", "ui.work_items_contribution_start"),
+        ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
+        ("workItemsContributionLabel", "ui.work_items_contribution_label"),
+        ("workItemsContributionLabelHint", "ui.work_items_contribution_label_hint"),
+        ("workItemsContributionFolder", "ui.work_items_contribution_folder"),
+        ("workItemsContributionFolderHint", "ui.work_items_contribution_folder_hint"),
+        ("workItemsContributionCreate", "ui.work_items_contribution_create"),
+        ("workItemsContributionCheck", "ui.work_items_contribution_check"),
+        ("workItemsContributionCancel", "ui.work_items_contribution_cancel"),
+        ("workItemsContributionPlanning", "ui.work_items_contribution_planning"),
+        ("workItemsContributionStarting", "ui.work_items_contribution_starting"),
+        ("workItemsContributionStarted", "ui.work_items_contribution_started"),
+        ("workItemsContributionOpen", "ui.work_items_contribution_open"),
+        ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
+        ("workItemsContributionStale", "ui.work_items_contribution_stale"),
+        ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+        ("workItemsSetupAction", "ui.work_items_setup_action"),
+        ("workItemsSetupHint", "ui.work_items_setup_hint"),
+        ("workItemsRecordRecording", "ui.work_items_record_recording"),
+        ("workItemsRecordRecorded", "ui.work_items_record_recorded"),
+        ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
+        ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
+        ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded"),
+        ("workItemsRecordRetry", "ui.work_items_record_retry"),
+        ("workItemsRecordIdentity", "ui.work_items_record_identity"),
+        ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+        ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint"),
+        ("workItemsRecordNow", "ui.work_items_record_now"),
+        ("workItemsRecordInspect", "ui.work_items_record_inspect"),
+        ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
+        ("workItemsRecordBase", "ui.work_items_record_base"),
+        ("workItemsRecordCurrent", "ui.work_items_record_current"),
+        ("workItemsRecordManual", "ui.work_items_record_manual"),
+        ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
+        ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
+        ("workItemsRecoveryUndone", "ui.work_items_recovery_undone"),
+        ("workItemsRecoveryWaiting", "ui.work_items_recovery_waiting"),
+        ("workItemsRecoveryForce", "ui.work_items_recovery_force"),
+        ("workItemsRecoveryForceWarning", "ui.work_items_recovery_force_warning"),
+        ("workItemsRecoveryRestore", "ui.work_items_recovery_restore"),
+        ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
+        ("workItemsRecoveryReplace", "ui.work_items_recovery_replace"),
+        ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
+        ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+        ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+        ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+        ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+        ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
+        ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+        ("workItemsLockNotice", "ui.work_items_lock_notice"),
+        ("workItemsLockRecover", "ui.work_items_lock_recover"),
         ("workItemsNew", "ui.work_items_new"),
         ("workItemsEdit", "ui.work_items_edit"),
         ("workItemsCreate", "ui.work_items_create"),
@@ -2277,6 +2779,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsPublishScope", "ui.work_items_publish_scope"),
         ("workItemsCloseComparison", "ui.work_items_close_comparison"),
         ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+        ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
         ("workItemsDeliverySource", "ui.work_items_delivery_source"),
         ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
         ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
@@ -2397,6 +2901,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
         ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
         ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
+        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
         ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
         ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
         ("workItemsChangeVersion", "ui.work_items_change_version"),
@@ -2475,6 +2980,22 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsGoalAbsent", "ui.work_items_goal_absent"),
         ("workItemsGoalRefresh", "ui.work_items_goal_refresh"),
         ("workItemsGoalCurrentTip", "ui.work_items_goal_current_tip"),
+        ("workItemsRequirementAdd", "ui.work_items_requirement_add"),
+        ("workItemsRequirementHeading", "ui.work_items_requirement_heading"),
+        ("workItemsRequirementTitle", "ui.work_items_requirement_title"),
+        ("workItemsRequirementPath", "ui.work_items_requirement_path"),
+        ("workItemsRequirementPathHint", "ui.work_items_requirement_path_hint"),
+        ("workItemsRequirementMaximum", "ui.work_items_requirement_maximum"),
+        ("workItemsRequirementMaximumHint", "ui.work_items_requirement_maximum_hint"),
+        ("workItemsRequirementCreate", "ui.work_items_requirement_create"),
+        ("workItemsRequirementCancel", "ui.work_items_requirement_cancel"),
+        ("workItemsRequirementRecording", "ui.work_items_requirement_recording"),
+        ("workItemsRequirementRecorded", "ui.work_items_requirement_recorded"),
+        ("workItemsRequirementStale", "ui.work_items_requirement_stale"),
+        ("workItemsRequirementRefused", "ui.work_items_requirement_refused"),
+        ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+        ("workItemsRequirementUnavailable", "ui.work_items_requirement_unavailable"),
+        ("workItemsRequirementRequires", "ui.work_items_requirement_requires"),
         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),

@@ -1,5 +1,6 @@
 //! Isolated integration of one contribution into a target, with explicit per-path choices.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,9 +8,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::action::{ActionError, publish_target, safe_path};
+use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
+use super::actor::Actor;
 use super::format;
-use super::git::{Git, GitError, RefUpdate};
+use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
 
 /// Why integration could not produce a candidate.
@@ -54,6 +56,16 @@ impl fmt::Display for IntegrationError {
 
 impl std::error::Error for IntegrationError {}
 
+impl IntegrationError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Git(error) => error.is_identity(),
+            _ => false,
+        }
+    }
+}
+
 impl From<GitError> for IntegrationError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
@@ -84,6 +96,14 @@ pub enum Choice {
     Incoming,
     /// Use bytes assembled in the scratch editor.
     Third(Vec<u8>),
+}
+
+/// The Git mode a third-choice file gets: the regular-file mode of the highest present stage
+/// (the incoming side when it has one, else the current or base side). An absent destination has
+/// no worktree mode to preserve, so this is what keeps a new executable file executable.
+fn third_choice_mode(conflict: &Conflict) -> Option<&str> {
+    conflict.stages.iter().rev()
+        .find_map(|stage| matches!(stage.mode.as_str(), "100644" | "100755").then_some(stage.mode.as_str()))
 }
 
 /// One side of an unresolved path.
@@ -120,7 +140,7 @@ pub struct Candidate {
 }
 
 /// Local record of the refs and object IDs presented for review.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FrozenReview {
     pub item: Option<String>,
     pub source_ref: String,
@@ -142,17 +162,38 @@ pub struct TaskPublication {
 }
 
 /// Apply a frozen integration without recording a formal delivery or pushing a remote.
-pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, expected_target, None)
+pub fn publish_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, expected_target, None)
 }
 
 /// Apply the desktop comparison only if all of its trusted pins match the
 /// on-disk review while holding the writer lock.
-pub(super) fn publish_panel_task(root: &Path, item: &str, review_id: &str, shown: &FrozenReview) -> Result<TaskPublication, IntegrationError> {
-    publish_task_with_review(root, item, review_id, &shown.target, Some(shown))
+pub(super) fn publish_panel_task(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    shown: &FrozenReview,
+) -> Result<TaskPublication, IntegrationError> {
+    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown))
 }
 
-fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_target: &str, shown: Option<&FrozenReview>) -> Result<TaskPublication, IntegrationError> {
+fn publish_task_with_review(
+    root: &Path,
+    actor: &Actor,
+    item: &str,
+    review_id: &str,
+    expected_target: &str,
+    shown: Option<&FrozenReview>,
+) -> Result<TaskPublication, IntegrationError> {
+    super::policy::authorize(actor, &super::policy::Change::PublishTask)
+        .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
     format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     let git = Git::open(root)?.exact_local_objects();
@@ -208,6 +249,17 @@ fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_t
     if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
         return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
     }
+    if actor.is_agent() {
+        require_agent_task_topology(&git, &review.source_ref, &review.target_ref, &review.source, &review.target)?;
+        let target_tree = git.commit_tree(&review.target)?;
+        require_agent_work_record_provenance(&git, &review.tree, &target_tree)?;
+        let review_message = git.text(&["log", "-1", "--format=%B", &review.commit])?;
+        if super::actor::actor_of_commit(&review_message).as_ref() != Some(actor) {
+            return Err(IntegrationError::Invalid(
+                "an agent can only publish a review it froze".into(),
+            ));
+        }
+    }
     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
     publish(
         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
@@ -233,6 +285,8 @@ pub struct Integration {
     lock: Option<Lock>,
     finished: bool,
     preserve: bool,
+    /// Whether this integration was opened for an agent, which restricts conflict choices.
+    agent: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -315,18 +369,20 @@ impl Integration {
             lock: Some(lock),
             finished: false,
             preserve: false,
+            agent: false,
         };
         let admin = owned_worktree(&integration.git, &integration.worktree)?;
+        #[cfg(test)]
+        tests::plant_admin_symlink(&admin)?;
         let registration = format::new_id();
-        std::fs::write(admin.join("intcad-integration-owner"), &registration)
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        write_owned_file(&integration.git, &admin, "intcad-integration-owner", registration.as_bytes(), false)?;
         integration.registration = Some(registration);
         require_safe_scratch_config(&integration.worktree)?;
         run_text(&integration.worktree, &["read-tree", "--reset", "-u", "HEAD"])?;
         let mut merge_args = Vec::new();
         let attributes;
         if expected.is_some() {
-            attributes = comparison_attributes(&admin)?;
+            attributes = comparison_attributes(&integration.git, &admin)?;
             // Tracked attributes have higher precedence. The postflight rejects
             // a protected path if those attributes silently resolved it.
             merge_args.extend(["-c", "merge.default=text", "-c", attributes.as_str()]);
@@ -368,22 +424,11 @@ impl Integration {
             snapshot: self.last_snapshot.take().expect("started integration has a snapshot"),
         };
         let path = self.checkpoint_path();
-        let temporary = path.with_extension(format!("{}.tmp", format::new_id()));
+        let parent = path.parent().ok_or_else(|| IntegrationError::Invalid("the checkpoint path has no parent".into()))?;
+        let name = path.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let write = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, &path)
-        })();
-        if let Err(error) = write {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(IntegrationError::Io(format!("could not save integration checkpoint: {error}")));
-        }
-        #[cfg(unix)]
-        std::fs::File::open(path.parent().expect("checkpoint has a parent"))
-            .and_then(|file| file.sync_all()).map_err(|error| IntegrationError::Io(error.to_string()))?;
+        write_owned_file(&self.git, parent, name, &bytes, true)?;
         Ok(self.id.clone())
     }
 
@@ -424,6 +469,7 @@ impl Integration {
             source: record.source, source_tip: record.source_tip,
             target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
             registration: Some(record.registration), last_snapshot: Some(record.snapshot),
+            agent: false,
         };
         integration.verify_registration()?;
         if check_live_refs {
@@ -446,6 +492,12 @@ impl Integration {
             self.item = Some(item.into());
         }
         Ok(())
+    }
+
+    /// Record whether this integration was opened for an agent. An agent may not choose how a
+    /// `.intcad` path is resolved; Work Items records change only through the app's own writes.
+    pub(crate) fn bind_actor(&mut self, actor: &Actor) {
+        self.agent = actor.is_agent();
     }
 
     fn checkpoint_path(&self) -> PathBuf {
@@ -548,11 +600,15 @@ impl Integration {
         choice: Choice,
     ) -> Result<Vec<Conflict>, IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         let conflicts = self.conflicts()?;
         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
             .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
-        let destination = self.worktree.join(path);
         match &choice {
             Choice::Current | Choice::Incoming => {
                 let (stage, flag) = if matches!(choice, Choice::Current) {
@@ -587,16 +643,9 @@ impl Integration {
                 return self.conflicts();
             }
             Choice::Third(bytes) => {
-                if let Some(parent) = destination.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|error| IntegrationError::Io(error.to_string()))?;
-                }
-                std::fs::write(&destination, bytes).map_err(|error| {
-                    IntegrationError::Io(format!(
-                        "could not write `{}`: {error}",
-                        destination.display()
-                    ))
-                })?;
+                // The destination file may be absent (delete/modify conflicts), so carry the
+                // conflict's Git mode; an existing file keeps its own mode in write_worktree_file.
+                write_worktree_file(&self.worktree, path, bytes, third_choice_mode(conflict))?;
             }
         }
         let add = run_in(&self.worktree, &["add", "--", &format!(":(literal){path}")])?;
@@ -615,6 +664,11 @@ impl Integration {
     /// worktree or feeding them through a text filter.
     pub(super) fn stage_validated_model(&mut self, path: &str, mode: &str, bytes: &[u8]) -> Result<(), IntegrationError> {
         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+        if self.agent && is_intcad_path(path) {
+            return Err(IntegrationError::Invalid(
+                "an agent cannot resolve Work Items records in an integration".into(),
+            ));
+        }
         let admin = self.verify_before_edit()?;
         if !matches!(mode, "100644" | "100755")
             || !self.conflicts()?.iter().any(|conflict| conflict.path == path && conflict.stages.iter().any(|entry| entry.mode == mode))
@@ -628,12 +682,14 @@ impl Integration {
     }
 
     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
-    pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
-        self.finish_review(None, message)
+    pub fn finish(&mut self, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review(None, actor, message)
     }
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
-    pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+    pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        super::policy::authorize(actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
         let item = self.item.as_deref();
@@ -662,11 +718,19 @@ impl Integration {
                 return Err(IntegrationError::Invalid("the candidate definition has a different work item id".into()));
             }
         }
+        if actor.is_agent() {
+            require_agent_task_topology(&self.git, &self.source, &self.target, &self.source_tip, &self.target_tip)?;
+            let target_tree = self.git.commit_tree(&self.target_tip)?;
+            require_agent_work_record_provenance(&self.git, &tree, &target_tree)?;
+        }
         let mut parents = vec![self.target_tip.clone()];
         if self.base != self.source_tip {
             parents.push(self.source_tip.clone());
         }
-        let commit = self.git.commit_object(&tree, &parents, message)?;
+        self.git.require_identity()?;
+        let message = super::actor::attributed_message(message, actor)
+            .map_err(|error| IntegrationError::Invalid(error.into()))?;
+        let commit = self.git.commit_object(&tree, &parents, &message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");
         let record = FrozenReview {
@@ -680,11 +744,8 @@ impl Integration {
             parents: parents.clone(),
         };
         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
-        let path = self.git.private("reviews")?.join(format!("{review}.json"));
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
-        file.write_all(&bytes).and_then(|()| file.sync_all())
-            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        let reviews = self.git.private("reviews")?;
+        write_owned_file(&self.git, &reviews, &format!("{review}.json"), &bytes, false)?;
         if let Err(error) = self.git.update_refs_guarded(
             &[super::git::RefUpdate { name: candidate_ref, new: commit.clone(), old: "0".repeat(40) }],
             &[(&self.source, &self.source_tip), (&self.target, &self.target_tip)],
@@ -753,6 +814,461 @@ impl Drop for Integration {
     }
 }
 
+/// Whether a path belongs to the app's own project settings and Work Items records.
+fn is_intcad_path(path: &str) -> bool {
+    path == ".intcad" || path.starts_with(".intcad/")
+}
+
+/// The item id a `.intcad/work-items/<id>/...` path names.
+fn work_record_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(".intcad/work-items/")?;
+    let (id, tail) = rest.split_once('/')?;
+    (!id.is_empty()
+        && !id.contains('/')
+        && !tail.is_empty()
+        && format::safe_id(id).is_ok())
+    .then_some(id)
+}
+
+/// Every blob under `.intcad/work-items` in one tree, by path and exact mode/blob.
+fn work_record_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad/work-items",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the Work Items tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a Work Items tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid Work Items tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid Work Items tree metadata".into(),
+            ));
+        };
+        if kind != "blob" || !path.starts_with(".intcad/work-items/") {
+            continue;
+        }
+        entries.insert(path.into(), (mode.into(), object.into()));
+    }
+    Ok(entries)
+}
+
+/// Every entry under `.intcad` in one tree, with its exact mode, object kind and object. A
+/// non-regular entry is kept so provenance can refuse it instead of silently skipping it.
+fn protected_entries(
+    git: &Git,
+    tree: &str,
+) -> Result<BTreeMap<String, (String, String, String)>, IntegrationError> {
+    let output = git.output(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        tree,
+        "--",
+        ".intcad",
+    ])?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(IntegrationError::Invalid(
+            "could not inspect the protected project tree".into(),
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(entry).map_err(|_| {
+            IntegrationError::Invalid("a protected project tree path is not UTF-8".into())
+        })?;
+        let (metadata, path) = text
+            .split_once('\t')
+            .ok_or_else(|| IntegrationError::Invalid("invalid protected tree entry".into()))?;
+        let mut fields = metadata.split(' ');
+        let (Some(mode), Some(kind), Some(object), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(IntegrationError::Invalid(
+                "invalid protected tree metadata".into(),
+            ));
+        };
+        if path != ".intcad" && !path.starts_with(".intcad/") {
+            continue;
+        }
+        entries.insert(
+            path.into(),
+            (mode.into(), kind.into(), object.into()),
+        );
+    }
+    Ok(entries)
+}
+
+fn item_definition(
+    git: &Git,
+    tip: &str,
+    id: &str,
+) -> Result<(format::Item, Vec<u8>), IntegrationError> {
+    let path = format::Item::path(id);
+    let bytes = git.blob(tip, &path)?.ok_or_else(|| {
+        IntegrationError::Invalid(format!("`{id}` has no definition at {tip}"))
+    })?;
+    let item = format::parse_item(&bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if item.id != id {
+        return Err(IntegrationError::Invalid(format!(
+            "`{path}` is not the definition of `{id}`"
+        )));
+    }
+    Ok((item, bytes))
+}
+
+/// An agent's integration may only bring Work Items record bytes that are exactly the current
+/// definition on the record's own task branch. Existing records stay in place; an agent cannot
+/// forge or rewrite one through a conflict choice or a contribution commit.
+fn require_agent_work_record_provenance(
+    git: &Git,
+    candidate_tree: &str,
+    target_tree: &str,
+) -> Result<(), IntegrationError> {
+    let candidate = protected_entries(git, candidate_tree)?;
+    let target = protected_entries(git, target_tree)?;
+    let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+    let paths: std::collections::BTreeSet<&String> =
+        candidate.keys().chain(target.keys()).collect();
+    for path in paths {
+        let candidate_entry = candidate.get(path);
+        if candidate_entry == target.get(path) {
+            continue;
+        }
+        let Some((mode, kind, object)) = candidate_entry else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot delete protected project metadata or Work Items record `{path}`"
+            )));
+        };
+        if kind != "blob" || !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot land non-regular protected entry `{path}`"
+            )));
+        }
+        let Some(id) = work_record_id(path) else {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot change protected project metadata `{path}`"
+            )));
+        };
+        let entry = (mode.clone(), object.clone());
+        if !owning.contains_key(id) {
+            let reference = format!("refs/heads/task/{id}");
+            let Some(tip) = git.ref_target(&reference)? else {
+                return Err(IntegrationError::Invalid(format!(
+                    "automatic integration cannot introduce `{path}`; `{reference}` does not exist"
+                )));
+            };
+            owning.insert(id.into(), work_record_entries(git, &tip)?);
+        }
+        if owning[id].get(path) != Some(&entry) {
+            return Err(IntegrationError::Invalid(format!(
+                "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The task topology an agent may integrate. A contribution goes only to the task it was copied
+/// from; a child ticket's task goes only to its parent goal; and a goal's task goes only to the
+/// delivery target the goal recorded, as a review-only candidate.
+fn require_agent_task_topology(
+    git: &Git,
+    source_ref: &str,
+    target_ref: &str,
+    source_tip: &str,
+    target_tip: &str,
+) -> Result<(), IntegrationError> {
+    let general = || {
+        IntegrationError::Invalid(
+            "an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal".into(),
+        )
+    };
+    if let Some(target_id) = target_ref.strip_prefix("refs/heads/task/") {
+        if target_id.is_empty()
+            || target_id.contains('/')
+            || format::safe_id(target_id).is_err()
+        {
+            return Err(general());
+        }
+        let contribution = format!("refs/heads/work/{target_id}/");
+        if let Some(branch) = source_ref.strip_prefix(&contribution)
+            && !branch.is_empty()
+            && !branch.contains('/')
+        {
+            return Ok(());
+        }
+        let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+            return Err(general());
+        };
+        if source_id.is_empty()
+            || source_id.contains('/')
+            || source_id == target_id
+            || format::safe_id(source_id).is_err()
+        {
+            return Err(general());
+        }
+        let (target_item, _) = item_definition(git, target_tip, target_id)?;
+        let (source_item, _) = item_definition(git, source_tip, source_id)?;
+        let is_child = source_item.kind == "ticket"
+            && source_item
+                .links
+                .iter()
+                .any(|link| link.rel == "parent" && link.id == target_id);
+        if target_item.kind != "goal" || !is_child {
+            return Err(general());
+        }
+        return Ok(());
+    }
+
+    let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    };
+    if source_id.is_empty() || source_id.contains('/') || format::safe_id(source_id).is_err() {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let (source_item, source_bytes) = item_definition(git, source_tip, source_id)?;
+    if source_item.kind != "goal" {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    let recorded = super::kinds::goal(&source_bytes)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?
+        .delivery_target;
+    if recorded.as_deref() != Some(target_ref) {
+        return Err(IntegrationError::Invalid(
+            "an agent may only review the goal's recorded delivery target".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reparse_attributes(attributes: u32) -> bool {
+    attributes & 0x0000_0400 != 0
+}
+
+#[cfg(windows)]
+fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    reparse_attributes(metadata.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn apply_mode(path: &Path, metadata: &std::fs::Metadata, private: bool) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut mode = metadata.permissions().mode();
+        if private {
+            mode = (mode & 0o755) | 0o600;
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(windows)]
+    {
+        // Windows has no Unix permission bits; private state is protected by its directory ACL.
+        let _ = private;
+        let mut permissions = std::fs::metadata(path)?.permissions();
+        permissions.set_readonly(metadata.permissions().readonly());
+        std::fs::set_permissions(path, permissions)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (path, metadata, private);
+    Ok(())
+}
+
+/// The mode a new private state file gets, so the umask can never leave it group/world writable.
+fn restrict_private_mode(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode((metadata.permissions().mode() & 0o755) | 0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Write one file in a Git admin directory owned by this app, or in private Work Items state.
+///
+/// The caller has already proved the directory belongs to an app-owned worktree (`owned_worktree`)
+/// or to `git.private`. This function re-checks that the directory itself is a real directory (no
+/// symlink/reparse point), refuses a symlink/reparse target, writes through a same-directory
+/// `create_new` temp file with no-follow flags, and renames it into place. It never follows an
+/// existing link at the target.
+pub(super) fn write_owned_file(
+    git: &Git,
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<(), IntegrationError> {
+    safe_path(name).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if name.contains('/') {
+        return Err(IntegrationError::Invalid(format!("`{name}` is not a single file name")));
+    }
+    let common = std::fs::canonicalize(
+        git.root().join(git.text(&["rev-parse", "--git-common-dir"])?),
+    )
+    .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    let common = crate::path::plain_path(&common)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    let directory_real = std::fs::canonicalize(directory)
+        .map_err(|error| IntegrationError::Io(format!("could not resolve `{}`: {error}", directory.display())))?;
+    let directory_real = crate::path::plain_path(&directory_real)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    if !directory_real.starts_with(common.join("worktrees"))
+        && !directory_real.starts_with(common.join("intcad-work-items"))
+    {
+        return Err(IntegrationError::Invalid(
+            "the state directory is outside this app's owned worktree administration".into(),
+        ));
+    }
+    let private = directory_real.starts_with(common.join("intcad-work-items"));
+    let metadata = std::fs::symlink_metadata(directory)
+        .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) {
+        return Err(IntegrationError::Invalid(format!(
+            "the state directory `{}` is a symlink or reparse point",
+            directory.display()
+        )));
+    }
+    let target = directory.join(name);
+    let existing = match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` is a symlink or reparse point",
+                target.display()
+            )));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` is not a regular file",
+                target.display()
+            )));
+        }
+        Ok(_) if !replace => {
+            return Err(IntegrationError::Invalid(format!(
+                "the state file `{}` already exists",
+                target.display()
+            )));
+        }
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(IntegrationError::Io(error.to_string())),
+    };
+    let temporary = directory.join(format!(".{name}.tmp-{}", format::new_id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let write = (|| -> std::io::Result<()> {
+        let mut file = options.open(&temporary)?;
+        let metadata = file.metadata()?;
+        #[cfg(windows)]
+        if metadata_is_reparse(&metadata) || !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the temporary state file is a reparse point",
+            ));
+        }
+        #[cfg(not(windows))]
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the temporary state file is not a regular file",
+            ));
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if let Some(metadata) = &existing {
+            apply_mode(&temporary, metadata, private)?;
+        } else if private {
+            restrict_private_mode(&temporary)?;
+        }
+        if !replace {
+            // Create-only publish: a target that appears after the precheck makes `hard_link`
+            // fail with AlreadyExists instead of being overwritten.
+            std::fs::hard_link(&temporary, &target).map_err(|error| {
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "this folder's filesystem does not support hard links, which Work Items needs to create `{}` safely: {error}",
+                            target.display()
+                        ),
+                    )
+                } else {
+                    error
+                }
+            })?;
+            std::fs::remove_file(&temporary)?;
+            return Ok(());
+        }
+        std::fs::rename(&temporary, &target)
+    })();
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(IntegrationError::Io(format!(
+            "could not write `{}`: {error}",
+            target.display()
+        )));
+    }
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| IntegrationError::Io(error.to_string()))?;
+    Ok(())
+}
+
 fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
     if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(IntegrationError::Invalid(format!("expected a regular integration state file at `{}`", path.display())));
@@ -762,7 +1278,11 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
 
 pub(super) fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
     let invalid = || IntegrationError::Invalid("the pending worktree is missing or is not owned by this project".into());
-    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|_| invalid());
+    let canonical = |p: &Path| {
+        std::fs::canonicalize(p)
+            .map_err(|_| invalid())
+            .and_then(|real| crate::path::plain_path(&real).map_err(|_| invalid()))
+    };
     let expected_parent = canonical(git.git_dir())?.join("intcad-work-items/worktrees");
     let expected = expected_parent.join(path.file_name().ok_or_else(invalid)?);
     if canonical(path)? != expected || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
@@ -892,7 +1412,7 @@ fn whole_file_extensions() -> impl Iterator<Item = &'static str> {
     solidcraft_io::DESIGN_EXTS.into_iter().chain([solidcraft_io::DRAWING_EXT]).chain(WHOLE_FILE_EXTS.iter().copied())
 }
 
-fn comparison_attributes(admin: &Path) -> Result<String, IntegrationError> {
+fn comparison_attributes(git: &Git, admin: &Path) -> Result<String, IntegrationError> {
     let path = admin.join("intcad-comparison-attributes");
     let mut rules = String::new();
     for ext in whole_file_extensions() {
@@ -908,7 +1428,7 @@ fn comparison_attributes(admin: &Path) -> Result<String, IntegrationError> {
     }
     // Work Item JSON records are not CAD model serializations.
     rules.push_str(".intcad/work-items/** merge\n");
-    std::fs::write(&path, rules).map_err(|error| IntegrationError::Io(error.to_string()))?;
+    write_owned_file(git, admin, "intcad-comparison-attributes", rules.as_bytes(), true)?;
     let path = path.to_str().ok_or_else(|| IntegrationError::Invalid("the comparison attributes path is not UTF-8".into()))?;
     Ok(format!("core.attributesFile={path}"))
 }
@@ -937,9 +1457,14 @@ fn require_whole_files(git: &Git, base: &str, target: &str, source: &str, confli
 }
 
 pub(super) fn require_safe_scratch_config(directory: &Path) -> Result<(), IntegrationError> {
-    let result = run_in(directory, &["config", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$"])?;
-    if result.status.code() != Some(1) {
-        return Err(IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into()));
+    let entries = untrusted_configuration(directory, UNSAFE_SCRATCH_CONFIG).map_err(|_| {
+        IntegrationError::Invalid("the comparison checkout has executable Git filters, merge drivers, or fsmonitor (or its configuration could not be checked)".into())
+    })?;
+    if let Some(entry) = entries.first() {
+        return Err(IntegrationError::Invalid(format!(
+            "the comparison checkout is not safe: {}",
+            entry.refusal()
+        )));
     }
     Ok(())
 }
@@ -994,10 +1519,12 @@ fn conflicts_in(worktree: &Path, git: &Git) -> Result<Vec<Conflict>, Integration
 }
 
 fn run_in(directory: &Path, args: &[&str]) -> Result<std::process::Output, IntegrationError> {
+    let directory = crate::path::plain_path(directory)
+        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
     let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
     no_hooks.push(directory.join(".git").join("intcad-no-hooks"));
-    std::process::Command::new("git")
-        .current_dir(directory)
+    crate::path::git_command_in(&directory)
+        .map_err(|error| IntegrationError::Io(error.to_string()))?
         .arg("-c").arg(no_hooks)
         .args(["-c", "core.quotepath=false", "-c", "rerere.enabled=false", "-c", "rerere.autoupdate=false", "--no-pager"])
         .args(args)
@@ -1025,4 +1552,153 @@ pub(super) fn run_text(directory: &Path, args: &[&str]) -> Result<String, Integr
     Ok(String::from_utf8_lossy(&output.stdout)
         .trim_end()
         .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_safe_scratch_config_names_repository_configuration() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.scratch.clean", "cat"]).unwrap();
+        let error = require_safe_scratch_config(&root).unwrap_err().to_string();
+        assert!(
+            error.contains("local Git configuration defines `filter.scratch.clean`"),
+            "{error}"
+        );
+        git.text(&["config", "--local", "--unset", "filter.scratch.clean"]).unwrap();
+        require_safe_scratch_config(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    pub(super) fn plant_admin_symlink(admin: &Path) -> Result<(), IntegrationError> {
+        let Some(outside) = std::env::var_os("INTCAD_TEST_ADMIN_OUTSIDE") else {
+            return Ok(());
+        };
+        let name = std::env::var("INTCAD_TEST_ADMIN_NAME").unwrap_or_else(|_| "intcad-integration-owner".into());
+        let target = admin.join(name);
+        let _ = std::fs::remove_file(&target);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(PathBuf::from(outside), target)
+            .map_err(|error| IntegrationError::Io(error.to_string()))?;
+        #[cfg(not(unix))]
+        let _ = (outside, target);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn conflicting_repo(label: &str) -> (PathBuf, Git) {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("first.txt"), b"base\n").unwrap();
+        git.text(&["add", "--", "first.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        git.text(&["switch", "-q", "-c", "incoming"]).unwrap();
+        std::fs::write(root.join("first.txt"), b"incoming\n").unwrap();
+        git.text(&["commit", "-qam", "incoming"]).unwrap();
+        git.text(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(root.join("first.txt"), b"current\n").unwrap();
+        git.text(&["commit", "-qam", "current"]).unwrap();
+        let _ = label;
+        (root, git)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn integration_start_refuses_a_symlink_at_the_owner_marker() {
+        let (root, _git) = conflicting_repo("integration-owner-symlink");
+        let outside = crate::work_items::test_support::Temp::new("integration-owner-outside").keep();
+        std::fs::create_dir_all(&outside).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "work_items::integrate::tests::integration_start_symlink_child"])
+            .env("INTCAD_TEST_ADMIN_OUTSIDE", &outside)
+            .env("INTCAD_TEST_ADMIN_NAME", "intcad-integration-owner")
+            .env("INTCAD_TEST_INTEGRATION_ROOT", &root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by integration_start_refuses_a_symlink_at_the_owner_marker"]
+    fn integration_start_symlink_child() {
+        let root = PathBuf::from(std::env::var_os("INTCAD_TEST_INTEGRATION_ROOT").unwrap());
+        if Integration::start(&root, "incoming", "main").is_ok() {
+            panic!("a symlinked owner marker must refuse integration start");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn admin_marker_symlinks_are_refused_without_writing_outside() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let admin = git.private("worktrees/admin-fixture").unwrap();
+        let outside = crate::work_items::test_support::Temp::new("admin-outside").keep();
+        std::fs::create_dir_all(&outside).unwrap();
+        for (name, replace) in [
+            ("intcad-integration-owner", false),
+            ("intcad-comparison-attributes", true),
+        ] {
+            let target = admin.join(name);
+            let _ = std::fs::remove_file(&target);
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            let error = write_owned_file(&git, &admin, name, b"state\n", replace).unwrap_err();
+            assert!(
+                error.to_string().contains("symlink") || error.to_string().contains("reparse"),
+                "{name}: {error}"
+            );
+            assert!(
+                std::fs::read_dir(&outside).unwrap().next().is_none(),
+                "{name}: nothing is written through the link"
+            );
+            std::fs::remove_file(&target).unwrap();
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn third_choice_mode_follows_the_conflict_stage_for_an_absent_file() {
+        let stage = |stage: u8, mode: &str| Stage {
+            stage, mode: mode.into(), object: "a".repeat(40), bytes: Vec::new(),
+        };
+        let conflict = |stages| Conflict { path: "script.sh".into(), stages };
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "100755"), stage(3, "100755")])), Some("100755"));
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "100644"), stage(2, "100644")])), Some("100644"));
+        assert_eq!(third_choice_mode(&conflict(vec![stage(1, "120000")])), None, "links carry no regular mode");
+        assert_eq!(third_choice_mode(&conflict(vec![])), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn admin_replace_keeps_the_existing_file_mode() {        use std::os::unix::fs::PermissionsExt;
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let admin = git.private("worktrees/admin-mode").unwrap();
+        write_owned_file(&git, &admin, "state", b"one", false).unwrap();
+        let path = admin.join("state");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_owned_file(&git, &admin, "state", b"two", true).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_attribute_predicate_matches_the_flag() {
+        assert!(reparse_attributes(0x0000_0400));
+        assert!(!reparse_attributes(0));
+    }
 }

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
+import { GitIdentity } from './GitIdentity';
 import type {
   TicketsState, WorkItemDefinitionPin, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
   WorkItemsGoalReview, WorkItemsGoalUncertain,
@@ -116,7 +117,10 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
         {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
       </div>}
       {reply?.status === 'failed' && <Diagnostic words={words} error={reply.error} history={history} />}
-      {publication?.status === 'refused' && <Diagnostic words={words} error={publication.error} />}
+      {publication?.status === 'refused' && <div className="space-y-2">
+        <Diagnostic words={words} error={publication.error} />
+        {publication.identity && <GitIdentity context={context} words={words} />}
+      </div>}
       {!history && uncertain && <Uncertain value={uncertain} words={words} />}
       {publication?.status === 'recorded' && <div role="status">
         <p>{words.workItemsGoalRecorded}</p>

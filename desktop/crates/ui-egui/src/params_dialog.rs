@@ -252,7 +252,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let mut outcome = (false, ui_kit::Action::None);
     let live = app.preferences.parameters_apply_live;
     let held_status = if live { None } else { held_status(held(&d, &all).len()) };
-    panel.window(ctx).show(ctx, |ui| {
+    let response = panel.window(ctx).show(ctx, |ui| {
         outcome = panel.feature(
             ui,
             ui_kit::FeatureOptions {
@@ -339,6 +339,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         );
         d.reset_scroll = false;
     });
+    if let Some(response) = &response {
+        crate::ui_kit::note_surface(ctx, response.response.rect, false);
+    }
     // Held edits (#9279) are set by Apply and OK; Cancel, the close button and Escape drop them.
     let (closed, action) = outcome;
     let applied = live || !matches!(action, ui_kit::Action::Ok | ui_kit::Action::Apply) || apply_held(app, &mut d, &all);

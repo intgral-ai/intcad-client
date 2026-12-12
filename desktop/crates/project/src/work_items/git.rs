@@ -25,6 +25,8 @@ pub enum GitError {
         status: Option<i32>,
         stderr: String,
     },
+    /// Git has no author or committer identity to create a commit.
+    Identity(String),
     /// The repository does not have the shape Work Items requires.
     Repository(String),
     /// The requested path is not inside this repository.
@@ -53,22 +55,45 @@ impl fmt::Display for GitError {
                     write!(f, "`git {command}` failed ({code}): {}", stderr.trim())
                 }
             }
+            Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
-            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
+            Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
         }
     }
 }
 
 impl std::error::Error for GitError {}
 
+impl GitError {
+    /// Whether Git refused only because the repository has no author identity. This is the one
+    /// classifier the host uses; the message is never inspected.
+    pub fn is_identity(&self) -> bool {
+        matches!(self, Self::Identity(_))
+    }
+}
+
 /// A version triple from `git version`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
+
+/// The oldest Git every Work Items entry point accepts. `git config --show-scope` (Git 2.26)
+/// decides the floor; narrower definition transactions keep their own stricter check.
+pub(crate) const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.0, self.1, self.2)
     }
+}
+
+/// Refuse a Git older than the Work Items floor with the exact version the computer has.
+fn require_version(version: Version) -> Result<Version, GitError> {
+    if version < WORK_ITEMS_GIT {
+        return Err(GitError::Repository(format!(
+            "Work Items needs Git 2.26 or later; this computer has Git {version}"
+        )));
+    }
+    Ok(version)
 }
 
 /// One status entry: the two porcelain letters and the path, with both paths when renamed.
@@ -108,25 +133,73 @@ pub struct Git {
 }
 
 /// Bounds apply to verification as well as traversal, including probes of malformed events.
-/// Each scan has a best-effort 5 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
+/// Each scan has a best-effort 45 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
 /// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
 /// short deadline so a limited scan can still report a ref race.
+///
+/// The wall-clock deadline is sized from the Windows acceptance measurement: a `git.exe` start
+/// costs 40–60 ms with Defender on, so the 512-command cap alone needs about 31 s. A goal review
+/// of the single-requirement fixture issues 42 commands; 45 s leaves room for the command cap
+/// and for slower bursts on that off-thread job. A 5 s window could not cover either.
 #[derive(Debug)]
 struct HistoryBudget {
     until: Instant,
     commands: usize,
     bytes: usize,
+    /// Unit tests: a simulated per-command cost, so a small real repository can prove the
+    /// wall-clock budget at the measured Windows spawn rate without sleeping for it.
+    #[cfg(test)]
+    simulated: Duration,
 }
 
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
+
+// Unit tests count budgeted Git spawns and can charge a simulated spawn cost, matching the
+// measured 40–60 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see
+// each other's fake clock.
+#[cfg(test)]
+thread_local! {
+    static TEST_HISTORY_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_HISTORY_COMMAND_COST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_history_commands() {
+    TEST_HISTORY_COMMANDS.with(|count| count.set(0));
+}
+#[cfg(test)]
+pub(crate) fn test_history_commands() -> usize {
+    TEST_HISTORY_COMMANDS.with(std::cell::Cell::get)
+}
+#[cfg(test)]
+pub(crate) fn set_test_history_command_cost(cost: Duration) {
+    TEST_HISTORY_COMMAND_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
+}
+#[cfg(test)]
+fn test_history_command_cost() -> Duration {
+    Duration::from_millis(TEST_HISTORY_COMMAND_COST_MS.with(std::cell::Cell::get))
+}
+
+/// Configuration that makes a repository untrusted for Work Items writes. It can run a program
+/// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
+/// do not recognize) is refused.
+pub(super) const UNSAFE_WRITE_CONFIG: &str = r"^(filter\..*|merge\..*|core\.hooksPath)$";
+
+/// Configuration that can run a program while Work Items inspects or writes a checkout.
+pub(super) const UNSAFE_CHECKOUT_CONFIG: &str =
+    r"^(filter\..*\.(clean|smudge|process)|core\.fsmonitor)$";
+
+/// Configuration that can run a program inside a scratch comparison checkout.
+pub(super) const UNSAFE_SCRATCH_CONFIG: &str =
+    r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|core\.fsmonitor)$";
 
 impl Git {
     /// Open an existing repository whose root is exactly `root`. A design inside a larger
     /// repository is ambiguous for a project and is refused.
     pub fn open(root: &Path) -> Result<Self, GitError> {
         let root = canonical(root)?;
-        let version = version()?;
+        let version = require_version(version()?)?;
         let toplevel = canonical(Path::new(
             String::from_utf8_lossy(
                 &run_checked(&root, &["rev-parse", "--show-toplevel"], None)?.stdout,
@@ -164,6 +237,16 @@ impl Git {
     /// The absolute Git directory; private Work Items state lives here.
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// The repository's shared Git directory. Linked worktrees have their own `git_dir` for the
+    /// index and HEAD but share this one; the writer lock lives here so two worktrees cannot
+    /// write at once. Journals and other per-worktree state stay under [`Git::private`].
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        let text = self.text(&["rev-parse", "--git-common-dir"])?;
+        let path = Path::new(text.trim());
+        let path = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
+        canonical(&path)
     }
     /// The installed Git version.
     pub fn version(&self) -> Version {
@@ -230,6 +313,17 @@ impl Git {
         if let Some(budget) = &self.history_budget {
             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            #[cfg(test)]
+            {
+                TEST_HISTORY_COMMANDS.with(|count| count.set(count.get() + 1));
+                let cost = test_history_command_cost();
+                if !cost.is_zero() {
+                    budget.simulated += cost;
+                    if Instant::now() + budget.simulated >= budget.until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+            }
             let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
             let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
             let output = bounded_history_output(&self.toplevel, args, cap, until)?;
@@ -255,7 +349,8 @@ impl Git {
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
-        let until = Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) };
+        let until = Instant::now()
+            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(45) };
         self.bounded_reads(until, if final_probe { 1 } else { 512 })
     }
 
@@ -265,6 +360,8 @@ impl Git {
             until,
             commands,
             bytes: 16 * HISTORY_COMMAND_BYTES,
+            #[cfg(test)]
+            simulated: Duration::ZERO,
         })));
         git
     }
@@ -335,11 +432,53 @@ impl Git {
         Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
     }
 
+    /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
+    /// a shallow repository, or a promisor pack (even if its remote setting was removed).
+    pub(super) fn require_complete_local_objects(&self) -> Result<(), GitError> {
+        if self.is_partial_clone()? {
+            return Err(GitError::Repository(
+                "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
+            ));
+        }
+        if self.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+            return Err(GitError::Repository(
+                "a shallow repository has incomplete local history; complete local Git evidence is required".into(),
+            ));
+        }
+        let packs = self.root().join(self.text(&["rev-parse", "--git-path", "objects/pack"])?);
+        match std::fs::read_dir(packs) {
+            Ok(entries) => {
+                for (index, entry) in entries.enumerate() {
+                    if index == 4096 {
+                        return Err(GitError::ReadLimited);
+                    }
+                    let entry = entry.map_err(|_| {
+                        GitError::Repository("could not inspect local Git packs".into())
+                    })?;
+                    if Path::new(&entry.file_name())
+                        .extension()
+                        .is_some_and(|extension| extension == "promisor")
+                    {
+                        return Err(GitError::Repository(
+                            "a promisor pack has incomplete local objects; complete local Git evidence is required".into(),
+                        ));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(GitError::Repository(
+                    "could not inspect local Git packs".into(),
+                ))
+            }
+        }
+        Ok(())
+    }
+
     /// The status entries of the work tree and index.
     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
         let output = self.output(&[
             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
-            OsStr::new("-c"), OsStr::new("core.fsmonitor=false"),
             OsStr::new("--no-optional-locks"), OsStr::new("status"),
             OsStr::new("--porcelain=v1"), OsStr::new("-z"), OsStr::new("-M"),
             OsStr::new("--untracked-files=all"),
@@ -455,30 +594,56 @@ impl Git {
         Ok(self.tree_entry(base, relative)?.is_some())
     }
 
-    /// Local configuration that would silently rewrite files or merge content. Work Items
-    /// refuses mutation while any is configured; inspection stays available.
+    /// Configuration in this repository's own scopes (`local` and `worktree`) that would
+    /// silently rewrite files or merge content. Work Items refuses mutation while any is
+    /// configured; inspection stays available.
+    ///
+    /// SYSTEM, GLOBAL and COMMAND configuration is the user's own, and is never returned: only
+    /// content placed in the repository by someone else is untrusted.
     pub fn unsafe_configuration(&self) -> Result<Vec<String>, GitError> {
-        let mut found = Vec::new();
-        for key in ["filter", "merge"] {
-            let pattern = format!("{key}.*");
-            let output = self.output(&["config", "--local", "--get-regexp", &pattern])?;
-            if output.status.success() {
-                for line in String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                {
-                    found.push(line.trim().to_string());
-                }
-            }
+        Ok(self
+            .untrusted_configuration(UNSAFE_WRITE_CONFIG)?
+            .into_iter()
+            .map(|entry| entry.summary())
+            .collect())
+    }
+
+    /// The effective configuration entries Git reports for `pattern` whose scope the repository
+    /// itself controls. Unknown scopes are treated as untrusted.
+    pub(super) fn untrusted_configuration(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<ConfigEntry>, GitError> {
+        untrusted_configuration(&self.toplevel, pattern)
+    }
+
+    /// Set the repository's own author and committer identity; never the user's global one.
+    ///
+    /// A control character (including a newline) is refused: Git stores these values in config
+    /// and the environment, and a line break would silently change the stored identity or the
+    /// commit headers. The window trims the fields first; inner whitespace is allowed.
+    ///
+    /// In a linked worktree `git config --local` writes the repository's shared configuration
+    /// (`.git/config` of the common directory), so the identity applies to every checkout of
+    /// this repository. That is the intended scope: an identity is a property of the person and
+    /// the repository, not of one worktree.
+    ///
+    /// The name and email are two separate Git config writes, not one atomic write. A crash
+    /// between them can leave only one value; the form can be opened again and writes both.
+    pub fn set_local_identity(&self, name: &str, email: &str) -> Result<(), GitError> {
+        let name = name.trim();
+        let email = email.trim();
+        if name.is_empty() || email.is_empty() {
+            return Err(GitError::Repository("a name and email are needed for the first commit".into()));
         }
-        let output = self.output(&["config", "--local", "--get", "core.hooksPath"])?;
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                found.push(format!("core.hooksPath={text}"));
-            }
+        if name.chars().any(char::is_control) || email.chars().any(char::is_control) {
+            return Err(GitError::Repository(
+                "a Git name and email must not contain control characters or line breaks".into(),
+            ));
         }
-        Ok(found)
+        self.text(&["config", "--local", "user.name", name])?;
+        self.text(&["config", "--local", "user.email", email])?;
+        Ok(())
     }
 
     /// The author and committer identities Git will use, if configured.
@@ -487,11 +652,29 @@ impl Git {
         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
             let output = self.output(&["var", name])?;
             if !output.status.success() {
-                return Err(git_failed(format!("var {name}"), &output));
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr.trim();
+                return Err(GitError::Identity(if detail.is_empty() {
+                    "configure user.name and user.email in this repository".into()
+                } else {
+                    format!("configure user.name and user.email in this repository ({detail})")
+                }));
             }
             identities.push(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
         Ok(identities)
+    }
+
+    /// Refuse a write before preparing a commit when Git has no complete author identity.
+    /// Every Work Items write path calls this so a refusal is typed at its origin.
+    pub fn require_identity(&self) -> Result<(), GitError> {
+        let identities = self.identity()?;
+        if identities.iter().any(|identity| identity.trim().is_empty()) {
+            return Err(GitError::Identity(
+                "configure user.name and user.email in this repository".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// All refs under the given patterns, as `(ref name, object id)`.
@@ -545,7 +728,8 @@ impl Git {
         if commit.is_empty() || commit.starts_with('-') {
             return Err(GitError::Repository("expected a tree revision, not an option".into()));
         }
-        // Work Items supports Git 2.20, before rev-parse supported --end-of-options.
+        // The Work Items floor (Git 2.26) is newer than `--end-of-options` (2.24), but the
+        // `^{tree}` shape already refuses an option-shaped revision.
         self.text(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])
     }
 
@@ -571,20 +755,29 @@ impl Git {
         }
     }
 
-    /// A private path under `.git/intcad-work-items`, created when missing.
+    /// A private path under `.git/intcad-work-items`, created component by component.
+    ///
+    /// Threat model: the `.git` directory may come from someone else. Every component from
+    /// `intcad-work-items` down is checked with `symlink_metadata`; a symlink or non-directory
+    /// is refused rather than followed, so Work Items state can never write outside its private
+    /// directory. This is the only directory creator used for private state.
     pub fn private(&self, name: &str) -> Result<PathBuf, GitError> {
-        let path = self.private_path(name);
-        std::fs::create_dir_all(&path).map_err(|error| {
-            GitError::Repository(format!(
-                "could not make Work Items state at `{}`: {error}",
-                path.display()
-            ))
-        })?;
+        let mut path = self.git_dir.join("intcad-work-items");
+        ensure_private_directory(&path)?;
+        for component in name.split('/') {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(GitError::Repository(format!(
+                    "`{name}` is not a valid Work Items private path"
+                )));
+            }
+            path.push(component);
+            ensure_private_directory(&path)?;
+        }
         Ok(path)
     }
 
-    /// Locate a private path without creating it.
-    pub(crate) fn private_path(&self, name: &str) -> PathBuf {
+    /// Locate a private path without creating it. Read-only: never write through this path.
+    pub(crate) fn private_read_path(&self, name: &str) -> PathBuf {
         self.git_dir.join("intcad-work-items").join(name)
     }
 
@@ -640,7 +833,26 @@ impl Git {
             for (path, mode, object) in entries {
                 scoped.text(&["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
             }
-            scoped.text(&["write-tree"])
+            scoped.text_without_hooks(&["write-tree"])
+        })
+    }
+
+    /// A tree that starts at `base` and replaces only the selected regular file entries.
+    /// Used for the project-files commit an attached project needs on existing history.
+    pub(super) fn tree_with_base(
+        &self, base: &str, entries: &[(String, String, String)],
+    ) -> Result<String, GitError> {
+        self.with_temporary_index(|scoped| {
+            scoped.text_without_hooks(&["read-tree", base])?;
+            for (path, mode, object) in entries {
+                scoped.text_without_hooks(&[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{mode},{object},{path}"),
+                ])?;
+            }
+            scoped.text_without_hooks(&["write-tree"])
         })
     }
 
@@ -694,9 +906,7 @@ impl Git {
     }
 
     fn with_temporary_index<T>(&self, use_index: impl FnOnce(&Self) -> Result<T, GitError>) -> Result<T, GitError> {
-        let index = self
-            .private("tmp")?
-            .join(format!("{}.index", crate::work_items::format::new_id()));
+        let index = temporary_index_file(&self.private("tmp")?)?;
         let scoped = self.with_index(&index);
         let result = use_index(&scoped);
         let _ = std::fs::remove_file(&index);
@@ -804,7 +1014,8 @@ impl Git {
             return Ok(());
         }
         let zero = "0000000000000000000000000000000000000000";
-        // The implicit stdin transaction supports create/update/verify as far back as Git 2.20.
+        // The implicit stdin transaction has supported create/update/verify well past the 2.26
+        // Work Items floor.
         let mut script = String::new();
         for (name, object) in expected {
             self.text(&["check-ref-format", name])?;
@@ -850,6 +1061,7 @@ impl Git {
         let script = self.definition_script(update, head).map_err(BeforeCommit)?;
         let hook = self.no_hooks_option();
         let mut child = git_command(&self.toplevel, None, self.exact_local_objects)
+            .map_err(BeforeCommit)?
             .args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|error| BeforeCommit(GitError::Unavailable(format!("could not run `git`: {error}"))))?;
@@ -872,7 +1084,8 @@ impl Git {
     ) -> Result<(), DefinitionRefError> {
         let script = self.bounded_reads(until, 1).definition_script(update, head).map_err(DefinitionRefError::BeforeCommit)?;
         let hook = self.no_hooks_option();
-        let mut command = git_command(&self.toplevel, None, true);
+        let mut command = git_command(&self.toplevel, None, true)
+            .map_err(DefinitionRefError::BeforeCommit)?;
         command.args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
             .env("GIT_ALLOW_PROTOCOL", "");
         bounded_ref_transaction(&mut command, script.as_bytes(), until, check)
@@ -912,15 +1125,21 @@ impl Git {
         option
     }
 
-    pub(super) fn text_without_hooks(&self, args: &[&str]) -> Result<String, GitError> {
+    pub(super) fn text_without_hooks<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
         let option = self.no_hooks_option();
-        let mut command = vec![OsStr::new("-c"), option.as_os_str()];
-        command.extend(args.iter().map(OsStr::new));
+        let mut command: Vec<OsString> = vec![OsString::from("-c"), option];
+        command.extend(args.iter().map(|arg| arg.as_ref().to_os_string()));
         self.text(&command)
     }
 
     /// The object id a ref currently points to, or `None` when absent.
     pub fn ref_target(&self, name: &str) -> Result<Option<String>, GitError> {
+        // A test-only switch: an adoption that already advanced its ref must not treat a later
+        // read error as proof that nothing was published.
+        #[cfg(test)]
+        if std::env::var_os("INTCAD_TEST_HIDE_REF").is_some() {
+            return Err(GitError::Repository("injected ref read failure".into()));
+        }
         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
         if !output.status.success() {
             return Ok(None);
@@ -933,11 +1152,44 @@ impl Git {
         self.worktree_add_with_checkout(path, revision, true)
     }
 
+    /// Add a normal checkout on a local branch, for a person to edit. No `--force`.
+    ///
+    /// The central Git constructor disables a person's fsmonitor for every command. Clean/smudge
+    /// filters are deliberately kept, so a Git LFS project's design files are checked out as the
+    /// project expects.
+    pub(super) fn worktree_add_branch(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
+        let args: Vec<OsString> = vec![
+            "-c".into(), self.no_hooks_option(),
+            "worktree".into(),
+            "add".into(),
+            "--quiet".into(),
+            path.as_os_str().into(),
+            branch.into(),
+        ];
+        let output = self.output(&args)?;
+        if !output.status.success() {
+            return Err(git_failed("worktree add", &output));
+        }
+        Ok(())
+    }
+
+    /// Delete one ref only if it still points at `old`; used to undo a just-created ref. The
+    /// symbolic form is what is deleted: `--no-deref` never follows an alias to another branch.
+    pub(super) fn delete_ref_expected(&self, name: &str, old: &str) -> Result<(), GitError> {
+        self.text(&[
+            OsStr::new("-c"), self.no_hooks_option().as_os_str(), OsStr::new("update-ref"),
+            OsStr::new("--no-deref"), OsStr::new("-d"), OsStr::new(name), OsStr::new(old),
+        ])?;
+        Ok(())
+    }
+
     pub(super) fn worktree_add_unpopulated(&self, path: &Path, revision: &str) -> Result<(), GitError> {
         self.worktree_add_with_checkout(path, revision, false)
     }
 
     fn worktree_add_with_checkout(&self, path: &Path, revision: &str, checkout: bool) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
         let mut args: Vec<OsString> = vec![
             "-c".into(), self.no_hooks_option(),
             "worktree".into(),
@@ -959,6 +1211,7 @@ impl Git {
 
     /// Remove a worktree this module added.
     pub fn worktree_remove(&self, path: &Path) -> Result<(), GitError> {
+        let path = plain_argument_path(path)?;
         let args: Vec<OsString> = vec![
             "worktree".into(),
             "remove".into(),
@@ -971,6 +1224,121 @@ impl Git {
         }
         Ok(())
     }
+
+    /// Every registered worktree and the branch it has checked out, if any.
+    ///
+    /// `git worktree list --porcelain` writes one `worktree <path>` line per entry, then a
+    /// `branch <ref>` line for an attached checkout and nothing for a detached one. The parser
+    /// keeps the raw path; callers compare it with their own path.
+    pub(super) fn worktrees(&self) -> Result<Vec<WorktreeEntry>, GitError> {
+        // `-z` first arrived in Git 2.36. Older Git is asked without it, and its C-quoted
+        // paths are decoded here.
+        let nul = self.version >= Version(2, 36, 0);
+        let text = self.text(if nul {
+            &["worktree", "list", "--porcelain", "-z"][..]
+        } else {
+            &["worktree", "list", "--porcelain"][..]
+        })?;
+        Ok(parse_worktrees(&text, nul))
+    }
+}
+
+/// Read `git worktree list --porcelain` output. `nul` is its `-z` form: records are separated
+/// by NUL, so paths are literal; otherwise each record is a group of lines and Git C-quotes a
+/// path that needs it.
+fn parse_worktrees(text: &str, nul: bool) -> Vec<WorktreeEntry> {
+    let mut entries = Vec::new();
+    let mut current: Option<WorktreeEntry> = None;
+    let fields: Vec<&str> = if nul { text.split('\0').collect() } else { text.lines().collect() };
+    for field in fields {
+        if field.is_empty() {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            continue;
+        }
+        if let Some(path) = field.strip_prefix("worktree ") {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            let path = if nul {
+                PathBuf::from(path)
+            } else {
+                let Some(path) = decode_git_path(path) else { continue };
+                PathBuf::from(path)
+            };
+            // A registered checkout is shown and removed through Git; keep the ordinary
+            // spelling rather than the `\\?\` form a person's shell does not show.
+            let path = crate::path::plain_path(&path).unwrap_or(path);
+            current = Some(WorktreeEntry { path, branch: None });
+        } else if let Some(branch) = field.strip_prefix("branch ")
+            && let Some(entry) = current.as_mut()
+        {
+            entry.branch = Some(branch.to_string());
+        }
+    }
+    if let Some(entry) = current.take() {
+        entries.push(entry);
+    }
+    entries
+}
+
+/// A path from a non-`-z` `git worktree list --porcelain` record. Git C-quotes a path that
+/// contains a quote, a backslash, a control character or non-ASCII bytes; an unquoted path is
+/// literal. Decoding leaves the path as Git's bytes, not its display spelling.
+fn decode_git_path(text: &str) -> Option<String> {
+    let Some(quoted) = text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
+        return if text.starts_with('"') { None } else { Some(text.to_string()) };
+    };
+    let bytes = quoted.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let &escaped = bytes.get(i)?;
+        i += 1;
+        match escaped {
+            b'\\' => out.push(b'\\'),
+            b'"' => out.push(b'"'),
+            b'n' => out.push(b'\n'),
+            b't' => out.push(b'\t'),
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0c),
+            b'r' => out.push(b'\r'),
+            b'v' => out.push(0x0b),
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                let mut digits = 1;
+                while digits < 3 {
+                    let Some(&next) = bytes.get(i) else { break };
+                    if !(b'0'..=b'7').contains(&next) {
+                        break;
+                    }
+                    value = value * 8 + u32::from(next - b'0');
+                    i += 1;
+                    digits += 1;
+                }
+                let Ok(byte) = u8::try_from(value) else { return None };
+                out.push(byte);
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// One registered worktree, from [`Git::worktrees`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WorktreeEntry {
+    pub path: PathBuf,
+    /// The checked-out branch reference, absent for a detached worktree.
+    pub branch: Option<String>,
 }
 
 fn definition_io(error: std::io::Error) -> GitError {
@@ -999,9 +1367,38 @@ fn run_definition_protocol(
     expect("commit: ok").map_err(PossiblyCommitted)
 }
 
+// Git commands spawned by the current thread, used by tests that bound an operation's cost.
+// Compiled only for the crate's unit tests and the `test-support` feature; an ordinary build
+// has no counter, no public test API and no per-spawn work.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static GIT_SPAWN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of Git commands this thread spawned since the last reset.
+#[cfg(any(test, feature = "test-support"))]
+pub fn git_spawn_count() -> usize {
+    GIT_SPAWN_COUNT.with(std::cell::Cell::get)
+}
+
+/// Reset this thread's Git command counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_git_spawn_count() {
+    GIT_SPAWN_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn count_git_spawn() {
+    GIT_SPAWN_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn count_git_spawn() {}
+
 /// The installed Git version.
 pub fn version() -> Result<Version, GitError> {
-    let output = Command::new("git")
+    count_git_spawn();
+    let output = crate::path::git_program()
         .arg("version")
         .env_remove("GIT_DIR")
         .env_remove("GIT_COMMON_DIR")
@@ -1026,13 +1423,23 @@ pub fn version() -> Result<Version, GitError> {
     Ok(Version(major, minor, patch))
 }
 
+/// A path that becomes a Git argument, in the ordinary spelling. It need not exist yet (a new
+/// worktree's folder), so it is not canonicalized.
+fn plain_argument_path(path: &Path) -> Result<PathBuf, GitError> {
+    crate::path::plain_path(path).map_err(|error| GitError::Repository(error.to_string()))
+}
+
+/// A resolved directory in the ordinary spelling: Git for Windows refuses an index lock below a
+/// verbatim path, so no path that later becomes a command argument or environment value keeps
+/// the prefix.
 fn canonical(path: &Path) -> Result<PathBuf, GitError> {
-    std::fs::canonicalize(path).map_err(|error| {
+    let real = std::fs::canonicalize(path).map_err(|error| {
         GitError::Repository(format!(
             "`{}` is not a readable directory: {error}",
             path.display()
         ))
-    })
+    })?;
+    crate::path::plain_path(&real).map_err(|error| GitError::Repository(error.to_string()))
 }
 
 fn run_checked<S: AsRef<OsStr>>(
@@ -1054,12 +1461,13 @@ fn run_git_with<S: AsRef<OsStr>>(
     index: Option<&Path>,
     exact_local_objects: bool,
 ) -> Result<Output, GitError> {
-    let mut command = git_command(directory, index, exact_local_objects);
+    let mut command = git_command(directory, index, exact_local_objects)?;
     command.args(args);
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    count_git_spawn();
     let mut child = command
         .spawn()
         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
@@ -1080,7 +1488,7 @@ fn run_git_with<S: AsRef<OsStr>>(
 fn bounded_history_output<S: AsRef<OsStr>>(
     directory: &Path, args: &[S], cap: usize, until: Instant,
 ) -> Result<Output, GitError> {
-    let mut command = git_command(directory, None, true);
+    let mut command = git_command(directory, None, true)?;
     command
         // Do not invoke signature verification, transport helpers (even on old Git),
         // or use grafts/commit graphs in place of the recorded parent objects.
@@ -1102,11 +1510,25 @@ fn bounded_history_output<S: AsRef<OsStr>>(
     capture_history_output(&mut command, cap, until)
 }
 
-fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
-    let mut command = Command::new("git");
-    command
-        .current_dir(directory)
-        .args(["-c", "core.quotepath=false", "--no-pager"]);
+/// A private temporary index path in the ordinary spelling. `GIT_INDEX_FILE` with a `\\?\`
+/// prefix makes Git for Windows fail to create the index lock, so the path is made plain here as
+/// the last step before it becomes an environment value.
+fn temporary_index_file(directory: &Path) -> Result<PathBuf, GitError> {
+    let directory = crate::path::plain_path(directory)
+        .map_err(|error| GitError::Repository(error.to_string()))?;
+    Ok(directory.join(format!("{}.index", crate::work_items::format::new_id())))
+}
+
+/// Every Git spawn that has a working directory starts here (the version probe has none). Paths
+/// are plain (never `\\?\`), because Git for Windows refuses to create an index lock below a
+/// verbatim index path. A project whose absolute path is longer than Windows `MAX_PATH` therefore
+/// needs Windows long-path support enabled
+/// (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`); this layer never adds
+/// the verbatim prefix back itself.
+fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Result<Command, GitError> {
+    let mut command = crate::path::git_command_in(directory)
+        .map_err(|error| GitError::Repository(error.to_string()))?;
+    command.args(["-c", "core.quotepath=false", "--no-pager"]);
     if exact_local_objects {
         command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
     }
@@ -1117,10 +1539,80 @@ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool
         .env_remove("GIT_INDEX_FILE")
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(test)]
+    if let Some(global) = test_global_config() {
+        // Adoption unit tests are hermetic: a developer's global Git configuration (hooks,
+        // filters, signing) must not change what a record does. The repository-local config is
+        // still read, so the tests' identities and fixtures work. A child that deliberately
+        // tests global configuration opts out with this variable.
+        command
+            .env("GIT_CONFIG_GLOBAL", global)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    command
+    Ok(command)
+}
+
+#[cfg(test)]
+fn test_global_config() -> Option<&'static Path> {
+    use std::sync::OnceLock;
+    static CONFIG: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            if std::env::var_os("INTCAD_TEST_GIT_KEEP_GLOBAL").is_some() {
+                return None;
+            }
+            Some(std::path::PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" }))
+        })
+        .as_deref()
+}
+
+/// Whether Windows metadata describes a reparse point (junction or other link). Kept as a pure
+/// attribute predicate so the Windows rule is unit-testable without creating a junction.
+#[cfg(windows)]
+fn is_reparse_attributes(attributes: u32) -> bool {
+    attributes & 0x0000_0400 != 0
+}
+
+#[cfg(windows)]
+pub(super) fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    is_reparse_attributes(metadata.file_attributes())
+}
+
+#[cfg(not(windows))]
+pub(super) fn metadata_is_reparse(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+pub(crate) fn ensure_private_directory(path: &Path) -> Result<(), GitError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata_is_reparse(&metadata) => {
+            Err(GitError::Repository(format!(
+                "the Work Items state path `{}` is a symlink or reparse point; refusing to write through it",
+                path.display()
+            )))
+        }
+        Ok(metadata) if !metadata.is_dir() => Err(GitError::Repository(format!(
+            "the Work Items state path `{}` is not a directory",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(path).map_err(|error| {
+                GitError::Repository(format!(
+                    "could not make Work Items state at `{}`: {error}",
+                    path.display()
+                ))
+            })
+        }
+        Err(error) => Err(GitError::Repository(format!(
+            "could not inspect the Work Items state path `{}`: {error}",
+            path.display()
+        ))),
+    }
 }
 
 /// The design a `safe_write::temp_beside` name belongs to:
@@ -1144,6 +1636,99 @@ fn engine_temp_design(path: &Path, name: &str) -> Option<PathBuf> {
     (!design.is_empty()).then(|| path.with_file_name(design))
 }
 
+/// One effective Git configuration entry together with the scope Git reported for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConfigEntry {
+    pub(super) scope: String,
+    pub(super) key: String,
+    pub(super) value: String,
+}
+
+impl ConfigEntry {
+    /// A refusal sentence that names both the key and its scope.
+    pub(super) fn refusal(&self) -> String {
+        format!(
+            "this repository's {} Git configuration defines `{}`; Work Items will not run it",
+            self.scope, self.key
+        )
+    }
+
+    /// A compact entry for callers that already build their own refusal sentence.
+    pub(super) fn summary(&self) -> String {
+        format!("{} {}={}", self.scope, self.key, self.value)
+    }
+}
+
+/// Run `git config --show-scope --includes --null --get-regexp` in `directory` and keep only
+/// entries in scopes the repository controls. `SYSTEM`, `GLOBAL` and `COMMAND` configuration
+/// belongs to the person running Git, exactly as Git itself treats it; anything else, including a
+/// scope this version of Git has not taught us, is content the repository can supply.
+///
+/// The `--null` format is required because both a quoted subsection (which may contain a space)
+/// and a value may contain arbitrary text, including a newline. An include path that is a FIFO
+/// can still block this probe; that is an availability edge, never a trust boundary.
+pub(super) fn untrusted_configuration(
+    directory: &Path,
+    pattern: &str,
+) -> Result<Vec<ConfigEntry>, GitError> {
+    let mut command = git_command(directory, None, false)?;
+    command.args(["config", "--show-scope", "--includes", "--null", "--get-regexp", pattern]);
+    let output = command
+        .output()
+        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
+    match output.status.code() {
+        Some(0) => parse_untrusted_config(&output.stdout),
+        Some(1) => Ok(Vec::new()),
+        _ => Err(git_failed(
+            format!("config --show-scope --includes --null --get-regexp {pattern}"),
+            &output,
+        )),
+    }
+}
+
+/// Parse the NUL-delimited `git config --show-scope --null --get-regexp` output.
+///
+/// Each entry is `<scope>\0<key>\n<value>\0`; a key without a value is `<scope>\0<key>\0`, and an
+/// empty value keeps the newline (`<scope>\0<key>\n\0`). Splitting on the first newline after the
+/// NUL keeps spaces in quoted subsections and newlines inside values unambiguous. Pure so the
+/// scope rule is testable without a child process: entries from `system`, `global` and `command`
+/// are trusted; `local`, `worktree` and unknown scopes are not.
+fn parse_untrusted_config(stdout: &[u8]) -> Result<Vec<ConfigEntry>, GitError> {
+    let invalid = || GitError::Repository("could not parse the Git configuration listing".into());
+    let mut chunks = stdout.split(|byte| *byte == 0).peekable();
+    let mut found = Vec::new();
+    while let Some(scope) = chunks.next() {
+        if scope.is_empty() && chunks.peek().is_none() {
+            break;
+        }
+        let Some(rest) = chunks.next() else {
+            return Err(invalid());
+        };
+        if scope.is_empty() || rest.is_empty() {
+            return Err(invalid());
+        }
+        let (key, value) = match rest.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, &[][..]),
+        };
+        let scope = std::str::from_utf8(scope).map_err(|_| invalid())?;
+        let key = std::str::from_utf8(key).map_err(|_| invalid())?;
+        let value = std::str::from_utf8(value).map_err(|_| invalid())?;
+        if key.is_empty() {
+            return Err(invalid());
+        }
+        if matches!(scope, "system" | "global" | "command") {
+            continue;
+        }
+        found.push(ConfigEntry {
+            scope: scope.to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+        });
+    }
+    Ok(found)
+}
+
 fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
     GitError::Failed {
         command: command.into(),
@@ -1164,8 +1749,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worktree_paths_with_newlines_are_read_literally() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let other = root.parent().unwrap().join(format!(
+            "line\nbreak-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        git.text(&["worktree", "add", "--quiet", "--detach", other.to_str().unwrap(), "HEAD"]).unwrap();
+        let entries = git.worktrees().unwrap();
+        assert!(entries.iter().any(|entry| entry.path == other), "{entries:?}");
+        let _ = git.text(&["worktree", "remove", "--force", other.to_str().unwrap()]);
+        let _ = std::fs::remove_dir_all(&other);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn old_git_worktree_list_decodes_a_c_quoted_path() {
+        let text = "worktree \"/tmp/quoted-\\\"-back\\\\slash\\nline-\\303\\251\"\nHEAD abc\nbranch refs/heads/main\n\n";
+        let entries = parse_worktrees(text, false);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].path, PathBuf::from("/tmp/quoted-\"-back\\slash\nline-é"));
+        assert_eq!(entries[0].branch.as_deref(), Some("refs/heads/main"));
+    }
+
+    #[test]
+    fn malformed_quoted_worktree_paths_are_skipped() {
+        for path in ["\"unterminated", "\"bad-\\q\"", "\"bad-\\377\""] {
+            let text = format!("worktree {path}\nHEAD abc\n\n");
+            assert!(parse_worktrees(&text, false).is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn old_git_worktree_list_takes_an_unquoted_path_literally() {
+        let text = "worktree /tmp/plain path\nHEAD abc\ndetached\n\n";
+        let entries = parse_worktrees(text, false);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].path, PathBuf::from("/tmp/plain path"));
+        assert_eq!(entries[0].branch, None);
+    }
+
+    #[test]
+    fn a_temporary_index_built_from_a_verbatim_path_is_plain() {
+        let path = temporary_index_file(Path::new(
+            r"\\?\C:\Users\intcad\wi99\Bracket\.git\intcad-work-items\tmp",
+        ))
+        .unwrap();
+        let text = path.to_string_lossy();
+        assert!(!text.starts_with(r"\\?\"), "GIT_INDEX_FILE must not keep the verbatim prefix: {text}");
+        assert!(
+            text.starts_with(r"C:\Users\intcad\wi99\Bracket\.git\intcad-work-items\tmp"),
+            "{text}"
+        );
+        assert!(text.ends_with(".index"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_attribute_predicate_matches_the_file_attribute_flag() {
+        assert!(is_reparse_attributes(0x0000_0400));
+        assert!(!is_reparse_attributes(0));
+        assert!(is_reparse_attributes(0x0000_0400 | 0x10));
+    }
+
+    #[test]
+    fn deleting_a_symbolic_ref_never_deletes_its_target() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let main = git.resolve("HEAD").unwrap();
+        git.text(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]).unwrap();
+        git.delete_ref_expected("refs/heads/alias", &main).unwrap();
+        assert_eq!(git.resolve("refs/heads/main").unwrap(), main, "the symbolic ref's target stays");
+        assert!(git.ref_target("refs/heads/alias").unwrap().is_none(), "the symbolic ref itself was removed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     #[cfg(any(unix, windows))]
     #[ignore = "subprocess fixture for the bounded history pipe"]
+    #[allow(clippy::zombie_processes)] // the descendant outlives its parent on purpose
     fn history_pipe_child_fixture() {
         let Ok(role) = std::env::var("INTCAD_TEST_HISTORY_PIPE") else { return };
         let path = std::env::var_os("INTCAD_TEST_HISTORY_PIPE_PATH").unwrap();
@@ -1214,7 +1878,18 @@ mod tests {
 
     #[test]
     fn installed_git_is_recent_enough() {
-        assert!(version().unwrap() >= Version(2, 20, 0));
+        require_version(version().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn work_items_requires_git_2_26_with_a_clear_message() {
+        let error = require_version(Version(2, 25, 9)).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
+        );
+        assert_eq!(require_version(Version(2, 26, 0)).unwrap(), Version(2, 26, 0));
+        assert!(require_version(Version(2, 26, 0)).is_ok());
     }
 
     #[test]
@@ -1309,7 +1984,7 @@ mod tests {
         let base = git.resolve("HEAD").unwrap();
         let name = "refs/heads/task/ack";
         let script = format!("start\nverify HEAD {base}\ncreate {name} {base}\nprepare\n");
-        let mut child = git_command(&root, None, true).args(["update-ref", "--stdin"])
+        let mut child = git_command(&root, None, true).unwrap().args(["update-ref", "--stdin"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut output = DropCommitAck { inner: BufReader::new(child.stdout.take().unwrap()), lines: 0 };
@@ -1428,5 +2103,181 @@ mod tests {
             .expect("rename is reported");
         assert_eq!(renamed.path, "b file.txt");
         assert_eq!(renamed.original.as_deref(), Some("a file.txt"));
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_local_filter() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.guard.clean", "cat"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.guard.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_filter_in_a_local_include() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let included = root.join("included.gitconfig");
+        std::fs::write(&included, b"[filter \"included\"]\n\tclean = cat\n").unwrap();
+        git.text(&["config", "--local", "include.path", included.to_str().unwrap()]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.included.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_configuration_refuses_a_worktree_filter() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "extensions.worktreeConfig", "true"]).unwrap();
+        git.text(&["config", "--worktree", "filter.worktree.clean", "cat"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.worktree.clean")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_configuration_reads_spaced_subsections_and_multiline_values() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        git.text(&["config", "--local", "filter.my lfs.clean", "cat"]).unwrap();
+        git.text(&["config", "--local", "filter.multiline.clean", "line one\nline two"]).unwrap();
+        let found = git.unsafe_configuration().unwrap();
+        assert!(
+            found.iter().any(|entry| entry.contains("filter.my lfs.clean")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|entry| entry.contains("line one\nline two")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_config_parser_trusts_user_scopes_and_refuses_repository_scopes() {
+        let entries = parse_untrusted_config(
+            b"system\0filter.lfs.clean\ngit-lfs clean -- %f\0\
+              global\0filter.lfs.smudge\ngit-lfs smudge -- %f\0\
+              command\0filter.lfs.process\ngit-lfs filter-process\0\
+              local\0filter.local.clean\ncat\0\
+              worktree\0core.fsmonitor\ntrue\0\
+              submodule\0filter.unknown.clean\ncat\0",
+        )
+        .unwrap();
+        let scopes: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.scope.as_str(), entry.key.as_str()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("local", "filter.local.clean"),
+                ("worktree", "core.fsmonitor"),
+                ("submodule", "filter.unknown.clean"),
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_config_parser_keeps_spaces_and_newlines_out_of_the_separators() {
+        let entries = parse_untrusted_config(
+            b"local\0filter.my lfs.clean\ncat\0\
+              local\0filter.multi.clean\nline one\nline two\0\
+              local\0filter.bare.clean\0\
+              local\0filter.empty.clean\n\0",
+        )
+        .unwrap();
+        assert_eq!(entries[0].key, "filter.my lfs.clean");
+        assert_eq!(entries[0].value, "cat");
+        assert_eq!(entries[1].key, "filter.multi.clean");
+        assert_eq!(entries[1].value, "line one\nline two");
+        assert_eq!(entries[2].key, "filter.bare.clean");
+        assert_eq!(entries[2].value, "");
+        assert_eq!(entries[3].key, "filter.empty.clean");
+        assert_eq!(entries[3].value, "");
+    }
+
+    #[test]
+    fn scoped_config_parser_rejects_output_it_cannot_read() {
+        assert!(parse_untrusted_config(b"local\0").is_err());
+        assert!(parse_untrusted_config(b"local").is_err());
+        assert!(parse_untrusted_config(b"local\0\0filter.x.clean\ncat\0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_open_refuses_a_git_older_than_2_26() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = crate::work_items::test_support::Temp::new("old-git-floor").keep();
+        let root = parent.join("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let bin = parent.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("git");
+        std::fs::write(
+            &fake,
+            b"#!/bin/sh\nfor arg in \"$@\"; do\n\
+              if [ \"$arg\" = version ]; then echo 'git version 2.25.9'; exit 0; fi\n\
+              if [ \"$arg\" = --show-toplevel ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT\"; exit 0; fi\n\
+              if [ \"$arg\" = --absolute-git-dir ]; then printf '%s\\n' \"$INTCAD_TEST_OLD_GIT_ROOT/.git\"; exit 0; fi\n\
+              done\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outcome_path = parent.join("outcome.json");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "work_items::git::tests::old_git_floor_child",
+            ])
+            .env("PATH", path)
+            .env("INTCAD_TEST_OLD_GIT_ROOT", &root)
+            .env("INTCAD_TEST_OLD_GIT_OUTCOME", &outcome_path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&outcome_path).unwrap()).unwrap();
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(
+            value["error"].as_str().unwrap(),
+            "Work Items needs Git 2.26 or later; this computer has Git 2.25.9"
+        );
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "launched by git_open_refuses_a_git_older_than_2_26"]
+    fn old_git_floor_child() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("INTCAD_TEST_OLD_GIT_ROOT").unwrap(),
+        );
+        let outcome_path = std::path::PathBuf::from(
+            std::env::var_os("INTCAD_TEST_OLD_GIT_OUTCOME").unwrap(),
+        );
+        let value = match Git::open(&root) {
+            Ok(_) => serde_json::json!({"ok": true}),
+            Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+        };
+        std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
 }

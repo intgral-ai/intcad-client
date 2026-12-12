@@ -126,6 +126,14 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
                     | "work_item.revert"
                     | "work_item.restore"
                     | "work_item.recover"
+                    | "work_item.confirm_requirement"
+                    | "work_item.link_requirement"
+                    | "work_item.carry_requirement"
+                    | "work_item.open_decision"
+                    | "work_item.choose_decision"
+                    | "work_item.set_delivery_target"
+                    | "work_item.close_goal"
+                    | "work_item.deliver_goal"
             )
         })
     }

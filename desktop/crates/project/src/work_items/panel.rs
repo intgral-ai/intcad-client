@@ -1,22 +1,30 @@
 //! Local snapshots and native actions for the existing Tickets view.
 
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}};
+use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}, time::{Duration, Instant}};
 
 use serde::Serialize;
 
 use crate::project::tickets::{Host, MAX_COMMENT};
 
-use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
-use super::panel_compare::{Branch, Comparison, contributions};
+use super::{Discovery, Event, IntegrationError, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
+use super::contribution::{
+    self, ContributionCopy, ContributionError, ContributionPlan, ContributionPlanJob,
+    ContributionPlanRequest, ContributionStartJob, ContributionStartRequest, ContributionStarted,
+};
+use super::panel_compare::{Branch, Comparison, Contribution, ContributionCache, DeliveryTarget, cached_contribution, contribution_uuid, contributions};
 use super::panel_definition::{self, Request as DefinitionRequest};
 use super::panel_goal;
 use super::panel_history_change as delivery_change;
 use super::panel_history_snapshot as delivery_snapshot;
 use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
-pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+pub use super::panel_definition::{
+    AddVolumeRequirement, CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin,
+    DefinitionReceipt, DefinitionResult, EditDefinition, RequirementReceipt, RequirementResult,
+    VolumeRequirement,
+};
 pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
 pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
-pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
+pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
 pub use super::panel_history_change::{
     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
@@ -32,6 +40,31 @@ pub use super::panel_history_snapshot::{
     DeliverySnapshotView,
 };
 
+/// A comparison, publication or delivery refusal with its typed identity flag.
+#[derive(Clone, Debug)]
+pub struct ComparisonFailure {
+    pub error: String,
+    pub identity: bool,
+}
+
+impl ComparisonFailure {
+    pub fn message(error: impl Into<String>) -> Self {
+        Self { error: error.into(), identity: false }
+    }
+
+    fn from_string(error: String) -> Self {
+        Self { error, identity: false }
+    }
+
+    pub fn from_integration(error: IntegrationError) -> Self {
+        Self { identity: error.is_identity(), error: error.to_string() }
+    }
+
+    pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
+        Self { identity: error.is_identity(), error: error.to_string() }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -39,13 +72,34 @@ pub struct Snapshot {
     items: Vec<Row>,
     detail: Option<Detail>,
     error: Option<String>,
+    /// The repository exists but has no commit yet: its Work Items baseline is missing.
+    baseline_missing: bool,
     create_base: Option<DefinitionPin>,
     definition_admission_error: Option<String>,
     definition_receipt: Option<DefinitionReceipt>,
+    requirement_receipt: Option<RequirementReceipt>,
     comment: Option<CommentReply>,
     comparison: Option<Comparison>,
     comparison_error: Option<String>,
+    /// Typed companion of `comparison_error`; true only for Git's missing identity refusal.
+    comparison_identity: bool,
     history: Option<HistoryView>,
+    /// The copy this window has open, independent of the selected Work Item.
+    checkout: Option<Checkout>,
+}
+
+/// The open copy's Git checkout, so the page can say which copy is being edited.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkout {
+    root: String,
+    branch: Option<String>,
+    head: String,
+    kind: &'static str,
+    item: Option<String>,
+    key: Option<String>,
+    contribution: Option<String>,
+    label: Option<String>,
 }
 
 /// The correlation tuple shared by a snapshot and its detached worker.
@@ -215,7 +269,11 @@ enum CommentResult {
     Recorded { commit: String, needs_recovery: bool },
     Uncertain { error: String, #[serde(skip)] publication: CommentPublication },
     Stale,
-    Refused { error: String },
+    Refused {
+        error: String,
+        /// Set only for Git's missing-author-identity refusal; the page offers the one form.
+        identity: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -254,11 +312,19 @@ struct Detail {
     definition: Option<Item>,
     #[serde(rename = "editTarget")]
     edit_target: Option<DefinitionPin>,
+    #[serde(rename = "requirementModels")]
+    requirement_models: Vec<String>,
+    /// Why this goal cannot take a volume requirement in this release, when closure would not
+    /// accept one. The page hides Add and says this instead of offering a refused step.
+    #[serde(rename = "requirementError")]
+    requirement_error: Option<String>,
+    #[serde(rename = "volumeRequirement")]
+    volume_requirement: Option<VolumeRequirement>,
     events: Vec<Event>,
     locations: Vec<Location>,
-    contributions: Vec<Branch>,
+    contributions: Vec<Contribution>,
     #[serde(rename = "deliveryTargets")]
-    delivery_targets: Vec<Branch>,
+    delivery_targets: Vec<DeliveryTarget>,
     #[serde(rename = "historyTargets")]
     history_targets: HistoryTargets,
     error: Option<String>,
@@ -277,6 +343,7 @@ pub struct Panel {
     comment_receipts: VecDeque<CommentReply>,
     uncertain_items: BTreeMap<String, CommentReply>,
     definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
+    requirement_receipts: BTreeMap<String, ([u8; 32], RequirementReceipt)>,
     pending_goal: Option<panel_goal::Request>,
     pending_goal_confirmation: Option<panel_goal::Request>,
     goal_review: Option<panel_goal::Review>,
@@ -289,6 +356,36 @@ pub struct Panel {
     delivery_snapshot: delivery_snapshot::SnapshotState,
     delivery_results: VecDeque<RecordedDeliveryResult>,
     delivery_result: delivery_snapshot::ResultState,
+    pending_contribution_plan: Option<ContributionPlanRequest>,
+    pending_contribution_start: Option<ContributionStartRequest>,
+    started_contribution: Option<StartedContribution>,
+    /// Labels and authors by `(reference, tip)`, so rows and the open-copy header do not run Git
+    /// again on every snapshot refresh.
+    contribution_cache: ContributionCache,
+}
+
+/// A started copy this checkout may open in a new window.
+#[derive(Clone)]
+pub(crate) struct StartedContribution {
+    context: String,
+    item: String,
+    request: String,
+    started: ContributionStarted,
+}
+
+/// Why a contribution plan or start was not accepted.
+#[derive(Debug)]
+pub enum ContributionPlanOutcome {
+    Ready(ContributionPlan),
+    Stale,
+    Refused { error: String, identity: bool },
+}
+
+#[derive(Debug)]
+pub enum ContributionStartOutcome {
+    Started { request: String, started: ContributionStarted },
+    Stale,
+    Refused { error: String, identity: bool },
 }
 
 // Do not evict a request that may be redelivered with the same checkout context.
@@ -508,6 +605,14 @@ impl Panel {
     ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
         use delivery_change::refused;
         let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let work_actor = crate::work_items::actor::actor(host)
+            .map_err(|_| refused("sign in to review or confirm a delivery change"))?;
+        let change = match &operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&work_actor, &change)
+            .map_err(|refusal| refused(refusal.to_string()))?;
         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
             .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
@@ -520,6 +625,7 @@ impl Panel {
         }
         let request = delivery_change::Request {
             id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
+            trailers: work_actor.trailers(),
             item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
             commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
             receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
@@ -609,7 +715,7 @@ impl Panel {
     fn record_delivery_outcome(
         &mut self, request: &delivery_change::Request, outcome: &DeliveryChangeOutcome,
     ) {
-        if let DeliveryChangeOutcome::Recorded { target, commit } = outcome {
+        if let DeliveryChangeOutcome::Recorded { target, commit, .. } = outcome {
             self.retain_delivery_result(request, target, commit);
         }
     }
@@ -656,6 +762,14 @@ impl Panel {
         if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
             return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
         }
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| delivery_change::refused("sign in to review or confirm a delivery change"))?;
+        let change = match &request.operation {
+            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
+            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
+        };
+        super::policy::authorize(&actor, &change)
+            .map_err(|refusal| delivery_change::refused(refusal.to_string()))?;
         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
                 && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
@@ -685,7 +799,8 @@ impl Panel {
         }
         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
         let request = panel_goal::Request {
-            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
+            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(),
+            actor: actor.label(), trailers: actor.trailers(),
         };
         let job = GoalReviewJob::new(git, request.clone());
         self.goal_review = None;
@@ -702,7 +817,7 @@ impl Panel {
         let request = self.pending_goal.take().expect("matched pending goal review");
         let detail = self.goal_detail(&request.context, &request.item)?;
         let reference = WorkItems::task_ref_for(&request.item);
-        if goal_actor(host)? != request.actor
+        if !goal_actor(host).is_ok_and(|actor| actor.label() == request.actor)
             || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
         {
             return Err("the signed-in account or displayed goal changed; start a new review".into());
@@ -728,17 +843,20 @@ impl Panel {
         if review.view.tip != tip || review.view.tree != tree {
             return Err(GoalPublication::Stale);
         }
-        match goal_actor(host) {
-            Ok(actor) if actor == review.view.actor => {}
+        let actor = match goal_actor(host) {
+            Ok(actor) if actor.label() == review.view.actor => actor,
             _ => return Err(refused("the signed-in account changed; start a new goal review")),
-        }
+        };
         if !review.view.can_confirm {
             return Err(refused("the reviewed goal does not have a supported passing check"));
         }
+        super::policy::authorize(&actor, &super::policy::Change::NativeGoalClosure)
+            .map_err(|refusal| refused(refusal.to_string()))?;
         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
         let request = panel_goal::Request {
             id: review.view.id.clone(), context: context.into(), item: item.into(),
-            tip: tip.into(), actor: review.view.actor.clone(),
+            tip: tip.into(), actor: actor.label(),
+            trailers: actor.trailers(),
         };
         let job = GoalConfirmJob::new(store.git(), request.clone(), review);
         self.pending_goal_confirmation = Some(request);
@@ -769,7 +887,7 @@ impl Panel {
         if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
             return GoalPublication::Stale;
         }
-        if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
+        if !goal_actor(host).is_ok_and(|actor| actor.label() == request.actor) {
             return refused("the signed-in account changed; start a new goal review");
         }
         let Some(store) = &self.store else { return refused("the local project is unavailable") };
@@ -801,6 +919,223 @@ impl Panel {
             .and_then(|view| view.detail.as_ref()).filter(|detail| detail.id == item)
             .filter(|detail| detail.error.is_none() && detail.definition.as_ref().is_some_and(|definition| definition.kind == "goal"))
             .ok_or_else(|| "open the local goal in this checkout without a comparison or competing definition".into())
+    }
+
+    /// Native signed-in Tickets only. Propose a contribution copy for the selected item. Nothing
+    /// is written; the worker reads Git and the filesystem. `directory` is the folder the page
+    /// typed (or empty/`None` for the proposed default), and the plan validates exactly that.
+    pub fn begin_contribution_plan(
+        &mut self,
+        host: &Host,
+        context: &str,
+        item: &str,
+        label: &str,
+        directory: Option<&str>,
+        request: &str,
+    ) -> Result<ContributionPlanJob, String> {
+        contribution_actor(host)?;
+        contribution_request_id(request)?;
+        format::safe_id(item).map_err(|error| error.to_string())?;
+        let detail = self.contribution_detail(context, item)?;
+        let reference = WorkItems::task_ref_for(item);
+        if !detail.locations.iter().any(|location| {
+            location.reference == reference && location.error.is_none()
+        }) {
+            return Err("choose an item with a readable local task branch".into());
+        }
+        if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+            return Err("a contribution is already being planned or started".into());
+        }
+        let label = contribution_default_label(host, label)?;
+        let directory = directory.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone().exact_local_objects();
+        let request = ContributionPlanRequest {
+            request: request.into(),
+            context: context.into(),
+            item: item.into(),
+            label,
+            directory,
+        };
+        self.pending_contribution_plan = Some(request.clone());
+        Ok(ContributionPlanJob::new(git, request))
+    }
+
+    /// Accept a plan only while the same item and checkout are current.
+    pub fn complete_contribution_plan(
+        &mut self,
+        completion: contribution::ContributionPlanCompletion,
+    ) -> ContributionPlanOutcome {
+        if self.pending_contribution_plan.as_ref() != Some(&completion.request) {
+            return ContributionPlanOutcome::Stale;
+        }
+        self.pending_contribution_plan = None;
+        if self.contribution_detail(&completion.request.context, &completion.request.item).is_err() {
+            return ContributionPlanOutcome::Stale;
+        }
+        match completion.result {
+            Ok(plan) => ContributionPlanOutcome::Ready(plan),
+            Err(ContributionError::Stale(_)) => ContributionPlanOutcome::Stale,
+            Err(error) => ContributionPlanOutcome::Refused {
+                identity: error.is_identity(),
+                error: error.to_string(),
+            },
+        }
+    }
+
+    /// Start a contribution from the copy the person saw. The worker writes the branch and the
+    /// worktree; the native owner accepts the result only while the displayed task tip is current.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_contribution_start(
+        &mut self,
+        host: &Host,
+        context: &str,
+        item: &str,
+        label: &str,
+        directory: &str,
+        task_tip: &str,
+        request: &str,
+    ) -> Result<ContributionStartJob, String> {
+        contribution_actor(host)?;
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| "sign in to start a contribution".to_string())?;
+        contribution_request_id(request)?;
+        format::safe_id(item).map_err(|error| error.to_string())?;
+        let detail = self.contribution_detail(context, item)?;
+        let reference = WorkItems::task_ref_for(item);
+        if !detail.locations.iter().any(|location| {
+            location.reference == reference
+                && location.tip == task_tip
+                && location.error.is_none()
+        }) {
+            return Err("the Work Item task branch changed; refresh Tickets before starting a contribution".into());
+        }
+        if directory.is_empty() {
+            return Err("choose a folder for the contribution".into());
+        }
+        if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+            return Err("a contribution is already being planned or started".into());
+        }
+        let label = contribution_default_label(host, label)?;
+        super::policy::authorize(
+            &actor,
+            &super::policy::Change::StartContribution { label: &label },
+        )
+        .map_err(|refusal| refusal.to_string())?;
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+        let request = ContributionStartRequest {
+            request: request.into(),
+            context: context.into(),
+            item: item.into(),
+            label,
+            directory: directory.into(),
+            task_tip: task_tip.into(),
+            actor,
+        };
+        self.pending_contribution_start = Some(request.clone());
+        Ok(ContributionStartJob::new(git, request))
+    }
+
+    /// Observe the live checkout and account before accepting a start receipt.
+    pub fn complete_contribution_start(
+        &mut self,
+        completion: contribution::ContributionStartCompletion,
+    ) -> ContributionStartOutcome {
+        if self.pending_contribution_start.as_ref() != Some(&completion.request) {
+            return ContributionStartOutcome::Stale;
+        }
+        self.pending_contribution_start = None;
+        let request = &completion.request;
+        if self.contribution_detail(&request.context, &request.item).is_err() {
+            return ContributionStartOutcome::Stale;
+        }
+        match completion.result {
+            Ok(started) => {
+                self.started_contribution = Some(StartedContribution {
+                    context: request.context.clone(),
+                    item: request.item.clone(),
+                    request: request.request.clone(),
+                    started: started.clone(),
+                });
+                ContributionStartOutcome::Started { request: request.request.clone(), started }
+            }
+            Err(ContributionError::Stale(_)) => ContributionStartOutcome::Stale,
+            Err(error) => ContributionStartOutcome::Refused {
+                identity: error.is_identity(),
+                error: error.to_string(),
+            },
+        }
+    }
+
+    /// The exact design a just-started contribution may open. The page names a request, never a
+    /// path.
+    pub fn contribution_design(
+        &self,
+        context: &str,
+        item: &str,
+        request: &str,
+    ) -> Result<ContributionStarted, String> {
+        self.started_contribution.as_ref().filter(|started| {
+            started.context == context && started.item == item && started.request == request
+        }).map(|started| started.started.clone())
+            .ok_or_else(|| "the contribution result is no longer current; start again".into())
+    }
+
+    /// The exact checkout a listed contribution row may open. The page names a branch, never a
+    /// path: the branch must be a current row and Git must register a worktree for it whose
+    /// folder and design are real.
+    pub fn contribution_copy(
+        &self,
+        context: &str,
+        item: &str,
+        reference: &str,
+    ) -> Result<ContributionCopy, String> {
+        let detail = self.contribution_detail(context, item)?;
+        if !detail.contributions.iter().any(|row| row.reference == reference) {
+            return Err("choose a listed contribution to open".into());
+        }
+        let prefix = format!("refs/heads/work/{item}/");
+        let Some(uuid) = reference.strip_prefix(&prefix) else {
+            return Err("the contribution branch is not one Work Item contribution".into());
+        };
+        if !contribution_uuid(uuid) {
+            return Err("the contribution branch is not one Work Item contribution".into());
+        }
+        let task = WorkItems::task_ref_for(item);
+        let tip = detail.locations.iter()
+            .find(|location| location.reference == task && location.error.is_none())
+            .map(|location| location.tip.clone())
+            .ok_or("the Work Item has no readable local task branch")?;
+        let store = self.store.as_ref().ok_or("the local project is unavailable")?;
+        contribution::registered_copy(store.git(), reference, &tip)
+            .ok_or_else(|| "the contribution copy is not available on disk; refresh Tickets".into())
+    }
+
+    /// A refresh revokes a pending plan but keeps a started result: its exact branch and design
+    /// stay openable until the checkout changes.
+    pub fn cancel_contribution_plan(&mut self, context: &str) -> bool {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+            return false;
+        }
+        self.pending_contribution_plan = None;
+        true
+    }
+
+    /// Drop a pending or displayed contribution result when its checkout or page is revoked.
+    pub fn cancel_contribution(&mut self, context: &str) -> bool {
+        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+            return false;
+        }
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
+        true
+    }
+
+    fn contribution_detail(&self, context: &str, item: &str) -> Result<&Detail, String> {
+        self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())
+            .and_then(|view| view.detail.as_ref())
+            .filter(|detail| detail.id == item && detail.error.is_none() && detail.definition.is_some())
+            .ok_or_else(|| "open a readable local Work Item before starting a contribution".into())
     }
 
     /// Begin the picker separately so the panel thread does not enumerate refs.
@@ -962,10 +1297,12 @@ impl Panel {
         let detail = view.detail.as_ref().filter(|detail| detail.definition.is_some()).ok_or("open a local Work Item first")?;
         let branch = detail.contributions.iter().find(|branch| branch.reference == source && branch.tip == tip)
             .ok_or("choose a listed local contribution")?;
+        let branch = Branch { reference: branch.reference.clone(), tip: branch.tip.clone() };
         let task = format!("refs/heads/task/{}", detail.id);
         let target = detail.locations.iter().find(|loc| loc.reference == task).ok_or("the item has no local branch")?;
-        let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+        let comparison = Comparison::start(store, &detail.id, &branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
         view.comparison_error = None;
+        view.comparison_identity = false;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -991,6 +1328,7 @@ impl Panel {
         let comparison = Comparison::start(store, &detail.id, &branch, (&destination.reference, &destination.tip), true)
             .map_err(|error| error.to_string())?;
         view.comparison_error = None;
+        view.comparison_identity = false;
         view.comparison = Some(comparison);
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1004,23 +1342,45 @@ impl Panel {
     }
 
     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
-        let actor = comparison_account(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.prepare(&root, actor).map_err(|error| error.to_string())
+        self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error)
+    }
+
+    /// The typed form the native page uses: a missing identity is marked, never parsed from text.
+    pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::Integrate)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .prepare(&root, &actor).map_err(ComparisonFailure::from_integration)
     }
 
     /// Explicit approval from the signed-in native Tickets surface.
     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
-        let actor = comparison_account(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.confirm_delivery(&root, target_tip, tree, actor)
+        self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error)
+    }
+
+    pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::NativeDeliveryConfirm)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .confirm_delivery(&root, target_tip, tree, &actor)
     }
 
     /// Explicit native Tickets action: advance only the unchecked-out local task.
     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
-        comparison_authorized(host)?;
-        let root = self.root.clone().ok_or("the project closed")?;
-        self.active_comparison(context, id)?.publish(&root, shown_commit).map_err(|error| error.to_string())
+        self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error)
+    }
+
+    pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
+        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+        super::policy::authorize(&actor, &super::policy::Change::PublishTask)
+            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+        let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+        self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+            .publish(&root, shown_commit, &actor).map_err(ComparisonFailure::from_integration)
     }
 
     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
@@ -1052,6 +1412,52 @@ impl Panel {
     pub fn comparison_error(&mut self, context: &str, error: Option<String>) {
         if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
             view.comparison_error = error;
+            view.comparison_identity = false;
+        }
+    }
+
+    /// The comparison's target ref when this window's project checkout has it checked out.
+    pub fn comparison_target_checked_out(&self, context: &str, comparison: &str) -> Option<String> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        let comparison = view.comparison.as_ref().filter(|view| view.id == comparison)?;
+        let store = self.store.as_ref()?;
+        crate::work_items::action::current_ref(store.git(), comparison.target_ref())
+            .then(|| comparison.target_ref().to_string())
+    }
+
+    /// Files a completed delivery installed in this window's checked-out target, if any.
+    pub fn delivered_paths_in_window(&self, context: &str, comparison: &str) -> Option<Vec<String>> {
+        let view = self.snapshot.as_ref().filter(|view| view.context == context)?;
+        view.comparison.as_ref().filter(|view| view.id == comparison)?
+            .delivered_paths().map(|paths| paths.to_vec())
+    }
+
+    /// The repository identity was just saved, so a comparison refusal that asked for it no
+    /// longer needs the identity action. Clear it only for the panel's own project and, when
+    /// given, the context whose review is current: the baseline form is not modal and its
+    /// stored root may no longer be the project the panel observes.
+    pub fn clear_comparison_identity(&mut self, root: &Path, context: &str) {
+        let Some(current_root) = self.root.as_deref() else { return };
+        if !super::contribution::same_path(current_root, root) {
+            return;
+        }
+        if let Some(view) = self.snapshot.as_mut().filter(|view| {
+            view.comparison_identity && view.context == context
+        }) {
+            view.comparison_identity = false;
+            view.comparison_error = None;
+        }
+    }
+
+    /// Store a typed comparison refusal; the page reads the identity flag, never the message.
+    pub fn comparison_refused(&mut self, context: &str, failure: Option<ComparisonFailure>) {
+        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
+            let (error, identity) = match failure {
+                Some(failure) => (Some(failure.error), failure.identity),
+                None => (None, false),
+            };
+            view.comparison_error = error;
+            view.comparison_identity = identity;
         }
     }
 
@@ -1088,7 +1494,10 @@ impl Panel {
             request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
         };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
-            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
         match identity {
             Err(error) => receipt.result = DefinitionResult::refused(error),
             Ok((actor, fingerprint)) => {
@@ -1108,8 +1517,8 @@ impl Panel {
                     };
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
-                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
-                            .unwrap_or_else(|error| DefinitionResult::refused(error.to_string())),
+                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, &actor, &draft)
+                            .unwrap_or_else(|error| DefinitionResult::refused_error(&error)),
                         (Some(_), Some(_)) => DefinitionResult::Stale,
                         _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
                     };
@@ -1122,6 +1531,52 @@ impl Panel {
         }
         if let Some(view) = self.snapshot.as_mut() {
             view.definition_receipt = Some(receipt);
+        }
+    }
+
+    /// Add the one typed volume requirement and its goal link under the same
+    /// exclusive-access requirement as create and edit.
+    pub fn submit_requirement(&mut self, host: &Host, context: &str, request: &str, draft: AddVolumeRequirement) {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
+        if request.len() > 128 || format::safe_id(request).is_err() {
+            return;
+        }
+        let mut receipt = RequirementReceipt { request: request.into(), result: RequirementResult::Stale };
+        let identity = panel_definition::actor(host).map_err(str::to_owned)
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
+        match identity {
+            Err(error) => receipt.result = RequirementResult::refused(error),
+            Ok((actor, fingerprint)) => {
+                if let Some((original, cached)) = self.requirement_receipts.get(request) {
+                    if original == &fingerprint {
+                        receipt = cached.clone();
+                    } else {
+                        receipt.result = RequirementResult::refused("this requirement request ID is already in use");
+                    }
+                } else if self.requirement_receipts.len() == MAX_DEFINITION_REQUESTS {
+                    receipt.result = RequirementResult::refused("reopen the project before recording more requirements");
+                } else {
+                    let displayed = view.detail.as_ref().filter(|detail| detail.id == draft.item)
+                        .and_then(|detail| detail.edit_target.as_ref());
+                    receipt.result = match (&self.store, displayed) {
+                        _ if view.comparison.is_some() => RequirementResult::refused("close the open comparison before recording a requirement"),
+                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, &actor, &draft)
+                            .unwrap_or_else(|error| RequirementResult::refused_error(&error)),
+                        (Some(_), Some(_)) => RequirementResult::Stale,
+                        _ => RequirementResult::refused("choose a writable local goal in this checkout"),
+                    };
+                    self.requirement_receipts.insert(request.into(), (fingerprint, receipt.clone()));
+                    if let RequirementResult::Recorded { item, .. } = &receipt.result {
+                        self.read(Some(item));
+                    }
+                }
+            }
+        }
+        if let Some(view) = self.snapshot.as_mut() {
+            view.requirement_receipt = Some(receipt);
         }
     }
 
@@ -1142,10 +1597,10 @@ impl Panel {
             }
             return;
         }
-        let refuse = |error: &str| CommentResult::Refused { error: error.into() };
+        let refuse = |error: &str| CommentResult::Refused { error: error.into(), identity: false };
         let result = if let Some(pending) = self.uncertain_items.get(id) {
             pending.result.clone()
-        } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
+        } else if host.account.as_ref().is_some_and(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
@@ -1153,8 +1608,10 @@ impl Panel {
                 // A comment queued behind a delayed comparison still needs a reply.
                 _ if comparing => refuse("close the open comparison before submitting a comment"),
                 (Some(store), Some(tip)) if tip.tip == seen => {
-                    let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
-                    record_comment(store, id, &reference, seen, actor, text)
+                    match crate::work_items::actor::actor(host) {
+                        Ok(actor) => record_comment(store, id, &reference, seen, &actor, text),
+                        Err(error) => refuse(error),
+                    }
                 }
                 (Some(_), Some(_)) => CommentResult::Stale,
                 _ => refuse("select a local Work Item without conflicting versions before submitting"),
@@ -1189,12 +1646,17 @@ impl Panel {
         self.uncertain_goals.clear();
         self.delivery_results.clear();
         self.delivery_result.clear();
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
+        self.contribution_cache.clear();
         self.root = root.map(Path::to_path_buf);
         self.context = self.context.wrapping_add(1);
         self.snapshot = None;
         self.comment_receipts.clear();
         self.uncertain_items.clear();
         self.definition_receipts.clear();
+        self.requirement_receipts.clear();
         self.read(None);
     }
 
@@ -1224,7 +1686,10 @@ impl Panel {
         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
             return false;
         };
-        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+        if self.started_contribution.as_ref().is_some_and(|started| started.item != id) {
+            self.started_contribution = None;
+        }
+        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok(), &mut self.contribution_cache));
         view.history = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
@@ -1245,9 +1710,18 @@ impl Panel {
             for (_, receipt) in self.definition_receipts.values_mut() {
                 receipt.result.reconcile(store.git());
             }
+            for (_, receipt) in self.requirement_receipts.values_mut() {
+                receipt.result.reconcile(store.git());
+            }
             if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.definition_receipt.as_mut())
                 && matches!(reply.result, DefinitionResult::Uncertain { .. })
                 && let Some((_, reconciled)) = self.definition_receipts.get(&reply.request)
+            {
+                *reply = reconciled.clone();
+            }
+            if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.requirement_receipt.as_mut())
+                && matches!(reply.result, RequirementResult::Uncertain { .. })
+                && let Some((_, reconciled)) = self.requirement_receipts.get(&reply.request)
             {
                 *reply = reconciled.clone();
             }
@@ -1263,6 +1737,7 @@ impl Panel {
                     BranchEvidence::Recorded => Some(CommentResult::Recorded { commit: publication.update.new.clone(), needs_recovery: true }),
                     BranchEvidence::Absent { .. } => Some(CommentResult::Refused {
                         error: "the comment was not found on the local branch; submit the retained draft if you still want to record it".into(),
+                        identity: false,
                     }),
                     BranchEvidence::Unknown => None,
                 };
@@ -1289,6 +1764,9 @@ impl Panel {
         };
         view.detail = None;
         view.history = None;
+        self.pending_contribution_plan = None;
+        self.pending_contribution_start = None;
+        self.started_contribution = None;
         self.clear_goal_review();
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
@@ -1309,11 +1787,13 @@ impl Panel {
             return;
         };
         let mut view = Snapshot {
-            context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
+            context: self.context.to_string(), items: Vec::new(), detail: None, error: None,
+            baseline_missing: false, comment: None,
             create_base: None, definition_admission_error: None,
             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
-            comparison: None, comparison_error: None,
-            history: None,
+            requirement_receipt: self.snapshot.as_ref().and_then(|view| view.requirement_receipt.clone()),
+            comparison: None, comparison_error: None, comparison_identity: false,
+            history: None, checkout: checkout(root, &[], &mut ContributionCache::default()),
         };
         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
         let store = WorkItems::open(root).and_then(|store| {
@@ -1326,21 +1806,28 @@ impl Panel {
         });
         match store {
             Ok(None) => return,
-            Ok(Some(store)) => match store.discover() {
-                Ok(items) => {
-                    view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
-                    let writable = view.definition_admission_error.is_none();
-                    if writable {
-                        view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+            Ok(Some(store)) => {
+                view.baseline_missing = !store.git().has_head().unwrap_or(true);
+                match store.discover() {
+                    Ok(items) => {
+                        view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
+                        let writable = view.definition_admission_error.is_none();
+                        if writable {
+                            view.create_base = panel_definition::create_base(store.git()).ok().flatten();
+                        }
+                        view.items = items.iter().map(Row::from).collect();
+                        // The header is computed from the open checkout and the items discovered
+                        // here: only a discovered Work Item may claim the header, and the open
+                        // contribution's label is cached for its row.
+                        view.checkout = checkout(root, &items, &mut self.contribution_cache);
+                        view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
+                            .map(|item| detail(&store, item, writable, &mut self.contribution_cache));
+                        self.store = Some(store);
+                        self.discovered = items;
                     }
-                    view.items = items.iter().map(Row::from).collect();
-                    view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
-                        .map(|item| detail(&store, item, writable));
-                    self.store = Some(store);
-                    self.discovered = items;
+                    Err(error) => view.error = Some(error.to_string()),
                 }
-                Err(error) => view.error = Some(error.to_string()),
-            },
+            }
             Err(error) => view.error = Some(error.to_string()),
         }
         self.snapshot = Some(view);
@@ -1362,8 +1849,35 @@ fn comparison_authorized(host: &Host) -> Result<(), String> {
     comparison_account(host).map(|_| ())
 }
 
-fn goal_actor(host: &Host) -> Result<&str, String> {
-    panel_definition::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
+fn contribution_actor(host: &Host) -> Result<&str, String> {
+    host.account.as_ref()
+        .filter(|_| host.enabled)
+        .map(|person| person.account.trim())
+        .filter(|account| !account.is_empty() && account.len() <= 1024 && !account.chars().any(char::is_control))
+        .ok_or_else(|| "sign in to start a contribution".into())
+}
+
+/// The label defaults to the signed-in person's name, but any valid label is theirs to choose.
+fn contribution_default_label(host: &Host, raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if !raw.is_empty() {
+        return Ok(raw.to_string());
+    }
+    let person = host.account.as_ref().filter(|_| host.enabled)
+        .ok_or("sign in to start a contribution")?;
+    let name = person.name.trim();
+    Ok(if name.is_empty() { person.account.trim().to_string() } else { name.to_string() })
+}
+
+fn contribution_request_id(request: &str) -> Result<(), String> {
+    if request.is_empty() || request.len() > 128 || format::safe_id(request).is_err() {
+        return Err("invalid contribution request ID".into());
+    }
+    Ok(())
+}
+
+fn goal_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    crate::work_items::actor::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
 }
 
 fn comparison_account(host: &Host) -> Result<&str, String> {
@@ -1371,7 +1885,16 @@ fn comparison_account(host: &Host) -> Result<&str, String> {
         .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
 }
 
-fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &str, text: &str) -> CommentResult {
+fn comparison_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    comparison_account(host)?;
+    crate::work_items::actor::actor(host)
+        .map_err(|_| "sign in to prepare a local comparison".to_string())
+}
+
+fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
+    if let Err(refusal) = super::policy::authorize(actor, &super::policy::Change::Comment) {
+        return CommentResult::Refused { error: refusal.to_string(), identity: false };
+    }
     let git = store.git();
     let write = || -> Result<CommentResult, super::ActionError> {
         let text = text.trim();
@@ -1383,6 +1906,7 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
         }
         let _lock = Lock::acquire(git)?;
         action::require_no_unfinished_action(git)?;
+        git.require_identity()?;
         if git.ref_target(reference)?.as_deref() != Some(seen) {
             return Ok(CommentResult::Stale);
         }
@@ -1391,9 +1915,10 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             return Err(super::ActionError::UnsafeConfiguration(configuration));
         }
         let path = Item::event_path(id, &format::new_id());
-        let bytes = format::event_bytes(&Event::new("comment", actor.into(), Some(text.into())))?;
+        let bytes = format::event_bytes(&Event::new("comment", actor.label(), Some(text.into())))?;
         let tree = git.tree_from(Some(seen), &[(path.clone(), Some(bytes.clone()))])?;
-        let commit = git.commit_object(&tree, &[seen.into()], "Work Items: record a local comment\n")?;
+        let message = format!("Work Items: record a local comment\n\n{}", actor.trailers());
+        let commit = git.commit_object(&tree, &[seen.into()], &message)?;
         if git.blob(&commit, &path)?.as_deref() != Some(bytes.as_slice()) {
             return Err(super::ActionError::Verification("the commit did not contain the comment".into()));
         }
@@ -1412,7 +1937,7 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             {
                 CommentResult::Stale
             } else {
-                CommentResult::Refused { error: error.to_string() }
+                CommentResult::Refused { error: error.to_string(), identity: error.is_identity() }
             }
         }
     }
@@ -1431,7 +1956,7 @@ fn finish_comment_publication(
         return match publication.evidence(git) {
             BranchEvidence::Recorded => CommentResult::Recorded { commit, needs_recovery: true },
             BranchEvidence::Absent { changed: true } => CommentResult::Stale,
-            BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error },
+            BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error, identity: false },
             BranchEvidence::Unknown => CommentResult::Uncertain { error: original_error, publication },
         };
     }
@@ -1450,6 +1975,139 @@ impl CommentPublication {
             _ => BranchEvidence::Unknown,
         }
     }
+}
+
+
+/// Read the open checkout, not the page's selection. A read-only or unborn
+/// checkout yields no header rather than failing the Work Items snapshot. Only an item the
+/// snapshot discovered is named: `task/notes`, `work/t01`, `work/t01/x/y` and
+/// `work/t01/feature` are someone else's branches, not Work Items.
+fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> Option<Checkout> {
+    let git = Git::open(root).ok()?;
+    let head = git.resolve("HEAD").ok()?;
+    let branch = git.output(&["symbolic-ref", "--quiet", "HEAD"]).ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+        .filter(|name| name.starts_with("refs/heads/"));
+    let (mut kind, mut item, mut contribution) = branch.as_deref().map(branch_kind)
+        .unwrap_or(("detached", None, None));
+    // A branch name alone never claims a Work Item: the snapshot must have read its definition.
+    let found_item = item.as_deref()
+        .and_then(|id| items.iter().find(|entry| entry.id == id))
+        .filter(|entry| !entry.divergent() && entry.errors().is_empty())
+        .and_then(|entry| entry.found.iter().find_map(|found| found.item.as_ref()));
+    if found_item.is_none() {
+        kind = if kind == "detached" { "detached" } else { "other" };
+        item = None;
+        contribution = None;
+    }
+    let key = found_item.and_then(|found| found.key.clone());
+    let label = match (item.as_deref(), branch.as_deref(), kind) {
+        (Some(id), Some(reference), "contribution") => {
+            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+            git.resolve(reference).ok().and_then(|tip| {
+                cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
+            })
+        }
+        _ => None,
+    };
+    Some(Checkout {
+        root: git.root().to_string_lossy().into_owned(), branch, head, kind, item, key, contribution, label,
+    })
+}
+
+fn branch_kind(reference: &str) -> (&'static str, Option<String>, Option<String>) {
+    if let Some(rest) = reference.strip_prefix("refs/heads/work/")
+        && let Some((id, contribution)) = rest.split_once('/')
+        && format::safe_id(id).is_ok()
+        && contribution_uuid(contribution)
+    {
+        return ("contribution", Some(id.into()), Some(contribution.into()));
+    }
+    if let Some(id) = reference.strip_prefix("refs/heads/task/")
+        && format::safe_id(id).is_ok()
+    {
+        return ("task", Some(id.into()), None);
+    }
+    ("other", None, None)
+}
+
+fn locations(discovery: &Discovery) -> Vec<Location> {
+    discovery.found.iter().map(|found| Location {
+        reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
+    }).collect()
+}
+
+impl From<&Discovery> for Row {
+    fn from(discovery: &Discovery) -> Self {
+        let divergent = discovery.divergent();
+        let item = (!divergent && discovery.errors().is_empty())
+            .then(|| discovery.found.iter().find_map(|found| found.item.as_ref())).flatten();
+        Self {
+            id: discovery.id.clone(), key: item.and_then(|item| item.key.clone()),
+            title: item.map(|item| item.title.clone()), kind: item.map(|item| item.kind.clone()),
+            divergent, locations: locations(discovery),
+        }
+    }
+}
+
+fn detail(store: &WorkItems, discovery: &Discovery, writable: bool, cache: &mut ContributionCache) -> Detail {
+    let mut view = Detail {
+        id: discovery.id.clone(), definition: None, edit_target: None,
+        requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
+        events: Vec::new(),
+        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
+        history_targets: HistoryTargets::Idle,
+    };
+    if !discovery.divergent() && discovery.errors().is_empty()
+        && let Some(found) = discovery.found.first()
+    {
+        match store.git().is_partial_clone() {
+            Ok(false) => {}
+            Ok(true) => {
+                view.error = Some("reading activity requires a complete local repository, not a partial clone".into());
+                return view;
+            }
+            Err(error) => {
+                view.error = Some(error.to_string());
+                return view;
+            }
+        }
+        view.definition = found.item.clone();
+        if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
+                .unwrap_or_default();
+            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+                .err().map(|error| error.to_string());
+            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
+                .ok().flatten();
+        }
+        if writable {
+            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
+        }
+        view.contributions = contributions(store, &discovery.id, cache).unwrap_or_default();
+        let checked_out = store.git().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
+        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+            .filter(|(reference, _)| is_panel_destination(reference))
+            .map(|(reference, tip)| DeliveryTarget {
+                open: checked_out.as_deref() == Some(reference.as_str()),
+                reference,
+                tip,
+            }).collect();
+        match store.events_at(&discovery.id, &found.tip) {
+            Ok(mut events) => {
+                for event in &mut events {
+                    check::label_git_check(event);
+                    if event.kind == "goal_closure" {
+                        event.extra.insert("actor_provenance".into(), "reported_unverified".into());
+                    }
+                }
+                view.events = events;
+            }
+            Err(error) => view.error = Some(error.to_string()),
+        }
+    }
+    view
 }
 
 #[cfg(test)]
@@ -1499,16 +2157,70 @@ mod tests {
     }
 
     #[test]
+    fn identity_refusal_clears_only_for_the_same_root_and_context() {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-panel-identity-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        panel.snapshot = Some(Snapshot {
+            context: "current".into(), items: Vec::new(), detail: None, error: None,
+            baseline_missing: false, create_base: None, definition_admission_error: None,
+            definition_receipt: None, requirement_receipt: None, comment: None,
+            comparison: None, comparison_error: Some("identity".into()), comparison_identity: true,
+            history: None, checkout: None,
+        });
+        panel.clear_comparison_identity(&root.with_file_name("other-project"), "current");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another root must not clear");
+        panel.clear_comparison_identity(&root, "other-context");
+        assert!(panel.snapshot.as_ref().unwrap().comparison_identity, "another context must not clear");
+        panel.clear_comparison_identity(&root, "current");
+        assert!(!panel.snapshot.as_ref().unwrap().comparison_identity);
+        assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn identity_refusals_stay_typed_through_the_project_wrappers() {
+        let identity = || GitError::Identity("configure user.name and user.email".into());
+        assert!(identity().is_identity());
+        assert!(crate::work_items::ActionError::Git(identity()).is_identity());
+        assert!(crate::work_items::WorkItemsError::Action(
+            crate::work_items::ActionError::Git(identity())).is_identity());
+        assert!(crate::work_items::store::StoreError::Action(
+            crate::work_items::ActionError::Git(identity())).is_identity());
+        assert!(IntegrationError::Git(identity()).is_identity());
+        assert!(crate::work_items::contribution::ContributionError::Git(identity()).is_identity());
+        assert!(crate::work_items::deliver::DeliveryError::Git(identity()).is_identity());
+        assert!(crate::work_items::WorkItemsError::Integration(IntegrationError::Git(identity())).is_identity(),
+            "an integration's identity refusal is typed through the Work Items error too");
+        assert!(ComparisonFailure::from_integration(IntegrationError::Git(identity())).identity);
+        assert!(!ComparisonFailure::from_integration(IntegrationError::Invalid("not identity".into())).identity);
+    }
+
+    #[test]
     fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
         let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
+        let target = |reference: &str, tip: &str| DeliveryTarget { reference: reference.into(), tip: tip.into(), open: false };
         let detail = Detail {
             id: "t01".into(),
             definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
             edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
-            events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
+            requirement_models: vec!["Bracket.sc".into()],
+            requirement_error: None,
+            volume_requirement: Some(VolumeRequirement {
+                id: "limit".into(), title: "Volume bound".into(), path: "Bracket.sc".into(), max_mm3: 25.0,
+            }),
+            events: vec![Event::new("comment", "alice".into(), Some("Ready".into()))],
             locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
-            contributions: vec![branch("refs/heads/work/t01/one", &"c".repeat(40))],
-            delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
+            contributions: vec![Contribution {
+                reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
+                label: Some("Alice".into()), author: Some("Alice Chen".into()), open: false,
+            }],
+            delivery_targets: vec![target("refs/heads/release", &"b".repeat(40))],
             history_targets: HistoryTargets::Ready {
                 branches: vec![branch("refs/heads/release", &"b".repeat(40))],
             },
@@ -1518,20 +2230,39 @@ mod tests {
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
         assert_eq!(value["deliveryTargets"], serde_json::json!([
-            {"reference": "refs/heads/release", "tip": "b".repeat(40)},
+            {"reference": "refs/heads/release", "tip": "b".repeat(40), "open": false},
         ]));
+        let row_keys: Vec<_> = value["contributions"][0].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
+        assert_eq!(value["contributions"][0], serde_json::json!({
+            "reference": "refs/heads/work/t01/one", "tip": "c".repeat(40),
+            "label": "Alice", "author": "Alice Chen", "open": false,
+        }));
     }
 
     #[test]
     fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
         let snapshot = Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
-            definition_admission_error: None, definition_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None,
+            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
+            comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", None));
+
+        let checkout = Checkout {
+            root: "/home/alice/project".into(), branch: Some("refs/heads/work/t01/one".into()),
+            head: "c".repeat(40), kind: "contribution", item: Some("t01".into()), key: Some("T01".into()),
+            contribution: Some("one".into()), label: Some("Alice".into()),
+        };
+        let value = serde_json::to_value(&checkout).unwrap();
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, host_declared_keys("WorkItemsCheckout", None));
+        assert_eq!(value, serde_json::json!({
+            "root": "/home/alice/project", "branch": "refs/heads/work/t01/one", "head": "c".repeat(40),
+            "kind": "contribution", "item": "t01", "key": "T01", "contribution": "one", "label": "Alice",
+        }));
     }
 
     #[test]
@@ -1558,10 +2289,10 @@ mod tests {
             id: "id".into(), context: context.clone(), generation: "1".into(), item: "t01".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         });
         assert_eq!(panel.delivery_results.len(), 1);
         assert!(panel.open(&context, "t01"));
@@ -1576,14 +2307,14 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for outcome in [
             DeliveryChangeOutcome::NoChange,
             DeliveryChangeOutcome::Stale,
             DeliveryChangeOutcome::Limited,
             DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
-            DeliveryChangeOutcome::Refused { error: "no".into() },
+            DeliveryChangeOutcome::Refused { error: "no".into(), identity: false },
             DeliveryChangeOutcome::Uncertain {
                 target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
             },
@@ -1592,7 +2323,7 @@ mod tests {
             assert!(panel.delivery_results.is_empty(), "{outcome:?} offered an inspection");
         }
         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         });
         assert_eq!(panel.delivery_results.len(), 1);
         assert_eq!(panel.delivery_results[0].commit, "c");
@@ -1605,10 +2336,10 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         let recorded = DeliveryChangeOutcome::Recorded {
-            target: "refs/heads/main".into(), commit: "c".into(),
+            target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
         };
         panel.record_delivery_outcome(&request, &recorded);
         assert_eq!(panel.delivery_results.len(), 1);
@@ -1616,9 +2347,9 @@ mod tests {
         assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
         panel.record_delivery_outcome(&request, &recorded);
         panel.snapshot = Some(Snapshot {
-            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
-            definition_admission_error: None, definition_receipt: None, comment: None,
-            comparison: None, comparison_error: None, history: None,
+            context: "1".into(), items: Vec::new(), detail: None, error: None, baseline_missing: false, create_base: None,
+            definition_admission_error: None, definition_receipt: None, requirement_receipt: None, comment: None,
+            comparison: None, comparison_error: None, comparison_identity: false, history: None, checkout: None,
         });
         assert!(panel.close("1"));
         assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
@@ -1637,7 +2368,7 @@ mod tests {
             id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
-            actor: "actor".into(), operation: DeliveryChange::Undo,
+            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
         };
         for index in 0..MAX_DELIVERY_RESULTS + 4 {
             panel.retain_delivery_result(
@@ -1654,6 +2385,54 @@ mod tests {
         assert_eq!(panel.delivery_results.len(), length);
         assert_eq!(panel.delivery_results.back().unwrap().commit, "b");
         assert_eq!(panel.delivery_results.iter().filter(|pin| pin.generation == "last").count(), 1);
+    }
+
+    #[test]
+    fn requirement_receipt_is_refused_when_signed_out_and_stale_on_another_pin() {
+        let root = scratch_repo();
+        let design_path = root.join("Bracket.sc");
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &serde_json::json!({"length":2, "width":3, "height":4})).unwrap();
+        std::fs::write(&design_path, solidcraft_io::write_design(&engine.doc)).unwrap();
+        crate::project::attach(&design_path).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        let tree = git.tree_from(Some(&head), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "goal"));
+        let detail = panel.snapshot().unwrap().detail.as_ref().unwrap();
+        let target = detail.edit_target.clone().unwrap();
+        assert!(detail.requirement_models.contains(&"Bracket.sc".to_string()));
+        let draft = AddVolumeRequirement {
+            item: "goal".into(), target: target.clone(), title: "Volume bound".into(),
+            path: "Bracket.sc".into(), max_mm3: 25.0,
+        };
+        panel.submit_requirement(&Host::default(), &context, "signed-out", draft.clone());
+        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["requirementReceipt"].clone();
+        assert_eq!(receipt(&panel)["status"], "refused");
+        assert!(receipt(&panel)["error"].as_str().unwrap().contains("sign in"));
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let mut moved = draft.clone();
+        moved.target.tip = "f".repeat(40);
+        panel.submit_requirement(&host, &context, "moved", moved);
+        assert_eq!(receipt(&panel)["status"], "stale");
+        git.text(&["config", "--unset", "user.name"]).unwrap();
+        git.text(&["config", "--unset", "user.email"]).unwrap();
+        panel.submit_requirement(&host, &context, "no-identity", draft);
+        assert_eq!(receipt(&panel)["status"], "refused", "{}", receipt(&panel));
+        assert_eq!(receipt(&panel)["identity"], true, "the page gets a typed identity refusal: {}", receipt(&panel));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1845,67 +2624,396 @@ mod tests {
         assert_eq!(git.resolve(reference).unwrap(), commit);
         std::fs::remove_dir_all(root).unwrap();
     }
-}
 
-fn locations(discovery: &Discovery) -> Vec<Location> {
-    discovery.found.iter().map(|found| Location {
-        reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
-    }).collect()
-}
-
-impl From<&Discovery> for Row {
-    fn from(discovery: &Discovery) -> Self {
-        let divergent = discovery.divergent();
-        let item = (!divergent && discovery.errors().is_empty())
-            .then(|| discovery.found.iter().find_map(|found| found.item.as_ref())).flatten();
-        Self {
-            id: discovery.id.clone(), key: item.and_then(|item| item.key.clone()),
-            title: item.map(|item| item.title.clone()), kind: item.map(|item| item.kind.clone()),
-            divergent, locations: locations(discovery),
-        }
+    fn work_items_repo() -> (PathBuf, Git, String) {
+        let root = scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), b"").unwrap();
+        crate::project::attach(&root.join("Bracket.sc")).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "project fixture"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let mut item = Item::new("t01".into(), "ticket", "Deliver the bracket".into());
+        item.key = Some("T01".into());
+        let tree = git.tree_from(Some(&base), &[(Item::path("t01"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+        let task = git.commit_object(&tree, &[base], "task item\n").unwrap();
+        git.text(&["update-ref", "refs/heads/task/t01", &task]).unwrap();
+        (root, git, task)
     }
-}
 
-fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
-    let mut view = Detail {
-        id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
-        locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
-        history_targets: HistoryTargets::Idle,
-    };
-    if !discovery.divergent() && discovery.errors().is_empty()
-        && let Some(found) = discovery.found.first()
-    {
-        match store.git().is_partial_clone() {
-            Ok(false) => {}
-            Ok(true) => {
-                view.error = Some("reading activity requires a complete local repository, not a partial clone".into());
-                return view;
-            }
-            Err(error) => {
-                view.error = Some(error.to_string());
-                return view;
-            }
+    fn contribution_branch(git: &Git, task: &str, uuid: &str, label: Option<&str>) -> (String, String) {
+        let mut message = String::from("Work Items: start contribution\n");
+        if let Some(label) = label {
+            message.push_str(&format!("\nIntCAD-Contribution-Label: {label}\n"));
         }
-        view.definition = found.item.clone();
-        if writable {
-            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
-        }
-        view.contributions = contributions(store, &discovery.id).unwrap_or_default();
-        view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
-            .filter(|(reference, _)| is_panel_destination(reference))
-            .map(|(reference, tip)| Branch { reference, tip }).collect();
-        match store.events_at(&discovery.id, &found.tip) {
-            Ok(mut events) => {
-                for event in &mut events {
-                    check::label_git_check(event);
-                    if event.kind == "goal_closure" {
-                        event.extra.insert("actor_provenance".into(), "reported_unverified".into());
-                    }
-                }
-                view.events = events;
-            }
-            Err(error) => view.error = Some(error.to_string()),
-        }
+        let tree = git.commit_tree(task).unwrap();
+        let start = git.commit_object(&tree, &[task.into()], &message).unwrap();
+        let reference = format!("refs/heads/work/t01/{uuid}");
+        git.text(&["update-ref", &reference, &start]).unwrap();
+        (reference, start)
     }
-    view
+
+    fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("intcad-panel-worktree-{}-{tag}", format::new_id()));
+        let path = path.to_string_lossy().into_owned();
+        let mut args = vec!["worktree", "add", "--quiet"];
+        if detached {
+            args.push("--detach");
+        }
+        args.push(&path);
+        args.push(revision);
+        git.text(&args).unwrap();
+        PathBuf::from(path)
+    }
+
+    fn remove_worktree(git: &Git, path: &Path) {
+        let _ = git.text(&["worktree", "remove", "--force", path.to_str().unwrap()]);
+        let _ = std::fs::remove_dir_all(path);
+        let _ = git.text(&["worktree", "prune"]);
+    }
+
+    fn checkout_of(panel: &Panel) -> serde_json::Value {
+        serde_json::to_value(panel.snapshot().unwrap()).unwrap()["checkout"].clone()
+    }
+
+    #[test]
+    fn panel_checkout_names_the_open_copy_for_each_real_worktree_kind() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let tree = git.commit_tree(&task).unwrap();
+        let output = git.output_stdin(&[
+            "-c", "user.name=Bob", "-c", "user.email=bob@example.invalid",
+            "commit-tree", &tree, "-p", &start, "-F", "-",
+        ], b"more contribution work\n").unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let tip = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        git.text(&["update-ref", &reference, &tip, &start]).unwrap();
+        let contribution_path = linked_worktree(&git, &reference["refs/heads/".len()..], false, "contribution");
+        let task_path = linked_worktree(&git, "task/t01", false, "task");
+        let detached_path = linked_worktree(&git, &task, true, "detached");
+
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let main = checkout_of(&panel);
+        assert_eq!(main["kind"], "other");
+        assert_eq!(main["branch"], "refs/heads/main");
+        assert_eq!(main["item"], serde_json::Value::Null);
+        assert_eq!(main["key"], serde_json::Value::Null);
+        assert_eq!(main["contribution"], serde_json::Value::Null);
+        assert_eq!(main["label"], serde_json::Value::Null);
+        assert_eq!(main["head"], git.resolve("HEAD").unwrap());
+
+        panel.observe(Some(&contribution_path));
+        let contribution = checkout_of(&panel);
+        assert_eq!(contribution["kind"], "contribution");
+        assert_eq!(contribution["branch"], reference);
+        assert_eq!(contribution["head"], tip);
+        assert_eq!(contribution["item"], "t01");
+        assert_eq!(contribution["key"], "T01");
+        assert_eq!(contribution["contribution"], uuid);
+        assert_eq!(contribution["label"], "Alice");
+        assert_eq!(contribution["root"].as_str().unwrap(), std::fs::canonicalize(&contribution_path).unwrap().to_string_lossy());
+
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the open contribution is listed");
+        assert_eq!(row["label"], "Alice");
+        assert_eq!(row["author"], "Bob");
+        assert_eq!(row["tip"], tip);
+        assert_eq!(row["open"], false, "this window's own copy is not opened again: {row}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err(),
+            "the native route refuses the copy this window already has open");
+
+        // From the main worktree the same registered copy is another copy: it may be opened.
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the registered copy is listed");
+        assert_eq!(row["open"], true, "a registered copy in another worktree can be opened: {row}");
+        let copy = panel.contribution_copy(&context, "t01", &reference).unwrap();
+        assert_eq!(std::fs::canonicalize(&copy.directory).unwrap(), std::fs::canonicalize(&contribution_path).unwrap());
+
+        panel.observe(Some(&task_path));
+        let task_view = checkout_of(&panel);
+        assert_eq!(task_view["kind"], "task");
+        assert_eq!(task_view["branch"], "refs/heads/task/t01");
+        assert_eq!(task_view["item"], "t01");
+        assert_eq!(task_view["key"], "T01");
+        assert_eq!(task_view["contribution"], serde_json::Value::Null);
+        assert_eq!(task_view["label"], serde_json::Value::Null);
+
+        panel.observe(Some(&detached_path));
+        let detached = checkout_of(&panel);
+        assert_eq!(detached["kind"], "detached");
+        assert_eq!(detached["branch"], serde_json::Value::Null);
+        assert_eq!(detached["head"], task);
+        assert_eq!(detached["item"], serde_json::Value::Null);
+
+        drop(panel);
+        remove_worktree(&git, &contribution_path);
+        remove_worktree(&git, &task_path);
+        remove_worktree(&git, &detached_path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_labels_require_one_clean_trailer_line() {
+        use super::super::panel_compare::contributions;
+        let (root, git, task) = work_items_repo();
+        let long = "x".repeat(65);
+        let limit = "y".repeat(64);
+        let cases = [
+            (Some("Alice"), Some("Alice")),
+            (Some("  Alice  "), Some("Alice")),
+            (Some(long.as_str()), None),
+            (Some(limit.as_str()), Some(limit.as_str())),
+            (Some("Ali\u{7}ce"), None),
+            (Some("Ali\u{202e}ce"), None),
+            (Some("Ali\u{2066}ce"), None),
+            (Some("Ali\u{2028}ce"), None),
+            (Some("Ali\u{200b}ce"), None),
+            (Some("Ali\u{feff}ce"), None),
+            (None, None),
+        ];
+        let uuids: Vec<String> = cases.iter().map(|_| format::new_id()).collect();
+        for (uuid, (label, _)) in uuids.iter().zip(cases) {
+            contribution_branch(&git, &task, uuid, label);
+        }
+        let store = WorkItems::open(&root).unwrap();
+        let rows = serde_json::to_value(contributions(&store, "t01", &mut ContributionCache::default()).unwrap()).unwrap();
+        for (uuid, (_, expected)) in uuids.iter().zip(cases) {
+            let row = rows.as_array().unwrap().iter().find(|row| row["reference"] == format!("refs/heads/work/t01/{uuid}"))
+                .unwrap_or_else(|| panic!("no contribution row for {uuid}"));
+            assert_eq!(row["label"].as_str(), expected, "{uuid}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_author_text_rejects_format_characters_and_is_capped() {
+        use super::super::panel_compare::contributions;
+        let (root, git, task) = work_items_repo();
+        let long = "x".repeat(80);
+        let capped = "x".repeat(64);
+        let cases = [
+            ("Alice Chen", Some("Alice Chen")),
+            ("Ali\u{202e}ce", None),
+            ("Ali\u{2066}ce", None),
+            ("Ali\u{2028}ce", None),
+            ("Ali\u{200b}ce", None),
+            ("Ali\u{feff}ce", None),
+            ("Ali\u{7}ce", None),
+            (long.as_str(), Some(capped.as_str())),
+        ];
+        let mut expected = Vec::new();
+        for (name, author) in cases {
+            let uuid = format::new_id();
+            let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+            let tree = git.commit_tree(&task).unwrap();
+            let commit = git.text(&[
+                "-c", &format!("user.name={name}"), "-c", "user.email=hostile@example.invalid",
+                "commit-tree", &tree, "-p", &start, "-m", "contribution work\n",
+            ]).unwrap();
+            git.text(&["update-ref", &reference, &commit, &start]).unwrap();
+            expected.push((reference, author.map(str::to_string)));
+        }
+        let store = WorkItems::open(&root).unwrap();
+        let rows = serde_json::to_value(contributions(&store, "t01", &mut ContributionCache::default()).unwrap()).unwrap();
+        for (reference, author) in expected {
+            let row = rows.as_array().unwrap().iter().find(|row| row["reference"] == reference)
+                .unwrap_or_else(|| panic!("no contribution row for {reference}"));
+            assert_eq!(row["author"].as_str().map(str::to_string), author, "{reference}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_label_survives_publish_close_and_refresh() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &start).unwrap();
+        let comparison = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"].clone();
+        let id = comparison["id"].as_str().unwrap().to_string();
+        panel.prepare_comparison(&host, &context, &id).unwrap();
+        let candidate = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["candidate"]["commit"]
+            .as_str().unwrap().to_string();
+        panel.publish_comparison(&host, &context, &id, &candidate).unwrap();
+        // Closing a published comparison rereads the snapshot.
+        panel.cancel_comparison(&context, &id).unwrap();
+        let task_tip = git.resolve("refs/heads/task/t01").unwrap();
+        assert_ne!(task_tip, task, "publishing advanced the task branch");
+        assert!(git.text(&["merge-base", "--is-ancestor", &start, &task_tip]).is_ok(), "the task contains the start commit");
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the published contribution is still listed");
+        assert_eq!(row["label"], "Alice", "the label is read from the start commit after publication: {detail}");
+        assert_eq!(row["author"], "IntCAD Test");
+        assert_eq!(row["open"], false, "an orphan contribution branch has no Open");
+        assert!(detail["error"].is_null(), "an orphan ref is a normal row, not an error: {detail}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_contribution_rows_open_only_a_registered_copy_with_its_design() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let path = linked_worktree(&git, reference.strip_prefix("refs/heads/").unwrap(), false, "open-row");
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the registered copy is listed");
+        assert_eq!(row["open"], true, "{detail}");
+        let copy = panel.contribution_copy(&context, "t01", &reference).unwrap();
+        assert_eq!(std::fs::canonicalize(&copy.directory).unwrap(), std::fs::canonicalize(&path).unwrap());
+        assert_eq!(std::fs::canonicalize(&copy.design).unwrap(), std::fs::canonicalize(path.join("Bracket.sc")).unwrap());
+        assert!(panel.contribution_copy(&context, "t01", "refs/heads/work/t01/not-a-uuid").is_err(),
+            "a reference the page invented is refused");
+
+        std::fs::remove_file(path.join("Bracket.sc")).unwrap();
+        panel.refresh(&context);
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).unwrap();
+        assert_eq!(row["open"], false, "a copy without its design cannot be opened: {detail}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err());
+
+        drop(panel);
+        remove_worktree(&git, &path);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_does_not_open_the_contribution_the_main_worktree_has_checked_out() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, _) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        git.text(&["checkout", "-q", reference.strip_prefix("refs/heads/").unwrap()]).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let detail = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].clone();
+        let row = detail["contributions"].as_array().unwrap().iter()
+            .find(|row| row["reference"] == reference).expect("the checked-out contribution is listed");
+        assert_eq!(row["open"], false, "the main worktree is this window's own copy: {row}");
+        assert!(panel.contribution_copy(&context, "t01", &reference).is_err(),
+            "the native route refuses this window's own checkout");
+
+        drop(panel);
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_checkout_does_not_claim_a_work_item_for_foreign_refs() {
+        let (root, git, task) = work_items_repo();
+        let check = |git: &Git, branch: &str| {
+            git.text(&["checkout", "-q", branch]).unwrap();
+            let mut panel = Panel::default();
+            panel.observe(Some(&root));
+            checkout_of(&panel)
+        };
+        for branch in ["task/notes", "work/t01", "work/t01/x/y"] {
+            git.text(&["update-ref", &format!("refs/heads/{branch}"), &task]).unwrap();
+            let checkout = check(&git, branch);
+            assert_eq!(checkout["kind"], "other", "{branch}: {checkout}");
+            assert_eq!(checkout["branch"], format!("refs/heads/{branch}"), "{branch}");
+            assert_eq!(checkout["item"], serde_json::Value::Null, "{branch}: {checkout}");
+            assert_eq!(checkout["key"], serde_json::Value::Null, "{branch}");
+            assert_eq!(checkout["contribution"], serde_json::Value::Null, "{branch}");
+            git.text(&["checkout", "-q", "main"]).unwrap();
+            git.text(&["update-ref", "-d", &format!("refs/heads/{branch}")]).unwrap();
+        }
+        let uuid = format::new_id();
+        let contribution = format!("refs/heads/work/t01/{uuid}");
+        for reference in ["refs/heads/work/t01/feature", contribution.as_str()] {
+            git.text(&["update-ref", reference, &task]).unwrap();
+        }
+        let foreign = check(&git, "work/t01/feature");
+        assert_eq!(foreign["kind"], "other", "{foreign}");
+        assert_eq!(foreign["item"], serde_json::Value::Null, "{foreign}");
+        let own = check(&git, contribution.trim_start_matches("refs/heads/"));
+        assert_eq!(own["kind"], "contribution", "{own}");
+        assert_eq!(own["item"], "t01", "{own}");
+        assert_eq!(own["contribution"], uuid, "{own}");
+        git.text(&["checkout", "-q", "main"]).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn identity_refusals_are_typed_on_definition_and_comment_receipts() {
+        let (root, git, task) = work_items_repo();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        let base = git.resolve("HEAD").unwrap();
+        git.text(&["config", "--unset", "user.name"]).unwrap();
+        git.text(&["config", "--unset", "user.email"]).unwrap();
+
+        let draft = CreateDefinition {
+            base: DefinitionPin { reference: "refs/heads/main".into(), tip: base },
+            kind: DefinitionKind::Ticket, title: "Typed identity".into(), description: String::new(),
+        };
+        panel.submit_create(&host, &context, "identity-create", draft);
+        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["definitionReceipt"].clone();
+        assert_eq!(receipt(&panel)["status"], "refused", "{}", receipt(&panel));
+        assert_eq!(receipt(&panel)["identity"], true, "the page gets a typed identity refusal: {}", receipt(&panel));
+
+        assert!(panel.open(&context, "t01"));
+        panel.submit_comment(&host, &context, "t01", &task, "identity-comment", "a comment");
+        let comment = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
+        assert_eq!(comment["status"], "refused", "{comment}");
+        assert_eq!(comment["identity"], true, "the page gets a typed identity refusal: {comment}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panel_checkout_is_the_checkout_not_the_open_history_or_comparison() {
+        let (root, git, task) = work_items_repo();
+        let uuid = format::new_id();
+        let (reference, start) = contribution_branch(&git, &task, &uuid, Some("Alice"));
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        assert!(panel.open(&context, "t01"));
+        let before = checkout_of(&panel);
+        assert_eq!(before["kind"], "other");
+
+        let job = panel.begin_history_targets(&context, "t01").unwrap();
+        assert!(panel.complete_history_targets(job.run()));
+        assert_eq!(checkout_of(&panel), before);
+        let job = panel.begin_history(&context, "t01", &WorkItems::task_ref_for("t01"), &task).unwrap();
+        assert_eq!(checkout_of(&panel), before);
+        assert!(panel.complete_history(job.run()));
+        assert_eq!(checkout_of(&panel), before);
+
+        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
+            account: "native-account".into(), name: "Pat".into(),
+        }), ..Default::default() };
+        panel.start_comparison(&host, &context, &reference, &start).unwrap();
+        assert_eq!(checkout_of(&panel), before);
+
+        drop(panel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

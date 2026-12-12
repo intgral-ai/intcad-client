@@ -2,12 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
 use super::CommandSpec;
 use crate::project::Project;
 use crate::project::tickets::Host;
-use crate::work_items::{self, CreateDraft, Link, WorkItems};
+use crate::work_items::kinds::{
+    self, Constraint, DecisionSpec, GoalSpec, RequirementSpec, RequirementState,
+};
+use crate::work_items::gate::{GateReport, RequirementVerdict};
+use crate::work_items::{self, Actor, CreateDraft, Item, Link, WorkItems};
 use solidcraft_engine::params::{bad, str_};
 use solidcraft_engine::{Result, Session};
 
@@ -17,19 +23,49 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path?: a design or folder inside the project → items {id, kind, key, title, tips, divergent, errors}; no write"),
     CommandSpec::new("work_item.inspect", "Inspect a Work Item", |s, host, p| inspect(s, host, p))
         .doc_only()
-        .params("id: the item's id; path?: a design or folder → item, events and every tip that claims the id; no write"),
+        .params("id: the item's id; path?: a design or folder → item, typed members (or the malformed reason), events and every tip that claims the id; no write"),
     CommandSpec::new("work_item.create", "Create a Work Item", |s, host, p| create(s, host, p))
         .doc_only()
-        .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; path? → item, branch, commit"),
+        .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; requirement? {constraint?, source?}; decision? {alternatives[]}; goal? {deliveryTarget}; path? → item, branch, commit. Typed members come only from these named parameters."),
     CommandSpec::new("work_item.comment", "Comment on a Work Item", |s, host, p| comment(s, host, p))
         .doc_only()
-        .params("id; actor; text; action?: a stable callback id; path? → commit, recorded"),
+        .params("id; actor?: accepted but ignored, the signed-in account or agent is recorded; text; action?: a stable callback id; path? → commit, recorded, actor"),
     CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
         .doc_only()
-        .params("id; title; description?; seen?: the tip the reviewer saw; why?; path? → commit, recorded"),
+        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; seen?: the tip the reviewer saw (an agent must supply it); why?; path? → item, ref, commit, recorded, skipped. A goal's deliveryTarget changes only through work_item.set_delivery_target."),
     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
         .doc_only()
-        .params("item; actor; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
+        .params("item; actor?: accepted but ignored, the signed-in account or agent is recorded; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, actor, status: reported_unverified, reportedResult"),
+    CommandSpec::new("work_item.confirm_requirement", "Confirm a Requirement", |s, host, p| confirm_requirement(s, host, p))
+        .doc_only()
+        .params("id; seen: the requirement tip the person reviewed; path? → requirement, carried, skipped. Only a person confirms."),
+    CommandSpec::new("work_item.link_requirement", "Link a Requirement to a Goal", |s, host, p| link_requirement(s, host, p))
+        .doc_only()
+        .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded. A confirmed requirement's definition is carried at once."),
+    CommandSpec::new("work_item.carry_requirement", "Carry a Confirmed Requirement", |s, host, p| carry_requirement(s, host, p))
+        .doc_only()
+        .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded"),
+    CommandSpec::new("work_item.open_decision", "Open a Decision", |s, host, p| open_decision(s, host, p))
+        .doc_only()
+        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,review?,note}]; path? → item, branch, commit"),
+    CommandSpec::new("work_item.choose_decision", "Choose in a Decision", |s, host, p| choose_decision(s, host, p))
+        .doc_only()
+        .params("id; seen: the decision tip the person reviewed; alternative; reason; waive? {candidate_tree, requirements[]}; path? → commit. Only a person chooses."),
+    CommandSpec::new("work_item.set_delivery_target", "Set a Goal's Delivery Target", |s, host, p| set_delivery_target(s, host, p))
+        .doc_only()
+        .params("goal; seen: the goal tip the person reviewed; target: a local refs/heads branch outside task/ and work/; path? → commit. Only a person sets it."),
+    CommandSpec::new("work_item.gate", "Evaluate the Evidence Gate", |s, host, p| gate(s, host, p))
+        .doc_only()
+        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements [{id, verdict, decision?, reason?, check?}], notes, blockers, current, satisfied, unintegratedTickets, openDecisions, unreadableItems; no write"),
+    CommandSpec::new("work_item.open_decisions", "List Open Decisions", |s, host, p| open_decisions(s, host, p))
+        .doc_only()
+        .params("ids[]: goal, ticket or requirement ids; path? → decisions [{id, ref, tip, item, error}]; no write"),
+    CommandSpec::new("work_item.close_goal", "Close a Goal on Evidence", |s, host, p| close_goal(s, host, p))
+        .doc_only()
+        .params("goal; review: the frozen delivery review; path? → commit, report, reasons. An agent needs a satisfied gate and a confirmed requirement."),
+    CommandSpec::new("work_item.deliver_goal", "Deliver a Goal on Evidence", |s, host, p| deliver_goal(s, host, p))
+        .doc_only()
+        .params("goal; review: the frozen delivery review; expectedTarget: the target tip the reviewer saw; path? → commit, tree, receipt, candidate, actor, decision"),
     CommandSpec::new("work_item.measure_volume", "Recompute a Candidate Volume Limit", |s, host, p| measure_volume(s, host, p))
         .doc_only()
         .params("item; candidate: exact commit id; requirement; path? → check, evidenceCommit, eventPath, provenance. Locally recomputes one self-contained box."),
@@ -47,7 +83,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("path? → targetRef, baseline, confirmation, schemaVersions, counts, refs, unresolved links, missing attachments, estimatedBytes; read-only"),
     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
         .doc_only()
-        .params("confirmation from work_item.migrate_preview; path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
+        .params("confirmation from work_item.migrate_preview; path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun. Only a person imports."),
     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
         .doc_only()
         .params("source + target, or integrationId; item? (set at start for task publication or delivery); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, review and expectedTarget, or conflicts and integrationId"),
@@ -59,28 +95,28 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("item; review; expectedTarget; path? → ref, previous, commit, tree, recorded"),
     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
         .doc_only()
-        .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
+        .params("review; item; source; target; expectedTarget; candidate; actor?: accepted but ignored, the signed-in person is recorded; decision: approved; path? → commit, receipt, candidate, actor. Only a person uses the legacy delivery; an agent delivers a goal through deliver_goal."),
     CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
         .doc_only()
         .params("item; ref? (default: the current branch); path? → receipts"),
     CommandSpec::new("work_item.revert", "Undo a Delivery or Merge", |s, host, p| revert(s, host, p))
         .doc_only()
-        .params("ref; commit; mainline?: the parent to keep for a merge; path? → commit"),
+        .params("ref; commit; mainline?: the parent to keep for a merge; path? → commit. Only a person undoes a delivery."),
     CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, host, p| restore(s, host, p))
         .doc_only()
-        .params("ref; revision; paths; message; path? → commit, recorded"),
+        .params("ref; revision; paths; message; path? → commit, recorded. Only a person restores paths."),
     CommandSpec::new("work_item.fetch", "Fetch Named Branches", |s, host, p| fetch(s, host, p))
         .doc_only()
         .params("remote; path? → lines from git fetch of task/* and work/*"),
     CommandSpec::new("work_item.publish", "Publish Named Branches", |s, host, p| publish(s, host, p))
         .doc_only()
-        .params("remote; refspecs: explicit source:destination pairs; dryRun?: preview only; path? → pushed, rejected, messages"),
+        .params("remote; refspecs: explicit source:destination pairs; dryRun?: preview only; path? → pushed, rejected, messages. Only a person publishes."),
     CommandSpec::new("work_item.commit", "Record a Project Action", |s, host, p| commit(s, host, p))
         .doc_only()
-        .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing"),
+        .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing. An agent cannot write any path under .intcad/."),
     CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
         .doc_only()
-        .params("path? → recovered [{action, outcome, directory?}]; never overwrites ambiguous files"),
+        .params("path? → recovered [{action, outcome, directory?, paths?}]; saved_not_recorded lists paths, a manual recovery names its preserved directory, and ambiguous files are never overwritten"),
 ];
 
 fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
@@ -102,6 +138,354 @@ fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
 
 fn reply(value: Value, _command: &str) -> Result<Value> {
     Ok(value)
+}
+
+/// The actor this host records: an agent when `host.agent` names one, else the signed-in person.
+fn actor_for(host: &Host, command: &str) -> Result<Actor> {
+    work_items::actor::actor(host).map_err(|reason| bad(command, reason))
+}
+
+/// Refuse any parameter this command does not define, the same way `measure_volume` does.
+fn only(p: &Value, command: &str, allowed: &[&str]) -> Result<()> {
+    let values = p
+        .as_object()
+        .ok_or_else(|| bad(command, "expected an object"))?;
+    if let Some(key) = values
+        .keys()
+        .find(|key| !allowed.contains(&key.as_str()))
+    {
+        return Err(bad(command, format!("`{key}` is not a {command} parameter")));
+    }
+    Ok(())
+}
+
+/// The named typed members `create` and `edit` accept for a requirement.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequirementInput {
+    #[serde(default)]
+    constraint: Option<ConstraintInput>,
+    #[serde(default)]
+    source: Option<kinds::Source>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConstraintInput {
+    #[serde(default)]
+    volume_limit: Option<VolumeLimitInput>,
+    #[serde(default)]
+    envelope: Option<EnvelopeInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VolumeLimitInput {
+    path: String,
+    max_mm3: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvelopeInput {
+    path: String,
+    max_mm: [f64; 3],
+}
+
+impl ConstraintInput {
+    fn read(self, command: &str) -> Result<Constraint> {
+        match (self.volume_limit, self.envelope) {
+            (Some(limit), None) => Ok(Constraint::VolumeLimit {
+                path: limit.path,
+                max_mm3: limit.max_mm3,
+            }),
+            (None, Some(envelope)) => Ok(Constraint::Envelope {
+                path: envelope.path,
+                max_mm: envelope.max_mm,
+            }),
+            (None, None) => Ok(Constraint::Manual),
+            (Some(_), Some(_)) => Err(bad(
+                command,
+                "`constraint` names both `volume_limit` and `envelope`; use one",
+            )),
+        }
+    }
+}
+
+/// The named typed members `create` and `edit` accept for a decision.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionInput {
+    #[serde(default)]
+    alternatives: Vec<kinds::Alternative>,
+}
+
+/// The named typed members `create` and `edit` accept for a goal.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GoalInput {
+    #[serde(default)]
+    delivery_target: Option<String>,
+}
+
+fn optional<T: DeserializeOwned + Default>(p: &Value, name: &str, command: &str) -> Result<T> {
+    match p.get(name) {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| bad(command, format!("`{name}`: {error}"))),
+    }
+}
+
+/// Build one kind's typed members, then read them back so an invalid value is refused before
+/// the store sees it.
+fn typed_extra(
+    kind: &str,
+    command: &str,
+    build: impl FnOnce(&mut Item),
+) -> Result<Map<String, Value>> {
+    let mut item = Item::new(String::new(), kind, String::new());
+    build(&mut item);
+    validate_typed(&item, command)?;
+    Ok(item.extra)
+}
+
+fn validate_typed(item: &Item, command: &str) -> Result<()> {
+    let bytes = work_items::format::item_bytes(item)
+        .map_err(|error| bad(command, error.to_string()))?;
+    let checked = match item.kind.as_str() {
+        "requirement" => kinds::requirement(&bytes).map(|_| ()),
+        "decision" => kinds::decision(&bytes).map(|_| ()),
+        "goal" => kinds::goal(&bytes).map(|_| ()),
+        _ => return Ok(()),
+    };
+    checked.map_err(|error| bad(command, error.to_string()))?;
+    Ok(())
+}
+
+/// The typed members a new item carries; only the item's own named parameter is read.
+fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<Map<String, Value>> {
+    for name in ["requirement", "decision", "goal"] {
+        if kind != name && p.get(name).is_some() {
+            return Err(bad(command, format!("`{name}` only applies to a `{name}` item")));
+        }
+    }
+    match kind {
+        "requirement" => {
+            let input: RequirementInput = optional(p, "requirement", command)?;
+            let spec = RequirementSpec {
+                state: if actor.is_agent() {
+                    RequirementState::Pending
+                } else {
+                    RequirementState::Confirmed
+                },
+                constraint: input
+                    .constraint
+                    .map(|constraint| constraint.read(command))
+                    .transpose()?
+                    .unwrap_or(Constraint::Manual),
+                source: input.source,
+                proposed_by: Some(actor.label()),
+                confirmed_by: (!actor.is_agent()).then(|| actor.account.clone()),
+            };
+            typed_extra("requirement", command, |item| {
+                kinds::set_requirement(item, &spec)
+            })
+        }
+        "decision" => {
+            let input: DecisionInput = optional(p, "decision", command)?;
+            if input.alternatives.is_empty() {
+                return Err(bad(command, "a decision needs at least one alternative"));
+            }
+            let spec = DecisionSpec {
+                alternatives: input.alternatives,
+                choice: None,
+            };
+            typed_extra("decision", command, |item| kinds::set_decision(item, &spec))
+        }
+        "goal" => {
+            let input: GoalInput = optional(p, "goal", command)?;
+            let spec = GoalSpec {
+                delivery_target: input.delivery_target,
+            };
+            typed_extra("goal", command, |item| kinds::set_goal(item, &spec))
+        }
+        _ => Ok(Map::new()),
+    }
+}
+
+/// Replace an existing item's typed members from the same named parameters `create` accepts.
+fn edit_typed(item: &mut Item, p: &Value, command: &str) -> Result<()> {
+    match item.kind.as_str() {
+        "requirement" if p.get("requirement").is_some() => {
+            let input: RequirementInput = optional(p, "requirement", command)?;
+            let bytes = work_items::format::item_bytes(item)
+                .map_err(|error| bad(command, error.to_string()))?;
+            let mut spec = kinds::requirement(&bytes)
+                .map_err(|error| bad(command, error.to_string()))?;
+            spec.constraint = input
+                .constraint
+                .map(|constraint| constraint.read(command))
+                .transpose()?
+                .unwrap_or(Constraint::Manual);
+            spec.source = input.source;
+            kinds::set_requirement(item, &spec);
+        }
+        "decision" if p.get("decision").is_some() => {
+            let input: DecisionInput = optional(p, "decision", command)?;
+            if input.alternatives.is_empty() {
+                return Err(bad(command, "a decision needs at least one alternative"));
+            }
+            let bytes = work_items::format::item_bytes(item)
+                .map_err(|error| bad(command, error.to_string()))?;
+            let mut spec =
+                kinds::decision(&bytes).map_err(|error| bad(command, error.to_string()))?;
+            spec.alternatives = input.alternatives;
+            kinds::set_decision(item, &spec);
+        }
+        _ => {}
+    }
+    validate_typed(item, command)
+}
+
+fn commit_json(commit: &work_items::store::Commit) -> Value {
+    json!({
+        "ref": commit.ref_name,
+        "commit": commit.commit,
+        "tree": commit.tree,
+        "recorded": commit.recorded,
+    })
+}
+
+/// The actor already recorded on one event path. An action id that replays must keep the
+/// original event's attribution; an unreadable record is an explicit refusal, never a fallback
+/// to the caller.
+fn recorded_event_actor(
+    root: &Path,
+    item: &str,
+    event_id: &str,
+    commit: &str,
+) -> std::result::Result<String, String> {
+    let git = work_items::Git::open(root).map_err(|error| error.to_string())?;
+    let bytes = git
+        .blob(commit, &Item::event_path(item, event_id))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the recorded action event is missing".to_string())?;
+    let event = work_items::format::parse_event(&bytes)
+        .map_err(|error| format!("the recorded action event cannot be read: {error}"))?;
+    Ok(event.actor)
+}
+
+/// The typed view of one item, or the reason its typed members cannot be read.
+fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+    match item.kind.as_str() {
+        "requirement" => match kinds::requirement(bytes) {
+            Ok(spec) => {
+                let constraint = match &spec.constraint {
+                    Constraint::VolumeLimit { path, max_mm3 } => {
+                        json!({"volumeLimit": {"path": path, "maxMm3": max_mm3}})
+                    }
+                    Constraint::Envelope { path, max_mm } => {
+                        json!({"envelope": {"path": path, "maxMm": max_mm}})
+                    }
+                    Constraint::Manual => json!("manual"),
+                };
+                (
+                    json!({
+                        "kind": "requirement",
+                        "state": spec.state,
+                        "constraint": constraint,
+                        "source": spec.source,
+                        "proposedBy": spec.proposed_by,
+                        "confirmedBy": spec.confirmed_by,
+                    }),
+                    None,
+                )
+            }
+            Err(error) => (Value::Null, Some(error.to_string())),
+        },
+        "decision" => match kinds::decision(bytes) {
+            Ok(spec) => (
+                json!({
+                    "kind": "decision",
+                    "alternatives": spec.alternatives,
+                    "choice": spec.choice.as_ref().map(choice_view),
+                }),
+                None,
+            ),
+            Err(error) => (Value::Null, Some(error.to_string())),
+        },
+        "goal" => match kinds::goal(bytes) {
+            Ok(spec) => (
+                json!({"kind": "goal", "deliveryTarget": spec.delivery_target}),
+                None,
+            ),
+            Err(error) => (Value::Null, Some(error.to_string())),
+        },
+        _ => (Value::Null, None),
+    }
+}
+
+fn choice_view(choice: &kinds::Choice) -> Value {
+    json!({
+        "alternative": choice.alternative,
+        "by": choice.by,
+        "reason": choice.reason,
+        "waiver": choice.waiver.as_ref().map(|waiver| json!({
+            "candidateTree": waiver.candidate_tree,
+            "requirements": waiver.requirements,
+        })),
+    })
+}
+
+fn requirement_view(report: &GateReport) -> Vec<Value> {
+    report
+        .requirements
+        .iter()
+        .map(|(id, verdict, check)| {
+            let (name, decision, reason) = match verdict {
+                RequirementVerdict::Pass => ("pass", None, None),
+                RequirementVerdict::Waived { decision } => {
+                    ("waived", Some(decision.clone()), None)
+                }
+                RequirementVerdict::Miss => ("miss", None, None),
+                RequirementVerdict::Uncovered(text) => ("uncovered", None, Some(text.clone())),
+                RequirementVerdict::Pending => ("pending", None, None),
+                RequirementVerdict::NotInCandidate => ("not_in_candidate", None, None),
+                RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None, None),
+                RequirementVerdict::Malformed(text) => ("malformed", None, Some(text.clone())),
+            };
+            let mut object = json!({"id": id, "verdict": name});
+            if let Some(decision) = decision {
+                object["decision"] = json!(decision);
+            }
+            if let Some(reason) = reason {
+                object["reason"] = json!(reason);
+            }
+            if let Some(check) = check {
+                object["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+            }
+            object
+        })
+        .collect()
+}
+
+/// The command-facing gate report. Named requirement fields, notes, blockers and currentness
+/// are authoritative; `reasons` keeps the old flat blocker list for existing callers.
+fn report_view(report: &GateReport) -> Value {
+    json!({
+        "candidate": report.candidate,
+        "candidateTree": report.candidate_tree,
+        "requirements": requirement_view(report),
+        "unintegratedTickets": report.unintegrated_tickets,
+        "openDecisions": report.open_decisions,
+        "unreadableItems": report.unreadable_items,
+        "confirmedRequirements": report.confirmed_requirements,
+        "notes": report.notes(),
+        "blockers": report.blocking_reasons(),
+        "current": report.current,
+        "satisfied": report.satisfied,
+        "reasons": report.blocking_reasons(),
+    })
 }
 
 fn list(s: &Session, host: &Host, p: &Value) -> Result<Value> {
@@ -159,38 +543,69 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
-    reply(
-        json!({"item": found.item, "events": events, "tips": tips}),
-        "work_item.inspect",
-    )
+    let bytes = store
+        .git()
+        .blob(&found.tip, &Item::path(id))
+        .map_err(|error| bad("work_item.inspect", error.to_string()))?
+        .ok_or_else(|| bad("work_item.inspect", "the definition could not be read"))?;
+    let Some(item) = found.item else {
+        return Err(bad("work_item.inspect", "the definition could not be read"));
+    };
+    let (typed, malformed) = typed_view(&item, &bytes);
+    let mut value = json!({
+        "item": item,
+        "typed": typed,
+        "events": events,
+        "tips": tips,
+    });
+    if let Some(reason) = malformed {
+        value["malformed"] = json!(reason);
+    }
+    reply(value, "work_item.inspect")
 }
 
 fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.create")?;
-    let store =
-        WorkItems::open(&root).map_err(|error| bad("work_item.create", error.to_string()))?;
+    const ID: &str = "work_item.create";
+    let root = root(s, host, p, ID)?;
+    only(
+        p,
+        ID,
+        &[
+            "kind",
+            "title",
+            "key",
+            "description",
+            "links",
+            "requirement",
+            "decision",
+            "goal",
+            "path",
+        ],
+    )?;
+    let kind = str_(p, "kind")
+        .ok_or_else(|| bad(ID, "missing `kind`"))?
+        .to_string();
+    let actor = actor_for(host, ID)?;
+    let extra = create_typed(p, &kind, &actor, ID)?;
     let draft = CreateDraft {
-        kind: str_(p, "kind")
-            .ok_or_else(|| bad("work_item.create", "missing `kind`"))?
-            .to_string(),
+        kind,
         title: str_(p, "title")
-            .ok_or_else(|| bad("work_item.create", "missing `title`"))?
+            .ok_or_else(|| bad(ID, "missing `title`"))?
             .to_string(),
         key: str_(p, "key").map(str::to_string),
         description: str_(p, "description").unwrap_or_default().to_string(),
-        links: parse_links(p)?,
-        extra: p.get("extra").and_then(Value::as_object).cloned().unwrap_or_default(),
+        links: parse_links_for(p, ID)?,
+        extra,
     };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     let created = store
-        .create(draft)
-        .map_err(|error| bad("work_item.create", error.to_string()))?;
+        .create_as(&actor, draft)
+        .map_err(|error| bad(ID, error.to_string()))?;
     reply(
         json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
-        "work_item.create",
+        ID,
     )
 }
-
-fn parse_links(p: &Value) -> Result<Vec<Link>> { parse_links_for(p, "work_item.create") }
 
 fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
     let mut links = Vec::new();
@@ -215,31 +630,68 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
 }
 
 fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.comment")?;
-    let id = str_(p, "id").ok_or_else(|| bad("work_item.comment", "missing `id`"))?;
-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.comment", "missing `actor`"))?;
-    let text = str_(p, "text").ok_or_else(|| bad("work_item.comment", "missing `text`"))?;
+    const ID: &str = "work_item.comment";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["id", "actor", "text", "action", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
+    let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
     let action = str_(p, "action");
-    let store =
-        WorkItems::open(&root).map_err(|error| bad("work_item.comment", error.to_string()))?;
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     let commit = store
-        .comment(id, actor, text, action)
-        .map_err(|error| bad("work_item.comment", error.to_string()))?;
+        .comment(id, &actor, text, action)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let label = if commit.recorded {
+        actor.label()
+    } else {
+        let action = action.ok_or_else(|| {
+            bad(ID, "the recorded action event has no action id")
+        })?;
+        recorded_event_actor(&root, id, action, &commit.commit)
+            .map_err(|reason| bad(ID, reason))?
+    };
     reply(
-        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded}),
-        "work_item.comment",
+        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
+        ID,
     )
 }
 
 fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.edit")?;
-    let id = str_(p, "id").ok_or_else(|| bad("work_item.edit", "missing `id`"))?;
-    let store = WorkItems::open(&root).map_err(|error| bad("work_item.edit", error.to_string()))?;
-    let mut item = store
+    const ID: &str = "work_item.edit";
+    let root = root(s, host, p, ID)?;
+    only(
+        p,
+        ID,
+        &[
+            "id",
+            "title",
+            "description",
+            "links",
+            "requirement",
+            "decision",
+            "seen",
+            "why",
+            "path",
+        ],
+    )?;
+    let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
+    let actor = actor_for(host, ID)?;
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let found = store
         .load(id)
-        .map_err(|error| bad("work_item.edit", error.to_string()))?
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let loaded_tip = found.tip.clone();
+    let mut item = found
         .item
-        .ok_or_else(|| bad("work_item.edit", "the definition could not be read"))?;
+        .ok_or_else(|| bad(ID, "the definition could not be read"))?;
+    #[cfg(any(test, feature = "test-support"))]
+    work_items::store::test_hooks::before_edit_load();
+    for name in ["requirement", "decision"] {
+        if item.kind != name && p.get(name).is_some() {
+            return Err(bad(ID, format!("`{name}` only applies to a `{name}` item")));
+        }
+    }
+    edit_typed(&mut item, p, ID)?;
     if let Some(title) = str_(p, "title") {
         item.title = title.to_string();
     }
@@ -247,16 +699,27 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         item.description = description.to_string();
     }
     if p.get("links").is_some() {
-        item.links = parse_links_for(p, "work_item.edit")?;
+        item.links = parse_links_for(p, ID)?;
     }
-    let seen = str_(p, "seen");
+    let seen = match str_(p, "seen") {
+        Some(seen) => seen.to_string(),
+        None if actor.is_agent() => {
+            return Err(bad(ID, "an agent edit needs the revision it read"));
+        }
+        None => loaded_tip,
+    };
     let why = str_(p, "why");
-    let commit = store
-        .edit(&item, seen, why)
-        .map_err(|error| bad("work_item.edit", error.to_string()))?;
+    let edited = store
+        .edit_as(&actor, &item, Some(&seen), why)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let skipped: Vec<Value> = edited
+        .skipped
+        .iter()
+        .map(|(id, reason)| json!({"id": id, "reason": reason}))
+        .collect();
     reply(
-        json!({"item": item, "ref": commit.ref_name, "commit": commit.commit, "recorded": commit.recorded}),
-        "work_item.edit",
+        json!({"item": item, "ref": edited.ref_name, "commit": edited.commit.commit, "tree": edited.commit.tree, "recorded": edited.recorded, "skipped": skipped}),
+        ID,
     )
 }
 
@@ -303,8 +766,9 @@ fn measure_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     if let Some(key) = values.keys().find(|key| !matches!(key.as_str(), "item" | "candidate" | "requirement" | "path")) {
         return Err(bad(ID, format!("`{key}` is not a measurement input; the Engine computes the result")));
     }
+    let actor = actor_for(host, ID)?;
     let text = |name| str_(p, name).ok_or_else(|| bad(ID, format!("`{name}` is required and must be text")));
-    let run = work_items::check::measure_volume(&root, text("candidate")?, text("item")?, text("requirement")?)
+    let run = work_items::check::measure_volume(&root, &actor, text("candidate")?, text("item")?, text("requirement")?)
         .map_err(|error| bad(ID, error.to_string()))?;
     reply(json!({
         "check": run.check, "evidenceCommit": run.evidence_commit,
@@ -325,8 +789,29 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.check";
     let root = root(s, host, p, ID)?;
-    let item = str_(p, "item").ok_or_else(|| bad("work_item.check", "missing `item`"))?;
-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.check", "missing `actor`"))?;
+    only(
+        p,
+        ID,
+        &[
+            "item",
+            "actor",
+            "inputs",
+            "paths",
+            "revision",
+            "requirements",
+            "selection",
+            "method",
+            "version",
+            "units",
+            "measured",
+            "uncovered",
+            "result",
+            "action",
+            "path",
+        ],
+    )?;
+    let actor = actor_for(host, ID)?;
+    let item = str_(p, "item").ok_or_else(|| bad(ID, "missing `item`"))?;
     let inputs = match (p.get("inputs"), p.get("paths")) {
         (Some(inputs), None) if p.get("requirements").is_none() =>
             serde_json::from_value::<work_items::Inputs>(inputs.clone())
@@ -364,6 +849,7 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let check = work_items::Check {
         inputs,
         measured: p.get("measured").and_then(Value::as_f64),
+        extents_mm: None,
         uncovered: p
             .get("uncovered")
             .and_then(Value::as_array)
@@ -376,13 +862,278 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
             .map_err(|error| bad("work_item.check", error.to_string()))?,
     };
     let action = str_(p, "action");
-    let commit = work_items::check::record_report(&root, item, actor, &check, action)
-        .map_err(|error| bad("work_item.check", error.to_string()))?;
+    let commit = work_items::check::record_report(&root, item, &actor, &check, action)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let label = if commit.recorded {
+        actor.label()
+    } else {
+        let action = action.ok_or_else(|| {
+            bad(ID, "the recorded action event has no action id")
+        })?;
+        recorded_event_actor(&root, item, action, &commit.commit)
+            .map_err(|reason| bad(ID, reason))?
+    };
     reply(
         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
-            "status": "reported_unverified", "reportedResult": check.result}),
-        "work_item.check",
+            "actor": label, "status": "reported_unverified", "reportedResult": check.result}),
+        ID,
     )
+}
+
+fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.confirm_requirement";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["id", "seen", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let confirmed = store
+        .confirm_requirement(&actor, required("id")?, required("seen")?)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let skipped: Vec<Value> = confirmed
+        .skipped
+        .iter()
+        .map(|(id, reason)| json!({"id": id, "reason": reason}))
+        .collect();
+    reply(
+        json!({
+            "requirement": commit_json(&confirmed.requirement),
+            "carried": confirmed.carried.iter().map(commit_json).collect::<Vec<_>>(),
+            "skipped": skipped,
+        }),
+        ID,
+    )
+}
+
+fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.link_requirement";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "requirement", "seen", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let commit = store
+        .link_requirement(
+            &actor,
+            required("goal")?,
+            required("requirement")?,
+            required("seen")?,
+        )
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(commit_json(&commit), ID)
+}
+
+fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.carry_requirement";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "requirement", "seen", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let commit = store
+        .carry_requirement(
+            &actor,
+            required("goal")?,
+            required("requirement")?,
+            required("seen")?,
+        )
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(commit_json(&commit), ID)
+}
+
+fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.open_decision";
+    let root = root(s, host, p, ID)?;
+    only(
+        p,
+        ID,
+        &["title", "description", "resolves", "alternatives", "path"],
+    )?;
+    let actor = actor_for(host, ID)?;
+    let title = str_(p, "title").ok_or_else(|| bad(ID, "missing `title`"))?;
+    let description = str_(p, "description").unwrap_or("");
+    let resolves: Vec<String> = p
+        .get("resolves")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad(ID, "missing `resolves` (item ids)"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| bad(ID, "each entry in `resolves` must be an item id"))
+        })
+        .collect::<Result<_>>()?;
+    let alternatives: Vec<kinds::Alternative> = serde_json::from_value(
+        p.get("alternatives")
+            .cloned()
+            .ok_or_else(|| bad(ID, "missing `alternatives`"))?,
+    )
+    .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let created = store
+        .open_decision(&actor, title, description, &resolves, alternatives)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(
+        json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
+        ID,
+    )
+}
+
+fn choose_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.choose_decision";
+    let root = root(s, host, p, ID)?;
+    only(
+        p,
+        ID,
+        &["id", "seen", "alternative", "reason", "waive", "path"],
+    )?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let waive: Option<kinds::Waiver> = match p.get("waive") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            serde_json::from_value(value.clone())
+                .map_err(|error| bad(ID, format!("`waive`: {error}")))?,
+        ),
+    };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let commit = store
+        .choose_decision(
+            &actor,
+            required("id")?,
+            required("seen")?,
+            required("alternative")?,
+            required("reason")?,
+            waive,
+        )
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(commit_json(&commit), ID)
+}
+
+fn set_delivery_target(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.set_delivery_target";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "seen", "target", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let commit = store
+        .set_delivery_target(&actor, required("goal")?, required("seen")?, required("target")?)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(commit_json(&commit), ID)
+}
+
+fn gate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.gate";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "review", "candidate", "path"])?;
+    let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
+    let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let report = match (str_(p, "review"), str_(p, "candidate")) {
+        (Some(_), Some(_)) => {
+            return Err(bad(ID, "supply `review` or `candidate`, not both"));
+        }
+        (Some(review), None) => work_items::gate::evaluate_review(&git, goal, review),
+        (None, Some(candidate)) => work_items::gate::evaluate(&git, goal, candidate),
+        (None, None) => {
+            let tip = git
+                .ref_target(&WorkItems::task_ref_for(goal))
+                .map_err(|error| bad(ID, error.to_string()))?
+                .ok_or_else(|| bad(ID, "the goal has no task branch"))?;
+            work_items::gate::evaluate(&git, goal, &tip)
+        }
+    }
+    .map_err(|error| bad(ID, error.to_string()))?;
+    reply(report_view(&report), ID)
+}
+
+fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.open_decisions";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["ids", "path"])?;
+    let ids: Vec<String> = p
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad(ID, "missing `ids`"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| bad(ID, "each entry in `ids` must be an item id"))
+        })
+        .collect::<Result<_>>()?;
+    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let decisions: Vec<Value> = store
+        .open_decisions_for(&ids)
+        .map_err(|error| bad(ID, error.to_string()))?
+        .into_iter()
+        .map(|found| {
+            let id = found.item.as_ref().map(|item| item.id.clone()).or_else(|| {
+                found
+                    .ref_name
+                    .strip_prefix("refs/heads/task/")
+                    .map(str::to_string)
+            });
+            json!({
+                "id": id,
+                "ref": found.ref_name,
+                "tip": found.tip,
+                "item": found.item,
+                "error": found.error,
+            })
+        })
+        .collect();
+    reply(json!({"decisions": decisions}), ID)
+}
+
+fn close_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.close_goal";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "review", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
+    let review = str_(p, "review").ok_or_else(|| bad(ID, "missing `review`"))?;
+    let closed = work_items::close_goal(&root, &actor, goal, review)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(
+        json!({"commit": closed.commit, "report": report_view(&closed.report)}),
+        ID,
+    )
+}
+
+fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = "work_item.deliver_goal";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let required = |name: &str| {
+        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+    };
+    let delivery = work_items::deliver_goal(
+        &root,
+        &actor,
+        required("goal")?,
+        required("review")?,
+        required("expectedTarget")?,
+    )
+    .map_err(|error| bad(ID, error.to_string()))?;
+    let mut value =
+        serde_json::to_value(&delivery).map_err(|error| bad(ID, error.to_string()))?;
+    value["actor"] = json!(actor.label());
+    value["decision"] = json!(if actor.is_agent() { "evidence" } else { "approved" });
+    reply(value, ID)
 }
 
 fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
@@ -393,11 +1144,14 @@ fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.migrate")?;
+    const ID: &str = "work_item.migrate";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["confirmation", "path"])?;
+    let actor = actor_for(host, ID)?;
     let confirmation = str_(p, "confirmation")
-        .ok_or_else(|| bad("work_item.migrate", "review work_item.migrate_preview first and supply its confirmation"))?;
-    let report = work_items::migrate::import_reviewed(&root, confirmation)
-        .map_err(|error| bad("work_item.migrate", error.to_string()))?;
+        .ok_or_else(|| bad(ID, "review work_item.migrate_preview first and supply its confirmation"))?;
+    let report = work_items::migrate::import_reviewed(&root, confirmation, &actor)
+        .map_err(|error| bad(ID, error.to_string()))?;
     reply(
         json!({
             "import": report.import, "receipt": report.receipt, "receiptCommit": report.receipt_commit,
@@ -411,6 +1165,8 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
+    let actor = actor_for(host, ID)?;
     let optional_text = |name: &str| p.get(name).map(|value| {
         value.as_str().ok_or_else(|| bad(ID, format!("`{name}` must be text")))
     }).transpose();
@@ -459,6 +1215,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         let target = optional_text("target")?.ok_or_else(|| bad(ID, "missing `target`"))?;
         work_items::integrate::Integration::start(&root, source, target)
     }.map_err(|error| bad(ID, error.to_string()))?;
+    integration.bind_actor(&actor);
     integration.bind_review_item(item).map_err(|error| bad(ID, error.to_string()))?;
     let initial = integration.conflicts().map_err(|error| bad(ID, error.to_string()))?;
     for path in choices.keys() {
@@ -485,7 +1242,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         );
     }
     let candidate = integration
-        .finish_review(None, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
+        .finish_review(None, &actor, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
     reply(
         json!({
@@ -500,6 +1257,8 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_cancel";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["integrationId", "path"])?;
+    let _actor = actor_for(host, ID)?;
     let id = str_(p, "integrationId").ok_or_else(|| bad(ID, "missing `integrationId`"))?;
     work_items::integrate::Integration::resume(&root, id)
         .and_then(|mut integration| integration.cancel()).map_err(|error| bad(ID, error.to_string()))?;
@@ -509,9 +1268,11 @@ fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     const ID: &str = "work_item.integrate_publish";
     let root = root(s, host, p, ID)?;
+    only(p, ID, &["item", "review", "expectedTarget", "path"])?;
+    let actor = actor_for(host, ID)?;
     let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
     let result = work_items::integrate::publish_task(
-        &root, required("item")?, required("review")?, required("expectedTarget")?,
+        &root, &actor, required("item")?, required("review")?, required("expectedTarget")?,
     ).map_err(|error| bad(ID, error.to_string()))?;
     reply(json!({
         "ref": result.reference, "previous": result.previous, "commit": result.commit, "tree": result.tree, "recorded": true
@@ -519,35 +1280,51 @@ fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.deliver")?;
+    const ID: &str = "work_item.deliver";
+    let root = root(s, host, p, ID)?;
+    only(
+        p,
+        ID,
+        &[
+            "review",
+            "item",
+            "source",
+            "target",
+            "expectedTarget",
+            "candidate",
+            "actor",
+            "decision",
+            "path",
+        ],
+    )?;
+    let actor = actor_for(host, ID)?;
     let confirm = work_items::Confirm {
         review: str_(p, "review")
-            .ok_or_else(|| bad("work_item.deliver", "missing the frozen `review` from work_item.integrate"))?
+            .ok_or_else(|| bad(ID, "missing the frozen `review` from work_item.integrate"))?
             .to_string(),
         item: str_(p, "item")
-            .ok_or_else(|| bad("work_item.deliver", "missing `item`"))?
+            .ok_or_else(|| bad(ID, "missing `item`"))?
             .to_string(),
         source: str_(p, "source")
-            .ok_or_else(|| bad("work_item.deliver", "missing `source`"))?
+            .ok_or_else(|| bad(ID, "missing `source`"))?
             .to_string(),
         target_ref: str_(p, "target")
-            .ok_or_else(|| bad("work_item.deliver", "missing `target`"))?
+            .ok_or_else(|| bad(ID, "missing `target`"))?
             .to_string(),
         target: str_(p, "expectedTarget")
-            .ok_or_else(|| bad("work_item.deliver", "missing `expectedTarget`"))?
+            .ok_or_else(|| bad(ID, "missing `expectedTarget`"))?
             .to_string(),
         candidate: str_(p, "candidate")
-            .ok_or_else(|| bad("work_item.deliver", "missing `candidate`"))?
+            .ok_or_else(|| bad(ID, "missing `candidate`"))?
             .to_string(),
     };
-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.deliver", "missing `actor`"))?;
-    let decision =
-        str_(p, "decision").ok_or_else(|| bad("work_item.deliver", "missing `decision`"))?;
-    let delivery = work_items::deliver::deliver(&root, &confirm, actor, decision)
-        .map_err(|error| bad("work_item.deliver", error.to_string()))?;
+    let decision = str_(p, "decision").ok_or_else(|| bad(ID, "missing `decision`"))?;
+    let label = actor.label();
+    let delivery = work_items::deliver::deliver(&root, &confirm, &actor, decision)
+        .map_err(|error| bad(ID, error.to_string()))?;
     reply(
-        json!({"commit": delivery.commit, "tree": delivery.tree, "receipt": delivery.receipt, "candidate": delivery.candidate}),
-        "work_item.deliver",
+        json!({"commit": delivery.commit, "tree": delivery.tree, "receipt": delivery.receipt, "candidate": delivery.candidate, "actor": label}),
+        ID,
     )
 }
 
@@ -576,23 +1353,29 @@ fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn revert(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.revert")?;
-    let reference = str_(p, "ref").ok_or_else(|| bad("work_item.revert", "missing `ref`"))?;
-    let commit = str_(p, "commit").ok_or_else(|| bad("work_item.revert", "missing `commit`"))?;
+    const ID: &str = "work_item.revert";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["ref", "commit", "mainline", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let reference = str_(p, "ref").ok_or_else(|| bad(ID, "missing `ref`"))?;
+    let commit = str_(p, "commit").ok_or_else(|| bad(ID, "missing `commit`"))?;
     let mainline = p
         .get("mainline")
         .and_then(Value::as_u64)
         .map(|value| value as u32);
-    let new_commit = work_items::deliver::revert(&root, reference, commit, mainline)
-        .map_err(|error| bad("work_item.revert", error.to_string()))?;
-    reply(json!({"commit": new_commit}), "work_item.revert")
+    let new_commit = work_items::deliver::revert(&root, &actor, reference, commit, mainline)
+        .map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({"commit": new_commit}), ID)
 }
 
 fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.restore")?;
-    let reference = str_(p, "ref").ok_or_else(|| bad("work_item.restore", "missing `ref`"))?;
+    const ID: &str = "work_item.restore";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["ref", "revision", "paths", "message", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let reference = str_(p, "ref").ok_or_else(|| bad(ID, "missing `ref`"))?;
     let revision =
-        str_(p, "revision").ok_or_else(|| bad("work_item.restore", "missing `revision`"))?;
+        str_(p, "revision").ok_or_else(|| bad(ID, "missing `revision`"))?;
     let paths: Vec<String> = p
         .get("paths")
         .and_then(Value::as_array)
@@ -602,36 +1385,44 @@ fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
         .map(str::to_string)
         .collect();
     if paths.is_empty() {
-        return Err(bad("work_item.restore", "missing `paths`"));
+        return Err(bad(ID, "missing `paths`"));
     }
     let message = str_(p, "message").unwrap_or("Work Items: restore selected paths");
-    let result = work_items::deliver::restore(&root, reference, revision, &paths, message)
-        .map_err(|error| bad("work_item.restore", error.to_string()))?;
+    let result = work_items::deliver::restore(&root, &actor, reference, revision, &paths, message)
+        .map_err(|error| bad(ID, error.to_string()))?;
     reply(
         json!({"commit": result.commit, "tree": result.tree, "recorded": result.recorded}),
-        "work_item.restore",
+        ID,
     )
 }
 
 fn commit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.commit")?;
-    let message = str_(p, "message").ok_or_else(|| bad("work_item.commit", "missing `message`"))?;
-    let entries = p.get("changes").and_then(Value::as_array).ok_or_else(|| bad("work_item.commit", "missing `changes`"))?;
-    if entries.is_empty() { return Err(bad("work_item.commit", "`changes` is empty")); }
+    const ID: &str = "work_item.commit";
+    let root = root(s, host, p, ID)?;
+    let actor = actor_for(host, ID)?;
+    only(p, ID, &["message", "changes", "path"])?;
+    let message = str_(p, "message").ok_or_else(|| bad(ID, "missing `message`"))?;
+    let entries = p.get("changes").and_then(Value::as_array).ok_or_else(|| bad(ID, "missing `changes`"))?;
+    if entries.is_empty() { return Err(bad(ID, "`changes` is empty")); }
     let mut changes = Vec::with_capacity(entries.len());
     for entry in entries {
-        let path = entry.get("path").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each change needs `path`"))?;
+        let path = entry.get("path").and_then(Value::as_str).ok_or_else(|| bad(ID, "each change needs `path`"))?;
         if entry.get("delete").and_then(Value::as_bool) == Some(true) {
             changes.push((path.to_string(), None));
         } else {
-            let text = entry.get("text").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each written change needs `text`, or `delete: true`"))?;
+            let text = entry.get("text").and_then(Value::as_str).ok_or_else(|| bad(ID, "each written change needs `text`, or `delete: true`"))?;
             changes.push((path.to_string(), Some(text.as_bytes().to_vec())));
         }
     }
-    let git = work_items::Git::open(&root).map_err(|error| bad("work_item.commit", error.to_string()))?;
-    let mut writer = work_items::action::Writer::begin(&git).map_err(|error| bad("work_item.commit", error.to_string()))?;
-    let result = writer.commit(message, &changes).map_err(|error| bad("work_item.commit", error.to_string()))?;
-    reply(json!({"commit": result.commit, "tree": result.tree, "paths": result.paths, "recorded": result.recorded}), "work_item.commit")
+    let paths: Vec<String> = changes.iter().map(|(path, _)| path.clone()).collect();
+    work_items::policy::authorize(&actor, &work_items::policy::Change::Commit { paths: &paths })
+        .map_err(|refusal| bad(ID, refusal.to_string()))?;
+    let message = work_items::attributed_message(message, &actor)
+        .map_err(|reason| bad(ID, reason))?;
+    let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+    let mut writer = work_items::action::Writer::begin(&git).map_err(|error| bad(ID, error.to_string()))?;
+    let result = writer.commit(&message, &changes).map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({"commit": result.commit, "tree": result.tree, "paths": result.paths, "recorded": result.recorded}), ID)
 }
 
 fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {
@@ -642,12 +1433,15 @@ fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {
 }
 
 fn publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    let root = root(s, host, p, "work_item.publish")?;
-    let remote = str_(p, "remote").ok_or_else(|| bad("work_item.publish", "missing `remote`"))?;
+    const ID: &str = "work_item.publish";
+    let root = root(s, host, p, ID)?;
+    only(p, ID, &["remote", "refspecs", "dryRun", "path"])?;
+    let actor = actor_for(host, ID)?;
+    let remote = str_(p, "remote").ok_or_else(|| bad(ID, "missing `remote`"))?;
     let refspecs: Vec<String> = p.get("refspecs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let dry_run = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-    let report = work_items::transport::publish(&root, &work_items::Publish { remote: remote.into(), refspecs, dry_run }).map_err(|error| bad("work_item.publish", error.to_string()))?;
-    reply(json!({"pushed": report.pushed, "rejected": report.rejected, "messages": report.messages, "dryRun": report.dry_run, "localCommitsRemain": report.local_commits_remain}), "work_item.publish")
+    let report = work_items::transport::publish(&root, &actor, &work_items::Publish { remote: remote.into(), refspecs, dry_run }).map_err(|error| bad(ID, error.to_string()))?;
+    reply(json!({"pushed": report.pushed, "rejected": report.rejected, "messages": report.messages, "dryRun": report.dry_run, "localCommitsRemain": report.local_commits_remain}), ID)
 }
 
 fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
@@ -660,6 +1454,9 @@ fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let listed: Vec<Value> = outcomes.iter().map(|outcome| match outcome {
         work_items::action::Recovery::Cleaned(action) => json!({"action": action, "outcome": "cleaned"}),
         work_items::action::Recovery::OriginalIntact(action) => json!({"action": action, "outcome": "original_intact"}),
+        work_items::action::Recovery::PublicationCompleted { action, paths } => json!({"action": action, "outcome": "publication_completed", "paths": paths}),
+        work_items::action::Recovery::PublicationRestored { action, paths } => json!({"action": action, "outcome": "publication_restored", "paths": paths}),
+        work_items::action::Recovery::SavedNotRecorded { action, paths } => json!({"action": action, "outcome": "saved_not_recorded", "paths": paths}),
         work_items::action::Recovery::Manual { action, directory } => json!({"action": action, "outcome": "manual", "directory": directory.display().to_string()}),
     }).collect();
     reply(json!({"recovered": listed}), "work_item.recover")

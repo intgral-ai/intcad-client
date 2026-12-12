@@ -93,7 +93,7 @@ const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
-const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n";
+const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n      (work_item.* reads work; item writes refuse because this CLI has no signed-in account)\n";
 /// `commands`'s lines in the usage.
 const USAGE_COMMANDS: &str = "  intcad-cli commands\n";
 /// `recipe`'s lines in the usage.

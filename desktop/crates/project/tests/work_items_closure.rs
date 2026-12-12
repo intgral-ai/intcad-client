@@ -1,0 +1,1594 @@
+//! Real-Git fixtures for gated goal closure and delivery: the gate's verdict, the actor a
+//! record names, and the delivery target a person chooses.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use intcad_project::command;
+use intcad_project::project::tickets::{Host, Person};
+use intcad_project::work_items::{
+    Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
+    deliver_goal, format, gate, kinds,
+};
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+
+const GOAL: &str = "goal-1";
+const VOLUME: &str = "requirement-1";
+const ENVELOPE: &str = "requirement-2";
+const TICKET: &str = "ticket-1";
+
+struct Project {
+    root: PathBuf,
+    git: Git,
+    base: String,
+    store: WorkItems,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Project {
+    fn new(label: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "intcad-wi-closure-{label}-{}-{}",
+            std::process::id(),
+            format::new_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env("LC_ALL", "C")
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main", "."]);
+        run(&["config", "user.name", "Closure Test"]);
+        run(&["config", "user.email", "closure@example.invalid"]);
+        run(&["config", "gc.auto", "0"]);
+        run(&["config", "maintenance.auto", "false"]);
+        std::fs::write(root.join("Bracket.sc"), box_design(20, 30, 40)).unwrap();
+        intcad_project::project::attach(&root.join("Bracket.sc")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "baseline"]);
+        let git = Git::open(&root).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let store = WorkItems::open(&root).unwrap();
+        Self {
+            root,
+            git,
+            base,
+            store,
+        }
+    }
+
+    /// A task branch from `parent` holding one definition.
+    fn task(&self, id: &str, parent: &str, item: &Item, trailers: &str) -> String {
+        self.task_bytes(
+            id,
+            parent,
+            &[(
+                Item::path(&item.id),
+                Some(format::item_bytes(item).unwrap()),
+            )],
+            trailers,
+        )
+    }
+
+    fn task_bytes(
+        &self,
+        id: &str,
+        parent: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+        trailers: &str,
+    ) -> String {
+        let ref_name = format!("refs/heads/task/{id}");
+        let old = self
+            .git
+            .ref_target(&ref_name)
+            .unwrap()
+            .unwrap_or_else(|| "0".repeat(40));
+        let tree = self.git.tree_from(Some(parent), changes).unwrap();
+        let commit = self
+            .git
+            .commit_object(
+                &tree,
+                &[parent.to_string()],
+                &message("Work Items: create", trailers),
+            )
+            .unwrap();
+        self.git
+            .text(&["update-ref", &ref_name, &commit, &old])
+            .unwrap();
+        commit
+    }
+
+    fn advance(
+        &self,
+        id: &str,
+        changes: &[(String, Option<Vec<u8>>)],
+        subject: &str,
+        trailers: &str,
+    ) -> String {
+        let ref_name = format!("refs/heads/task/{id}");
+        let tip = self.git.ref_target(&ref_name).unwrap().unwrap();
+        let tree = self.git.tree_from(Some(&tip), changes).unwrap();
+        let commit = self
+            .git
+            .commit_object(
+                &tree,
+                std::slice::from_ref(&tip),
+                &message(subject, trailers),
+            )
+            .unwrap();
+        self.git
+            .text(&["update-ref", &ref_name, &commit, &tip])
+            .unwrap();
+        commit
+    }
+
+    fn freeze(&self, goal: &str, target: &str) -> intcad_project::work_items::Candidate {
+        let mut integration = intcad_project::work_items::Integration::start(
+            &self.root,
+            &WorkItems::task_ref_for(goal),
+            target,
+        )
+        .unwrap();
+        integration
+            .finish_review(Some(goal), &human_actor(), "Freeze the delivery review\n")
+            .unwrap()
+    }
+
+    fn events(&self, item: &str, tip: &str) -> Vec<Event> {
+        self.store.events_at(item, tip).unwrap()
+    }
+
+    fn closure(&self, tip: &str) -> Event {
+        self.events(GOAL, tip)
+            .into_iter()
+            .find(|event| event.kind == "goal_closure")
+            .expect("the goal has a closure event")
+    }
+
+    fn receipt(&self, delivery: &intcad_project::work_items::Delivery) -> Event {
+        format::parse_event(
+            &self
+                .git
+                .blob(&delivery.commit, &delivery.receipt)
+                .unwrap()
+                .expect("the delivery commit holds its receipt"),
+        )
+        .unwrap()
+    }
+}
+
+fn message(subject: &str, trailers: &str) -> String {
+    format!("{subject}\n\n{trailers}")
+}
+
+fn human() -> &'static str {
+    "Work-Items-Actor: alice\n"
+}
+
+fn agent() -> &'static str {
+    "Work-Items-Actor: alice\nWork-Items-Agent: claude\n"
+}
+
+fn human_actor() -> Actor {
+    Actor::human("alice").unwrap()
+}
+
+fn agent_actor() -> Actor {
+    Actor::agent("alice", "claude").unwrap()
+}
+
+fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
+    let mut design = Session::default();
+    design
+        .execute(
+            "solid.box",
+            &json!({"length": length, "width": width, "height": height}),
+        )
+        .unwrap();
+    solidcraft_io::write_design(&design.doc)
+}
+
+fn confirmed(id: &str, constraint: kinds::Constraint) -> Item {
+    let mut item = Item::new(id.into(), "requirement", "Measured limit".into());
+    kinds::set_requirement(
+        &mut item,
+        &kinds::RequirementSpec {
+            state: kinds::RequirementState::Confirmed,
+            constraint,
+            source: None,
+            proposed_by: None,
+            confirmed_by: None,
+        },
+    );
+    item
+}
+
+fn pending(id: &str, constraint: kinds::Constraint) -> Item {
+    let mut item = Item::new(id.into(), "requirement", "Measured limit".into());
+    kinds::set_requirement(
+        &mut item,
+        &kinds::RequirementSpec {
+            state: kinds::RequirementState::Pending,
+            constraint,
+            source: None,
+            proposed_by: Some("agent claude for alice".into()),
+            confirmed_by: None,
+        },
+    );
+    item
+}
+
+fn goal(requires: &[&str], target: Option<&str>) -> Item {
+    let mut item = Item::new(GOAL.into(), "goal", "Ship the bracket".into());
+    kinds::set_goal(
+        &mut item,
+        &kinds::GoalSpec {
+            delivery_target: target.map(str::to_owned),
+        },
+    );
+    item.links = requires
+        .iter()
+        .map(|id| Link {
+            rel: "requires".into(),
+            id: (*id).into(),
+            extra: Default::default(),
+        })
+        .collect();
+    item
+}
+
+fn ticket(parent: &str) -> Item {
+    let mut item = Item::new(TICKET.into(), "ticket", "Rework the bracket".into());
+    item.links.push(Link {
+        rel: "parent".into(),
+        id: parent.into(),
+        extra: Default::default(),
+    });
+    item
+}
+
+fn envelope(limit: [f64; 3]) -> kinds::Constraint {
+    kinds::Constraint::Envelope {
+        path: "Bracket.sc".into(),
+        max_mm: limit,
+    }
+}
+
+fn volume(limit: f64) -> kinds::Constraint {
+    kinds::Constraint::VolumeLimit {
+        path: "Bracket.sc".into(),
+        max_mm3: limit,
+    }
+}
+
+/// A passing volume and envelope goal. With a ticket, the goal branch advances on top of the
+/// ticket so its tip is an ancestor of the frozen candidate.
+fn build_passing(
+    project: &Project,
+    target: &str,
+    with_ticket: bool,
+) -> (String, intcad_project::work_items::Candidate) {
+    let volume_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    let envelope_tip = project.task(
+        ENVELOPE,
+        &volume_tip,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 40.0])),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &envelope_tip,
+        &goal(&[VOLUME, ENVELOPE], Some(target)),
+        human(),
+    );
+    let goal_tip = if with_ticket {
+        let ticket_tip = project.task(TICKET, &goal_tip, &ticket(GOAL), human());
+        // The goal branch continues from the ticket tip, so the ticket is an ancestor of the
+        // frozen candidate rather than a sibling branch.
+        project
+            .git
+            .text(&[
+                "update-ref",
+                "refs/heads/task/goal-1",
+                &ticket_tip,
+                &goal_tip,
+            ])
+            .unwrap();
+        let comment = format::event_bytes(&Event::new(
+            "comment",
+            "alice".into(),
+            Some("the ticket is integrated".into()),
+        ))
+        .unwrap();
+        project.advance(
+            GOAL,
+            &[(Item::event_path(GOAL, "ticket-integrated"), Some(comment))],
+            "Work Items: comment on goal-1",
+            human(),
+        )
+    } else {
+        goal_tip
+    };
+    let candidate = project.freeze(GOAL, target);
+    (goal_tip, candidate)
+}
+
+fn verdict<'a>(closure: &'a Event, id: &str) -> &'a Value {
+    closure.extra["gate"]["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|requirement| requirement["id"] == id)
+        .unwrap_or_else(|| panic!("`{id}` is not in the closure gate"))
+}
+
+fn measurement(project: &Project, closure_commit: &str, method: &str) -> Check {
+    project
+        .events(GOAL, closure_commit)
+        .into_iter()
+        .filter(|event| event.kind == "check_measurement")
+        .map(|event| serde_json::from_value::<Check>(event.extra["check"].clone()).unwrap())
+        .find(|check| check.inputs.method == method)
+        .unwrap_or_else(|| panic!("no `{method}` measurement event"))
+}
+
+#[test]
+fn an_agent_closes_and_delivers_when_everything_passes() {
+    let project = Project::new("agent-passes");
+    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
+    let report = gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap();
+    assert!(report.satisfied, "{:?}", report.reasons());
+    assert_eq!(report.confirmed_requirements, 2);
+
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    assert_eq!(closed.report, report);
+    assert_eq!(
+        project.git.parents(&closed.commit).unwrap(),
+        [goal_tip.as_str()]
+    );
+    let message = project
+        .git
+        .text(&["log", "-1", "--format=%B", &closed.commit])
+        .unwrap();
+    assert!(message.starts_with("Work Items: close goal\n"), "{message}");
+    assert!(message.contains("Work-Items-Actor: alice"), "{message}");
+    assert!(message.contains("Work-Items-Agent: claude"), "{message}");
+
+    let closure = project.closure(&closed.commit);
+    assert_eq!(closure.actor, "agent claude for alice");
+    assert_eq!(
+        closure.extra["actor_provenance"],
+        "agent_reported_unverified"
+    );
+    assert_eq!(closure.extra["candidate"], json!(candidate.commit));
+    assert_eq!(closure.extra["candidate_tree"], json!(candidate.tree));
+    assert_eq!(closure.extra["review"], json!(candidate.review));
+    assert_eq!(closure.extra["gate"]["satisfied"], json!(true));
+    assert_eq!(verdict(&closure, VOLUME)["verdict"], "pass");
+    assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "pass");
+
+    let volume_check = measurement(&project, &closed.commit, check::VOLUME_METHOD);
+    assert_eq!(volume_check.result, CheckResult::Pass);
+    assert_eq!(volume_check.extents_mm, None);
+    let envelope_check = measurement(&project, &closed.commit, check::ENVELOPE_METHOD);
+    assert_eq!(envelope_check.result, CheckResult::Pass);
+    assert_eq!(envelope_check.extents_mm, Some([20.0, 30.0, 40.0]));
+
+    let delivery = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+    assert_eq!(
+        project.git.parents(&delivery.commit).unwrap(),
+        candidate.parents,
+        "the delivery keeps the frozen review's parents"
+    );
+    let receipt = project.receipt(&delivery);
+    assert_eq!(receipt.kind, "delivery");
+    assert_eq!(receipt.actor, "agent claude for alice");
+    assert_eq!(receipt.extra["decision"], "evidence");
+    assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
+    assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
+    assert_eq!(receipt.extra["source"], json!(goal_tip));
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+        delivery.commit
+    );
+
+    // The typed evidence reader returns the exact frozen candidate the person or agent closed
+    // and delivered, with the recorded actor, verdicts, blockers and measurements.
+    let evidence = intcad_project::work_items::panel::read_closure_evidence(
+        &project.root,
+        GOAL,
+        &closed.commit,
+    )
+    .unwrap();
+    assert_eq!(evidence.len(), 1);
+    let record = &evidence[0];
+    assert_eq!(
+        record.status,
+        intcad_project::work_items::panel::ClosureEvidenceStatus::Verified,
+        "{record:?}"
+    );
+    assert_eq!(record.commit, closed.commit);
+    assert_eq!(record.candidate, candidate.commit);
+    assert_eq!(record.candidate_tree, candidate.tree);
+    assert_eq!(record.review, candidate.review);
+    assert_eq!(record.actor, "agent claude for alice");
+    assert_eq!(record.actor_provenance, "agent_reported_unverified");
+    assert!(record.blockers.is_empty(), "{record:?}");
+    assert_eq!(record.verdicts.len(), 2);
+    assert!(
+        record
+            .verdicts
+            .iter()
+            .all(|verdict| verdict.verdict == "pass"),
+        "{record:?}"
+    );
+    assert_eq!(record.measurements.len(), 2);
+    assert!(
+        record
+            .measurements
+            .iter()
+            .any(|check| check.inputs.method == check::VOLUME_METHOD),
+        "{record:?}"
+    );
+    assert!(
+        record
+            .measurements
+            .iter()
+            .any(|check| check.inputs.method == check::ENVELOPE_METHOD),
+        "{record:?}"
+    );
+}
+
+#[test]
+fn closure_evidence_distinguishes_malformed_and_stale_records() {
+    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
+
+    let project = Project::new("closure-evidence-status");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &closed.commit).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].status, ClosureEvidenceStatus::Verified);
+
+    // A closure event without the gate or verification fields is malformed, never verified.
+    let malformed = Event::new("goal_closure", "alice".into(), None);
+    let bytes = format::event_bytes(&malformed).unwrap();
+    project.advance(
+        GOAL,
+        &[(Item::event_path(GOAL, "malformed-closure"), Some(bytes))],
+        "Work Items: comment on goal-1",
+        human(),
+    );
+    let tip = project
+        .git
+        .ref_target(&WorkItems::task_ref_for(GOAL))
+        .unwrap()
+        .unwrap();
+    let evidence = read_closure_evidence(&project.root, GOAL, &tip).unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert!(
+        matches!(
+            evidence[1].status,
+            ClosureEvidenceStatus::Malformed(_)
+        ),
+        "{evidence:?}"
+    );
+
+    // A frozen review that no longer matches its candidate ref is stale, not verified.
+    let stale = Project::new("closure-evidence-stale");
+    let (_, stale_candidate) = build_passing(&stale, "refs/heads/main", false);
+    let stale_closed = close_goal(&stale.root, &agent_actor(), GOAL, &stale_candidate.review).unwrap();
+    stale
+        .git
+        .text(&[
+            "update-ref",
+            "-d",
+            &format!("refs/intcad/candidates/{}", stale_candidate.review),
+        ])
+        .unwrap();
+    let evidence = read_closure_evidence(&stale.root, GOAL, &stale_closed.commit).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert!(
+        matches!(
+            evidence[0].status,
+            ClosureEvidenceStatus::Stale(ref reason) if reason.contains("frozen review") || reason.contains("candidate")
+        ),
+        "{evidence:?}"
+    );
+}
+
+#[test]
+fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+    let project = Project::new("miss-waiver");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    let text = refused.to_string();
+    assert!(
+        text.starts_with("the evidence gate is not satisfied; open a decision: "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("requirement {ENVELOPE} misses its limit")),
+        "{text}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target("refs/heads/task/goal-1")
+            .unwrap()
+            .unwrap(),
+        goal_tip,
+        "a refused closure records nothing"
+    );
+
+    // The frozen delivery candidate is the alternative, not a caller's assertion.
+    let association = project.store.open_decision(
+        &agent_actor(),
+        "Accept the miss",
+        "",
+        std::slice::from_ref(&ENVELOPE.to_string()),
+        vec![kinds::Alternative {
+            id: "a1".into(),
+            title: "Ship anyway".into(),
+            candidate: Some(candidate.commit.clone()),
+            review: Some(candidate.review.clone()),
+            note: "the goal only needs stiffness".into(),
+        }],
+    );
+    assert!(
+        association
+            .as_ref()
+            .map_err(|error| error.to_string())
+            .unwrap_err()
+            .contains("a frozen review alternative must belong to one of the decision's work items"),
+        "{association:?}"
+    );
+
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Accept the miss",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![kinds::Alternative {
+                id: "a1".into(),
+                title: "Ship anyway".into(),
+                candidate: Some(candidate.commit.clone()),
+                review: Some(candidate.review.clone()),
+                note: "the goal only needs stiffness".into(),
+            }],
+        )
+        .unwrap();
+    let decision = opened.item.id.clone();
+    let chosen = project
+        .store
+        .choose_decision(
+            &human_actor(),
+            &decision,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            Some(kinds::Waiver {
+                candidate_tree: candidate.tree.clone(),
+                requirements: vec![ENVELOPE.to_string()],
+            }),
+        )
+        .unwrap();
+    let chosen_bytes = project
+        .git
+        .blob(&chosen.commit, &Item::path(&decision))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::decision(&chosen_bytes).unwrap();
+    let choice = spec.choice.expect("the person chose");
+    assert_eq!(choice.alternative, "a1");
+    assert_eq!(
+        choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
+        Some(candidate.tree.as_str()),
+        "the waiver names the review's exact candidate tree"
+    );
+
+    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    assert!(closed.report.satisfied, "{:?}", closed.report.reasons());
+    let closure = project.closure(&closed.commit);
+    assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "waived");
+    assert_eq!(verdict(&closure, ENVELOPE)["decision"], decision);
+
+    let delivery = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+    assert_eq!(project.receipt(&delivery).extra["decision"], "evidence");
+}
+
+#[test]
+fn a_changed_candidate_cannot_reuse_a_waiver() {
+    let project = Project::new("changed-waiver");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+        human(),
+    );
+    let _goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Accept the miss",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![kinds::Alternative {
+                id: "a1".into(),
+                title: "Ship anyway".into(),
+                candidate: Some(candidate.commit.clone()),
+                review: Some(candidate.review.clone()),
+                note: "the goal only needs stiffness".into(),
+            }],
+        )
+        .unwrap();
+    project
+        .store
+        .choose_decision(
+            &human_actor(),
+            &opened.item.id,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            Some(kinds::Waiver {
+                candidate_tree: candidate.tree.clone(),
+                requirements: vec![ENVELOPE.to_string()],
+            }),
+        )
+        .unwrap();
+    assert!(gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap().satisfied);
+
+    // One more commit on the goal branch changes the frozen candidate's tree.
+    project.advance(
+        GOAL,
+        &[(
+            Item::event_path(GOAL, "after-the-waiver"),
+            Some(
+                format::event_bytes(&Event::new("comment", "alice".into(), Some("changed".into())))
+                    .unwrap(),
+            ),
+        )],
+        "Work Items: comment on goal-1",
+        human(),
+    );
+    let changed = project.freeze(GOAL, "refs/heads/main");
+    let moved_goal = project
+        .git
+        .ref_target(&WorkItems::task_ref_for(GOAL))
+        .unwrap()
+        .unwrap();
+    assert_ne!(changed.tree, candidate.tree);
+    let report = gate::evaluate(&project.git, GOAL, &changed.commit).unwrap();
+    assert!(
+        report.requirements.iter().any(|(id, verdict, _)| {
+            id == ENVELOPE && verdict == &gate::RequirementVerdict::Miss
+        }),
+        "the old waiver does not cover the changed tree: {report:?}"
+    );
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &changed.review).unwrap_err();
+    assert!(
+        refused.to_string().contains("misses its limit"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        moved_goal,
+        "the refused closure leaves the goal branch alone"
+    );
+}
+
+#[test]
+fn an_agent_is_refused_with_no_confirmed_requirement_and_a_person_is_not() {
+    let project = Project::new("no-confirmed");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &pending(ENVELOPE, envelope([20.0, 30.0, 40.0])),
+        agent(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the evidence gate is not satisfied; open a decision: the goal has no confirmed requirement"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target("refs/heads/task/goal-1")
+            .unwrap()
+            .unwrap(),
+        goal_tip,
+        "a refused closure records nothing"
+    );
+
+    let closed = close_goal(&project.root, &human_actor(), GOAL, &candidate.review).unwrap();
+    assert_eq!(closed.report.confirmed_requirements, 0);
+    assert!(closed.report.satisfied);
+    let closure = project.closure(&closed.commit);
+    assert_eq!(closure.actor, "alice");
+    assert_eq!(
+        closure.extra["actor_provenance"],
+        "human_reported_unverified"
+    );
+    assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "pending");
+}
+
+#[test]
+fn delivery_goes_only_to_the_goals_target() {
+    let project = Project::new("target");
+    let requirement_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    let goal_tip = project.task(GOAL, &requirement_tip, &goal(&[VOLUME], None), human());
+    project
+        .git
+        .text(&["update-ref", "refs/heads/release", &project.base])
+        .unwrap();
+    let main_review = project.freeze(GOAL, "refs/heads/main");
+
+    let refused = project
+        .store
+        .set_delivery_target(&agent_actor(), GOAL, &goal_tip, "refs/heads/release")
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "only a person sets a goal's delivery target"
+    );
+    let refused = project
+        .store
+        .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/task/other")
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("must name a branch under `refs/heads/`"),
+        "{refused}"
+    );
+    let refused = project
+        .store
+        .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/missing")
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("is not a local branch"),
+        "{refused}"
+    );
+
+    let target_commit = project
+        .store
+        .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/release")
+        .unwrap();
+    assert_eq!(
+        project.git.parents(&target_commit.commit).unwrap(),
+        [goal_tip.as_str()]
+    );
+    let message = project
+        .git
+        .text(&["log", "-1", "--format=%B", &target_commit.commit])
+        .unwrap();
+    assert!(
+        message.starts_with("Work Items: set delivery target\n"),
+        "{message}"
+    );
+    assert!(message.contains("Work-Items-Actor: alice"), "{message}");
+
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &main_review.review).unwrap_err();
+    assert_eq!(refused.to_string(), "this review is for another target");
+    let refused = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &main_review.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "this review is for another target");
+
+    let release_review = project.freeze(GOAL, "refs/heads/release");
+    close_goal(&project.root, &agent_actor(), GOAL, &release_review.review).unwrap();
+    let delivery = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &release_review.review,
+        &project.base,
+    )
+    .unwrap();
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+        project.base
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target("refs/heads/release")
+            .unwrap()
+            .unwrap(),
+        delivery.commit
+    );
+    assert_eq!(
+        project.receipt(&delivery).extra["target_ref"],
+        "refs/heads/release"
+    );
+}
+
+#[test]
+fn a_moved_target_invalidates_the_review() {
+    let project = Project::new("moved");
+    let requirement_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[VOLUME], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+
+    // A moved goal branch invalidates the review.
+    project.advance(
+        GOAL,
+        &[(
+            Item::event_path(GOAL, "later"),
+            Some(
+                format::event_bytes(&Event::new("comment", "alice".into(), Some("later".into())))
+                    .unwrap(),
+            ),
+        )],
+        "Work Items: comment on goal-1",
+        human(),
+    );
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+    let refused = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+    let moved_goal = project
+        .git
+        .ref_target("refs/heads/task/goal-1")
+        .unwrap()
+        .unwrap();
+    assert_ne!(moved_goal, goal_tip);
+    project
+        .git
+        .text(&[
+            "update-ref",
+            "refs/heads/task/goal-1",
+            &goal_tip,
+            &moved_goal,
+        ])
+        .unwrap();
+
+    // A moved delivery target invalidates the review too.
+    let tree = project.git.commit_tree(&project.base).unwrap();
+    let moved = project
+        .git
+        .commit_object(
+            &tree,
+            std::slice::from_ref(&project.base),
+            "move the target\n",
+        )
+        .unwrap();
+    project
+        .git
+        .text(&["update-ref", "refs/heads/main", &moved, &project.base])
+        .unwrap();
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+    let refused = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+        moved
+    );
+
+    // The legacy confirmation path still fires its own stale-target guard.
+    let confirm = intcad_project::work_items::Confirm {
+        review: candidate.review.clone(),
+        item: GOAL.into(),
+        source: goal_tip.clone(),
+        target_ref: "refs/heads/main".into(),
+        target: project.base.clone(),
+        candidate: candidate.tree.clone(),
+    };
+    let stale =
+        intcad_project::work_items::deliver::deliver(&project.root, &confirm, &human_actor(), "approved")
+            .unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            intcad_project::work_items::deliver::DeliveryError::Stale { .. }
+        ),
+        "{stale}"
+    );
+}
+
+#[test]
+fn an_agent_delivery_without_a_closure_is_refused() {
+    let project = Project::new("no-closure");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let refused = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "close the goal for this candidate before delivering"
+    );
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_person_delivers_without_a_closure_and_says_approved() {
+    let project = Project::new("person-delivers");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let delivery = deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+    let receipt = project.receipt(&delivery);
+    assert_eq!(receipt.actor, "alice");
+    assert_eq!(receipt.extra["decision"], "approved");
+}
+
+#[test]
+fn a_second_closure_for_the_same_candidate_is_refused() {
+    let project = Project::new("reclose");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "this goal is already closed for this candidate"
+    );
+}
+
+#[test]
+fn a_goal_with_no_target_is_refused_for_both_actors() {
+    let project = Project::new("no-target");
+    let requirement_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    project.task(GOAL, &requirement_tip, &goal(&[VOLUME], None), human());
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    for actor in [human_actor(), agent_actor()] {
+        let refused = close_goal(&project.root, &actor, GOAL, &candidate.review).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "this goal has no delivery target; a person sets it"
+        );
+        let refused = deliver_goal(
+            &project.root,
+            &actor,
+            GOAL,
+            &candidate.review,
+            &project.base,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "this goal has no delivery target; a person sets it"
+        );
+    }
+}
+
+#[test]
+fn a_deleted_destination_is_refused_instead_of_redirected() {
+    let project = Project::new("deleted-target");
+    let requirement_tip = project.task(
+        VOLUME,
+        &project.base,
+        &confirmed(VOLUME, volume(24_000.0)),
+        human(),
+    );
+    project
+        .git
+        .text(&["update-ref", "refs/heads/release", &project.base])
+        .unwrap();
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[VOLUME], Some("refs/heads/release")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/release");
+    let before_main = project.git.ref_target("refs/heads/main").unwrap();
+    project
+        .git
+        .text(&["update-ref", "-d", "refs/heads/release"])
+        .unwrap();
+
+    for actor in [human_actor(), agent_actor()] {
+        let refused = close_goal(&project.root, &actor, GOAL, &candidate.review).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the goal or its target changed; review it again"
+        );
+        let refused = deliver_goal(
+            &project.root,
+            &actor,
+            GOAL,
+            &candidate.review,
+            &project.base,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the goal or its target changed; review it again"
+        );
+    }
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        before_main,
+        "a missing destination never falls back to main"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        goal_tip
+    );
+}
+
+#[test]
+fn the_receipt_says_evidence_and_names_the_agent() {
+    let project = Project::new("receipt");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+    let delivery = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+    let receipt = project.receipt(&delivery);
+    assert_eq!(receipt.actor, "agent claude for alice");
+    assert_eq!(receipt.extra["decision"], "evidence");
+    assert_ne!(
+        receipt.actor,
+        human_actor().label(),
+        "an agent is never recorded as its person"
+    );
+}
+
+#[test]
+fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
+    let project = Project::new("edit-carry");
+    let mut requirement = CreateDraft {
+        kind: "requirement".into(),
+        title: "Volume limit".into(),
+        ..Default::default()
+    };
+    requirement.extra.insert(
+        "volume_limit".into(),
+        json!({"path": "Bracket.sc", "max_mm3": 24_000.0}),
+    );
+    let requirement = project
+        .store
+        .create_as(&human_actor(), requirement)
+        .unwrap();
+    let goal = project
+        .store
+        .create_as(
+            &human_actor(),
+            CreateDraft {
+                kind: "goal".into(),
+                title: "Ship the bracket".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let target = project
+        .store
+        .set_delivery_target(
+            &human_actor(),
+            &goal.item.id,
+            &goal.commit,
+            "refs/heads/main",
+        )
+        .unwrap();
+    let linked = project
+        .store
+        .link_requirement(
+            &human_actor(),
+            &goal.item.id,
+            &requirement.item.id,
+            &target.commit,
+        )
+        .unwrap();
+    let candidate = project.freeze(&goal.item.id, "refs/heads/main");
+
+    let mut edited = requirement.item.clone();
+    edited.title = "Volume limit, revised".into();
+    let edited = project
+        .store
+        .edit_as(&human_actor(), &edited, Some(&requirement.commit), None)
+        .unwrap();
+    assert!(edited.skipped.is_empty(), "{:?}", edited.skipped);
+    let goal_tip = project
+        .git
+        .ref_target(&WorkItems::task_ref_for(&goal.item.id))
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        goal_tip, linked.commit,
+        "the edit carries the definition to the goal"
+    );
+    assert_eq!(
+        project
+            .git
+            .blob(&goal_tip, &Item::path(&requirement.item.id))
+            .unwrap()
+            .unwrap(),
+        project
+            .git
+            .blob(&edited.commit.commit, &Item::path(&requirement.item.id))
+            .unwrap()
+            .unwrap(),
+        "the goal holds the edited confirmed definition"
+    );
+
+    let refused = deliver_goal(
+        &project.root,
+        &agent_actor(),
+        &goal.item.id,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+    let refused = close_goal(
+        &project.root,
+        &agent_actor(),
+        &goal.item.id,
+        &candidate.review,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the goal or its target changed; review it again"
+    );
+}
+
+#[test]
+fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+    let project = Project::new("goal-integrate");
+    let (_goal_tip, _first_candidate) = build_passing(&project, "refs/heads/main", true);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let source = WorkItems::task_ref_for(GOAL);
+    let review = command::execute(
+        &mut session,
+        &host,
+        "work_item.integrate",
+        &json!({"source": source, "target": "refs/heads/main", "item": GOAL}),
+    )
+    .unwrap()
+    .unwrap();
+    let report = command::execute(
+        &mut session,
+        &host,
+        "work_item.gate",
+        &json!({"goal": GOAL, "review": review["review"]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report["candidate"], review["commit"]);
+    assert_eq!(report["satisfied"], true, "{report}");
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": review["review"]}),
+    )
+    .unwrap()
+    .unwrap();
+    let delivered = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": review["review"],
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(delivered["decision"], "evidence");
+    assert_ne!(closed["commit"], delivered["commit"]);
+
+    // The goal -> destination review is review-only; it never publishes onto a task.
+    let refused = command::execute(
+        &mut session,
+        &host,
+        "work_item.integrate_publish",
+        &json!({
+            "item": GOAL, "review": review["review"],
+            "expectedTarget": review["expectedTarget"]
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("does not belong to the named task branch"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        closed["commit"].as_str().unwrap(),
+        "the goal branch holds the review candidate plus its closure"
+    );
+}
+
+#[test]
+fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+    let project = Project::new("moved-task-delivery");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+
+    let root = project.root.clone();
+    let requirement_ref = WorkItems::task_ref_for(ENVELOPE);
+    let moved_to = candidate.commit.clone();
+    intcad_project::work_items::set_test_before_delivery_publication(Box::new(move || {
+        let git = Git::open(&root).unwrap();
+        let old = git.ref_target(&requirement_ref).unwrap().unwrap();
+        git.text(&["update-ref", &requirement_ref, &moved_to, &old])
+            .unwrap();
+    }));
+    let main_before = project.git.ref_target("refs/heads/main").unwrap();
+    let refused = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": candidate.review,
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("changed during delivery"),
+        "{refused}"
+    );
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        main_before,
+        "the target is not published"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        closed["commit"].as_str().unwrap(),
+        "the goal branch is unchanged"
+    );
+}
+
+#[test]
+fn a_promisor_pack_blocks_delivery_before_publication() {
+    let project = Project::new("delivery-promisor");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let main_before = project.git.ref_target("refs/heads/main").unwrap();
+    let marker = project
+        .git
+        .git_dir()
+        .join("objects/pack/pack-unavailable.promisor");
+    std::fs::write(&marker, []).unwrap();
+    let refused = deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("promisor"),
+        "delivery must fail closed on incomplete evidence: {refused}"
+    );
+    assert_eq!(
+        project.git.ref_target("refs/heads/main").unwrap(),
+        main_before,
+        "nothing is published before the evidence prerequisite holds"
+    );
+    std::fs::remove_file(marker).unwrap();
+    deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn closure_revalidates_its_inputs_under_the_writer_lock() {
+    let project = Project::new("closure-revalidate");
+    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
+    let requirement_reference = WorkItems::task_ref_for(VOLUME);
+    let requirement_tip = project.git.resolve(&requirement_reference).unwrap();
+    let requirement_path = Item::path(VOLUME);
+    let root = project.root.clone();
+    intcad_project::work_items::set_test_before_closure_commit(Box::new(move || {
+        let git = Git::open(&root).unwrap();
+        let bytes = git
+            .blob(&requirement_tip, &requirement_path)
+            .unwrap()
+            .unwrap();
+        let mut item = format::parse_item(&bytes).unwrap();
+        item.title = "A concurrent person's revision".into();
+        let tree = git
+            .tree_from(
+                Some(&requirement_tip),
+                &[(requirement_path, Some(format::item_bytes(&item).unwrap()))],
+            )
+            .unwrap();
+        let moved = git
+            .commit_object(&tree, std::slice::from_ref(&requirement_tip), "concurrent edit\n")
+            .unwrap();
+        git
+            .text(&["update-ref", &requirement_reference, &moved, &requirement_tip])
+            .unwrap();
+    }));
+    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("the Work Items evidence changed during closure"),
+        "{refused}"
+    );
+    assert_eq!(
+        project
+            .git
+            .ref_target(&WorkItems::task_ref_for(GOAL))
+            .unwrap()
+            .unwrap(),
+        goal_tip,
+        "a refused closure records nothing"
+    );
+    assert!(
+        project
+            .store
+            .events_at(GOAL, &goal_tip)
+            .unwrap()
+            .iter()
+            .all(|event| event.kind != "goal_closure"),
+        "no closure claim lands"
+    );
+}
+
+mod check {
+    pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+    pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+}
+
+fn command_host(agent: Option<&str>) -> Host {
+    Host {
+        enabled: true,
+        account: Some(Person {
+            account: "alice".into(),
+            name: "Alice".into(),
+        }),
+        agent: agent.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_goal_commands_close_and_deliver_on_evidence() {
+    let project = Project::new("goal-commands");
+    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
+    let mut session = Session::default();
+    session.path = Some(
+        project
+            .root
+            .join("Bracket.sc")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let host = command_host(Some("claude"));
+    let report = command::execute(
+        &mut session,
+        &host,
+        "work_item.gate",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report["candidate"], candidate.commit);
+    assert_eq!(report["satisfied"], true);
+    let closed = command::execute(
+        &mut session,
+        &host,
+        "work_item.close_goal",
+        &json!({"goal": GOAL, "review": candidate.review}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(closed["commit"].is_string());
+    assert_eq!(closed["report"]["satisfied"], true);
+    let delivered = command::execute(
+        &mut session,
+        &host,
+        "work_item.deliver_goal",
+        &json!({
+            "goal": GOAL, "review": candidate.review,
+            "expectedTarget": project.base
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(delivered["actor"], "agent claude for alice");
+    assert_eq!(delivered["decision"], "evidence");
+    let receipt = project.receipt(&intcad_project::work_items::Delivery {
+        commit: delivered["commit"].as_str().unwrap().into(),
+        tree: delivered["tree"].as_str().unwrap().into(),
+        receipt: delivered["receipt"].as_str().unwrap().into(),
+        candidate: delivered["candidate"].as_str().unwrap().into(),
+        checked_out: false,
+        paths: Vec::new(),
+    });
+    assert_eq!(receipt.extra["decision"], "evidence");
+}

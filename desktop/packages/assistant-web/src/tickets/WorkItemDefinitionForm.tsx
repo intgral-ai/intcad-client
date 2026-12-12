@@ -6,6 +6,7 @@ import { Textarea } from '@/ds/components/Textarea';
 import { ask, lastTickets, post } from '../host';
 import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
+import { GitIdentity } from './GitIdentity';
 
 type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
 export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
@@ -156,7 +157,10 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose 
       {waiting && <p role="status" className="text-sm">{words.workItemsDefRecording}</p>}
       {missingReceipt && <DefinitionNotice words={words} summary="workItemsDefMissingReceipt" />}
       {reply?.status === 'uncertain' && <DefinitionNotice words={words} summary="workItemsDefUncertain" detail={reply.error} />}
-      {reply?.status === 'refused' && <DefinitionNotice words={words} summary="workItemsDefRefused" detail={reply.error} />}
+      {reply?.status === 'refused' && <div className="space-y-2">
+        <DefinitionNotice words={words} summary="workItemsDefRefused" detail={reply.error} />
+        {reply.identity && <GitIdentity context={view.context} words={words} />}
+      </div>}
       {operation === 'create' && <div className="space-y-1">
         <label htmlFor="work-item-kind" className="block text-sm font-medium">{words.workItemsKind}</label>
         <select id="work-item-kind" value={kind} disabled={locked}

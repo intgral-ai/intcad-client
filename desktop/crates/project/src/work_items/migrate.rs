@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::action::{ActionError, safe_path};
+use super::action::{ActionError, read_contained_worktree_file, safe_path};
+use super::actor::Actor;
 use super::format::{self, Event, Item, Link};
 use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
+use super::policy::{self, Change};
 
 /// The legacy ticket folder inside `.intcad`.
 pub const LEGACY_DIR: &str = ".intcad/tickets";
@@ -170,24 +172,41 @@ enum Outcome {
 }
 
 /// Import one project. Running it again with unchanged inputs records nothing.
-pub fn import(root: &Path) -> Result<ImportReport, ImportError> {
-    apply(root, None)
+pub fn import(root: &Path, actor: &Actor) -> Result<ImportReport, ImportError> {
+    apply(root, None, actor)
 }
 
 /// Apply a confirmed preview, refusing to import different inputs.
-pub fn import_reviewed(root: &Path, confirmation: &str) -> Result<ImportReport, ImportError> {
-    apply(root, Some(confirmation))
+pub fn import_reviewed(
+    root: &Path,
+    confirmation: &str,
+    actor: &Actor,
+) -> Result<ImportReport, ImportError> {
+    apply(root, Some(confirmation), actor)
 }
 
-fn apply(root: &Path, confirmation: Option<&str>) -> Result<ImportReport, ImportError> {
-    match run(root, Mode::Apply(confirmation))? {
+fn apply(
+    root: &Path,
+    confirmation: Option<&str>,
+    actor: &Actor,
+) -> Result<ImportReport, ImportError> {
+    policy::authorize(actor, &Change::Migrate)
+        .map_err(|refusal| ImportError::Invalid(refusal.to_string()))?;
+    match run(root, Mode::Apply(confirmation), Some(actor))? {
         Outcome::Applied(report) => Ok(report),
         Outcome::Preview(_) => unreachable!("apply mode"),
     }
 }
 
-fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
+fn run(
+    root: &Path,
+    mode: Mode<'_>,
+    actor: Option<&Actor>,
+) -> Result<Outcome, ImportError> {
     let git = Git::open(root)?.exact_local_objects();
+    // Compare work-tree reads with the canonical repository root; a project opened through a
+    // symlinked path must not look like an escape.
+    let root = git.root().to_path_buf();
     let _lock = if matches!(mode, Mode::Apply(_)) {
         let lock = Lock::acquire(&git)?;
         super::action::require_no_unfinished_action(&git)?;
@@ -219,7 +238,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let (branch, base) = git.branch_tip()?;
     let target_ref = format!("refs/heads/{branch}");
 
-    let files = read_legacy(&legacy)?;
+    let files = read_legacy(&root, &legacy)?;
     let mut source_files = Vec::new();
     let mut input_hashes = String::new();
     let mut estimated_bytes = 0;
@@ -237,8 +256,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let events_file = legacy.join(LEGACY_EVENTS);
     let mut legacy_events = Vec::new();
     if events_file.is_file() {
-        let bytes =
-            std::fs::read(&events_file).map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_legacy_bytes(&root, &events_file, MAX_LEGACY_BYTES)?;
         estimated_bytes += bytes.len() as u64;
         source_files.push(SourceFile {
             path: format!("{LEGACY_DIR}/{LEGACY_EVENTS}"),
@@ -320,7 +338,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     }
     let mut missing_attachments = Vec::new();
     for path in evidence_paths {
-        let Some((file, size)) = read_baseline_evidence(&git, root, &base, &path)? else {
+        let Some((file, size)) = read_baseline_evidence(&git, &root, &base, &path)? else {
             missing_attachments.push(path);
             continue;
         };
@@ -576,6 +594,9 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         }));
     }
 
+    let actor = actor.ok_or_else(|| {
+        ImportError::Invalid("an import needs a signed-in actor".into())
+    })?;
     require_clean_import_base(&git, &base)?;
     for file in &source_files {
         if !git.tree_entry(&base, &file.path)?.is_some_and(|(mode, id)| {
@@ -599,10 +620,12 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
         }
         plan.changes.push(marker.clone());
         let tree = git.tree_from(Some(&base), &plan.changes)?;
-        let message = format!(
-            "Work Items: import {} from the legacy ticket store\n",
+        let subject = format!(
+            "Work Items: import {} from the legacy ticket store",
             plan.id
         );
+        let message = super::actor::attributed_message(&subject, actor)
+            .map_err(|error| ImportError::Invalid(error.into()))?;
         let commit = git.commit_object(&tree, std::slice::from_ref(&base), &message)?;
         commits.insert(plan.id.clone(), commit.clone());
         updates.push(RefUpdate {
@@ -632,7 +655,8 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
     let receipt_commit = git.commit_object(
         &receipt_tree,
         std::slice::from_ref(&base),
-        "Work Items: record the legacy import\n",
+        &super::actor::attributed_message("Work Items: record the legacy import", actor)
+            .map_err(|error| ImportError::Invalid(error.into()))?,
     )?;
     require_clean_import_base(&git, &base)?;
     if git.branch()? != branch {
@@ -701,7 +725,12 @@ fn read_baseline_evidence(git: &Git, root: &Path, base: &str, path: &str) -> Res
         return Ok(None);
     }
     let saved = git.blob(base, path)?.ok_or_else(not_saved)?;
-    let current = std::fs::read(file).map_err(|error| ImportError::Io(format!("could not read `{path}`: {error}")))?;
+    let cap = if solidcraft_io::is_design_path(path) {
+        solidcraft_io::limits::Kind::Design.limit()
+    } else {
+        MAX_LEGACY_BYTES
+    };
+    let current = read_legacy_bytes(root, &file, cap)?;
     if saved != current {
         if current.windows(2).any(|pair| pair == b"\r\n")
             && current.iter().enumerate()
@@ -740,7 +769,24 @@ impl LegacyRecord {
     }
 }
 
-fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
+const MAX_LEGACY_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_legacy_bytes(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, ImportError> {
+    read_contained_worktree_file(root, path, Some(cap)).map_err(|error| {
+        let text = error.to_string();
+        if text.contains("larger than") {
+            ImportError::Io(format!(
+                "`{}` is larger than the {} MiB legacy Work Items limit",
+                path.display(),
+                cap / (1024 * 1024)
+            ))
+        } else {
+            ImportError::Io(text)
+        }
+    })
+}
+
+fn read_legacy(root: &Path, folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(folder).map_err(|error| ImportError::Io(error.to_string()))?;
     for entry in entries.flatten() {
@@ -756,7 +802,7 @@ fn read_legacy(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
         if stem.is_empty() || stem == "index" {
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|error| ImportError::Io(error.to_string()))?;
+        let bytes = read_legacy_bytes(root, &path, MAX_LEGACY_BYTES)?;
         let relative = format!("{LEGACY_DIR}/{name}");
         safe_path(&relative)?;
         files.push((relative, bytes));
@@ -800,7 +846,7 @@ fn stable_id(seed: &str) -> String {
 
 /// Preview with the same parser and plan builder as import, without writing or locking.
 pub fn preview(root: &Path) -> Result<Preview, ImportError> {
-    match run(root, Mode::Preview)? {
+    match run(root, Mode::Preview, None)? {
         Outcome::Preview(preview) => Ok(preview),
         Outcome::Applied(_) => unreachable!("preview mode"),
     }

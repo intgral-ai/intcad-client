@@ -1256,6 +1256,17 @@ fn opaque(colour: egui::Color32) -> wry::RGBA {
 mod goal_tests;
 
 #[cfg(test)]
+#[path = "assistant_web/new_project_tests.rs"]
+mod new_project_tests;
+
+#[cfg(test)]
+#[path = "assistant_web/work_items_record_tests.rs"]
+mod work_items_record_tests;
+#[cfg(test)]
+#[path = "assistant_web/work_items_contribution_tests.rs"]
+mod work_items_contribution_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

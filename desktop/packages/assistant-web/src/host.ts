@@ -491,12 +491,29 @@ export type TicketStringKey =
   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+  | 'workItemsSetupAction' | 'workItemsSetupHint'
+  | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+  | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
+  | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
+  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
+  | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn'
+  | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone'
+  | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
+  | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+  | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
+  | 'workItemsLockNotice' | 'workItemsLockRecover'
   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
   | 'workItemsDefStale' | 'workItemsDefExclusive' | 'workItemsDefRecording' | 'workItemsDefRecorded'
   | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
   | 'workItemsDefNativeDetail' | 'workItemsDefRetainedDraft'
+  | 'workItemsRequirementAdd' | 'workItemsRequirementHeading' | 'workItemsRequirementTitle'
+  | 'workItemsRequirementPath' | 'workItemsRequirementPathHint' | 'workItemsRequirementMaximum'
+  | 'workItemsRequirementMaximumHint' | 'workItemsRequirementCreate' | 'workItemsRequirementCancel'
+  | 'workItemsRequirementRecording' | 'workItemsRequirementRecorded' | 'workItemsRequirementStale'
+  | 'workItemsRequirementRefused' | 'workItemsRequirementUncertain' | 'workItemsRequirementRequires'
+  | 'workItemsRequirementUnavailable'
   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
@@ -504,7 +521,8 @@ export type TicketStringKey =
   | 'workItemsKeepCurrent' | 'workItemsTakeIncoming' | 'workItemsUnresolved' | 'workItemsFileAbsent'
   | 'workItemsPrepare' | 'workItemsCandidate' | 'workItemsNoConflicts' | 'workItemsPreviewGeometry'
   | 'workItemsPublishTask' | 'workItemsTaskPublished' | 'workItemsPublishScope' | 'workItemsCloseComparison'
-  | 'workItemsDeliveryTarget' | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
+  | 'workItemsDeliveryTarget' | 'workItemsDeliveryOpenInWindow' | 'workItemsDeliveryWindowUpdate'
+  | 'workItemsDeliverySource' | 'workItemsDeliveryOpen' | 'workItemsDeliveryHeading' | 'workItemsDeliveryPrepare'
   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
@@ -518,18 +536,27 @@ export type TicketStringKey =
   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
-  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString;
+  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString | WorkItemsResultString
+  | WorkItemsCopyString | WorkItemsContributionString | WorkItemsContributionFormString;
 
 type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
   | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
   | 'Unsupported' | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Definition' | 'Activity' | 'NoActivity' | 'Notices' | 'NoticesOverflow'
   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
 
+type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
+  | 'EditingBranch' | 'Detached'}`;
+
+type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow'}`;
+
+type WorkItemsContributionFormString = `workItemsContribution${'Start' | 'Heading' | 'Label' | 'LabelHint'
+  | 'Folder' | 'FolderHint' | 'Create' | 'Check' | 'Cancel' | 'Planning' | 'Starting' | 'Started' | 'Open' | 'Stale' | 'Refused'}`;
+
 type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
   | 'Path' | 'PathTooLong' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Ready' | 'Preparing'
   | 'Recorded' | 'Commit' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
-  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
+  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource' | 'WindowUpdate'}`;
 
 type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
   | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
@@ -546,6 +573,35 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
   | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
 
 export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+
+/** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+export type WorkItemsRecord =
+  | { status: 'recording'; path?: string | null }
+  | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: string | null }
+  | { status: 'noChange' | 'superseded'; path?: string | null }
+  | { status: 'notRecorded'; path?: string | null; reason: string; retryable: boolean; identity: boolean };
+
+/** The saved-changes banner: tracked modifications `record_current` may adopt, plus recovery notes. */
+export interface WorkItemsUnrecorded {
+  paths: string[];
+  manual: string[];
+  inspect?: { path: string; base: string | null; current: string | null }[] | null;
+  error?: string | null;
+  /** A live or interrupted writer lock; staleness is decided natively, never by the page. */
+  lock?: { pid: number | null; error: string | null } | null;
+  /** Checked-out publications an interrupted recovery finished and/or restored. */
+  recovered?: { completed: boolean; undone: boolean } | null;
+  /** A recovery scan waiting for this checkout's save, record job or file load. */
+  recoveryWait?: { waiting: boolean; canForce: boolean } | null;
+  /** Adoption archives a person can restore or keep, and unfinished deliveries to discard. */
+  recoveryArchives?: { action: string; kind?: 'adoption' | 'publication'; files: { path: string; sha256: string }[];
+    manualOnly: boolean; manual?: { path: string; reason: string }[] }[] | null;
+  /** A differing current file waiting for explicit replacement confirmation. */
+  restoreConfirm?: { action: string; path: string; currentSize: number | null; currentSha256: string | null;
+    savedSize: number; savedSha256: string }[] | null;
+  /** An unfinished delivery waiting for explicit discard confirmation. */
+  discardConfirm?: { action: string; paths: string[] } | null;
+}
 
 interface WorkItemLocation { reference: string; tip: string; error: string | null }
 
@@ -575,7 +631,7 @@ export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 
   | { status: 'history'; closures: WorkItemsGoalClosure[] }
   | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
       | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
-      | { status: 'refused'; error: string } | { status: 'stale' } }
+      | { status: 'refused'; error: string; identity: boolean } | { status: 'stale' } }
 );
 type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
@@ -597,7 +653,7 @@ export type WorkItemsDeliveryResult =
   | { status: 'recorded'; target: string; commit: string }
   | { status: 'no_change' | 'stale' | 'limited' }
   | { status: 'conflict'; paths: string[] }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
   | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
 export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
   | { status: 'pending' }
@@ -712,20 +768,88 @@ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' |
   | ({ status: 'recorded' } & WorkItemPublication)
   | ({ status: 'uncertain'; error: string } & WorkItemPublication)
   | { status: 'stale' }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; identity: boolean }
+);
+
+/** One goal's typed volume requirement write: the same receipt protocol as a definition. */
+export type WorkItemRequirementReceipt = { request: string } & (
+  | { status: 'recorded'; item: string; requirement: string; reference: string; commit: string }
+  | { status: 'uncertain'; item: string; requirement: string; reference: string; commit: string; error: string }
+  | { status: 'stale' }
+  | { status: 'refused'; error: string; identity: boolean }
+);
+
+/** A contribution row: the person label and latest author travel with the branch. */
+export interface WorkItemsContribution {
+  reference: string;
+  tip: string;
+  label: string | null;
+  author: string | null;
+  /** Git registers a worktree for this branch whose folder and design exist. */
+  open: boolean;
+}
+
+/** The copy this window has open, independent of the selected Work Item. */
+export interface WorkItemsCheckout {
+  root: string;
+  branch: string | null;
+  head: string;
+  kind: 'contribution' | 'task' | 'other' | 'detached';
+  item: string | null;
+  key: string | null;
+  contribution: string | null;
+  label: string | null;
+}
+
+/** A validated, read-only contribution proposal. */
+export interface WorkItemsContributionPlan {
+  item: string;
+  key: string | null;
+  taskRef: string;
+  taskTip: string;
+  label: string;
+  directory: string;
+  reference: string;
+}
+
+export type WorkItemsContributionPlanReply = { request: string; item: string } & (
+  | { status: 'pending' }
+  | { status: 'ready'; plan: WorkItemsContributionPlan }
+  | { status: 'stale' }
+  | { status: 'refused'; error: string; identity: boolean }
+);
+
+/** The branch, start commit and normal project checkout a start created. */
+export interface WorkItemsContributionStarted {
+  reference: string;
+  startCommit: string;
+  directory: string;
+  design: string;
+}
+
+export type WorkItemsContributionReply = { request: string; item: string } & (
+  | { status: 'pending' }
+  | { status: 'started' } & WorkItemsContributionStarted
+  | { status: 'stale' }
+  | { status: 'refused'; error: string; identity: boolean }
 );
 
 export interface WorkItemsSnapshot {
   context: string;
+  /** The project is a Git repository without a commit yet: its baseline is missing. */
+  baselineMissing?: boolean;
   items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
   detail: {
     id: string;
     editTarget?: WorkItemDefinitionPin | null;
+    requirementModels?: string[];
+    requirementError?: string | null;
+    volumeRequirement?: { id: string; title: string; path: string; maxMm3: number } | null;
     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
     events: { type: string; actor: string; text?: string; provenance?: string }[];
     locations: WorkItemLocation[];
-    contributions?: { reference: string; tip: string }[];
-    deliveryTargets?: { reference: string; tip: string }[];
+    contributions?: WorkItemsContribution[];
+    deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
     error: string | null;
   } | null;
@@ -733,13 +857,17 @@ export interface WorkItemsSnapshot {
   createBase?: WorkItemDefinitionPin | null;
   definitionAdmissionError?: string | null;
   definitionReceipt?: WorkItemDefinitionReceipt | null;
+  requirementReceipt?: WorkItemRequirementReceipt | null;
   comparison?: WorkItemsComparison | null;
   comparisonError?: string | null;
+  /** The same refusal is a missing Git author identity; the page offers the one identity form. */
+  comparisonIdentity?: boolean;
   history?: WorkItemsHistory | null;
+  checkout?: WorkItemsCheckout | null;
   comment?: ({ request: string; item?: string } & (
     | { status: 'recorded'; commit: string; needs_recovery: boolean }
     | { status: 'stale' }
-    | { status: 'refused'; error: string }
+    | { status: 'refused'; error: string; identity: boolean }
     | { status: 'uncertain'; error: string }
   )) | null;
 }
@@ -791,6 +919,12 @@ type WorkItemsPanelAction = (
   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
   | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
+  | { type: 'ticket_work_items_contribution_plan'; context: string; item: string; label: string; directory?: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_start'; context: string; item: string; label: string; directory: string; tip: string; request: string; page: string }
+  | { type: 'ticket_work_items_contribution_open'; context: string; item: string; request?: string; reference?: string; page: string }
+  /** Record routes accept only the signed-in native host (the `workItemsCanComment` rule); they are IPC names, never Engine commands. */
+  | { type: 'ticket_work_items_record_retry' | 'ticket_work_items_record_now' | 'ticket_work_items_record_inspect'
+      | 'ticket_work_items_lock_recover' | 'ticket_work_items_identity'; context: string }
 ) & { ask?: number };
 
 export interface TicketsState {
@@ -801,14 +935,26 @@ export interface TicketsState {
   strings: Record<TicketStringKey, string>;
   /** The open design is in a project folder: without one there is nowhere to keep tickets. */
   project: boolean;
+  /** The project is known but has no repository at its root yet. */
+  workItemsSetup?: boolean;
+  workItemsSetupError?: string | null;
   workItems?: WorkItemsSnapshot;
   workItemsContext?: string;
   workItemsCanComment?: boolean;
+  /** The last saved-design record job, when it belongs to the open checkout. */
+  workItemsRecord?: WorkItemsRecord | null;
+  /** Saved tracked changes left in the checkout without a record. */
+  workItemsUnrecorded?: WorkItemsUnrecorded | null;
   workItemsHistoryBusy?: boolean;
   workItemsGoalPage?: string | null;
   workItemsGoalBusy?: boolean;
   workItemsGoal?: WorkItemsGoalReply | null;
   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+  /** The page generation for contribution plan/start/open. */
+  workItemsContributionPage?: string | null;
+  workItemsContributionPlan?: WorkItemsContributionPlanReply | null;
+  workItemsContribution?: WorkItemsContributionReply | null;
+  workItemsContributionOpenError?: string | null;
   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
   workItemsSnapshot?: DeliveredViewReply | null;

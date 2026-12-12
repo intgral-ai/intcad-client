@@ -262,6 +262,8 @@ pub struct Limit {
 pub struct Host {
     pub enabled: bool,
     pub account: Option<Person>,
+    /// The agent acting through this host, when an agent, rather than the person, records Work Items.
+    pub agent: Option<String>,
     pub limit: Limit,
 }
 
@@ -866,11 +868,29 @@ pub fn load_goal(root: &Path, id: &str) -> Result<Goal, TicketError> {
 /// The design file at `path`, relative to the project folder `root` with `/` between names, when
 /// it is a file inside that folder.
 pub fn relative_design(root: &Path, path: &Path) -> Option<String> {
+    let root = crate::path::plain_path(root).ok()?;
+    let path = crate::path::plain_path(path).ok()?;
     if !path.is_file() {
         return None;
     }
-    let inside = path.strip_prefix(root).ok()?;
-    Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    #[cfg(windows)]
+    {
+        // Windows compares folder and file names case-insensitively, like `same_path` and
+        // `path_within`; the candidate keeps the spelling the person opened.
+        windows_relative_design(&root.to_string_lossy(), &path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        let inside = path.strip_prefix(&root).ok()?;
+        Some(inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    }
+}
+
+/// The Windows relative rule used by [`relative_design`], split out so it is testable on every
+/// platform.
+#[cfg(any(windows, test))]
+fn windows_relative_design(root: &str, path: &str) -> Option<String> {
+    crate::path::windows_relative_text(path, root)
 }
 
 /// How far `goal` is among `tickets`.
@@ -890,6 +910,7 @@ pub fn count_own(account: &str, roots: &[PathBuf]) -> usize {
     let mut count = 0;
     for root in roots {
         let real = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        let real = crate::path::plain_path_or_self(&real);
         if seen.contains(&real) {
             continue;
         }
@@ -1020,8 +1041,8 @@ fn begin_legacy_write(root: &Path) -> Result<Option<crate::work_items::lock::Loc
         check_store_path(root, git.git_dir(), false)?;
         // Before creating anything, check each existing ancestor and the first
         // missing child. The scope API requires that a new path's parent exists.
-        let state = git.private_path("");
-        let dir = git.private_path("lock");
+        let state = git.private_read_path("");
+        let dir = git.private_read_path("lock");
         check_store_path(root, &state, false)?;
         if state.is_dir() {
             check_store_path(root, &dir, false)?;
@@ -1195,6 +1216,12 @@ fn project_rule(root: &Path, path: &str, allow_apps: bool) -> Result<PathBuf, Ru
     let (Ok(real), Ok(base)) = (fs::canonicalize(&full), fs::canonicalize(root)) else {
         return Err(Rule::Unreadable);
     };
+    let (Ok(real), Ok(base)) = (
+        crate::path::plain_path(&real).map_err(|_| Rule::Unreadable),
+        crate::path::plain_path(&base).map_err(|_| Rule::Unreadable),
+    ) else {
+        return Err(Rule::Unreadable);
+    };
     if !real.starts_with(&base) || (!allow_apps && real.starts_with(base.join(super::FOLDER))) {
         return Err(Rule::Outside);
     }
@@ -1232,6 +1259,8 @@ fn file_name(name: &str) -> String {
 fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<String, TicketError> {
     let name = file_name(name);
     let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     let mut dir = base.clone();
     // Check each parent before creating the next directory. A symlink or junction
     // may resolve outside the project even when the final file does not exist yet.
@@ -1246,6 +1275,8 @@ fn store_in_locked(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Resul
             Err(error) => return Err(io(&child, &error)),
         }
         dir = fs::canonicalize(&child).map_err(|error| io(&child, &error))?;
+        dir = crate::path::plain_path(&dir)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
         if !dir.starts_with(&base) || (folder == ATTACHMENTS && dir.starts_with(base.join(super::FOLDER))) {
             return Err(TicketError::Refused(format!("{folder}/ resolves outside the project's allowed attachment folders")));
         }
@@ -1300,7 +1331,11 @@ fn take_in_with(
         return Err(TicketError::Invalid(format!("{}: only a file can be attached", source.display())));
     }
     let base = fs::canonicalize(root).map_err(|error| io(root, &error))?;
+    let base = crate::path::plain_path(&base)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     let real = fs::canonicalize(source).map_err(|error| io(source, &error))?;
+    let real = crate::path::plain_path(&real)
+        .map_err(|error| TicketError::Refused(error.to_string()))?;
     if let Ok(inside) = real.strip_prefix(&base) {
         let names: Vec<String> = inside.components().map(|name| name.as_os_str().to_string_lossy().into_owned()).collect();
         if !names.first().is_some_and(|name| apps_folder(name)) {
@@ -1436,6 +1471,8 @@ fn count_for_scoped_quota(account: &str, roots: &[PathBuf]) -> Result<usize, Tic
     for root in roots {
         let base = if root.as_os_str().is_empty() { Path::new(".") } else { root };
         let base = base.canonicalize().map_err(|error| io(base, &error))?;
+        let base = crate::path::plain_path(&base)
+            .map_err(|error| TicketError::Refused(error.to_string()))?;
         if seen.contains(&base) {
             continue;
         }
@@ -2699,6 +2736,14 @@ mod compound_write_tests {
     use crate::work_items::{Git, lock::{Lock, LockError}, test_support::scratch_repo};
 
     thread_local! { static PROBE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+    #[test]
+    fn relative_design_uses_the_shared_case_insensitive_windows_rule() {
+        assert_eq!(windows_relative_design(r"C:\Repo", r"c:\repo\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"\\?\C:\Repo", r"C:\Repo\Nested\Part.sc").as_deref(), Some("Nested/Part.sc"));
+        assert_eq!(windows_relative_design(r"\\server\share", r"\\SERVER\Share\Part.sc").as_deref(), Some("Part.sc"));
+        assert_eq!(windows_relative_design(r"C:\Repo", r"C:\Repository\Part.sc"), None);
+    }
 
     pub(super) fn probe(root: &Path) {
         PROBE.with(|remaining| {

@@ -5,6 +5,7 @@ import type {
   TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsHistoryReceipt,
 } from '../host';
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
+import { GitIdentity } from './GitIdentity';
 import type { ResultAttempt } from './WorkItemsSnapshotView';
 
 type Words = TicketsState['strings'];
@@ -19,9 +20,9 @@ const pathEncoder = new TextEncoder();
 // Match the native literal restore path limit, which counts UTF-8 bytes.
 const MAX_RESTORE_PATH_BYTES = 1024;
 
-export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation,
+export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation, openInWindow,
   busy, words, nativeReply, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose, onPinExpired }: {
-  context: string; page: string; generation: string; item: string; target: string; tip: string;
+  context: string; page: string; generation: string; item: string; target: string; tip: string; openInWindow: boolean;
   receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
   nativeReply: TicketsState['workItemsDeliveryChange'];
   snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
@@ -144,11 +145,12 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
       <div className="space-y-2 text-sm">
         <p>{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
         {!undo && <p>{words.workItemsChangeRestoreWriteScope}</p>}
+        {openInWindow && <p role="status">{words.workItemsChangeWindowUpdate}</p>}
         {/* Keep the live region mounted before the first update and through each result. */}
         <div ref={status} tabIndex={-1} role="status" className="space-y-2 focus-visible:outline-2 focus-visible:outline-border-focus">
           {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
           {ready && <p>{words.workItemsChangeReady}</p>}
-          {result && <DeliveryResult result={result} words={words} />}
+          {result && <DeliveryResult result={result} words={words} context={context} />}
           {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <p className="break-all">{failed}</p>}</>}
         </div>
       </div>
@@ -251,7 +253,7 @@ function Pin({ label, value }: { label: string; value: string }) {
   return <div><dt className="font-medium">{label}</dt><dd className="break-all whitespace-pre-wrap font-mono">{value}</dd></div>;
 }
 
-export function DeliveryResult({ result, words }: { result: WorkItemsDeliveryResult; words: Words }) {
+export function DeliveryResult({ result, words, context }: { result: WorkItemsDeliveryResult; words: Words; context: string }) {
   const message = {
     recorded: words.workItemsChangeRecorded, no_change: words.workItemsChangeNoChange, conflict: words.workItemsChangeConflict,
     stale: words.workItemsChangeStale, limited: words.workItemsChangeLimited, refused: words.workItemsChangeRefused,
@@ -265,6 +267,7 @@ export function DeliveryResult({ result, words }: { result: WorkItemsDeliveryRes
     </dl>}
     {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
     {(result.status === 'uncertain' || result.status === 'refused') && <p className="break-all">{result.error}</p>}
+    {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}
   </>;
 }
 

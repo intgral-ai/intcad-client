@@ -114,12 +114,17 @@ export function Tickets({ state }: { state: TicketsState }) {
   // Record the host's answer sequence before child effects can send requests.
   useLayoutEffect(() => hear(state), [state]);
   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+    setupError={state.workItemsSetupError}
     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+    contributionPage={state.workItemsContributionPage}
+    contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+    contributionOpenError={state.workItemsContributionOpenError}
     deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
     snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
     snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+    record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
   // The legacy board remains for records it alone can show; otherwise the Work
   // Items surface keeps its own words even before a project or snapshot exists.
@@ -138,6 +143,14 @@ function LegacyTickets({ state }: { state: TicketsState }) {
   return (
     // Large, the page lies over the app's own window, which the dimmed surround lets through.
     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+      {state.workItemsSetup && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
+          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+            {state.strings.workItemsSetupAction}
+          </Button>
+        </div>
+      )}
       {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
         {state.strings.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
       </p>}

@@ -205,6 +205,7 @@ mod navigation_bar_view;
 pub use navigation::WebWheelGestures;
 pub mod network_prompt;
 pub mod new_project;
+pub mod new_project_baseline;
 pub mod op_auto;
 pub mod open_elsewhere;
 pub(crate) mod open_meshing;
@@ -315,6 +316,8 @@ mod theme_options;
 #[cfg(test)]
 mod thin_extrude_tests;
 pub mod tickets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod work_items_session;
 pub mod timeline;
 pub mod timeline_left;
 pub mod titlebar;
@@ -471,6 +474,10 @@ pub struct Services {
     /// Open a document with the program the system has for it (the Assistant's file cards);
     /// `None` when the host cannot.
     pub open_file: Option<Box<dyn Fn(&str)>>,
+    /// Open a started contribution copy in a new desktop window. The launch is the exact process
+    /// and working directory; the host tests replace the spawn to capture it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub launch_contribution: Option<Box<dyn Fn(&crate::tickets::ContributionLaunch) -> Result<(), String>>>,
     /// Where the host reads the anti-aliasing preference at start (a small JSON file).
     pub graphics_path: Option<String>,
     /// Linux: the window system this run uses, `wayland` or `x11` (Preferences shows it, #3083).
@@ -539,6 +546,26 @@ pub(crate) enum EscapeOwner {
     Overlay,
 }
 
+/// Whether an application modal is open over the window. Native web views are child windows on
+/// Windows and GTK widgets on Linux; both draw over egui, so they must be hidden while a modal
+/// asks its question.
+pub fn app_modal_open(app: &SolveApp) -> bool {
+    app.docs.closing.is_some()
+        || app.docs.quitting.is_some()
+        || app.docs.batch.is_some()
+        || app.file_tree.modal.is_some()
+        || app.disk_prompt
+        || !app.lock_prompts.is_empty()
+        || app.network_prompt.is_some()
+        || app.recovery_discard_all
+        || app.tree.capture_prompt.is_some()
+        || app.new_project_baseline.is_some()
+        || app.new_project.is_some()
+        || app.project_settings.is_some()
+        // The command dialog takes input for the whole window.
+        || app.dialog.is_some()
+}
+
 pub struct SolveApp {
     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,
@@ -585,6 +612,8 @@ pub struct SolveApp {
     pub(crate) easyprint: easyprint_ui::State,
     /// A Save or Save As being written on a worker (see [`save_job`]).
     saving: Option<save_job::Saving>,
+    /// The saved design being recorded as a Work Items version, and the last outcome.
+    pub(crate) save_record: save_job::RecordState,
     pub viewport: viewport::ViewportState,
     pub render_workspace: render_workspace::State,
     pub tool: Option<tools::Tool>,
@@ -834,6 +863,8 @@ pub struct SolveApp {
     pub(crate) pending_settlements: Vec<crate::control::SettlementNotice>,
     /// The New Project window, when open.
     pub new_project: Option<new_project::NewProject>,
+    /// The Work Items baseline preview after a project is made, when open.
+    pub new_project_baseline: Option<new_project_baseline::Baseline>,
     /// The Project Settings window, when open.
     pub project_settings: Option<project_settings::ProjectSettings>,
     /// The Assistant's DFM check card and the finding the viewport marks.
@@ -842,6 +873,9 @@ pub struct SolveApp {
     pub dfm_review: dfm_review::State,
     /// The project's part tickets as last read, and what the tickets view was last told.
     pub tickets: tickets::State,
+    /// The one assistant conversation this window may bind to a goal and an editing copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_session: work_items_session::WindowWork,
     /// The folder the last project was made in, offered as the next one's location.
     pub(crate) last_project_folder: Option<String>,
     /// The 3D mouse: which device, its reading, and the calibration window.
@@ -910,6 +944,7 @@ impl SolveApp {
             slicer_wait: None,
             easyprint: Default::default(),
             saving: None,
+            save_record: Default::default(),
             viewport: viewport::ViewportState::default(),
             render_workspace,
             tool: None,
@@ -1033,10 +1068,13 @@ impl SolveApp {
             commit_clock: None,
             pending_settlements: Vec::new(),
             new_project: None,
+            new_project_baseline: None,
             project_settings: None,
             dfm_chat: dfm_chat::State::default(),
             dfm_review: dfm_review::State::default(),
             tickets: tickets::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_session: work_items_session::WindowWork::default(),
             last_project_folder: None,
             space_mouse: Default::default(),
             file_load: file_load::FileLoad::default(),
@@ -1142,6 +1180,7 @@ impl SolveApp {
     pub fn end_controlled_session(&mut self) {
         self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
+        crate::save_job::clear_record_state(self);
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
@@ -1429,6 +1468,9 @@ impl SolveApp {
         self.work_item_editor = Some(path);
         self.preferences.ai_features = false;
         self.preferences.part_tickets = false;
+        if self.preferences.right_rail_open == "tickets" {
+            self.preferences.right_rail_open.clear();
+        }
         self.preferences.right_rail = false;
     }
 
@@ -3227,12 +3269,13 @@ impl SolveApp {
         render_workspace::tick(self, ctx);
         file_load::tick(self, ctx);
         save_job::tick(self, false);
+        save_job::tick_record(self, false);
         edit_in_place::tick(self);
         let typing = ctx.egui_wants_keyboard_input();
         if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || (i.key_pressed(egui::Key::BrowserBack) && !typing)) {
             edit_in_place::back(self);
         }
-        if self.saving.is_some() || self.edit_in_place.refreshing() {
+        if self.saving.is_some() || self.save_record.busy() || self.edit_in_place.refreshing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         open_meshing::tick(self, ctx);
@@ -3660,6 +3703,7 @@ impl SolveApp {
         stand_up::show(self, ui.ctx());
         prefs_notice::show(self, ui.ctx());
         new_project::show(self, ui.ctx());
+        new_project_baseline::show(self, ui.ctx());
         project_settings::show(self, ui.ctx());
         context_menu::show(self, ui.ctx());
         mouse_gesture::show(self, ui.ctx());

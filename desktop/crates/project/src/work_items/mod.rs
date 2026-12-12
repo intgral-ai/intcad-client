@@ -6,12 +6,16 @@
 //! push is a separate, explicit act.
 
 pub mod action;
+pub mod actor;
 pub mod check;
+pub mod contribution;
 pub mod deliver;
 pub mod format;
+pub mod gate;
 pub mod git;
 mod git_history_process;
 pub mod integrate;
+pub mod kinds;
 pub mod lock;
 pub mod migrate;
 pub mod panel;
@@ -24,21 +28,49 @@ mod panel_history_change;
 mod panel_history_snapshot;
 mod panel_preview;
 mod panel_third;
+pub mod policy;
 pub mod store;
 pub mod transport;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use action::{ActionError, ActionResult, Writer, recover};
+/// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+/// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+/// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+#[cfg(feature = "test-support")]
+pub use action::{set_test_publication_failure, set_test_replace_failure};
+#[cfg(feature = "test-support")]
+pub use deliver::set_test_before_delivery_publication;
+#[cfg(feature = "test-support")]
+pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
+#[cfg(feature = "test-support")]
+pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
+#[cfg(feature = "test-support")]
+pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
+pub use action::{
+    ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
+    RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
+    discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
+    recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+    unrecorded_changes,
+};
+pub use actor::{Actor, ActorKind, actor_of_commit, append_trailers, attributed_message};
 pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
-pub use deliver::{Confirm, Delivery, History};
+pub use contribution::{
+    ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+    start_contribution,
+};
+pub use deliver::{Confirm, Delivery, History, deliver_goal};
 pub use format::{Event, FormatError, Item, Link};
+pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};
 pub use integrate::{Candidate, Choice, Integration, IntegrationError};
-pub use lock::{Lock, LockError};
+pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;
-pub use store::{CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
+pub use panel_definition::MAX_VOLUME_MM3;
+pub use store::{Confirmed, CreateDraft, Created, Discovery, Edited, Found, StoreError, WorkItems};
+pub use panel_goal::{GoalClosed, close_goal};
 pub use transport::{Publish, PublishReport};
 
 /// Why a Work Items operation was refused.
@@ -72,6 +104,19 @@ impl std::fmt::Display for WorkItemsError {
 }
 
 impl std::error::Error for WorkItemsError {}
+
+impl WorkItemsError {
+    /// Whether the refusal is Git having no author identity, through any wrapping layer.
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_identity(),
+            Self::Git(error) => error.is_identity(),
+            Self::Action(error) => error.is_identity(),
+            Self::Integration(error) => error.is_identity(),
+            Self::Lock(_) | Self::Format(_) => false,
+        }
+    }
+}
 
 impl From<StoreError> for WorkItemsError {
     fn from(error: StoreError) -> Self {

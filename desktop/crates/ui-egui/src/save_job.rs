@@ -2,16 +2,162 @@
 //! save keeps with it) takes long enough that the window must keep drawing meanwhile. The
 //! command runs on a copy of the session on a worker; the design waits for it like it waits for
 //! a file picker, and the outcome is taken up as running the command here would have left it.
+//!
+//! A save in a Work Items project also records the saved design as one local commit (#93):
+//! the worker takes the adoption snapshot before it reports completion, then the owner starts
+//! one background record job. Recording never changes the document, its undo history or dirty
+//! state, and a failed record never turns the save itself into a failure.
+
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use solidcraft_engine::Session;
 
 use crate::SolveApp;
 
+/// What a finished save captured for Work Items adoption: a snapshot, why one could not be
+/// taken, or nothing when the save is not in a Work Items project.
+pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot, String>>;
+
+/// What the record job is doing, as the window and the Work Items page show it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecordStateView {
+    Recording,
+    Recorded { commit: String, warning: Option<String> },
+    NoChange,
+    Superseded,
+    NotRecorded { reason: String, retryable: bool, identity: bool },
+}
+
+/// The last record job's state, scoped to the checkout that produced it.
+#[derive(Clone, Debug)]
+pub struct RecordStatus {
+    pub root: PathBuf,
+    pub path: Option<String>,
+    pub view: RecordStateView,
+}
+
 /// A save being written on a worker thread.
 pub struct Saving {
     command: &'static str,
-    done: std::sync::mpsc::Receiver<(Session, Result<Value, String>)>,
+    session_uid: u64,
+    /// The file this save writes, recorded when it starts: it still names the checkout after a
+    /// delivery or reload replaces the session.
+    path: Option<String>,
+    /// The project root at save start, for an unsaved design with no path yet.
+    root: Option<PathBuf>,
+    done: std::sync::mpsc::Receiver<(Session, Result<Value, String>, SavedCapture)>,
+}
+
+/// Whether a save still writing belongs to an open design in this checkout. A save in another
+/// project, or one whose design was already replaced, does not hold this window's files.
+pub(crate) fn save_in_progress_within(app: &SolveApp, root: &Path) -> bool {
+    app.saving.as_ref().is_some_and(|saving| {
+        saving.path.as_deref().is_some_and(|path| {
+            intcad_project::path::relative_within(Path::new(path), root).is_some()
+        }) || saving.root.as_deref().is_some_and(|saved_root| {
+            intcad_project::path::relative_within(saved_root, root).is_some()
+                || intcad_project::path::relative_within(root, saved_root).is_some()
+        })
+    })
+}
+
+/// A save that stays in flight until [`end_test_save`]: the desktop host tests the deferred
+/// Work Items guard without timing a real write.
+#[cfg(feature = "test-support")]
+pub fn begin_test_save(app: &mut SolveApp, session_uid: u64) {
+    let (send, done) = std::sync::mpsc::channel();
+    std::mem::forget(send);
+    let path = crate::documents::open_sessions(app).into_iter()
+        .find(|session| session.uid == session_uid)
+        .and_then(|session| session.path.clone());
+    let root = if path.is_none() { crate::tickets::root(app) } else { None };
+    app.saving = Some(Saving { command: "file.save", session_uid, path, root, done });
+}
+
+#[cfg(feature = "test-support")]
+pub fn begin_test_save_unsaved(app: &mut SolveApp, root: std::path::PathBuf) {
+    let (send, done) = std::sync::mpsc::channel();
+    std::mem::forget(send);
+    app.saving = Some(Saving { command: "file.save", session_uid: app.session.uid, path: None, root: Some(root), done });
+}
+
+#[cfg(feature = "test-support")]
+pub fn end_test_save(app: &mut SolveApp) {
+    app.saving = None;
+}
+
+/// One unit of background record work. A newer save replaces a queued older one.
+#[derive(Clone)]
+enum RecordTask {
+    Snapshot(intcad_project::work_items::SavedSnapshot),
+    Resnapshot(PathBuf),
+    Current(PathBuf),
+}
+
+impl RecordTask {
+    fn root(&self) -> PathBuf {
+        match self {
+            Self::Snapshot(snapshot) => snapshot.root.clone(),
+            Self::Resnapshot(path) => intcad_project::project::Project::locate(path)
+                .or_else(|| path.parent().map(Path::to_path_buf))
+                .unwrap_or_default(),
+            Self::Current(root) => root.clone(),
+        }
+    }
+
+    fn path(&self) -> Option<String> {
+        match self {
+            Self::Snapshot(snapshot) => Some(snapshot.path.clone()),
+            Self::Resnapshot(path) => Some(path.to_string_lossy().into_owned()),
+            Self::Current(_) => None,
+        }
+    }
+}
+
+struct RecordReply {
+    task: RecordTask,
+    root: PathBuf,
+    path: Option<String>,
+    outcome: intcad_project::work_items::RecordOutcome,
+    /// The `RecordState::generation` that started this job; an older reply is discarded.
+    #[cfg(not(target_arch = "wasm32"))]
+    generation: u64,
+}
+
+/// The saved design being recorded, and the last outcome.
+#[derive(Default)]
+pub struct RecordState {
+    #[cfg(not(target_arch = "wasm32"))]
+    running: Option<std::sync::mpsc::Receiver<RecordReply>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    queued: Option<RecordTask>,
+    /// The task that failed only for a missing Git identity: after the identity form writes the
+    /// repository's own `user.name` and `user.email`, run it again.
+    #[cfg(not(target_arch = "wasm32"))]
+    identity_retry: Option<RecordTask>,
+    /// Bumped when an account change revokes the page state: a reply from an older generation is
+    /// dropped instead of restoring another account's status.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) generation: u64,
+    /// The generation the running worker was started with.
+    #[cfg(not(target_arch = "wasm32"))]
+    running_generation: u64,
+    pub(crate) last: Option<RecordStatus>,
+}
+
+impl RecordState {
+    /// Whether a record job is running or one waits behind it.
+    pub fn busy(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.running.is_some() || self.queued.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
 }
 
 /// Run `file.save` or `file.save_as` with `params`. On the desktop it runs on a worker and is
@@ -36,18 +182,44 @@ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bo
         let (tx, rx) = std::sync::mpsc::channel();
         let given = params.clone();
         let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
+        // The third-result editor works in its own scratch model; never record its save.
+        let record = app.work_item_editor.is_none();
         let job = std::thread::Builder::new().name("save".into()).spawn(move || {
             let r = solidcraft_engine::io::vfs::scoped(scope, || copy.execute(command, &given)).map_err(|e| e.to_string());
-            let _ = tx.send((copy, r));
+            let capture = if record && r.is_ok() { snapshot_after_save(&copy.path) } else { None };
+            let _ = tx.send((copy, r, capture));
         });
         if job.is_ok() {
-            app.saving = Some(Saving { command, done: rx });
+            let path = if command == "file.save_as" {
+                params.get("path").and_then(Value::as_str).map(str::to_string).or_else(|| app.session.path.clone())
+            } else {
+                app.session.path.clone()
+            };
+            let root = if path.is_none() { crate::tickets::root(app) } else { None };
+            app.saving = Some(Saving { command, session_uid: app.session.uid, path, root, done: rx });
             return true;
         }
         // No thread to write on: save here, as before.
     }
-    let _ = app.run(command, params);
+    let result = app.run(command, params);
+    let capture = if app.work_item_editor.is_none() && result.is_ok() {
+        snapshot_after_save(&app.session.path)
+    } else {
+        None
+    };
+    after_save(app, capture);
     false
+}
+
+/// Take the adoption snapshot on the save worker, before completion is reported, so a newer
+/// save cannot replace the file first.
+fn snapshot_after_save(path: &Option<String>) -> SavedCapture {
+    let Some(path) = path else { return None };
+    match intcad_project::work_items::snapshot_saved(Path::new(path)) {
+        Ok(Some(snapshot)) => Some(Ok(snapshot)),
+        Ok(None) => None,
+        Err(error) => Some(Err(error.to_string())),
+    }
 }
 
 /// Take up a finished save (`wait`: wait for a running one).
@@ -62,17 +234,455 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         }
     };
-    let Some(Saving { command, .. }) = app.saving.take() else { return };
-    let r = match outcome {
-        Some((copy, Ok(v))) => {
-            app.session.adopt_save(&copy);
-            Ok(v)
-        }
-        Some((_, Err(e))) => Err(e),
-        None => Err(format!("{command}: the save stopped")),
+    let Some(Saving { command, session_uid, .. }) = app.saving.take() else { return };
+    if !crate::documents::open_sessions(app).iter().any(|session| session.uid == session_uid) {
+        // A delivery or file reload closed the design while the save worker was still writing.
+        // Its result belongs to the closed design, never to the replacement.
+        app.finish_command(command, &Err("the save belonged to a design that was replaced".into()));
+        return;
+    }
+    let (r, capture, copy) = match outcome {
+        Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
+        Some((_, Err(e), _)) => (Err(e), None, None),
+        None => (Err(format!("{command}: the save stopped")), None, None),
     };
-    app.finish_command(command, &r);
-    crate::documents::saved_for_close(app);
+    if let Some(copy) = &copy
+        && let Some(session) = crate::documents::session_by_uid_mut(app, session_uid)
+    {
+        session.adopt_save(copy);
+    }
+    if session_uid == app.session.uid {
+        app.finish_command(command, &r);
+        crate::documents::saved_for_close(app);
+    } else {
+        finish_background_save(app, session_uid, command, &r);
+    }
+    if r.is_ok() {
+        after_save(app, capture);
+    }
+}
+
+/// Finish a save whose tab is not the one shown. It must not echo in, rename or mark the shown
+/// design; the saved design and the window get the result.
+fn finish_background_save(app: &mut SolveApp, uid: u64, command: &str, result: &Result<Value, String>) {
+    let path = crate::documents::session_by_uid_mut(app, uid).and_then(|session| session.path.clone());
+    match result {
+        Ok(_) => {
+            let Some(path) = path else { return };
+            app.home.add_recent(&path);
+            let language = crate::i18n::Locale::for_language(&app.preferences.language);
+            let saved = language.format("ui.design_saved", &[("path", &path)]);
+            app.set_status(saved.clone(), false);
+            if let Some(session) = crate::documents::session_by_uid_mut(app, uid) {
+                session.echo(saved);
+            }
+        }
+        Err(error) => {
+            let message = crate::friendly_error(command, error);
+            app.set_status(message.clone(), true);
+            if let Some(session) = crate::documents::session_by_uid_mut(app, uid) {
+                session.echo(message);
+            }
+        }
+    }
+}
+
+/// Keep the save snapshot for one background record job. A job already running keeps only the
+/// latest snapshot; an older queued one is superseded by design.
+///
+/// A capture error — including `snapshot_saved` refusing bytes that grew past the design limit
+/// after the save itself succeeded — is reported as "not recorded"; the save is never failed.
+/// Public so the desktop host test can drive exactly that branch.
+pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
+    match capture {
+        None => {}
+        Some(Ok(snapshot)) => {
+            start_record(app, RecordTask::Snapshot(snapshot));
+        }
+        Some(Err(reason)) => {
+            let Some(root) = current_root(app) else { return };
+            let status = RecordStatus {
+                root,
+                path: app.session.path.clone(),
+                view: RecordStateView::NotRecorded {
+                    reason,
+                    retryable: true,
+                    identity: false,
+                },
+            };
+            report(app, status);
+        }
+    }
+}
+
+fn current_root(app: &SolveApp) -> Option<PathBuf> {
+    app.session
+        .path
+        .as_deref()
+        .and_then(|path| intcad_project::project::Project::locate(Path::new(path)))
+}
+
+/// Start one record job, or queue it behind the running one.
+fn start_record(app: &mut SolveApp, task: RecordTask) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // A new save or an explicit retry replaces an older identity retry.
+        app.save_record.identity_retry = None;
+    }
+    report(
+        app,
+        RecordStatus {
+            root: task.root(),
+            path: task.path(),
+            view: RecordStateView::Recording,
+        },
+    );
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = task;
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.save_record.running.is_some() {
+            app.save_record.queued = Some(task);
+            return;
+        }
+        spawn_record(app, task);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_record(app: &mut SolveApp, task: RecordTask) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let generation = app.save_record.generation;
+    let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
+        let _ = tx.send(run_record_task(task, generation));
+    });
+    match spawned {
+        Ok(_) => {
+            app.save_record.running = Some(rx);
+            app.save_record.running_generation = generation;
+        }
+        Err(error) => {
+            let root = current_root(app).unwrap_or_default();
+            report(
+                app,
+                RecordStatus {
+                    root,
+                    path: None,
+                    view: RecordStateView::NotRecorded {
+                        reason: format!("could not start the record job: {error}"),
+                        retryable: true,
+                        identity: false,
+                    },
+                },
+            );
+        }
+    }
+}
+
+/// Poll the record worker from the owner thread (`wait`: block until the running and queued
+/// jobs finish).
+pub fn tick_record(app: &mut SolveApp, wait: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, wait);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    loop {
+        let reply = {
+            let Some(receiver) = app.save_record.running.as_ref() else {
+                // Nothing runs; start the latest queued job, if any.
+                if let Some(task) = app.save_record.queued.take() {
+                    spawn_record(app, task);
+                    if wait {
+                        continue;
+                    }
+                }
+                return;
+            };
+            if wait {
+                receiver.recv().ok()
+            } else {
+                match receiver.try_recv() {
+                    Ok(reply) => Some(reply),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+                }
+            }
+        };
+        app.save_record.running = None;
+        let Some(reply) = reply else {
+            if app.save_record.running_generation != app.save_record.generation {
+                continue;
+            }
+            report(
+                app,
+                RecordStatus {
+                    root: current_root(app).unwrap_or_default(),
+                    path: None,
+                    view: RecordStateView::NotRecorded {
+                        reason: "the record worker stopped".into(),
+                        retryable: true,
+                        identity: false,
+                    },
+                },
+            );
+            continue;
+        };
+        if reply.generation != app.save_record.generation {
+            continue;
+        }
+        complete_record(app, reply);
+        if !wait {
+            return;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
+    use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
+    let root = task.root();
+    let path = task.path();
+    let outcome = match task.clone() {
+        RecordTask::Snapshot(snapshot) => run_snapshot(&snapshot),
+        RecordTask::Resnapshot(path) => match snapshot_saved(&path) {
+            Ok(Some(snapshot)) => run_snapshot(&snapshot),
+            Ok(None) => RecordOutcome::NotRecorded {
+                reason: "the saved design is not in a usable Work Items repository".into(),
+                retryable: false,
+                identity: false,
+            },
+            Err(error) => RecordOutcome::NotRecorded {
+                reason: error.to_string(),
+                retryable: true,
+                identity: false,
+            },
+        },
+        RecordTask::Current(root) => match Git::open(&root) {
+            Ok(git) => {
+                // Read the banner's list again right before recording: only tracked modifications
+                // returned here may ever be passed to `record_current`.
+                let paths = unrecorded_changes(&git);
+                if paths.is_empty() && !unfinished_action(&git) {
+                    RecordOutcome::NoChange
+                } else {
+                    // An unfinished journal hides the path list; `record_current` reports the
+                    // recovery refusal instead of pretending there was nothing to record.
+                    record_current(&git, &paths)
+                }
+            }
+            Err(error) => RecordOutcome::NotRecorded {
+                reason: error.to_string(),
+                retryable: true,
+                identity: false,
+            },
+        },
+    };
+    RecordReply { task, root, path, outcome, generation }
+}
+
+/// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
+/// same branch is still checked out; the fresh snapshot must hold the same bytes, or the newer
+/// save records itself (`Superseded`). A changed checkout is never adopted on another branch.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_project::work_items::RecordOutcome {
+    use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
+    let Ok(git) = Git::open(&snapshot.root) else {
+        return RecordOutcome::NotRecorded {
+            reason: "the saved design belongs to a checkout that is no longer readable".into(),
+            retryable: false,
+            identity: false,
+        };
+    };
+    let message = format!("Save {}", snapshot.path);
+    let outcome = record_saved(&git, snapshot, &message);
+    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return outcome };
+    let same_branch = git.branch().ok()
+        .is_some_and(|branch| format!("refs/heads/{branch}") == snapshot.branch_ref);
+    if !same_branch {
+        return outcome;
+    }
+    let path = snapshot.root.join(&snapshot.path);
+    match snapshot_saved(&path) {
+        // The branch can change between the check above and this fresh snapshot. A snapshot on
+        // another branch is not the one the save was taken on: never record it there.
+        Ok(Some(fresh)) if fresh.blob == snapshot.blob && fresh.branch_ref == snapshot.branch_ref => {
+            record_saved(&git, &fresh, &message)
+        }
+        Ok(Some(_)) => RecordOutcome::Superseded,
+        Ok(None) => outcome,
+        Err(error) => RecordOutcome::NotRecorded {
+            reason: error.to_string(),
+            retryable: true,
+            identity: false,
+        },
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn complete_record(app: &mut SolveApp, reply: RecordReply) {
+    let identity = matches!(
+        &reply.outcome,
+        intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
+    );
+    if identity {
+        app.save_record.identity_retry = Some(reply.task.clone());
+    }
+    let view = match &reply.outcome {
+        intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
+            RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
+        }
+        intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
+        intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
+        intcad_project::work_items::RecordOutcome::NotRecorded { reason, retryable, identity } => {
+            RecordStateView::NotRecorded {
+                reason: reason.clone(),
+                retryable: *retryable,
+                identity: *identity,
+            }
+        }
+    };
+    let status = RecordStatus { root: reply.root, path: reply.path, view };
+    report(app, status);
+    crate::tickets::work_items_record_changed(app);
+    if let Some(task) = app.save_record.queued.take() {
+        spawn_record(app, task);
+    }
+}
+
+/// Show the last outcome beside the save's own status, and in the Work Items page.
+fn report(app: &mut SolveApp, status: RecordStatus) {
+    let view = status.view.clone();
+    app.save_record.last = Some(status);
+    match view {
+        RecordStateView::Recording => {}
+        RecordStateView::Recorded { commit, warning } => {
+            let short = commit.chars().take(7).collect::<String>();
+            if let Some(warning) = warning {
+                app.set_status(format!(
+                    "{}; {warning}",
+                    crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)])
+                ), true);
+            } else {
+                app.set_status(crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)]), false);
+            }
+        }
+        RecordStateView::NoChange => {
+            app.set_status(crate::i18n::tr("ui.work_items_record_no_change").to_string(), false);
+        }
+        RecordStateView::Superseded => {
+            app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
+        }
+        RecordStateView::NotRecorded { reason, .. } => {
+            app.set_status(crate::i18n::format("ui.work_items_record_not_recorded", &[("reason", &reason)]), false);
+        }
+    }
+}
+
+/// Retry after a record was not recorded: take a fresh snapshot of the open design and record
+/// the accepted paths again. Only a signed-in native host may ask for it.
+pub fn retry_record(app: &mut SolveApp) -> Result<(), String> {
+    if !panel_write_allowed(app) {
+        return Err("sign in to record saved Work Items changes".into());
+    }
+    let Some(path) = app.session.path.clone() else {
+        return Err("the open design has no file to record".into());
+    };
+    start_record(app, RecordTask::Resnapshot(PathBuf::from(path)));
+    Ok(())
+}
+
+/// Record the tracked saved changes the banner lists. The worker re-reads the list right before
+/// recording, so no path comes from the page or from an older refresh.
+pub fn record_now(app: &mut SolveApp) -> Result<(), String> {
+    if !panel_write_allowed(app) {
+        return Err("sign in to record saved Work Items changes".into());
+    }
+    let root = crate::tickets::root(app).or_else(|| current_root(app)).ok_or("the open design is not in a project")?;
+    start_record(app, RecordTask::Current(root));
+    Ok(())
+}
+
+/// Run the task that failed only for a missing identity, after the form wrote it locally.
+pub fn after_identity(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(task) = app.save_record.identity_retry.take() {
+        start_record(app, task);
+    }
+}
+
+/// An explicit sign-out or account switch revokes the page's record state: the status, the
+/// queued job and any identity retry belong to the previous account. A worker already running
+/// still finishes, but its reply is discarded by the generation check.
+pub fn clear_record_state(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.save_record.generation = app.save_record.generation.wrapping_add(1);
+        app.save_record.queued = None;
+        app.save_record.identity_retry = None;
+    }
+    app.save_record.last = None;
+}
+
+/// The rule every new Work Items write follows: the native account port is installed and the
+/// host carries a non-empty signed-in account and has part tickets enabled
+/// (`workItemsCanComment`). The embedded page never supplies an identity.
+pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
+    if !app.account.is_installed() {
+        return false;
+    }
+    crate::tickets::pass_host(app);
+    app.tickets.host.enabled
+        && app
+            .tickets
+            .host
+            .account
+            .as_ref()
+            .is_some_and(|person| !person.account.trim().is_empty())
+}
+
+/// The last record state for the Work Items page, when it belongs to the open checkout and the
+/// open design. A status from a save of another design in the same project is not shown.
+pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
+    let status = app.save_record.last.as_ref()?;
+    let root = current_root(app)?;
+    if status.root != root {
+        return None;
+    }
+    if let (Some(status_path), Some(open)) = (status.path.as_deref(), app.session.path.as_deref()) {
+        let status_path = Path::new(status_path);
+        let absolute = if status_path.is_absolute() { status_path.to_path_buf() } else { status.root.join(status_path) };
+        if absolute != Path::new(open) {
+            return None;
+        }
+    }
+    let short = |commit: &str| commit.chars().take(7).collect::<String>();
+    Some(match &status.view {
+        RecordStateView::Recording => serde_json::json!({ "status": "recording", "path": status.path }),
+        RecordStateView::Recorded { commit, warning } => serde_json::json!({
+            "status": "recorded", "path": status.path, "commit": commit, "shortCommit": short(commit),
+            "warning": warning,
+        }),
+        RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
+        RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
+        RecordStateView::NotRecorded { reason, retryable, identity } => serde_json::json!({
+            "status": "notRecorded", "path": status.path, "reason": reason,
+            "retryable": retryable, "identity": identity,
+        }),
+    })
+}
+
+/// The last status, for host tests and diagnostics.
+pub fn record_status(app: &SolveApp) -> Option<&RecordStatus> {
+    app.save_record.last.as_ref()
+}
+
+/// Whether a record job is running or queued, for host tests and diagnostics.
+pub fn record_busy(app: &SolveApp) -> bool {
+    app.save_record.busy()
 }
 
 #[cfg(test)]
@@ -94,7 +704,7 @@ mod tests {
         let document = h.app.session.doc.clone();
         let history = h.app.session.undo.len();
         let (_save_finish, save_done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save", done: save_done });
+        h.app.saving = Some(super::Saving { command: "file.save", session_uid: h.app.session.uid, path: h.app.session.path.clone(), root: crate::tickets::root(&mut h.app), done: save_done });
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
         assert!(crate::dialogs::begin_applying(&h.app, &dialog).is_none());
         assert!(crate::dialogs::run_dialog(&mut h.app, &dialog).unwrap_err().contains("file operation"));
@@ -132,7 +742,7 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, path: h.app.session.path.clone(), root: crate::tickets::root(&mut h.app), done });
         let (tx, rx) = std::sync::mpsc::channel();
         h.app.control_rx = Some(rx);
         let (req, reply) =
@@ -141,7 +751,7 @@ mod tests {
         h.app.drain_control(&h.ctx);
         assert!(reply.try_recv().is_err(), "held while the save is written");
         assert_eq!(h.app.session.doc.features.len(), 1);
-        finish.send((copy, Ok(json!({})))).unwrap();
+        finish.send((copy, Ok(json!({})), None)).unwrap();
         super::tick(&mut h.app, false);
         assert!(h.app.saving.is_none() && !h.app.session.is_dirty());
         h.app.drain_control(&h.ctx);
@@ -161,10 +771,10 @@ mod tests {
         let mut copy = h.app.session.scratch();
         copy.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let (finish, done) = std::sync::mpsc::channel();
-        h.app.saving = Some(super::Saving { command: "file.save_as", done });
+        h.app.saving = Some(super::Saving { command: "file.save_as", session_uid: h.app.session.uid, path: h.app.session.path.clone(), root: crate::tickets::root(&mut h.app), done });
         // A change that reaches the session past the window's guards.
         h.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
-        finish.send((copy, Ok(json!({})))).unwrap();
+        finish.send((copy, Ok(json!({})), None)).unwrap();
         super::tick(&mut h.app, false);
         assert_eq!(h.app.session.path.as_deref(), path.to_str());
         assert_eq!(h.app.session.doc.name, "Plate");
@@ -194,5 +804,50 @@ mod tests {
         super::start(&mut h.app, "file.save_as", json!({"path": bad.to_string_lossy()}));
         super::tick(&mut h.app, true);
         assert!(h.app.session.is_dirty() && h.app.status.as_ref().is_some_and(|(_, _, error)| *error));
+    }
+
+    fn reply(outcome: intcad_project::work_items::RecordOutcome) -> super::RecordReply {
+        let root = std::env::temp_dir();
+        super::RecordReply {
+            task: super::RecordTask::Current(root.clone()), root,
+            path: Some("Box.sc".into()), outcome, generation: 0,
+        }
+    }
+
+    #[test]
+    fn a_recorded_warning_is_kept_on_the_page_and_in_the_status() {
+        let mut h = crate::scenario::Harness::new();
+        super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::Recorded {
+            commit: "abcdef1234567".into(), tree: "tree".into(), paths: vec!["Box.sc".into()],
+            warning: Some("the commit landed but its journal could not be removed; run recover before recording again".into()),
+        }));
+        match &h.app.save_record.last.as_ref().expect("the last outcome").view {
+            super::RecordStateView::Recorded { commit, warning } => {
+                assert_eq!(commit, "abcdef1234567");
+                assert!(warning.as_deref().is_some_and(|warning| warning.contains("recover")), "{warning:?}");
+            }
+            other => panic!("expected a recorded warning, got {other:?}"),
+        }
+        let (text, _, error) = h.app.status.as_ref().expect("a status line");
+        assert!(text.contains("Recorded locally") && text.contains("journal"), "{text}");
+        assert!(*error, "a blocked record is not a quiet success");
+    }
+
+    #[test]
+    fn a_not_recorded_identity_flag_comes_from_the_outcome_and_arms_the_retry() {
+        let mut h = crate::scenario::Harness::new();
+        super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::NotRecorded {
+            reason: "Git has no author identity: configure user.name and user.email".into(),
+            retryable: false,
+            identity: true,
+        }));
+        match &h.app.save_record.last.as_ref().expect("the last outcome").view {
+            super::RecordStateView::NotRecorded { retryable, identity, .. } => {
+                assert!(!retryable);
+                assert!(*identity, "the typed outcome flag, not the message, marks identity");
+            }
+            other => panic!("expected a refused record, got {other:?}"),
+        }
+        assert!(h.app.save_record.identity_retry.is_some(), "the identity form retries this task");
     }
 }

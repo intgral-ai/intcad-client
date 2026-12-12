@@ -335,6 +335,15 @@ pub fn switch(app: &mut SolveApp, i: usize) {
     if app.file_picker_busy() {
         return;
     }
+    switch_unchecked(app, i);
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_switch(app: &mut SolveApp, i: usize) {
+    switch_unchecked(app, i);
+}
+
+fn switch_unchecked(app: &mut SolveApp, i: usize) {
     app.home.open = false;
     if i == app.docs.active || i >= app.docs.slots.len() {
         return;
@@ -404,6 +413,13 @@ pub(crate) fn record_stamps_at(app: &mut SolveApp, path: &str, stamps: &[(u64, c
 }
 
 /// [`session_at`], to change it.
+pub(crate) fn session_by_uid_mut<'a>(app: &'a mut SolveApp, uid: u64) -> Option<&'a mut Session> {
+    if app.session.uid == uid {
+        return Some(&mut app.session);
+    }
+    app.docs.slots.iter_mut().flatten().map(|slot| &mut slot.session).find(|session| session.uid == uid)
+}
+
 pub(crate) fn session_at_mut<'a>(app: &'a mut SolveApp, path: &str) -> Option<&'a mut Session> {
     let saved_at = |s: &Session| s.path.as_deref().is_some_and(|p| same_path(p, path));
     if saved_at(&app.session) {
@@ -681,6 +697,11 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     if i >= n {
         return;
     }
+    let closed_path = if i == app.docs.active || app.docs.slots.is_empty() {
+        app.session.path.clone()
+    } else {
+        app.docs.slots.get(i).and_then(Option::as_ref).and_then(|slot| slot.session.path.clone())
+    };
     if !force && dirty(app, i) {
         app.docs.closing = Some(i);
         return;
@@ -711,6 +732,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         app.docs = Documents::default();
         app.edit_in_place = Default::default();
         app.home.open = true;
+        if let Some(path) = closed_path {
+            crate::file_tree::forget_reload(app, &path);
+        }
         return;
     }
     if i == app.docs.active {
@@ -726,6 +750,9 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     }
     if app.docs.active > i {
         app.docs.active -= 1;
+    }
+    if let Some(path) = closed_path {
+        crate::file_tree::forget_reload(app, &path);
     }
 }
 

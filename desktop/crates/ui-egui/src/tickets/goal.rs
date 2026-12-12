@@ -238,7 +238,12 @@ pub(super) fn observe(app: &mut SolveApp) {
             invalidate(&mut app.tickets);
         }
         app.tickets.work_items_goal.live = Some(live);
-        app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
+        app.tickets.work_items_goal.checkout = checkout.map(|path| {
+            path.canonicalize()
+                .ok()
+                .and_then(|real| intcad_project::path::plain_path(&real).ok())
+                .unwrap_or(path)
+        });
     }
 }
 
@@ -302,26 +307,38 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
     }
     let worker = goal.worker.take().expect("observed goal worker");
     if shown {
-        complete(&mut app.tickets, worker);
+        complete(app, worker);
     }
     ctx.request_repaint();
 }
 
-fn complete(state: &mut super::State, worker: Worker) {
-    let goal = &state.work_items_goal;
-    if !goal.ready || goal.epoch != worker.epoch
-        || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+fn complete(app: &mut SolveApp, worker: Worker) {
     {
+        let goal = &app.tickets.work_items_goal;
+        if !goal.ready || goal.epoch != worker.epoch
+            || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
+        {
+            return;
+        }
+    }
+    let Ok(completion) = worker.result.try_recv() else {
+        dismiss(&mut app.tickets);
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+        return;
+    };
+    // A save, load or dirty edit may have started after the request was admitted; check the
+    // owner's live window again right before this deferred publication.
+    if let Completion::DeliveryConfirm(completion) = &completion
+        && let Some(root) = app.tickets.work_items_goal.checkout.clone()
+        && let Some(blocker) = super::session_update_blocker(app, &root, completion.target())
+    {
+        app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: blocker } });
         return;
     }
+    let state = &mut app.tickets;
     // Only here, on the native owner after observe() has checked the live
     // checkout and account, may the consumed human decision publish.
     let host = live_host(state);
-    let Ok(completion) = worker.result.try_recv() else {
-        dismiss(state);
-        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
-        return;
-    };
     let outcome = match completion {
         Completion::Review(result) => match state.work_items.complete_goal_review(&host, result) {
             Ok(review) => Outcome::Ready { review, stale: false },
@@ -351,6 +368,11 @@ fn complete(state: &mut super::State, worker: Worker) {
         },
         Completion::DeliveryConfirm(completion) => {
             let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
+            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                && !paths.is_empty()
+            {
+                state.reload_paths = Some(paths.clone());
+            }
             if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
                 && let Some(root) = &state.work_items_goal.checkout
             {
@@ -360,6 +382,7 @@ fn complete(state: &mut super::State, worker: Worker) {
         }
     };
     state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+    super::work_items_record::changed(app);
 }
 
 fn spawn(
@@ -412,6 +435,11 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
     if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
         return Ok(()); // The view is no longer authoritative.
     }
+    let blocked = if matches!(operation, DeliveryPreview | DeliveryConfirm) {
+        super::root(app).and_then(|root| super::session_update_blocker(app, &root, field("target")))
+    } else {
+        None
+    };
     let state = &mut app.tickets;
     let request = Request {
         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
@@ -428,6 +456,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
             dismiss(state);
         }
         return Ok(());
+    }
+    if let Some(blocker) = blocked {
+        state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: blocker.clone() } });
+        return Err(blocker);
     }
     let accepted = &mut state.work_items_goal.accepted;
     if accepted.contains(&request.request) {
