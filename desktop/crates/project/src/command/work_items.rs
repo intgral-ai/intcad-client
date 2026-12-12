@@ -31,7 +31,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("id; actor?: accepted but ignored, the signed-in account or agent is recorded; text; action?: a stable callback id; path? → commit, recorded, actor"),
     CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
         .doc_only()
-        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; seen?: the tip the reviewer saw; why?; path? → item, ref, commit, recorded, skipped. A goal's deliveryTarget changes only through work_item.set_delivery_target."),
+        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; seen?: the tip the reviewer saw (an agent must supply it); why?; path? → item, ref, commit, recorded, skipped. A goal's deliveryTarget changes only through work_item.set_delivery_target."),
     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
         .doc_only()
         .params("item; actor?: accepted but ignored, the signed-in account or agent is recorded; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, actor, status: reported_unverified, reportedResult"),
@@ -46,7 +46,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded"),
     CommandSpec::new("work_item.open_decision", "Open a Decision", |s, host, p| open_decision(s, host, p))
         .doc_only()
-        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,note}]; path? → item, branch, commit"),
+        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,review?,note}]; path? → item, branch, commit"),
     CommandSpec::new("work_item.choose_decision", "Choose in a Decision", |s, host, p| choose_decision(s, host, p))
         .doc_only()
         .params("id; seen: the decision tip the person reviewed; alternative; reason; waive? {candidate_tree, requirements[]}; path? → commit. Only a person chooses."),
