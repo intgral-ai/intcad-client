@@ -4035,3 +4035,64 @@ fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
     assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn task_mutations_refuse_a_checked_out_task_branch() {
+    use intcad_project::work_items::{Git, WorkItems, action};
+
+    let (path, mut session) = project();
+    let host = Host { enabled: true, ..Default::default() };
+    let created = command::execute(
+        &mut session, &host, "work_item.create",
+        &json!({"kind":"ticket","title":"Open elsewhere"}),
+    ).unwrap().unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let reference = format!("refs/heads/task/{item}");
+    let git = Git::open(&path).unwrap();
+    let tip = git.resolve(&reference).unwrap();
+    let tree = git.commit_tree(&tip).unwrap();
+    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+    assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), reference);
+    assert!(git.status().unwrap().is_empty());
+
+    let comment = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Do not record this while open"}),
+    );
+    let edit = command::execute(
+        &mut session, &host, "work_item.edit",
+        &json!({"id":item, "title":"Changed while open", "seen":tip}),
+    );
+    let check = command::execute(
+        &mut session, &host, "work_item.check",
+        &json!({"item":item, "actor":"alice", "paths":["Bracket.sc"], "result":"manual"}),
+    );
+    for refused in [comment, edit, check] {
+        let error = refused.unwrap().unwrap_err().to_string();
+        assert!(error.contains("checked out"), "{error}");
+        assert!(error.contains("switch off the task branch"), "{error}");
+        assert_eq!(git.ref_target(&reference).unwrap(), Some(tip.clone()));
+        assert_eq!(git.resolve("HEAD").unwrap(), tip);
+        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+        assert_eq!(git.commit_tree(&tip).unwrap(), tree);
+        assert!(git.status().unwrap().is_empty());
+        {
+            let _writer = action::Writer::begin(&git).expect("the open task branch stays clean");
+        }
+    }
+    let store = WorkItems::open(&path).unwrap();
+    assert!(store.events_at(&item, &tip).unwrap().is_empty(), "a refused mutation records no event");
+
+    git.text(&["checkout", "-q", "main"]).unwrap();
+    let linked = path.with_extension("linked");
+    git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+    let error = command::execute(
+        &mut session, &host, "work_item.comment",
+        &json!({"id":item, "actor":"alice", "text":"Owned by the linked checkout"}),
+    ).unwrap().unwrap_err().to_string();
+    assert!(error.contains("another worktree"), "{error}");
+    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
+    assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
+    git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
