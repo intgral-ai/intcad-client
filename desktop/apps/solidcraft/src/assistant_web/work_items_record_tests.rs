@@ -200,6 +200,20 @@ impl Host {
 }
 
 #[test]
+fn tickets_copy_message_reaches_the_clipboard() {
+    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+    let ctx = egui::Context::default();
+    ui::tickets::receive(&mut app, &ctx, r#"{"type":"copy","text":"Technical details: git add failed"}"#).unwrap();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let copied = output.platform_output.commands.iter().any(|command| matches!(
+        command,
+        egui::OutputCommand::CopyText(text) if text == "Technical details: git add failed"
+    ));
+    output.textures_delta.clear();
+    assert!(copied, "the Tickets copy message must reach egui's clipboard command");
+}
+
+#[test]
 fn record_ctrl_s_save_commits_the_saved_design_without_touching_the_document() {
     let mut host = Host::new("ctrl-s");
     let base = host.count();

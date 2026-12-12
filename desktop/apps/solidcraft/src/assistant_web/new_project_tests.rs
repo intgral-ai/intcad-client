@@ -433,6 +433,7 @@ fn a_failed_baseline_keeps_the_setup_banner_and_disables_new_work_item() {
 
     let state = host.state();
     assert_eq!(state["workItemsSetupError"]["details"].as_str(), Some(error.as_str()), "the page keeps the failure reason");
+    assert_eq!(state["workItemsSetupError"]["situation"], "busy", "{state}");
     assert_eq!(state["workItems"]["baselineMissing"], Value::Bool(true), "the banner returns from the repository state");
     assert!(state["workItems"]["createBase"].is_null(), "no creation pin exists without a baseline");
     assert!(state["workItemsSetup"].is_null(), "the setup entry lives in the Work Items view now");

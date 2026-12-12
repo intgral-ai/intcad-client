@@ -447,6 +447,7 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(view["comparison"]["previewPending"], false);
     assert!(view["comparison"]["previewError"]["details"].as_str().unwrap().contains("no renderer"));
+    assert_eq!(view["comparison"]["previewError"]["situation"], "unknown");
     let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
     assert_eq!(git.resolve(&work).unwrap(), moved);
@@ -816,6 +817,7 @@ mod panel_definitions {
         let blocked = view(&panel);
         assert!(blocked["createBase"].is_null());
         assert!(blocked["definitionAdmissionError"]["details"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert_eq!(blocked["definitionAdmissionError"]["situation"], "project_unusable");
         git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
         assert!(panel.refresh(&context));
         assert!(view(&panel)["definitionAdmissionError"].is_null());
@@ -929,7 +931,7 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": {"situation": "refused", "summary": "close the open comparison before submitting a comment",
+        "error": {"situation": "refused", "refusal": "close_comparison",
             "details": "close the open comparison before submitting a comment"}, "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
@@ -1090,7 +1092,9 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     assert!(panel.open(&current, id));
     let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(invalid["detail"]["definition"].is_null());
-    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"]["details"].is_string()));
+    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| {
+        location["error"]["details"].is_string() && location["error"]["situation"] == "project_unusable"
+    }));
     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
     assert!(panel.refresh(&current));
     let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();

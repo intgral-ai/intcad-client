@@ -87,6 +87,8 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsSessionEditing", "ui.work_items_session_editing"),
     ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
     ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+    ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+    ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
     ("workItemsCopyRegion", "ui.work_items_copy_region"),
     ("workItemsCopyDetached", "ui.work_items_copy_detached"),
     ("workItemsContributionHeading", "ui.work_items_contribution_heading"),
