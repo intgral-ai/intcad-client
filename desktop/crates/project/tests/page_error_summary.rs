@@ -104,6 +104,14 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
     for (label, error) in &cases {
         assert_closed(error, label);
     }
+    let busy_record = PageError::of_record(&ActionError::Git(GitError::Busy {
+        command: "add -- Box.sc".into(),
+        status: Some(128),
+        stderr: "fatal: Unable to create '/tmp/x/.git/index.lock': File exists".into(),
+    }));
+    let (busy_summary, busy_next) = busy_record.localized(false);
+    assert_eq!(busy_summary, "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.");
+    assert_eq!(busy_next, "Wait a moment, then use Retry to record it.");
     let conversion = PageError::of_action(&ActionError::UnsupportedCheckout(text.clone()));
     assert_eq!(conversion.situation, Situation::ProjectUnusable);
     let (summary, _) = conversion.localized(false);
@@ -129,9 +137,52 @@ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_ne
         RefusalReason::RecoveryNotDelivery,
         RefusalReason::DeliveryMoved,
         RefusalReason::CheckoutMoved,
+        RefusalReason::SavedNotRecordedBusy,
         RefusalReason::Unspecified,
     ] {
         assert_closed(&PageError::refused(reason, text.clone()), reason.code());
+    }
+}
+
+fn assert_disjoint(summary: &str, next: &str, label: &str) {
+    assert!(!summary.contains(next), "{label}: summary contains the whole next step: {summary}");
+    assert!(!next.contains(summary), "{label}: next repeats the whole summary: {next}");
+    let sentences = |text: &str| text.split(['.', '。'])
+        .map(str::trim).filter(|sentence| sentence.chars().count() > 3)
+        .map(str::to_owned).collect::<Vec<_>>();
+    let first = sentences(summary);
+    for sentence in sentences(next) {
+        assert!(!first.contains(&sentence), "{label}: the same sentence appears twice: {sentence}");
+    }
+}
+
+#[test]
+fn every_situation_and_refusal_summary_is_disjoint_from_its_next_step() {
+    let situations = [
+        Situation::Busy, Situation::ForeignChanges, Situation::GitMissing, Situation::NotRecorded,
+        Situation::Changed, Situation::ProjectUnusable, Situation::Identity, Situation::Slow,
+        Situation::Interrupted, Situation::Incomplete, Situation::Refused, Situation::Unknown,
+    ];
+    for situation in situations {
+        for zh in [false, true] {
+            let error = PageError::new(situation, "details");
+            let (summary, next) = error.localized(zh);
+            assert_disjoint(&summary, &next, &format!("{}/{}", situation.code(), if zh { "zh" } else { "en" }));
+        }
+    }
+    for reason in [
+        RefusalReason::SaveOrDiscardChanges, RefusalReason::FinishEditing, RefusalReason::WaitForSave,
+        RefusalReason::SignIn, RefusalReason::AlreadyDone, RefusalReason::Folder, RefusalReason::FileChanged,
+        RefusalReason::LineEndings, RefusalReason::PersonOnly, RefusalReason::CloseComparison,
+        RefusalReason::SelectItem, RefusalReason::ProjectUnavailable, RefusalReason::CheckoutChanged,
+        RefusalReason::WaitForOperation, RefusalReason::ItemUnavailable, RefusalReason::RecoveryManual,
+        RefusalReason::RecoveryNotDelivery, RefusalReason::DeliveryMoved, RefusalReason::CheckoutMoved,
+        RefusalReason::SavedNotRecordedBusy, RefusalReason::Unspecified,
+    ] {
+        for zh in [false, true] {
+            let (summary, next) = PageError::refused_file(reason, "Box.sc", "details").localized(zh);
+            assert_disjoint(&summary, &next, &format!("{}/{}", reason.code(), if zh { "zh" } else { "en" }));
+        }
     }
 }
 
@@ -140,8 +191,8 @@ fn incomplete_and_unknown_words_state_the_right_write_position() {
     let incomplete = PageError::incomplete("the write may have landed");
     assert_eq!(incomplete.situation, Situation::Incomplete);
     let (summary, next) = incomplete.localized(false);
-    assert_eq!(summary, "This may have been only partly done. Use Recover to check before trying again.");
-    assert_eq!(next, "Use Recover, then review the result.");
+    assert_eq!(summary, "This may have been only partly done.");
+    assert_eq!(next, "Use Recover to check before trying again.");
 
     let read_only = PageError::unknown("the preview failed");
     assert_eq!(read_only.situation, Situation::Unknown);
