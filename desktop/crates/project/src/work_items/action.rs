@@ -4823,14 +4823,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A recoverable injected error, unlike [`interrupt_at`], so error handlers run.
-    pub(super) fn fail_at(point: &str) -> Result<(), ActionError> {
-        if std::env::var("INTCAD_TEST_ACTION_FAIL").as_deref() == Ok(point) {
-            return Err(ActionError::Verification(format!("injected failure at `{point}`")));
-        }
-        Ok(())
-    }
-
     /// Make the next adoption journal removal fail, to prove the caller hears about it.
     pub(super) fn fail_journal_removal() -> bool {
         std::env::var_os("INTCAD_TEST_FAIL_JOURNAL_REMOVE").is_some()
