@@ -139,15 +139,15 @@ impl Project {
         commit
     }
 
-    fn freeze(&self, target: &str) -> intcad_project::work_items::Candidate {
+    fn freeze(&self, goal: &str, target: &str) -> intcad_project::work_items::Candidate {
         let mut integration = intcad_project::work_items::Integration::start(
             &self.root,
-            "refs/heads/task/goal",
+            &WorkItems::task_ref_for(goal),
             target,
         )
         .unwrap();
         integration
-            .finish_review(Some(GOAL), "Freeze the delivery review\n")
+            .finish_review(Some(goal), "Freeze the delivery review\n")
             .unwrap()
     }
 
@@ -334,7 +334,18 @@ fn build_passing(
         human(),
     );
     let goal_tip = if with_ticket {
-        project.task(TICKET, &goal_tip, &ticket(GOAL), human());
+        let ticket_tip = project.task(TICKET, &goal_tip, &ticket(GOAL), human());
+        // The goal branch continues from the ticket tip, so the ticket is an ancestor of the
+        // frozen candidate rather than a sibling branch.
+        project
+            .git
+            .text(&[
+                "update-ref",
+                "refs/heads/task/goal-1",
+                &ticket_tip,
+                &goal_tip,
+            ])
+            .unwrap();
         let comment = format::event_bytes(&Event::new(
             "comment",
             "alice".into(),
@@ -350,7 +361,7 @@ fn build_passing(
     } else {
         goal_tip
     };
-    let candidate = project.freeze(target);
+    let candidate = project.freeze(GOAL, target);
     (goal_tip, candidate)
 }
 
@@ -456,7 +467,7 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
         &goal(&[ENVELOPE], Some("refs/heads/main")),
         human(),
     );
-    let candidate = project.freeze("refs/heads/main");
+    let candidate = project.freeze(GOAL, "refs/heads/main");
 
     let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
     let text = refused.to_string();
@@ -471,7 +482,7 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     assert_eq!(
         project
             .git
-            .ref_target("refs/heads/task/goal")
+            .ref_target("refs/heads/task/goal-1")
             .unwrap()
             .unwrap(),
         goal_tip,
@@ -516,7 +527,7 @@ fn an_agent_is_refused_with_no_confirmed_requirement_and_a_person_is_not() {
         &goal(&[ENVELOPE], Some("refs/heads/main")),
         human(),
     );
-    let candidate = project.freeze("refs/heads/main");
+    let candidate = project.freeze(GOAL, "refs/heads/main");
 
     let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
     assert_eq!(
@@ -526,7 +537,7 @@ fn an_agent_is_refused_with_no_confirmed_requirement_and_a_person_is_not() {
     assert_eq!(
         project
             .git
-            .ref_target("refs/heads/task/goal")
+            .ref_target("refs/heads/task/goal-1")
             .unwrap()
             .unwrap(),
         goal_tip,
@@ -559,16 +570,13 @@ fn delivery_goes_only_to_the_goals_target() {
         .git
         .text(&["update-ref", "refs/heads/release", &project.base])
         .unwrap();
-    let main_review = project.freeze("refs/heads/main");
+    let main_review = project.freeze(GOAL, "refs/heads/main");
 
     let refused = project
         .store
         .set_delivery_target(&agent_actor(), GOAL, &goal_tip, "refs/heads/release")
         .unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "only a person sets a goal's delivery target"
-    );
+    assert_eq!(refused.to_string(), "only a person can do this");
     let refused = project
         .store
         .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/task/other")
@@ -618,7 +626,7 @@ fn delivery_goes_only_to_the_goals_target() {
     .unwrap_err();
     assert_eq!(refused.to_string(), "this review is for another target");
 
-    let release_review = project.freeze("refs/heads/release");
+    let release_review = project.freeze(GOAL, "refs/heads/release");
     close_goal(&project.root, &agent_actor(), GOAL, &release_review.review).unwrap();
     let delivery = deliver_goal(
         &project.root,
@@ -661,7 +669,7 @@ fn a_moved_target_invalidates_the_review() {
         &goal(&[VOLUME], Some("refs/heads/main")),
         human(),
     );
-    let candidate = project.freeze("refs/heads/main");
+    let candidate = project.freeze(GOAL, "refs/heads/main");
 
     // A moved goal branch invalidates the review.
     project.advance(
@@ -695,13 +703,18 @@ fn a_moved_target_invalidates_the_review() {
     );
     let moved_goal = project
         .git
-        .ref_target("refs/heads/task/goal")
+        .ref_target("refs/heads/task/goal-1")
         .unwrap()
         .unwrap();
     assert_ne!(moved_goal, goal_tip);
     project
         .git
-        .text(&["update-ref", "refs/heads/task/goal", &goal_tip, &moved_goal])
+        .text(&[
+            "update-ref",
+            "refs/heads/task/goal-1",
+            &goal_tip,
+            &moved_goal,
+        ])
         .unwrap();
 
     // A moved delivery target invalidates the review too.
@@ -739,6 +752,26 @@ fn a_moved_target_invalidates_the_review() {
         project.git.ref_target("refs/heads/main").unwrap().unwrap(),
         moved
     );
+
+    // The legacy confirmation path still fires its own stale-target guard.
+    let confirm = intcad_project::work_items::Confirm {
+        review: candidate.review.clone(),
+        item: GOAL.into(),
+        source: goal_tip.clone(),
+        target_ref: "refs/heads/main".into(),
+        target: project.base.clone(),
+        candidate: candidate.tree.clone(),
+    };
+    let stale =
+        intcad_project::work_items::deliver::deliver(&project.root, &confirm, "alice", "approved")
+            .unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            intcad_project::work_items::deliver::DeliveryError::Stale { .. }
+        ),
+        "{stale}"
+    );
 }
 
 #[test]
@@ -769,6 +802,23 @@ fn an_agent_delivery_without_a_closure_is_refused() {
 }
 
 #[test]
+fn a_person_delivers_without_a_closure_and_says_approved() {
+    let project = Project::new("person-delivers");
+    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+    let delivery = deliver_goal(
+        &project.root,
+        &human_actor(),
+        GOAL,
+        &candidate.review,
+        &project.base,
+    )
+    .unwrap();
+    let receipt = project.receipt(&delivery);
+    assert_eq!(receipt.actor, "alice");
+    assert_eq!(receipt.extra["decision"], "approved");
+}
+
+#[test]
 fn a_second_closure_for_the_same_candidate_is_refused() {
     let project = Project::new("reclose");
     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
@@ -790,7 +840,7 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
         human(),
     );
     project.task(GOAL, &requirement_tip, &goal(&[VOLUME], None), human());
-    let candidate = project.freeze("refs/heads/main");
+    let candidate = project.freeze(GOAL, "refs/heads/main");
     for actor in [human_actor(), agent_actor()] {
         let refused = close_goal(&project.root, &actor, GOAL, &candidate.review).unwrap_err();
         assert_eq!(
@@ -862,16 +912,25 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
             },
         )
         .unwrap();
+    let target = project
+        .store
+        .set_delivery_target(
+            &human_actor(),
+            &goal.item.id,
+            &goal.commit,
+            "refs/heads/main",
+        )
+        .unwrap();
     let linked = project
         .store
         .link_requirement(
             &human_actor(),
             &goal.item.id,
             &requirement.item.id,
-            &goal.commit,
+            &target.commit,
         )
         .unwrap();
-    let candidate = project.freeze("refs/heads/main");
+    let candidate = project.freeze(&goal.item.id, "refs/heads/main");
 
     let mut edited = requirement.item.clone();
     edited.title = "Volume limit, revised".into();
@@ -882,7 +941,7 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
     assert!(edited.skipped.is_empty(), "{:?}", edited.skipped);
     let goal_tip = project
         .git
-        .ref_target("refs/heads/task/goal")
+        .ref_target(&WorkItems::task_ref_for(&goal.item.id))
         .unwrap()
         .unwrap();
     assert_ne!(
@@ -906,7 +965,7 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
     let refused = deliver_goal(
         &project.root,
         &agent_actor(),
-        GOAL,
+        &goal.item.id,
         &candidate.review,
         &project.base,
     )
@@ -915,7 +974,13 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
         refused.to_string(),
         "the goal or its target changed; review it again"
     );
-    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
+    let refused = close_goal(
+        &project.root,
+        &agent_actor(),
+        &goal.item.id,
+        &candidate.review,
+    )
+    .unwrap_err();
     assert_eq!(
         refused.to_string(),
         "the goal or its target changed; review it again"

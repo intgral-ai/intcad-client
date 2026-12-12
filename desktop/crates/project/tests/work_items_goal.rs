@@ -829,7 +829,7 @@ fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
         repo.git.parents(&receipt.commit).unwrap(),
         [repo.tip.as_str()]
     );
-    let history = read_goal_history(&repo.root, GOAL, &repo.tip).unwrap();
+    let history = read_goal_history(&repo.root, GOAL, &receipt.commit).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].commit, receipt.commit);
     assert_eq!(history[0].actor, "alice");

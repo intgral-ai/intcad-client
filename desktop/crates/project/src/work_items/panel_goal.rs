@@ -10,12 +10,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Event, Git, GitError, Item, Lock, WorkItems, action,
+    Actor, Event, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action,
     check::{self, Check, CheckError, CheckResult},
     format,
+    gate::{self, GateReport, RequirementVerdict},
     git::{DefinitionRefError, RefUpdate},
-    panel_definition,
-    store::task_ref_parts,
+    kinds, panel_definition, policy,
+    policy::Change,
+    store::{self, StoreError, task_ref_parts},
 };
 
 const CLOSURE: &str = "goal_closure";
@@ -47,6 +49,14 @@ pub struct GoalReceipt {
     pub reference: String,
     pub check_path: String,
     pub closure_path: String,
+}
+
+/// A gated closure record on the goal's task branch and the evidence it recorded.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalClosed {
+    pub commit: String,
+    pub report: GateReport,
 }
 
 #[derive(Debug, Serialize)]
@@ -837,6 +847,246 @@ fn exact_additions(git: &Git, parent: &str, commit: &str, mut paths: [&str; 2]) 
     Ok(diff.stdout == format!("A\0{}\0A\0{}\0", paths[0], paths[1]).as_bytes())
 }
 
+fn work_item_refused(message: impl Into<String>) -> WorkItemsError {
+    WorkItemsError::Store(StoreError::Refused(message.into()))
+}
+
+fn work_item_check_error(error: CheckError) -> WorkItemsError {
+    match error {
+        CheckError::Git(error) => WorkItemsError::Git(error),
+        CheckError::Action(error) => WorkItemsError::Action(error),
+        CheckError::Format(message) | CheckError::Missing(message) => work_item_refused(message),
+    }
+}
+
+fn work_item_delivery_error(error: super::deliver::DeliveryError) -> WorkItemsError {
+    use super::deliver::DeliveryError;
+    match error {
+        DeliveryError::Git(error) => WorkItemsError::Git(error),
+        DeliveryError::Lock(error) => WorkItemsError::Lock(error),
+        other => work_item_refused(other.to_string()),
+    }
+}
+
+/// One `goal_closure` event's gate: the string verdict for each requirement and, when waived,
+/// the exact decision that waived it.
+fn gate_event(report: &GateReport) -> Value {
+    let requirements: Vec<Value> = report
+        .requirements
+        .iter()
+        .map(|(id, verdict, _)| {
+            let (name, decision) = match verdict {
+                RequirementVerdict::Pass => ("pass", None),
+                RequirementVerdict::Waived { decision } => ("waived", Some(decision.clone())),
+                RequirementVerdict::Miss => ("miss", None),
+                RequirementVerdict::Uncovered(_) => ("uncovered", None),
+                RequirementVerdict::Pending => ("pending", None),
+                RequirementVerdict::NotInCandidate => ("not_in_candidate", None),
+                RequirementVerdict::Malformed(_) => ("malformed", None),
+            };
+            let mut object = json!({"id": id, "verdict": name});
+            if let Some(decision) = decision {
+                object["decision"] = json!(decision);
+            }
+            object
+        })
+        .collect();
+    json!({"satisfied": report.satisfied, "requirements": requirements})
+}
+
+/// Whether the goal's event tree at `tip` holds a closure for this exact candidate tree.
+pub(super) fn has_goal_closure(
+    git: &Git,
+    item: &str,
+    tip: &str,
+    candidate_tree: &str,
+) -> Result<bool, CheckError> {
+    let dir = Item::event_dir(item);
+    for path in git
+        .text(&["ls-tree", "-r", "--name-only", tip, "--", &dir])?
+        .lines()
+        .filter(|path| !path.is_empty())
+    {
+        if format::event_id(path, item).is_none() {
+            continue;
+        }
+        let Some(bytes) = git.blob(tip, path)? else {
+            continue;
+        };
+        let Ok(event) = format::parse_event(&bytes) else {
+            continue;
+        };
+        if event.kind == CLOSURE
+            && event.extra.get("candidate_tree").and_then(Value::as_str) == Some(candidate_tree)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `tip` is exactly one event-only closure commit on top of `source` for this candidate.
+///
+/// A goal closure necessarily advances the goal branch after its review froze, so delivery may
+/// accept that one commit as the source tip. Any other advance (a comment, an edit, another
+/// candidate's closure) is a moved goal and invalidates the review.
+pub(super) fn closure_advance(
+    git: &Git,
+    item: &str,
+    source: &str,
+    tip: &str,
+    candidate_tree: &str,
+) -> Result<bool, CheckError> {
+    if tip == source {
+        return Ok(false);
+    }
+    let parents = check::raw_commit_parents(git, tip)?;
+    if parents.len() != 1 || parents[0] != source {
+        return Ok(false);
+    }
+    let output = git.output(&[
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-status",
+        source,
+        tip,
+    ])?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fields = text.split_terminator('\0');
+    let mut additions = 0usize;
+    while let Some(status) = fields.next() {
+        let Some(path) = fields.next() else {
+            return Ok(false);
+        };
+        if status != "A" || format::event_id(path, item).is_none() {
+            return Ok(false);
+        }
+        additions += 1;
+    }
+    if additions == 0 {
+        return Ok(false);
+    }
+    has_goal_closure(git, item, tip, candidate_tree)
+}
+
+/// Close one goal on the evidence of its frozen delivery review.
+///
+/// The candidate is the review's merged tree; the gate is evaluated under the writer lock and
+/// the closure records one `check_measurement` event per measured requirement plus one
+/// `goal_closure` event naming the actor, the candidate, the review and every gate verdict.
+/// A person may close an unsatisfied goal (today's explicit authority); an agent may only close
+/// what the gate reports satisfied with at least one confirmed requirement.
+pub fn close_goal(
+    root: &Path,
+    actor: &Actor,
+    goal: &str,
+    review: &str,
+) -> Result<GoalClosed, WorkItemsError> {
+    format::safe_id(goal)?;
+    let git = Git::open(root)?.exact_local_objects();
+    complete_local(&git)?;
+    let reference = WorkItems::task_ref_for(goal);
+    let (report, goal_tip) = {
+        let _lock = Lock::acquire(&git)?;
+        let frozen = super::deliver::read_frozen_review(&git, goal, review)
+            .map_err(work_item_delivery_error)?;
+        if frozen.source_ref != reference {
+            return Err(work_item_refused("the review is not for this goal"));
+        }
+        let Some(goal_tip) = git.ref_target(&reference)? else {
+            return Err(work_item_refused("the goal has no task branch"));
+        };
+        // A second closure is refused before the source advance is called a moved goal.
+        if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
+            return Err(work_item_refused(
+                "this goal is already closed for this candidate",
+            ));
+        }
+        let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
+            .map_err(work_item_check_error)?;
+        if item.kind != "goal" {
+            return Err(work_item_refused("this Work Item is not a goal"));
+        }
+        let target = kinds::goal(&bytes)
+            .map_err(|error| work_item_refused(error.to_string()))?
+            .delivery_target
+            .ok_or_else(|| work_item_refused("this goal has no delivery target; a person sets it"))?;
+        if frozen.target_ref != target {
+            return Err(work_item_refused("this review is for another target"));
+        }
+        if goal_tip != frozen.source {
+            return Err(work_item_refused(
+                "the goal or its target changed; review it again",
+            ));
+        }
+        let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
+            return Err(work_item_refused(
+                "the goal or its target changed; review it again",
+            ));
+        };
+        if target_tip != frozen.target {
+            return Err(work_item_refused(
+                "the goal or its target changed; review it again",
+            ));
+        }
+        let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+            .map_err(work_item_check_error)?;
+        policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
+            |refusal| {
+                work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
+            },
+        )?;
+        (report, goal_tip)
+    };
+
+    let mut changes = Vec::with_capacity(report.requirements.len() + 1);
+    for (_, _, check) in &report.requirements {
+        let Some(check) = check else {
+            continue;
+        };
+        let mut event = Event::new(MEASUREMENT, "intcad.engine".into(), None);
+        event.extra.insert("candidate".into(), json!(report.candidate));
+        event.extra.insert("candidate_tree".into(), json!(report.candidate_tree));
+        event
+            .extra
+            .insert("check".into(), serde_json::to_value(check).map_err(|error| {
+                work_item_refused(error.to_string())
+            })?);
+        let path = Item::event_path(goal, &format::new_id());
+        changes.push((
+            path,
+            Some(format::event_bytes(&event).map_err(WorkItemsError::Format)?),
+        ));
+    }
+    let mut closure = Event::new(CLOSURE, actor.label(), None);
+    closure
+        .extra
+        .insert("actor_provenance".into(), json!(actor.provenance()));
+    closure.extra.insert("goal_ref".into(), json!(reference));
+    closure.extra.insert("candidate".into(), json!(report.candidate));
+    closure
+        .extra
+        .insert("candidate_tree".into(), json!(report.candidate_tree));
+    closure.extra.insert("review".into(), json!(review));
+    closure.extra.insert("gate".into(), gate_event(&report));
+    changes.push((
+        Item::event_path(goal, &format::new_id()),
+        Some(format::event_bytes(&closure).map_err(WorkItemsError::Format)?),
+    ));
+    let message = format!("Work Items: close goal\n\n{}", actor.trailers());
+    let commit = store::commit_reviewed(&git, &reference, &goal_tip, &changes, &message)?;
+    Ok(GoalClosed {
+        commit: commit.commit,
+        report,
+    })
+}
+
 /// Read goal history from an exact local commit, without changing anything.
 /// Use off the render thread and correlate the result with the requested tip.
 pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, String> {
@@ -996,6 +1246,15 @@ pub(super) fn verified_closure_commit(
     Ok(None)
 }
 
+/// Whether a recorded check's outcome is the same evidence as a fresh recomputation. Inputs are
+/// compared separately by [`check::stale_reasons`]; the measured envelope is part of the result.
+fn same_check(left: &Check, right: &Check) -> bool {
+    left.result == right.result
+        && left.measured == right.measured
+        && left.extents_mm == right.extents_mm
+        && left.uncovered == right.uncovered
+}
+
 /// Recompute a recorded goal closure against another exact local tree. The
 /// bool says whether the closure proved itself at its recorded candidate; it is
 /// true even when the result no longer satisfies the recorded inputs. Only a
@@ -1019,10 +1278,7 @@ pub(super) fn verify_closure_claim_at(
     if !reasons.is_empty() {
         return Ok((true, check::VolumeVerification::Stale { reasons }));
     }
-    if closure.check.result != fresh.result
-        || closure.check.measured != fresh.measured
-        || closure.check.uncovered != fresh.uncovered
-    {
+    if !same_check(&closure.check, &fresh) {
         return Ok((true, check::VolumeVerification::ReportedUnverified {
             reasons: vec!["the recorded closure result does not match the local Engine recomputation".into()],
         }));

@@ -270,6 +270,25 @@ pub struct Confirmed {
     pub skipped: Vec<(String, String)>,
 }
 
+/// One definition edit recorded for an actor.
+///
+/// `skipped` names every linked goal that could not receive a newly edited confirmed
+/// requirement, and any failure that applies to no single goal under `"*"`, with the reason.
+/// The edit itself is already committed: later failures are reported here, never as an `Err`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edited {
+    pub commit: Commit,
+    pub skipped: Vec<(String, String)>,
+}
+
+impl std::ops::Deref for Edited {
+    type Target = Commit;
+
+    fn deref(&self) -> &Self::Target {
+        &self.commit
+    }
+}
+
 /// A Work Items store over one repository. Cheap to reopen; no index is cached.
 #[derive(Debug)]
 pub struct WorkItems {
@@ -1200,13 +1219,18 @@ impl WorkItems {
     /// Replace one definition for an actor. The bytes before the edit come from the task tip,
     /// never from the caller; a definition for another item or another kind is refused before
     /// the policy sees it.
+    ///
+    /// When a person edits a requirement that is Confirmed after the edit, the exact committed
+    /// definition is carried to every linked local goal in this same call. A goal that cannot be
+    /// updated is reported in [`Edited::skipped`]; once the edit commit exists this is still
+    /// `Ok`, exactly as [`Self::confirm_requirement`] reports a partial carry.
     pub fn edit_as(
         &self,
         actor: &Actor,
         item: &Item,
         seen: Option<&str>,
         why: Option<&str>,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<Edited, StoreError> {
         item.validate()?;
         let ref_name = task_ref(&item.id);
         let Some(tip) = self.git.ref_target(&ref_name)? else {
@@ -1271,7 +1295,109 @@ impl WorkItems {
         };
         #[cfg(test)]
         test_hooks::before_checked_commit();
-        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(bytes))], &message)
+        let commit = self.commit_on_reviewed_tip(
+            &ref_name,
+            &tip,
+            &[(path, Some(bytes.clone()))],
+            &message,
+        )?;
+        let mut skipped = Vec::new();
+        let confirmed = item.kind == "requirement"
+            && kinds::requirement(&bytes)
+                .map(|spec| spec.state == kinds::RequirementState::Confirmed)
+                .unwrap_or(false);
+        if commit.recorded && confirmed {
+            match self.linked_local_goals(&item.id) {
+                Ok((goals, goal_skipped)) => {
+                    skipped.extend(goal_skipped);
+                    for (goal, goal_tip) in goals {
+                        match self.carry_on_tip(actor, &goal, &goal_tip, &item.id, &bytes) {
+                            Ok(_) => {}
+                            Err(StoreError::Conflict { .. }) => {
+                                skipped.push((goal, "the goal changed; carry again".into()));
+                            }
+                            Err(error) => skipped.push((goal, error.to_string())),
+                        }
+                    }
+                }
+                Err(error) => skipped.push(("*".into(), error.to_string())),
+            }
+        }
+        Ok(Edited { commit, skipped })
+    }
+
+    /// Set a goal's delivery target to an existing local branch. Only a person may choose it.
+    ///
+    /// The target must pass the goal's typed `delivery_target` rules and exist as a local
+    /// branch. The write is one compare-and-swap commit against the reviewed goal tip with the
+    /// actor's trailers.
+    pub fn set_delivery_target(
+        &self,
+        actor: &Actor,
+        goal: &str,
+        seen: &str,
+        target_ref: &str,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(goal)?;
+        let ref_name = task_ref(goal);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(goal.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(goal);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{goal} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        let mut spec = kinds::goal(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        policy::authorize(actor, &Change::SetDeliveryTarget)?;
+        if !kinds::valid_delivery_target(target_ref) {
+            return Err(StoreError::Refused(format!(
+                "`{target_ref}` must name a branch under `refs/heads/`, outside `task/` and `work/`"
+            )));
+        }
+        if self.git.ref_target(target_ref)?.is_none() {
+            return Err(StoreError::Refused(format!(
+                "`{target_ref}` is not a local branch"
+            )));
+        }
+        spec.delivery_target = Some(target_ref.into());
+        kinds::set_goal(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != goal {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "goal" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a goal".into(),
+            ));
+        }
+        kinds::goal(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        let message = format!("Work Items: set delivery target\n\n{}", actor.trailers());
+        #[cfg(test)]
+        test_hooks::before_checked_commit();
+        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
     }
 
     /// Record a person's choice in one open decision, optionally waiving named requirements for
@@ -1695,35 +1821,7 @@ impl WorkItems {
         changes: &[(String, Option<Vec<u8>>)],
         message: &str,
     ) -> Result<Commit, StoreError> {
-        let result = match action::commit_on_ref_expecting(
-            &self.git,
-            ref_name,
-            None,
-            Some(reviewed_tip),
-            changes,
-            message,
-            false,
-        ) {
-            Ok(result) => result,
-            Err(ActionError::RefMoved {
-                ref_name,
-                expected,
-                found,
-            }) => {
-                return Err(StoreError::Conflict {
-                    ref_name,
-                    expected,
-                    found,
-                });
-            }
-            Err(error) => return Err(StoreError::Action(error)),
-        };
-        Ok(Commit {
-            ref_name: ref_name.into(),
-            commit: result.commit,
-            tree: result.tree,
-            recorded: result.recorded,
-        })
+        commit_reviewed(&self.git, ref_name, reviewed_tip, changes, message)
     }
 
     /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
@@ -1865,6 +1963,48 @@ impl WorkItems {
     pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
         action::recover(&self.git).map_err(StoreError::Action)
     }
+}
+
+/// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`.
+///
+/// This is the store's compare-and-swap used by attributed writes, including a gated goal
+/// closure recorded from another module. A moved ref is [`StoreError::Conflict`].
+pub(super) fn commit_reviewed(
+    git: &Git,
+    ref_name: &str,
+    reviewed_tip: &str,
+    changes: &[(String, Option<Vec<u8>>)],
+    message: &str,
+) -> Result<Commit, StoreError> {
+    let result = match action::commit_on_ref_expecting(
+        git,
+        ref_name,
+        None,
+        Some(reviewed_tip),
+        changes,
+        message,
+        false,
+    ) {
+        Ok(result) => result,
+        Err(ActionError::RefMoved {
+            ref_name,
+            expected,
+            found,
+        }) => {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected,
+                found,
+            });
+        }
+        Err(error) => return Err(StoreError::Action(error)),
+    };
+    Ok(Commit {
+        ref_name: ref_name.into(),
+        commit: result.commit,
+        tree: result.tree,
+        recorded: result.recorded,
+    })
 }
 
 /// The commit that last changed one definition path at `revision`, when it has one.

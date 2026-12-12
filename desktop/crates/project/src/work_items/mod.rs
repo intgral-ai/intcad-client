@@ -52,7 +52,7 @@ pub use contribution::{
     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
     start_contribution,
 };
-pub use deliver::{Confirm, Delivery, History};
+pub use deliver::{Confirm, Delivery, History, deliver_goal};
 pub use format::{Event, FormatError, Item, Link};
 pub use gate::{evaluate, GateReport, RequirementVerdict};
 pub use git::{Git, GitError};
@@ -60,7 +60,8 @@ pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;
 pub use panel_definition::MAX_VOLUME_MM3;
-pub use store::{Confirmed, CreateDraft, Created, Discovery, Found, StoreError, WorkItems};
+pub use store::{Confirmed, CreateDraft, Created, Discovery, Edited, Found, StoreError, WorkItems};
+pub use panel_goal::{GoalClosed, close_goal};
 pub use transport::{Publish, PublishReport};
 
 /// Why a Work Items operation was refused.

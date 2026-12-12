@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::action::{ActionError, current_ref, ensure_target_checkout, publish_target, safe_path};
+use super::actor::Actor;
+use super::check::{self, CheckError};
 use super::format::{self, Event};
+use super::gate;
 use super::git::{Git, GitError, RefUpdate};
 use super::integrate::FrozenReview;
+use super::kinds;
 use super::lock::{Lock, LockError};
+use super::panel_goal;
+use super::policy::{self, Change};
 
 /// Why a delivery or history operation was refused.
 #[derive(Debug)]
@@ -147,19 +153,29 @@ pub fn deliver(
     actor: &str,
     decision: &str,
 ) -> Result<Delivery, DeliveryError> {
-    deliver_with_review(root, confirm, actor, decision, None)
+    deliver_with_review(root, confirm, actor, decision, None, None)
 }
 
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
-    deliver_with_review(root, confirm, actor, "approved", Some(shown))
+    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
 }
 
+/// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
+/// branch advanced by exactly one event-only closure commit after the review froze; every other
+/// caller leaves the frozen source pin in force.
 fn deliver_with_review(
-    root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
+    root: &Path,
+    confirm: &Confirm,
+    actor: &str,
+    decision: &str,
+    shown: Option<&FrozenReview>,
+    source_tip: Option<&str>,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    if decision != "approved" {
-        return Err(DeliveryError::Invalid("delivery requires an affirmative `approved` decision".into()));
+    if !matches!(decision, "approved" | "evidence") {
+        return Err(DeliveryError::Invalid(
+            "delivery requires an affirmative `approved` or `evidence` decision".into(),
+        ));
     }
     let git = Git::open(root)?.exact_local_objects();
     if git.is_partial_clone()? {
@@ -200,11 +216,12 @@ fn deliver_with_review(
             }
         }
     }
+    let accepted_source = source_tip.unwrap_or(frozen.source.as_str());
     let current_source = git.ref_target(&frozen.source_ref)?;
-    if current_source.as_deref() != Some(frozen.source.as_str()) {
+    if current_source.as_deref() != Some(accepted_source) {
         return Err(DeliveryError::Stale {
             reference: frozen.source_ref.clone(),
-            expected: frozen.source.clone(),
+            expected: accepted_source.into(),
             found: current_source.unwrap_or_else(|| "missing source ref".into()),
         });
     }
@@ -266,7 +283,7 @@ fn deliver_with_review(
     let publication = super::action::publish_target_outcome(
         &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[
-            (&frozen.source_ref, &frozen.source),
+            (&frozen.source_ref, accepted_source),
             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
         ],
     )?;
@@ -278,6 +295,119 @@ fn deliver_with_review(
         checked_out: publication.checked_out,
         paths: publication.paths,
     })
+}
+
+fn delivery_check(error: CheckError) -> DeliveryError {
+    match error {
+        CheckError::Git(error) => DeliveryError::Git(error),
+        CheckError::Action(error) => DeliveryError::from(error),
+        CheckError::Format(message) | CheckError::Missing(message) => DeliveryError::Invalid(message),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> DeliveryError {
+    DeliveryError::Invalid(message.into())
+}
+
+/// Deliver one goal's frozen review, but only to the delivery target a person set.
+///
+/// The review must have been frozen from `refs/heads/task/<goal>` into that target. The gate is
+/// re-evaluated on the review's merged candidate under the writer lock; the review's source and
+/// target tips must still be the current ones (the single event-only closure commit the agent
+/// flow records on the goal branch is accepted as the source tip). An agent additionally needs
+/// that closure for this exact candidate tree and its receipt says `evidence`; a person says
+/// `approved`.
+pub fn deliver_goal(
+    root: &Path,
+    actor: &Actor,
+    goal: &str,
+    review: &str,
+    expected_target: &str,
+) -> Result<Delivery, DeliveryError> {
+    format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
+    let git = Git::open(root)?.exact_local_objects();
+    if git.is_partial_clone()? {
+        return Err(invalid("delivery needs a complete local repository"));
+    }
+    let (confirm, decision, source_tip) = {
+        let _lock = Lock::acquire(&git)?;
+        let frozen = read_frozen_review(&git, goal, review)?;
+        let goal_ref = format!("refs/heads/task/{goal}");
+        if frozen.source_ref != goal_ref {
+            return Err(invalid("the review is not for this goal"));
+        }
+        let Some(goal_tip) = git.ref_target(&goal_ref)? else {
+            return Err(invalid("the goal has no task branch"));
+        };
+        let (item, bytes) =
+            check::read_definition_at(&git, &goal_tip, goal).map_err(delivery_check)?;
+        if item.kind != "goal" {
+            return Err(invalid("this Work Item is not a goal"));
+        }
+        let target = kinds::goal(&bytes)
+            .map_err(|error| invalid(error.to_string()))?
+            .delivery_target
+            .ok_or_else(|| invalid("this goal has no delivery target; a person sets it"))?;
+        if frozen.target_ref != target {
+            return Err(invalid("this review is for another target"));
+        }
+        if expected_target != frozen.target {
+            return Err(invalid("the goal or its target changed; review it again"));
+        }
+        let source_ok = goal_tip == frozen.source
+            || panel_goal::closure_advance(
+                &git,
+                goal,
+                &frozen.source,
+                &goal_tip,
+                &frozen.tree,
+            )
+            .map_err(delivery_check)?;
+        if !source_ok {
+            return Err(invalid("the goal or its target changed; review it again"));
+        }
+        let source_tip = goal_tip;
+        let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
+            return Err(invalid("the goal or its target changed; review it again"));
+        };
+        if target_tip != frozen.target {
+            return Err(invalid("the goal or its target changed; review it again"));
+        }
+        let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+            .map_err(delivery_check)?;
+        let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
+            .map_err(delivery_check)?;
+        if actor.is_agent() && !closed {
+            return Err(invalid("close the goal for this candidate before delivering"));
+        }
+        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
+            return Err(invalid(format!(
+                "{}: {}",
+                refusal,
+                report.reasons().join("; ")
+            )));
+        }
+        (
+            Confirm {
+                review: review.into(),
+                item: goal.into(),
+                source: frozen.source.clone(),
+                target_ref: frozen.target_ref.clone(),
+                target: frozen.target.clone(),
+                candidate: frozen.tree.clone(),
+            },
+            if actor.is_agent() { "evidence" } else { "approved" },
+            source_tip,
+        )
+    };
+    deliver_with_review(
+        root,
+        &confirm,
+        &actor.label(),
+        decision,
+        None,
+        Some(&source_tip),
+    )
 }
 
 /// A delivery or undo target checked out by another worktree is refused with the folder that
@@ -303,12 +433,25 @@ pub(super) fn is_panel_destination(reference: &str) -> bool {
         && !reference.starts_with("refs/heads/work/")
 }
 
-fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenReview, DeliveryError> {
-    format::safe_id(&confirm.review).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    let record = git.git_dir().join("intcad-work-items/reviews").join(format!("{}.json", confirm.review));
+/// Read and validate one frozen review by id, independently of any confirmation tuple.
+///
+/// The review file is a bounded regular file; its candidate ref, commit tree, parents and the
+/// named item definition must all still match the recorded pins. This is the reader the gated
+/// closure and delivery entry points use; the legacy [`Confirm`] path adds its own pins.
+pub(super) fn read_frozen_review(
+    git: &Git,
+    item: &str,
+    review_id: &str,
+) -> Result<FrozenReview, DeliveryError> {
+    format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    format::safe_id(review_id).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    let record = git
+        .git_dir()
+        .join("intcad-work-items/reviews")
+        .join(format!("{review_id}.json"));
     let open_error = |error: std::io::Error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            DeliveryError::MissingCandidate(confirm.review.clone())
+            DeliveryError::MissingCandidate(review_id.to_string())
         } else {
             DeliveryError::Io(error.to_string())
         }
@@ -325,24 +468,33 @@ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenR
         return Err(DeliveryError::Invalid("the frozen review exceeds its size limit".into()));
     }
     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    let reference = format!("refs/intcad/candidates/{}", confirm.review);
-    if review.item.as_deref() != Some(confirm.item.as_str()) || !target_ref.starts_with("refs/heads/")
-        || review.target_ref != target_ref || review.target != confirm.target
-        || review.source != confirm.source
-        || review.source_ref == target_ref || review.tree != confirm.candidate
-        || review.parents.first() != Some(&confirm.target)
+    let reference = format!("refs/intcad/candidates/{review_id}");
+    if review.item.as_deref() != Some(item)
         || git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
         || git.commit_tree(&review.commit)? != review.tree
         || git.parents(&review.commit)? != review.parents
     {
         return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
     }
-    let definition = format::Item::path(&confirm.item);
+    let definition = format::Item::path(item);
     let bytes = git.blob(&review.commit, &definition)?
         .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
-    let item = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    if item.id != confirm.item {
+    let parsed = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+    if parsed.id != item {
         return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
+    }
+    Ok(review)
+}
+
+fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenReview, DeliveryError> {
+    let review = read_frozen_review(git, &confirm.item, &confirm.review)?;
+    if !target_ref.starts_with("refs/heads/")
+        || review.target_ref != target_ref || review.target != confirm.target
+        || review.source != confirm.source
+        || review.source_ref == target_ref || review.tree != confirm.candidate
+        || review.parents.first() != Some(&confirm.target)
+    {
+        return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
     }
     Ok(review)
 }
@@ -973,7 +1125,7 @@ mod delivery_tests {
             candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
             review: env("INTCAD_TEST_DELIVERY_REVIEW"),
         };
-        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, "reported-actor", "approved", None).unwrap();
+        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, "reported-actor", "approved", None, None).unwrap();
     }
 
     #[test]

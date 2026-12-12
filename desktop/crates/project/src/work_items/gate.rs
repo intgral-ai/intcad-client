@@ -87,6 +87,21 @@ impl LocalTask {
 /// measure one requirement (an unsupported design, a missing input) is reported as
 /// [`RequirementVerdict::Uncovered`] and can still be waived for the exact candidate tree.
 pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, CheckError> {
+    evaluate_at(git, goal, candidate, None)
+}
+
+/// Evaluate one goal at one exact candidate commit whose reviewed source may have advanced by
+/// event-only commits (a goal closure) since the candidate was frozen.
+///
+/// The candidate must descend from `reviewed_source` rather than the current goal tip, but
+/// `reviewed_source` itself must still be on the goal branch. The public [`evaluate`] keeps
+/// requiring the current tip.
+pub(super) fn evaluate_at(
+    git: &Git,
+    goal: &str,
+    candidate: &str,
+    reviewed_source: Option<&str>,
+) -> Result<GateReport, CheckError> {
     format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
     let git = check::open_local_evidence(git.root())?;
     let candidate = check::exact_commit(&git, candidate)?;
@@ -119,10 +134,20 @@ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, Ch
         }
         requires_set(tip_goal)
     };
-    if !goal_task.unreadable() && !is_ancestor(&git, &goal_task.tip, &candidate)? {
-        return Err(CheckError::Format(
-            "the candidate is not on the goal branch".into(),
-        ));
+    if !goal_task.unreadable() {
+        if let Some(source) = reviewed_source
+            && !is_ancestor(&git, source, &goal_task.tip)?
+        {
+            return Err(CheckError::Format(
+                "the candidate is not on the goal branch".into(),
+            ));
+        }
+        let anchor = reviewed_source.unwrap_or(goal_task.tip.as_str());
+        if !is_ancestor(&git, anchor, &candidate)? {
+            return Err(CheckError::Format(
+                "the candidate is not on the goal branch".into(),
+            ));
+        }
     }
 
     let candidate_requires = requires(&candidate_goal);
