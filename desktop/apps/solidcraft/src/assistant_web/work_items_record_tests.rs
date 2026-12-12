@@ -1725,6 +1725,117 @@ fn pending_decisions_survive_a_transient_no_snapshot_frame() {
         "a transient no-snapshot frame dropped the discard decision: {state}");
 }
 
+fn close_root_design(host: &mut Host) {
+    let index = ui::documents::open_sessions(&host.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&host.root)))
+        .expect("the root has an open design");
+    ui::documents::close(&mut host.app, index, true);
+}
+
+fn reopen_root_design(host: &mut Host) {
+    let mut session = Session::default();
+    session.path = Some(host.design.to_string_lossy().into_owned());
+    session.mark_saved();
+    ui::documents::open_tab(&mut host.app, session).unwrap();
+}
+
+#[test]
+fn close_observed_then_reopen_admits_one_recovery() {
+    let mut host = Host::new("close-reopen");
+    host.state();
+    close_root_design(&mut host);
+    ui::tickets::tick(&mut host.app);
+    let journal = adoption_journal(&host, "reopen", &design_bytes(5.0));
+    reopen_root_design(&mut host);
+    ui::tickets::work_items_record_refreshed(&mut host.app);
+    host.state();
+    assert!(!journal.exists(), "a real close and reopen did not admit its project-open recovery");
+}
+
+#[test]
+fn same_frame_close_and_reopen_is_not_a_new_project_open() {
+    let mut host = Host::new("same-frame-reopen");
+    host.state();
+    close_root_design(&mut host);
+    reopen_root_design(&mut host);
+    let journal = adoption_journal(&host, "sameframe", &design_bytes(5.0));
+    ui::tickets::work_items_record_refreshed(&mut host.app);
+    for _ in 0..2 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a close+reopen between ticks admitted a new recovery");
+}
+
+#[test]
+fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
+    let mut host = Host::new("decision-ownership");
+    let saved = design_bytes(7.0);
+    let worktree = design_bytes(8.0);
+    let base = design_bytes(9.0);
+    adoption_archive(&mut host, "ownerarchive", &[("Box.sc", &saved, &worktree, Some(&base))]);
+    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "ownerarchive");
+    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    // Hidden panel: the Tickets frame is not painted, but the saved-changes state is unchanged.
+    host.app.home.open = true;
+    host.app.logic(&host.ctx);
+    host.app.home.open = false;
+    let hidden = host.state();
+    assert!(hidden["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(hidden["workItemsUnrecorded"]["discardConfirm"].is_object());
+    // A→B→A keeps the decisions because A never closed.
+    let (root_b, _) = open_second_project(&mut host.app);
+    ui::tickets::tick(&mut host.app);
+    let b = host.state();
+    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    activate_root(&mut host.app, &host.root);
+    ui::tickets::tick(&mut host.app);
+    let back = host.state();
+    assert!(back["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(back["workItemsUnrecorded"]["discardConfirm"].is_object());
+    // Closing every design of A ends its decisions.
+    close_root_design(&mut host);
+    ui::tickets::tick(&mut host.app);
+    let closed = host.state();
+    assert!(closed["workItemsUnrecorded"]["restoreConfirm"].is_null(), "{closed}");
+    assert!(closed["workItemsUnrecorded"]["discardConfirm"].is_null(), "{closed}");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn record_after_ref_read_failure_child() {
+    if std::env::var_os("INTCAD_RECORD_AFTER_REF_CHILD").is_none() { return; }
+    let mut host = Host::new("after-ref-child");
+    host.change_design();
+    host.save("file.save", json!({}));
+    let journal_dir = intcad_project::work_items::Git::open(&host.root).unwrap()
+        .private("journal").unwrap();
+    let before = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+    assert!(before > 0, "the record did not land a journal before the failed read");
+    for _ in 0..4 { ui::tickets::tick(&mut host.app); }
+    let after = std::fs::read_dir(&journal_dir).unwrap().filter_map(Result::ok).count();
+    assert_eq!(after, 0, "the may-have-written record did not admit its rescan");
+}
+
+#[test]
+fn a_record_that_landed_then_failed_its_read_admits_the_rescan() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "assistant_web::work_items_record_tests::record_after_ref_read_failure_child", "--test-threads=1"])
+        .env("INTCAD_RECORD_AFTER_REF_CHILD", "1")
+        .env("INTCAD_TEST_ACTION_FAIL", "adoption-after-ref")
+        .status().unwrap();
+    assert_eq!(status.code(), Some(0), "the child record/read failure did not recover its journal");
+}
+
+#[test]
+fn a_record_refused_before_writing_does_not_admit_recovery() {
+    let mut host = Host::new("refused-before-write");
+    host.state();
+    let journal = adoption_journal(&host, "refusedrecord", &design_bytes(5.0));
+    let context = host.context();
+    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+    host.wait_record();
+    for _ in 0..3 { host.app.logic(&host.ctx); }
+    assert!(journal.exists(), "a record refused before writing recovered the journal");
+}
+
 #[test]
 fn a_read_scan_does_not_create_private_state() {
     let mut host = Host::new("scan-no-state");
