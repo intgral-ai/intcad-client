@@ -3261,8 +3261,9 @@ mod tests {
         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
         let view = detail(&store, &discovery, true);
-        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
-        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
+        assert!(view.error.is_none(), "an optional probe hid the definition");
+        assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+        assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
         assert!(view.delivery_targets.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3327,8 +3328,9 @@ mod tests {
         crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
         let view = detail(&store, &discovery, true);
         assert!(view.edit_target.is_none());
-        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
-        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
+        assert!(view.error.is_none(), "an optional probe hid the definition");
+        assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+        assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
         std::fs::remove_dir_all(root).unwrap();
     }
 
