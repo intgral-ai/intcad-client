@@ -635,7 +635,8 @@ fn panel_empty_list_exposes_the_named_create_base() {
 mod panel_definitions {
     use super::*;
     use intcad_project::{project::tickets::Person, work_items::{
-        Git, Item, WorkItems, panel::{CreateDefinition, DefinitionKind, DefinitionPin, EditDefinition, Panel},
+        Actor, actor_of_commit, Git, Item, WorkItems,
+        panel::{AddVolumeRequirement, CreateDefinition, DefinitionKind, DefinitionPin, EditDefinition, Panel},
     }};
     use serde_json::Value;
 
@@ -910,6 +911,58 @@ mod panel_definitions {
         assert!(view(&panel)["detail"]["editTarget"].is_null());
         assert!(view(&panel)["detail"]["definition"].is_object());
         assert_eq!(git.resolve(&fetched).unwrap(), tip);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_host_is_recorded_as_the_agent_in_every_definition_route() {
+        let (root, _) = project();
+        let git = Git::open(&root).unwrap();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root));
+        let context = panel.context();
+        let agent = Host {
+            enabled: true,
+            account: Some(Person { account: "alice".into(), name: "Pat".into() }),
+            agent: Some("claude".into()),
+            ..Default::default()
+        };
+        let expected = Actor::agent("alice", "claude").unwrap();
+        let recorded_actor = |commit: &str| {
+            actor_of_commit(&git.text(&["show", "-s", "--format=%B", commit]).unwrap())
+        };
+
+        panel.submit_create(&agent, &context, "agent-create", create(&panel));
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        let ticket = receipt["item"].as_str().unwrap().to_string();
+        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected.clone()));
+
+        panel.submit_edit(&agent, &context, "agent-edit", edit(&panel, &ticket));
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected.clone()));
+
+        let mut goal = create(&panel);
+        goal.kind = DefinitionKind::Goal;
+        goal.title = "Ship the bracket".into();
+        panel.submit_create(&agent, &context, "agent-goal", goal);
+        let receipt = view(&panel)["definitionReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        let goal_id = receipt["item"].as_str().unwrap().to_string();
+        assert!(panel.open(&context, &goal_id));
+        assert!(panel.refresh(&context));
+        let target: DefinitionPin = serde_json::from_value(view(&panel)["detail"]["editTarget"].clone()).unwrap();
+        panel.submit_requirement(&agent, &context, "agent-volume", AddVolumeRequirement {
+            item: goal_id,
+            target,
+            title: "Whole-design volume".into(),
+            path: "Bracket.sc".into(),
+            max_mm3: 24000.0,
+        });
+        let receipt = view(&panel)["requirementReceipt"].clone();
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -1207,6 +1260,23 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
     let preview = call(&mut session, "work_item.migrate_preview", json!({})).unwrap();
     let result = call(&mut session, "work_item.migrate", json!({"confirmation":preview["confirmation"]})).unwrap();
     assert_eq!(result["events"], 3);
+    let expected_actor = human_actor("synthetic");
+    assert_eq!(
+        committed_actor(&git, result["receiptCommit"].as_str().unwrap()),
+        Some(expected_actor.clone())
+    );
+    for reference in git
+        .text(&["for-each-ref", "--format=%(refname)", "refs/heads/task"])
+        .unwrap()
+        .lines()
+    {
+        let message = git.text(&["log", "-1", "--format=%B", reference]).unwrap();
+        assert_eq!(
+            intcad_project::work_items::actor_of_commit(&message),
+            Some(expected_actor.clone()),
+            "{reference}: {message}"
+        );
+    }
     let log_path = path.join(".intcad/tickets/events.jsonl");
     let old_log = std::fs::read(&log_path).unwrap();
     assert_eq!(tickets::load(&path, &legacy.id).unwrap().title, "Legacy bracket");
@@ -3715,6 +3785,10 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
         "source":"contributor","target":target_ref,"item":item
     })).unwrap();
     let candidate = review["commit"].as_str().unwrap();
+    assert_eq!(
+        committed_actor(&git, candidate),
+        Some(human_actor("fixture"))
+    );
     let candidate_ref = format!("refs/intcad/candidates/{}", review["review"].as_str().unwrap());
     assert_eq!(review["expectedTarget"], target);
     let request = json!({"item":item,"review":review["review"],"expectedTarget":review["expectedTarget"]});
@@ -4408,5 +4482,522 @@ fn an_agent_cannot_commit_work_item_records_directly() {
     .unwrap()
     .unwrap();
     assert!(normal["commit"].is_string());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+fn committed_actor(
+    git: &intcad_project::work_items::Git,
+    commit: &str,
+) -> Option<intcad_project::work_items::Actor> {
+    intcad_project::work_items::actor_of_commit(
+        &git.text(&["log", "-1", "--format=%B", commit]).unwrap(),
+    )
+}
+
+fn human_actor(account: &str) -> intcad_project::work_items::Actor {
+    intcad_project::work_items::Actor::human(account).unwrap()
+}
+
+fn agent_actor(account: &str, agent: &str) -> intcad_project::work_items::Actor {
+    intcad_project::work_items::Actor::agent(account, agent).unwrap()
+}
+
+#[test]
+fn every_work_item_write_needs_a_signed_in_actor_except_init_recover_and_fetch() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    let unsigned = signed_out();
+    let writes = [
+        ("work_item.create", json!({"kind": "ticket", "title": "No"})),
+        ("work_item.comment", json!({"id": id, "text": "No"})),
+        ("work_item.edit", json!({"id": id, "title": "No"})),
+        ("work_item.check", json!({"item": id, "paths": ["Bracket.sc"], "result": "pass"})),
+        ("work_item.commit", json!({"message": "No", "changes": [{"path": "notes.txt", "text": "x"}]})),
+        ("work_item.restore", json!({"ref": "main", "revision": "HEAD", "paths": ["Bracket.sc"], "message": "No"})),
+        ("work_item.revert", json!({"ref": "main", "commit": head})),
+        ("work_item.migrate", json!({"confirmation": "No"})),
+        ("work_item.integrate", json!({"source": "main", "target": "main"})),
+        ("work_item.integrate_cancel", json!({"integrationId": "No"})),
+        ("work_item.integrate_publish", json!({"item": id, "review": "No", "expectedTarget": head})),
+        ("work_item.publish", json!({"remote": "origin", "refspecs": ["main:main"]})),
+        ("work_item.deliver", json!({"review": "No", "item": id, "source": head,
+            "target": "main", "expectedTarget": head, "candidate": head, "decision": "approved"})),
+        ("work_item.measure_volume", json!({"item": id, "candidate": head, "requirement": "No"})),
+        ("work_item.confirm_requirement", json!({"id": "No", "seen": head})),
+        ("work_item.link_requirement", json!({"goal": id, "requirement": "No", "seen": head})),
+        ("work_item.carry_requirement", json!({"goal": id, "requirement": "No", "seen": head})),
+        ("work_item.open_decision", json!({"title": "No", "resolves": [id],
+            "alternatives": [{"id": "a", "title": "A", "note": "n"}]})),
+        ("work_item.choose_decision", json!({"id": "No", "seen": head, "alternative": "a", "reason": "r"})),
+        ("work_item.set_delivery_target", json!({"goal": id, "seen": head, "target": "main"})),
+        ("work_item.close_goal", json!({"goal": id, "review": "No"})),
+        ("work_item.deliver_goal", json!({"goal": id, "review": "No", "expectedTarget": head})),
+    ];
+    for (command, params) in writes {
+        let refused = command::execute(&mut session, &unsigned, command, &params)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("sign in to record Work Items"),
+            "{command}: {refused}"
+        );
+    }
+
+    let init = command::execute(&mut session, &unsigned, "work_item.init", &json!({}))
+        .unwrap()
+        .unwrap_err();
+    assert!(!init.to_string().contains("sign in"), "{init}");
+    command::execute(&mut session, &unsigned, "work_item.recover", &json!({}))
+        .unwrap()
+        .unwrap();
+    let fetch = command::execute(&mut session, &unsigned, "work_item.fetch", &json!({"remote": "missing"}))
+        .unwrap()
+        .unwrap_err();
+    assert!(!fetch.to_string().contains("sign in"), "{fetch}");
+
+    for (command, params) in [
+        ("work_item.list", json!({})),
+        ("work_item.inspect", json!({"id": id})),
+        ("work_item.gate", json!({"goal": id})),
+        ("work_item.open_decisions", json!({"ids": [id]})),
+        ("work_item.init_preview", json!({})),
+        ("work_item.migrate_preview", json!({})),
+        ("work_item.history", json!({"item": id})),
+        ("work_item.verify_volume", json!({"item": id, "current": head, "evidence": head,
+            "event": "e", "requirement": "r"})),
+    ] {
+        let result = command::execute(&mut session, &unsigned, command, &params).unwrap();
+        if let Err(error) = result {
+            assert!(
+                !error.to_string().contains("sign in to record Work Items"),
+                "{command}: {error}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_host_is_refused_where_only_a_person_may_act() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let requirement = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({"kind": "requirement", "title": "Keep it light",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}}),
+    )
+    .unwrap()
+    .unwrap();
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.confirm_requirement",
+        &json!({"id": requirement_id, "seen": requirement_tip}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(refused.to_string().contains("only a person can do this"), "{refused}");
+
+    let decision = command::execute(
+        &mut session,
+        &agent,
+        "work_item.open_decision",
+        &json!({"title": "Ship anyway", "resolves": [requirement_id],
+            "alternatives": [{"id": "a1", "title": "Ship", "note": "stiff enough"}]}),
+    )
+    .unwrap()
+    .unwrap();
+    let decision_id = decision["item"]["id"].as_str().unwrap().to_string();
+    let decision_tip = decision["commit"].as_str().unwrap().to_string();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.choose_decision",
+        &json!({"id": decision_id, "seen": decision_tip, "alternative": "a1", "reason": "fits"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(refused.to_string().contains("only a person"), "{refused}");
+
+    let goal = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Ship the bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let goal_tip = goal["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let head = git.resolve("HEAD").unwrap();
+    git.text(&["update-ref", "refs/heads/release", &head]).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.set_delivery_target",
+        &json!({"goal": goal_id, "seen": goal_tip, "target": "refs/heads/release"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("only a person sets a goal's delivery target"),
+        "{refused}"
+    );
+
+    for (command, params) in [
+        ("work_item.restore", json!({"ref": "main", "revision": "HEAD", "paths": ["Bracket.sc"], "message": "x"})),
+        ("work_item.revert", json!({"ref": "main", "commit": head})),
+        ("work_item.migrate", json!({"confirmation": "x"})),
+        ("work_item.publish", json!({"remote": "origin", "refspecs": ["main:main"]})),
+    ] {
+        let refused = command::execute(&mut session, &agent, command, &params)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("only a person can do this"),
+            "{command}: {refused}"
+        );
+    }
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.deliver",
+        &json!({"review": "x", "item": goal_id, "source": head, "target": "main",
+            "expectedTarget": head, "candidate": head, "decision": "approved"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn an_agent_commits_outside_dot_intcad_with_trailers() {
+    let (path, mut session) = project();
+    let agent = agent_host("alice", "claude");
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.commit",
+        &json!({"message": "project settings", "changes": [{"path": ".intcad/project.toml", "text": "# synthetic\n"}]}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("project settings and Work Items records change only through the app"),
+        "{refused}"
+    );
+    let allowed = command::execute(
+        &mut session,
+        &agent,
+        "work_item.commit",
+        &json!({"message": "record the model", "changes": [{"path": "notes.txt", "text": "agent\n"}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        committed_actor(&git, allowed["commit"].as_str().unwrap()),
+        Some(agent_actor("alice", "claude"))
+    );
+    let person = command::execute(
+        &mut session,
+        &human,
+        "work_item.commit",
+        &json!({"message": "a person records settings", "changes": [{"path": ".intcad/project.toml", "text": "# person\n"}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        committed_actor(&git, person["commit"].as_str().unwrap()),
+        Some(human_actor("alice"))
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn comment_and_check_commits_end_with_their_actor() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let created = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = created["item"]["id"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    for (host, actor) in [
+        (&human, human_actor("alice")),
+        (&agent, agent_actor("alice", "claude")),
+    ] {
+        let comment = command::execute(
+            &mut session,
+            host,
+            "work_item.comment",
+            &json!({"id": id, "text": "A note"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            committed_actor(&git, comment["commit"].as_str().unwrap()),
+            Some(actor.clone())
+        );
+        let action = format!("check-{}", actor.label().replace(' ', "-"));
+        let report = command::execute(
+            &mut session,
+            host,
+            "work_item.check",
+            &json!({"item": id, "paths": ["Bracket.sc"], "result": "pass", "action": action}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            committed_actor(&git, report["commit"].as_str().unwrap()),
+            Some(actor)
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn restore_and_revert_commits_end_with_their_actor() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    std::fs::write(path.join("Bracket.sc"), b"first change\n").unwrap();
+    git.text(&["add", "--", "Bracket.sc"]).unwrap();
+    git.text(&["commit", "-qm", "first change"]).unwrap();
+    let change = git.resolve("HEAD").unwrap();
+    let undo = command::execute(
+        &mut session,
+        &human,
+        "work_item.revert",
+        &json!({"ref": "main", "commit": change}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        committed_actor(&git, undo["commit"].as_str().unwrap()),
+        Some(human_actor("alice"))
+    );
+    let restored = command::execute(
+        &mut session,
+        &human,
+        "work_item.restore",
+        &json!({"ref": "main", "revision": change, "paths": ["Bracket.sc"],
+            "message": "restore the first change"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        committed_actor(&git, restored["commit"].as_str().unwrap()),
+        Some(human_actor("alice"))
+    );
+    let forged = command::execute(
+        &mut session,
+        &human,
+        "work_item.restore",
+        &json!({"ref": "main", "revision": change, "paths": ["Bracket.sc"],
+            "message": "restore\n\nWork-Items-Actor: someone"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        forged.to_string().contains("a commit message cannot contain Work-Items trailers"),
+        "{forged}"
+    );
+    let forged_commit = command::execute(
+        &mut session,
+        &human,
+        "work_item.commit",
+        &json!({"message": "record\n\nWork-Items-Actor: someone",
+            "changes": [{"path": "notes.txt", "text": "x"}]}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        forged_commit.to_string().contains("a commit message cannot contain Work-Items trailers"),
+        "{forged_commit}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_person_restore_of_a_requirement_is_seen_as_a_person() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let goal = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Ship the bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+    let requirement = command::execute(
+        &mut session,
+        &agent,
+        "work_item.create",
+        &json!({"kind": "requirement", "title": "Volume limit",
+            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}}),
+    )
+    .unwrap()
+    .unwrap();
+    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
+    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
+    let confirmed = command::execute(
+        &mut session,
+        &human,
+        "work_item.confirm_requirement",
+        &json!({"id": requirement_id, "seen": requirement_tip}),
+    )
+    .unwrap()
+    .unwrap();
+    let confirmed_commit = confirmed["requirement"]["commit"].as_str().unwrap().to_string();
+    let edited = command::execute(
+        &mut session,
+        &human,
+        "work_item.edit",
+        &json!({"id": requirement_id, "title": "Renamed limit", "seen": confirmed_commit}),
+    )
+    .unwrap()
+    .unwrap();
+    let edited_tip = edited["commit"].as_str().unwrap().to_string();
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let restored = command::execute(
+        &mut session,
+        &human,
+        "work_item.restore",
+        &json!({"ref": format!("refs/heads/task/{requirement_id}"),
+            "revision": confirmed_commit,
+            "paths": [intcad_project::work_items::Item::path(&requirement_id)],
+            "message": "restore the confirmed requirement"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_ne!(restored["commit"], edited_tip);
+    assert_eq!(
+        committed_actor(&git, restored["commit"].as_str().unwrap()),
+        Some(human_actor("alice"))
+    );
+    command::execute(
+        &mut session,
+        &human,
+        "work_item.link_requirement",
+        &json!({"goal": goal_id, "requirement": requirement_id, "seen": goal["commit"]}),
+    )
+    .unwrap()
+    .unwrap();
+    let report = command::execute(
+        &mut session,
+        &human,
+        "work_item.gate",
+        &json!({"goal": goal_id}),
+    )
+    .unwrap()
+    .unwrap();
+    let verdict = &report["requirements"][0][1];
+    assert!(
+        !verdict.to_string().contains("agent"),
+        "a person's restore must not look agent-written: {verdict}"
+    );
+    let refused = command::execute(
+        &mut session,
+        &agent,
+        "work_item.restore",
+        &json!({"ref": format!("refs/heads/task/{requirement_id}"),
+            "revision": confirmed_commit,
+            "paths": [intcad_project::work_items::Item::path(&requirement_id)],
+            "message": "an agent must not restore"}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(refused.to_string().contains("only a person"), "{refused}");
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
+    let (path, mut session) = project();
+    let human = signed_in("fixture");
+    let agent = agent_host("fixture", "claude");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let call = |session: &mut Session, host: &Host, command, params| {
+        command::execute(session, host, command, &params).unwrap()
+    };
+    let created = call(
+        &mut session,
+        &human,
+        "work_item.create",
+        json!({"kind": "ticket", "title": "Bracket"}),
+    )
+    .unwrap();
+    let item = created["item"]["id"].as_str().unwrap().to_string();
+    let task_ref = format!("refs/heads/task/{item}");
+    let task_tip = git.resolve(&task_ref).unwrap();
+    let work_ref = format!(
+        "refs/heads/work/{item}/{}",
+        intcad_project::work_items::format::new_id()
+    );
+    let tree = git
+        .tree_from(
+            Some(&task_tip),
+            &[("Notes.txt".into(), Some(b"contribution\n".to_vec()))],
+        )
+        .unwrap();
+    let source = git
+        .commit_object(&tree, &[task_tip], "contribution\n")
+        .unwrap();
+    git.text(&["update-ref", &work_ref, &source]).unwrap();
+    let review = call(
+        &mut session,
+        &human,
+        "work_item.integrate",
+        json!({"source": work_ref, "target": "main", "item": item}),
+    )
+    .unwrap();
+    let confirm = json!({
+        "review": review["review"], "item": item, "source": review["source"],
+        "target": "main", "expectedTarget": review["expectedTarget"],
+        "candidate": review["candidate"], "decision": "approved"
+    });
+    let delivery = call(&mut session, &human, "work_item.deliver", confirm.clone()).unwrap();
+    assert_eq!(
+        committed_actor(&git, delivery["commit"].as_str().unwrap()),
+        Some(human_actor("fixture"))
+    );
+    let refused = command::execute(&mut session, &agent, "work_item.deliver", &confirm)
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+        "{refused}"
+    );
     std::fs::remove_dir_all(path).unwrap();
 }

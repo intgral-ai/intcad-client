@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use intcad_project::{
     project::tickets::{Host, Person},
     work_items::{
-        CheckResult, Git, Item, Link, format,
+        Actor, CheckResult, Git, Item, Link, actor_of_commit, format,
         panel::{GoalPublication, GoalReviewView, Panel, read_goal_history},
     },
 };
@@ -834,4 +834,12 @@ fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
     assert_eq!(history[0].commit, receipt.commit);
     assert_eq!(history[0].actor, "alice");
     assert!(history[0].check.result == CheckResult::Pass);
+    let message = repo
+        .git
+        .text(&["show", "-s", "--format=%B", &receipt.commit])
+        .unwrap();
+    assert_eq!(
+        actor_of_commit(&message),
+        Some(Actor::human("alice").unwrap())
+    );
 }
