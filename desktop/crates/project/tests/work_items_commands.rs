@@ -6369,7 +6369,7 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
 #[test]
 fn window_contract_provenance_bounds_history_and_spawns() {
     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
-    use intcad_project::work_items::git::{git_spawn_count, reset_git_spawn_count};
+    use intcad_project::work_items::git::{reset_test_spawn_count, test_spawn_count};
 
     fn append_human_revisions(
         git: &Git,
@@ -6454,7 +6454,7 @@ fn window_contract_provenance_bounds_history_and_spawns() {
         &candidate_b,
         63,
     );
-    reset_git_spawn_count();
+    reset_test_spawn_count();
     call(
         &mut session,
         &human,
@@ -6465,7 +6465,7 @@ fn window_contract_provenance_bounds_history_and_spawns() {
             "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
         }),
     );
-    let spawns = git_spawn_count();
+    let spawns = test_spawn_count();
     eprintln!("window_contract waiver provenance used {spawns} Git spawns near the bound");
     assert!(
         spawns < 250,

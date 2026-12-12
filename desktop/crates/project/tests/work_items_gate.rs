@@ -1396,9 +1396,9 @@ fn a_small_goal_evaluation_stays_within_the_command_budget() {
     let first_decision = decision(&[SECOND], Some(waiver(&tree, &[SECOND])));
     project.task(DECISION, &project.base, &first_decision, human());
 
-    intcad_project::work_items::git::reset_git_spawn_count();
+    intcad_project::work_items::git::reset_test_spawn_count();
     let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
-    let confirmed_spawns = intcad_project::work_items::git::git_spawn_count();
+    let confirmed_spawns = intcad_project::work_items::git::test_spawn_count();
     println!("gate Git spawns (all confirmed): {confirmed_spawns}");
     assert!(
         confirmed_spawns < 80,
@@ -1415,9 +1415,9 @@ fn a_small_goal_evaluation_stays_within_the_command_budget() {
     let replacement = decision(&[SECOND], Some(waiver(&older_tree, &[SECOND])));
     project.advance(DECISION, &[item_change(&replacement)], human());
 
-    intcad_project::work_items::git::reset_git_spawn_count();
+    intcad_project::work_items::git::reset_test_spawn_count();
     let older_report = gate::evaluate(&project.git, GOAL, &older_candidate).unwrap();
-    let older_spawns = intcad_project::work_items::git::git_spawn_count();
+    let older_spawns = intcad_project::work_items::git::test_spawn_count();
     println!("gate Git spawns (older definition): {older_spawns}");
     assert!(
         older_spawns < 80,
