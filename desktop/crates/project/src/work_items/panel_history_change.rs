@@ -1075,6 +1075,25 @@ mod tests {
     }
 
     #[test]
+    fn a_left_publication_journal_recovers_on_a_bounded_handle() {
+        let root = super::super::test_support::scratch_repo();
+        let (_base, _incoming, path) = publication_child_revision(&root);
+        let store = crate::work_items::WorkItems::open_bounded(
+            &root,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            2048,
+        ).unwrap();
+        let outcomes = crate::work_items::recover(store.git()).unwrap();
+        let installed = outcomes.iter().find_map(|outcome| match outcome {
+            crate::work_items::Recovery::PublicationCompleted { paths, .. } => Some(paths.clone()),
+            _ => None,
+        }).expect("the interrupted checkout reports installed paths");
+        assert_eq!(installed, vec![path.clone()], "recovery reports the relative installed path");
+        assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"new\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_publication_with_a_left_journal_recovers_before_reporting_recorded() {
         let root = super::super::test_support::scratch_repo();
         let (_base, _incoming, path) = publication_child_revision(&root);

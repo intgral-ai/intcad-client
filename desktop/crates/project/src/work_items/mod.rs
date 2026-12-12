@@ -52,6 +52,8 @@ pub use contribution::{
 pub use deliver::{Confirm, Delivery, History};
 pub use format::{Event, FormatError, Item, Link};
 pub use git::{Git, GitError};
+#[cfg(feature = "test-support")]
+pub use git::{test_spawn_count as test_git_spawn_count, reset_test_spawn_count as test_reset_git_spawn_count};
 pub use integrate::{Candidate, Choice, Integration, IntegrationError};
 pub use lock::{Lock, LockError, Presence};
 pub use migrate::ImportReport;

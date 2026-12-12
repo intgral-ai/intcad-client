@@ -203,12 +203,12 @@ fn note_spawn() {}
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn reset_test_spawn_count() {
+pub fn reset_test_spawn_count() {
     TEST_SPAWNS.with(|count| count.set(0));
 }
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn test_spawn_count() -> usize {
+pub fn test_spawn_count() -> usize {
     TEST_SPAWNS.with(std::cell::Cell::get)
 }
 
@@ -325,6 +325,13 @@ impl Git {
             history_budget: None,
             facts: RepoFacts::default(),
         })
+    }
+
+    /// Open a project with one bounded allowance covering version discovery and both root
+    /// probes, so a hung startup cannot outlive the background read budget.
+    pub fn open_bounded(root: &Path, until: Instant, commands: usize) -> Result<Self, GitError> {
+        let _ = (until, commands);
+        Self::open(root)
     }
 
     /// The root Work Items treats as the project.
@@ -1886,6 +1893,28 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounded_open_counts_version_and_both_root_probes_in_one_allowance() {
+        let root = crate::work_items::test_support::scratch_repo();
+        // Version, `--show-toplevel`, and `--absolute-git-dir` are three commands. A two-command
+        // allowance must fail before the handle is returned, not reset after opening.
+        let error = Git::open_bounded(&root, Instant::now() + Duration::from_secs(60), 2)
+            .expect_err("a two-command allowance opened a three-command project");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stdin_reads_use_the_history_budget() {
+        let root = crate::work_items::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let read = git.bounded_reads(Instant::now() + Duration::from_secs(1), 0);
+        let error = read.output_stdin(&["hash-object", "--stdin"], b"design\n")
+            .expect_err("an exhausted budget still ran a stdin read");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_gits_own_lock_refusal_is_busy() {

@@ -602,10 +602,16 @@ fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool
 /// owns. Background navigation and discard actions are never blocked by this.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
-    let Some(root) = work_items_running_owner(app) else { return false };
     app.session.path.as_deref().is_some_and(|path| {
-        intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+        work_items_edit_blocked_path(app, std::path::Path::new(path))
     })
+}
+
+/// Whether an edit or file write at this exact destination is under an owner or pending reload.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    let Some(root) = work_items_running_owner(app) else { return false };
+    intcad_project::path::relative_within(path, &root).is_some()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1932,6 +1938,26 @@ pub fn test_discard_reload_modal(app: &mut SolveApp) {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
     session_update_blocker(app, root, target)
+}
+
+/// Run the checkout probe and report its Git spawns, for a host test of the owner budget.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_checkout_probe_spawns(app: &SolveApp, root: &std::path::Path, target: &str) -> (Option<String>, usize) {
+    intcad_project::work_items::test_reset_git_spawn_count();
+    let blocker = session_update_blocker(app, root, target);
+    (blocker, intcad_project::work_items::test_git_spawn_count())
+}
+
+/// Open a design path through the Files panel, for a host test of reload recovery.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_open_design(app: &mut SolveApp, path: &std::path::Path) {
+    crate::file_tree::open_path(app, path);
+}
+
+/// Whether a design path is under a running owner or pending reload, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+    work_items_edit_blocked_path(app, path)
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]

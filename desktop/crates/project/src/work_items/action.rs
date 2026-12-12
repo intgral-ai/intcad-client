@@ -5315,6 +5315,22 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_exhausted_manifest_read_is_a_typed_error_not_a_complete_list() {
+        let (parent, root, design) = scratch_project("manifest-budget");
+        let git = Git::open(&root).unwrap();
+        let mut bytes = std::fs::read(&design).unwrap();
+        bytes.extend_from_slice(b"\n");
+        std::fs::write(&design, &bytes).unwrap();
+        // status, HEAD, manifest tree entry, then the manifest blob: three commands stop before
+        // the blob read, which must not silently become “no JSON designs”.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
+        let result = try_unrecorded_changes(&read);
+        let error = result.expect_err("an exhausted manifest read looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn unrecorded_changes_lists_saved_designs_and_record_current_commits_them_together() {
         let (parent, root, design) = scratch_project("adopt-record-current");
         let git = Git::open(&root).unwrap();
