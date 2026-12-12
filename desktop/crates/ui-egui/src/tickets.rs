@@ -2123,6 +2123,16 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
     }
 }
 
+/// Queue recovery-installed paths for an explicit checkout, for host tests with two projects.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_apply_recovery_for_root(
+    app: &mut SolveApp, root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>,
+) {
+    let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+    app.tickets.work_items_record.recovered = notice;
+    queue_reload_paths(app, root, paths);
+}
+
 /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]

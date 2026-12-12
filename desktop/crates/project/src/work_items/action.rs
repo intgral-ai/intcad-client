@@ -5335,13 +5335,34 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_manifest_size_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
+        let (parent, root, _) = scratch_project("manifest-size-budget");
+        let git = Git::open(&root).unwrap();
+        // status (1), HEAD (2) and the manifest lookup (3) fit; the size probe (4) does not.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
+        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest size read looked complete");
+        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn a_manifest_blob_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
         let (parent, root, _) = scratch_project("manifest-blob-budget");
         let git = Git::open(&root).unwrap();
-        // status (1), HEAD (2) and the manifest lookup (3) fit; its blob (4) does not.
-        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
+        // status (1), HEAD (2), lookup (3) and the size probe (4) fit; the blob (5) does not.
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 4);
         let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest blob read looked complete");
         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_clean_project_with_a_manifest_reads_completely_within_its_allowance() {
+        let (parent, root, _) = scratch_project("manifest-budget-ok");
+        let git = Git::open(&root).unwrap();
+        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 8);
+        let paths = try_unrecorded_changes(&read).expect("a clean project read completely");
+        assert!(paths.is_empty(), "a clean project has no saved changes: {paths:?}");
         std::fs::remove_dir_all(parent).unwrap();
     }
 

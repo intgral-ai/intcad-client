@@ -678,8 +678,7 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
 #[test]
 fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guard() {
     let mut goal = Goal::with_branches(&[]);
-    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
-    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+        goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     assert!(goal.app.session.is_dirty());
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted {
@@ -786,8 +785,7 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
 #[test]
 fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
     let mut goal = Goal::with_branches(&[]);
-    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
-    let (other_path, sibling_before) = open_project_tab(&mut goal, "Other.sc");
+        let (other_path, sibling_before) = open_project_tab(&mut goal, "Other.sc");
     // Measure the inactive clean sibling; dirty the active Box tab instead.
     ui::documents::switch(&mut goal.app, 0);
     assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
@@ -882,8 +880,7 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
 #[test]
 fn a_direct_file_tree_copy_waits_for_a_pending_reload() {
     let mut goal = Goal::with_branches(&[]);
-    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
-    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+        goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     write_changed_box(&goal, 12, 7, 3);
     ui::tickets::test_apply_recovery(&mut goal.app, vec![
         intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec!["Box.sc".into()] },
@@ -2305,6 +2302,110 @@ fn tickets_removed_dirty_design_prompts_as_removed() {
     assert_eq!(ui::documents::open_sessions(&goal.app).len(), tabs, "keeping the design keeps its tab");
     assert_eq!(goal.app.session.path.as_deref(), Some(path.as_str()));
     assert!(goal.app.session.is_dirty(), "keeping the design keeps its edits");
+}
+
+#[test]
+fn tickets_removed_dirty_design_discard_settles_and_allows_other_saves() {
+    let mut goal = Goal::with_branches(&[]);
+    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
+    ui::documents::switch(&mut goal.app, 0);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut goal.app, std::slice::from_ref(&path));
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app), vec![(path.clone(), true)]);
+    ui::tickets::test_answer_reload(&mut goal.app, true);
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "discarding a removed design left the reload guard stuck");
+        std::thread::yield_now();
+    }
+    assert!(!ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(path.as_str())), "the removed design reopened");
+    assert!(ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref())),
+        "the unrelated design was lost");
+    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})),
+        "a save in the same checkout stayed blocked after the removal was discarded");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})));
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_consecutive_install_with_a_mixed_root_load_reopens_the_install2_bytes() {
+    let mut goal = Goal::with_branches(&[]);
+    let (b_path, _) = open_second_project(&mut goal.app);
+    let b_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref()))
+        .expect("the second project is open");
+    ui::documents::close(&mut goal.app, b_index, true);
+    let a_path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_path));
+    ui::tickets::test_open_design(&mut goal.app, &b_path.join("Box.sc"));
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "mixed-install".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::test_file_load_busy(&mut goal.app, None);
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": a_path, "overwrite": true})),
+        "save was allowed while install 2 still owned A");
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the mixed A/B reload did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_path.as_str()))
+        .expect("A reopened with install 2");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
+        "A did not reopen with install 2's changed bytes");
+    assert!(ui::documents::open_sessions(&goal.app).iter()
+        .any(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref())),
+        "the unrelated B load was lost");
+    assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+}
+
+#[test]
+fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
+    let mut goal = Goal::with_branches(&[]);
+    let a_path = goal.root.join("Box.sc");
+    let a_rel = a_path.to_string_lossy().into_owned();
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A is open");
+    ui::documents::close(&mut goal.app, a_index, true);
+    ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_rel));
+    let install2 = write_changed_box(&goal, 14, 8, 4);
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-a-install".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    ui::tickets::test_file_load_busy(&mut goal.app, None);
+    let until = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+        || goal.app.file_load.busy()
+    {
+        ui::tickets::tick(&mut goal.app);
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "A's install-2 reopen did not settle");
+        std::thread::yield_now();
+    }
+    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+        .expect("A reopened after the cancelled pre-install load");
+    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2);
 }
 
 #[test]
