@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::action::{self, ActionError};
-use super::actor::Actor;
+use super::actor::{Actor, actor_of_commit};
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
 use super::git::{Git, GitError};
 use super::kinds;
@@ -252,8 +252,9 @@ pub struct Commit {
 /// A confirmed requirement and the goal branches that received its definition.
 ///
 /// `carried` holds one commit for each goal branch this call updated. `skipped` names every
-/// linked goal the confirmation could not update, with the reason, so no goal is ignored
-/// silently; a goal that moved can be carried again with [`WorkItems::carry_requirement`].
+/// linked goal that could not be updated, every local ref that mentions this requirement but
+/// whose definition cannot be read, and any failure that applies to no single goal under `"*"`,
+/// with the reason. Unrelated broken refs are not listed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirmed {
     pub requirement: Commit,
@@ -1081,9 +1082,12 @@ impl WorkItems {
     /// every local goal branch whose definition links `requires` to it.
     ///
     /// The confirmation is one compare-and-swap commit on the requirement's reviewed tip. Each
-    /// linked goal gets one commit with the same compare-and-swap rule. A goal that moved while
-    /// the confirmation was being written is reported in [`Confirmed::skipped`] and can be
-    /// carried again with [`Self::carry_requirement`]; the confirmation itself stays committed.
+    /// linked goal gets one commit with the same compare-and-swap rule; the definition carried
+    /// is the requirement branch tip, so a person's later edit of a confirmed requirement binds.
+    /// A goal that moved while the confirmation was being written is reported in
+    /// [`Confirmed::skipped`] and can be carried again with [`Self::carry_requirement`].
+    /// Once the confirmation commit exists this always returns `Ok`; every later failure is a
+    /// `skipped` entry instead of hiding the confirmation that was already committed.
     pub fn confirm_requirement(
         &self,
         actor: &Actor,
@@ -1150,21 +1154,28 @@ impl WorkItems {
             &[(path.clone(), Some(after_bytes))],
             &message,
         )?;
-        let confirmed_bytes = self
-            .git
-            .blob(&requirement.commit, &path)?
-            .ok_or_else(|| StoreError::Missing(format!("{id} at {}", requirement.commit)))?;
-        let (goals, mut skipped) = self.linked_local_goals(id)?;
+        #[cfg(test)]
+        test_hooks::after_confirmation_commit();
+        let mut skipped = Vec::new();
         let mut carried = Vec::new();
-        for (goal, goal_tip) in goals {
-            match self.carry_on_tip(actor, &goal, &goal_tip, id, &confirmed_bytes) {
-                Ok(commit) if commit.recorded => carried.push(commit),
-                Ok(_) => {}
-                Err(StoreError::Conflict { .. }) => {
-                    skipped.push((goal, "the goal changed; carry again".into()));
+        match self.carried_requirement_bytes(id) {
+            Ok(confirmed_bytes) => match self.linked_local_goals(id) {
+                Ok((goals, goal_skipped)) => {
+                    skipped.extend(goal_skipped);
+                    for (goal, goal_tip) in goals {
+                        match self.carry_on_tip(actor, &goal, &goal_tip, id, &confirmed_bytes) {
+                            Ok(commit) if commit.recorded => carried.push(commit),
+                            Ok(_) => {}
+                            Err(StoreError::Conflict { .. }) => {
+                                skipped.push((goal, "the goal changed; carry again".into()));
+                            }
+                            Err(error) => skipped.push((goal, error.to_string())),
+                        }
+                    }
                 }
-                Err(error) => return Err(error),
-            }
+                Err(error) => skipped.push(("*".into(), error.to_string())),
+            },
+            Err(error) => skipped.push(("*".into(), error.to_string())),
         }
         Ok(Confirmed {
             requirement,
@@ -1175,6 +1186,8 @@ impl WorkItems {
 
     /// Copy an already confirmed requirement's exact definition onto one goal branch whose
     /// definition links `requires` to it. Either actor may carry; the commit names the actor.
+    /// Carrying needs no policy authorization of its own: it only copies a definition a person
+    /// already confirmed, verbatim.
     /// A goal that already holds those exact bytes makes no commit and returns its existing tip
     /// with `recorded: false`.
     pub fn carry_requirement(
@@ -1223,32 +1236,7 @@ impl WorkItems {
                 "this goal does not require that requirement".into(),
             ));
         }
-        let requirement_ref = task_ref(requirement);
-        let Some(requirement_tip) = self.git.ref_target(&requirement_ref)? else {
-            return Err(StoreError::Missing(requirement.into()));
-        };
-        let bytes = self
-            .git
-            .blob(&requirement_tip, &Item::path(requirement))?
-            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {requirement_tip}")))?;
-        let item = format::parse_item(&bytes)?;
-        if item.id != requirement {
-            return Err(StoreError::Mismatch(
-                "this definition is for another Work Item".into(),
-            ));
-        }
-        if item.kind != "requirement" {
-            return Err(StoreError::Refused(
-                "this Work Item is not a requirement".into(),
-            ));
-        }
-        let spec = kinds::requirement(&bytes)
-            .map_err(|error| StoreError::Refused(error.to_string()))?;
-        if spec.state != kinds::RequirementState::Confirmed {
-            return Err(StoreError::Refused(
-                "this requirement is not confirmed".into(),
-            ));
-        }
+        let bytes = self.carried_requirement_bytes(requirement)?;
         self.carry_on_tip(actor, goal, &goal_tip, requirement, &bytes)
     }
 
@@ -1346,6 +1334,7 @@ impl WorkItems {
         )?;
         let mut changes = vec![(goal_path, Some(after_bytes))];
         if spec.state == kinds::RequirementState::Confirmed {
+            self.require_person_authored_latest_definition(requirement, &requirement_tip)?;
             changes.push((Item::path(requirement), Some(requirement_bytes)));
         }
         let message = format!("Work Items: link requirement\n\n{}", actor.trailers());
@@ -1394,8 +1383,9 @@ impl WorkItems {
     }
 
     /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
-    /// tip it was read at. A goal whose typed members are malformed is reported instead of
-    /// being carried: nothing about it is silently ignored.
+    /// tip it was read at. A recognisable goal whose typed members are malformed is reported
+    /// instead of being carried. A local task ref whose definition cannot be read is reported
+    /// when its raw bytes mention the requirement id; unrelated broken refs are not listed.
     fn linked_local_goals(
         &self,
         requirement: &str,
@@ -1407,7 +1397,17 @@ impl WorkItems {
                 if found.source != Source::Local {
                     continue;
                 }
+                let path = Item::path(&discovery.id);
+                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                    continue;
+                };
                 let Some(item) = &found.item else {
+                    if mentions(&bytes, requirement) {
+                        skipped.push((
+                            discovery.id.clone(),
+                            "its definition cannot be read".into(),
+                        ));
+                    }
                     continue;
                 };
                 if item.kind != "goal" {
@@ -1420,11 +1420,6 @@ impl WorkItems {
                 {
                     continue;
                 }
-                let path = Item::path(&discovery.id);
-                let bytes = self
-                    .git
-                    .blob(&found.tip, &path)?
-                    .ok_or_else(|| StoreError::Missing(format!("{} at {}", discovery.id, found.tip)))?;
                 if let Err(error) = kinds::goal(&bytes) {
                     skipped.push((
                         discovery.id.clone(),
@@ -1436,6 +1431,67 @@ impl WorkItems {
             }
         }
         Ok((goals, skipped))
+    }
+
+    /// Read the requirement definition a carry copies from the branch tip. The tip must still be
+    /// a Confirmed requirement, and the commit that last changed that `item.json` must not be
+    /// attributed to an agent: a person's latest edit of a confirmed requirement binds.
+    fn carried_requirement_bytes(&self, requirement: &str) -> Result<Vec<u8>, StoreError> {
+        let requirement_ref = task_ref(requirement);
+        let Some(tip) = self.git.ref_target(&requirement_ref)? else {
+            return Err(StoreError::Missing(requirement.into()));
+        };
+        let path = Item::path(requirement);
+        let bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{requirement} at {tip}")))?;
+        let item = format::parse_item(&bytes)?;
+        if item.id != requirement {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "requirement" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a requirement".into(),
+            ));
+        }
+        let spec = kinds::requirement(&bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        if spec.state != kinds::RequirementState::Confirmed {
+            return Err(StoreError::Refused(
+                "this requirement is not confirmed".into(),
+            ));
+        }
+        self.require_person_authored_latest_definition(requirement, &tip)?;
+        Ok(bytes)
+    }
+
+    /// Refuse to copy a requirement definition whose latest change at `tip` is attributed to an
+    /// agent. The check reads the commit message, not the author Git configuration.
+    fn require_person_authored_latest_definition(
+        &self,
+        requirement: &str,
+        tip: &str,
+    ) -> Result<(), StoreError> {
+        let path = Item::path(requirement);
+        let last = self
+            .git
+            .text(&["log", "-1", "--format=%H", tip, "--", path.as_str()])?;
+        if last.is_empty() {
+            return Ok(());
+        }
+        let message = self
+            .git
+            .text(&["log", "-1", "--format=%B", last.as_str()])?;
+        if actor_of_commit(&message).is_some_and(|actor| actor.is_agent()) {
+            return Err(StoreError::Refused(
+                "this requirement's latest definition was written by an agent; a person must confirm it"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// One carry commit on a goal branch, compare-and-swap against the tip whose definition was
@@ -1487,6 +1543,12 @@ pub(super) fn task_ref_parts(name: &str) -> Option<(Source, String)> {
         return None;
     }
     Some((Source::Remote(remote.to_string()), id.to_string()))
+}
+
+/// Whether raw definition bytes mention an id, used to report an unreadable ref that names the
+/// requirement without flooding `skipped` with every unrelated broken branch.
+fn mentions(bytes: &[u8], id: &str) -> bool {
+    !id.is_empty() && bytes.windows(id.len()).any(|window| window == id.as_bytes())
 }
 
 fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
@@ -1588,6 +1650,7 @@ pub(crate) mod test_hooks {
     thread_local! {
         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
     /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
@@ -1600,6 +1663,11 @@ pub(crate) mod test_hooks {
         BEFORE_CARRY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
     }
 
+    /// Run once, after the confirmation commit and before its goals are read.
+    pub fn set_after_confirmation_commit(hook: Box<dyn FnOnce()>) {
+        AFTER_CONFIRMATION_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
     pub(super) fn before_checked_commit() {
         let hook = BEFORE_CHECKED_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
@@ -1609,6 +1677,13 @@ pub(crate) mod test_hooks {
 
     pub(super) fn before_carry_commit() {
         let hook = BEFORE_CARRY_COMMIT.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn after_confirmation_commit() {
+        let hook = AFTER_CONFIRMATION_COMMIT.with(|slot| slot.borrow_mut().take());
         if let Some(hook) = hook {
             hook();
         }
