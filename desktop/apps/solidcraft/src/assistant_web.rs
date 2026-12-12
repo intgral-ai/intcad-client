@@ -1277,6 +1277,9 @@ mod work_items_record_tests;
 #[cfg(test)]
 #[path = "assistant_web/work_items_contribution_tests.rs"]
 mod work_items_contribution_tests;
+#[cfg(test)]
+#[path = "assistant_web/work_items_read_tests.rs"]
+mod work_items_read_tests;
 
 #[cfg(test)]
 mod tests {

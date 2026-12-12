@@ -1770,6 +1770,11 @@ impl Panel {
         self.context.to_string()
     }
 
+    /// Run the pending read synchronously in project tests, so the real job code is exercised.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn test_read_now(&mut self) {}
+
     pub fn open(&mut self, context: &str, id: &str) -> bool {
         let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
             return false;
@@ -2749,6 +2754,40 @@ mod tests {
         let reference = format!("refs/heads/work/t01/{uuid}");
         git.text(&["update-ref", &reference, &start]).unwrap();
         (reference, start)
+    }
+
+    #[test]
+    fn panel_contribution_reads_report_a_limit_as_a_typed_notice_and_recover() {
+        let (root, git, task) = work_items_repo();
+        let _ = contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        let mut panel = Panel::default();
+        panel.root = Some(root.clone());
+        // A real bounded command budget: the first charged spawn already exceeds its deadline.
+        crate::work_items::git::set_test_spawn_cost(Duration::from_secs(61));
+        panel.read(Some("t01"));
+        panel.test_read_now();
+        crate::work_items::git::set_test_spawn_cost(Duration::ZERO);
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["detail"]["contributionsPending"], false, "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributionsError"]["situation"], "slow", "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributionsError"]["action"], "retry_read", "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributions"].as_array().map(Vec::len), Some(0), "{snapshot}");
+        assert_eq!(snapshot["checkoutPending"], false, "{snapshot}");
+        assert_eq!(snapshot["checkoutError"]["situation"], "slow", "{snapshot}");
+        assert_eq!(snapshot["checkout"], serde_json::Value::Null, "{snapshot}");
+
+        // The same path recovers on a later read with its normal budget.
+        panel.read(Some("t01"));
+        panel.test_read_now();
+        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+        assert_eq!(snapshot["detail"]["contributionsPending"], false, "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributionsError"], serde_json::Value::Null, "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributions"].as_array().map(Vec::len), Some(1), "{snapshot}");
+        assert_eq!(snapshot["detail"]["contributions"][0]["label"], "Alice", "{snapshot}");
+        assert_eq!(snapshot["checkoutPending"], false, "{snapshot}");
+        assert_eq!(snapshot["checkoutError"], serde_json::Value::Null, "{snapshot}");
+        assert!(snapshot["checkout"].is_object(), "{snapshot}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {

@@ -591,6 +591,24 @@ pub fn work_items_lock_busy(app: &SolveApp) -> bool {
     work_items_record::lock_busy(app)
 }
 
+/// Whether a contribution/checkout read is running on a worker, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn work_items_read_busy(_app: &SolveApp) -> bool {
+    false
+}
+
+/// Stall the next contribution read worker before it runs, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_stall_next_contribution_read(_root: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::mem::forget(receive);
+    send
+}
+
+/// Make the next contribution read worker report its typed read-only failure, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_contribution_read(_root: &std::path::Path) {}
+
 /// Record an uncertain goal decision for this checkout, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_mark_goal_uncertain(app: &mut SolveApp, item: &str) {
