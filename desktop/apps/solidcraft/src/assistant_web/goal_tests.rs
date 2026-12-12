@@ -186,6 +186,20 @@ impl Goal {
         self.assert_not_published();
     }
 
+    /// Prepare a confirmation and stop its publication worker, returning the release gate.
+    fn start_publication(&mut self) -> std::sync::mpsc::Sender<()> {
+        self.prepare_confirmation();
+        let publish = ui::tickets::test_stall_next_tickets_worker();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ui::tickets::goal_publishing(&self.app) {
+            self.web.logic(&mut self.app, &self.ctx);
+            self.web.finish_goal_frame(&mut self.app, &self.ctx);
+            assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+            std::thread::yield_now();
+        }
+        publish
+    }
+
     fn assert_not_published(&self) {
         assert_eq!(self.git.resolve(GOAL_REF).unwrap(), self.tip, "the real owner publication gate updated the goal ref");
     }
@@ -482,6 +496,192 @@ fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
     }
     assert!(ui::tickets::test_goal_held(&goal.app, "goal"),
         "a hidden view lost the uncertain publication's propose-and-recover hold");
+}
+
+#[test]
+fn a_real_file_save_handler_waits_for_a_publication() {
+    let mut goal = Goal::new();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let publish = goal.start_publication();
+    let before = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    ui::toolbar::save(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "the real Save handler did not refuse while a publication owned the design");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), before,
+        "the Save handler wrote the design file during publication");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_publication_keeps_its_admitted_root_across_a_project_switch() {
+    let mut goal = Goal::new();
+    let publish = goal.start_publication();
+    // A second project the window switches to while A's publication still runs.
+    let root_b = std::env::temp_dir().join(format!("intcad-goal-b-{}", format::new_id()));
+    std::fs::create_dir(&root_b).unwrap();
+    let out = std::process::Command::new("git").current_dir(&root_b).args(["init", "-qb", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let git_b = Git::open(&root_b).unwrap();
+    git_b.text(&["config", "user.name", "B Test"]).unwrap();
+    git_b.text(&["config", "user.email", "b@example.invalid"]).unwrap();
+    let path_b = root_b.join("Other.sc");
+    let mut session_b = Session::default();
+    session_b.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+    std::fs::write(&path_b, solidcraft_engine::io::write_design(&session_b.doc)).unwrap();
+    intcad_project::project::attach(&path_b).unwrap();
+    git_b.text(&["add", "-A"]).unwrap();
+    git_b.text(&["commit", "-qm", "b"]).unwrap();
+    session_b.path = Some(path_b.to_string_lossy().into_owned());
+    session_b.mark_saved();
+    ui::documents::open_tab(&mut goal.app, session_b).unwrap();
+    ui::documents::switch(&mut goal.app, 1);
+    // Observe the switched project while the publication is still running.
+    goal.web.logic(&mut goal.app, &goal.ctx);
+    ui::tickets::test_force_next_goal_publication_uncertain();
+    let before_a = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+        json!({"path": goal.root.join("Box.sc").to_string_lossy(), "overwrite": true})),
+        "Save As wrote into A while A's publication owned it after the switch");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), before_a);
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the publication did not reconcile after the switch");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "A's uncertain hold was not keyed by the admitted root");
+    assert!(!ui::tickets::test_goal_held_at(&goal.app, &root_b, "goal"),
+        "B inherited A's uncertain hold");
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_deferred_delivery_confirmation_waits_for_a_recovery_worker() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_start_recovery_worker(&mut fixture.app, &fixture.ctx).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&fixture.app));
+    fixture.web.logic(&mut fixture.app, &fixture.ctx);
+    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+    assert!(!ui::tickets::goal_publishing(&fixture.app),
+        "a delivery publication was admitted while recovery owned the checkout");
+    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    let state = fixture.state();
+    assert_ne!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::work_items_recovery_busy(&fixture.app) {
+        fixture.app.logic(&fixture.ctx);
+        assert!(Instant::now() < deadline, "the recovery worker did not finish");
+        std::thread::yield_now();
+    }
+    fixture.settle_publication();
+}
+
+#[test]
+fn a_failed_checkout_probe_is_not_proof_the_target_is_unrelated() {
+    let goal = Goal::new();
+    let head = goal.root.join(".git").join("HEAD");
+    let saved = goal.root.join(".git").join("HEAD.r16b");
+    std::fs::rename(&head, &saved).unwrap();
+    let blocker = ui::tickets::test_session_update_blocker(&goal.app, &goal.root, DELIVERY_REF);
+    std::fs::rename(&saved, &head).unwrap();
+    assert!(blocker.is_some(),
+        "a failed checkout probe was treated as proof that the target is unrelated");
+}
+
+#[test]
+fn a_publication_completes_on_the_always_run_path_on_the_assistant_page() {
+    let (mut fixture, tip, _) = prepare_delivery(|_| {});
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&fixture.app) {
+        fixture.web.logic(&mut fixture.app, &fixture.ctx);
+        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the delivery publication");
+        std::thread::yield_now();
+    }
+    fixture.web.page = super::Page::Assistant;
+    fixture.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&fixture.app) {
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        assert!(Instant::now() < deadline,
+            "a protected publication was not reaped on the always-run path");
+        std::thread::yield_now();
+    }
+    let state = fixture.state();
+    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+    assert_ne!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+    // A second poll must not reconcile the same completion again.
+    ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+    assert!(!ui::tickets::goal_busy(&fixture.app));
+}
+
+#[test]
+fn an_uncertain_publication_hold_survives_on_the_always_run_path() {
+    let mut goal = Goal::new();
+    ui::tickets::test_force_next_goal_publication_uncertain();
+    let publish = goal.start_publication();
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline,
+            "a protected publication was not reaped on the always-run path");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "an uncertain publication lost its hold on the always-run path");
+}
+
+#[test]
+fn a_disconnected_publication_worker_keeps_one_uncertain_hold() {
+    let mut goal = Goal::new();
+    ui::tickets::test_panic_next_publication_worker();
+    let publish = goal.start_publication();
+    goal.web.page = super::Page::Assistant;
+    goal.app.home.open = true;
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ui::tickets::goal_busy(&goal.app) {
+        ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the stopped publication was not reaped");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal"),
+        "a stopped publication lost its propose-and-recover hold");
+    ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+    assert!(!ui::tickets::goal_busy(&goal.app), "the stopped publication was reconciled twice");
+}
+
+#[test]
+fn a_save_waits_for_the_queued_delivery_reload() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted { action: "r16b".into(), paths: vec![path.clone()] },
+    ]);
+    assert!(ui::tickets::test_reload_pending(&goal.app));
+    let before = std::fs::read(&path).unwrap();
+    ui::toolbar::save(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+        "a save was allowed onto the stale model before its delivery reload");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    ui::tickets::tick(&mut goal.app);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !goal.app.file_load.idle() {
+        goal.app.logic(&goal.ctx);
+        assert!(Instant::now() < until, "the queued delivery reload did not finish");
+        std::thread::yield_now();
+    }
+    assert!(!ui::tickets::test_reload_pending(&goal.app));
 }
 
 #[test]

@@ -22,6 +22,20 @@ const MAX_REQUESTS_PER_GENERATION: usize = 512;
 #[cfg(feature = "test-support")]
 static TEST_WORKER_GATES: std::sync::Mutex<Vec<mpsc::Receiver<()>>> = std::sync::Mutex::new(Vec::new());
 
+/// Host tests: make the next admitted publication worker stop without a result.
+#[cfg(feature = "test-support")]
+static TEST_PANIC_NEXT_PUBLICATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_panic_next_publication() {
+    TEST_PANIC_NEXT_PUBLICATION.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_panic_publication() -> bool {
+    TEST_PANIC_NEXT_PUBLICATION.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "test-support")]
 pub(super) fn test_gate() -> mpsc::Sender<()> {
     let (send, receive) = mpsc::channel();
@@ -563,6 +577,11 @@ fn spawn_publication(
     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
         #[cfg(feature = "test-support")]
         if let Some(gate) = gate { let _ = gate.recv(); }
+        #[cfg(feature = "test-support")]
+        if take_test_panic_publication() {
+            repaint.request_repaint();
+            panic!("test publication worker stopped without a result");
+        }
         let _ = send.send(run());
         repaint.request_repaint();
     });

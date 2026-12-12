@@ -647,6 +647,12 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
     }
 }
 
+/// Host test: start the page's recovery worker directly, without the page's dispatch invalidation.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub(crate) fn test_start_recovery(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+    recovery_now(app, ctx).map_err(|error| error.details().to_string())
+}
+
 /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
 fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
     let root = crate::tickets::root(app)

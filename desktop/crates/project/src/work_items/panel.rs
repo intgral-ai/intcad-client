@@ -815,6 +815,12 @@ impl Panel {
         self.checkout_root().is_some_and(|root| self.uncertain_goals.contains(&(root, item.to_owned())))
     }
 
+    /// Host tests: whether a checkout's uncertain goal decision still holds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_goal_held_at(&self, root: &std::path::Path, item: &str) -> bool {
+        self.uncertain_goals.contains(&(root.to_owned(), item.to_owned()))
+    }
+
     fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
         let view = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())?;
         let history = view.history.as_ref().filter(|history| history.request.generation == generation)?;
