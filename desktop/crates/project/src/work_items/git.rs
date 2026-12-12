@@ -207,6 +207,29 @@ pub(crate) fn reset_test_spawn_count() {
 pub(crate) fn test_spawn_count() -> usize {
     TEST_SPAWNS.with(std::cell::Cell::get)
 }
+
+// Spawns charged to a `bounded_reads`/`bounded_history` budget. A test can prove that every
+// command in a scan used the one bounded handle.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BUDGETED_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reset_test_budgeted_spawn_count() {
+    TEST_BUDGETED_SPAWNS.with(|count| count.set(0));
+}
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_budgeted_spawn_count() -> usize {
+    TEST_BUDGETED_SPAWNS.with(std::cell::Cell::get)
+}
+#[cfg(any(test, feature = "test-support"))]
+fn note_budgeted_spawn() {
+    TEST_BUDGETED_SPAWNS.with(|count| count.set(count.get() + 1));
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn note_budgeted_spawn() {}
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_test_spawn_cost(cost: Duration) {
@@ -396,6 +419,7 @@ impl Git {
             }
             let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
             let until = budget.until.min(Instant::now() + budget.command_time);
+            note_budgeted_spawn();
             let output = bounded_history_output(&self.toplevel, args, cap, until)?;
             budget.bytes -= output.stdout.len() + output.stderr.len();
             return Ok(output);

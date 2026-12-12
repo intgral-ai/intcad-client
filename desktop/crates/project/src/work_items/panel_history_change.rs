@@ -965,6 +965,41 @@ mod tests {
     }
 
     #[test]
+    fn a_checked_out_publication_with_a_changed_checkout_is_not_recorded_though_the_ref_is_direct() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        std::fs::write(root.join("model.txt"), b"base\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "base"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        std::fs::write(root.join("model.txt"), b"delivered\n").unwrap();
+        git.text(&["add", "model.txt"]).unwrap();
+        git.text(&["commit", "-qm", "delivery"]).unwrap();
+        let delivery = git.resolve("HEAD").unwrap();
+        let target = "refs/heads/main";
+        let request = Request {
+            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+            target: target.into(), tip: delivery.clone(), commit: delivery.clone(),
+            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
+            actor: "actor".into(), operation: DeliveryChange::Undo,
+        };
+        let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
+        assert!(prepared.commit.is_some(), "the undo prepares a real commit");
+        let outcome = publish_with_ack(&git, prepared, |actual| {
+            actual.expect("the checked-out publication succeeded");
+            // The ref is now the exact published commit, so a `direct` ref check is true. A file
+            // changed after the write must still make this a needs-recovery result, never success.
+            std::fs::write(root.join("model.txt"), b"changed after publication\n").unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(
+            matches!(outcome, DeliveryChangeOutcome::RecordedNeedsRecovery { .. }),
+            "a checked-out publication skipped its checkout verification: {outcome:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_publication_with_a_left_journal_recovers_before_reporting_recorded() {
         let root = super::super::test_support::scratch_repo();
         let (_base, _incoming, path) = publication_child_revision(&root);

@@ -2816,6 +2816,28 @@ mod tests {
     }
 
     #[test]
+    fn contribution_scan_reads_every_git_command_through_one_bounded_handle() {
+        use super::super::git::{reset_test_budgeted_spawn_count, reset_test_spawn_count, test_budgeted_spawn_count, test_spawn_count};
+        use super::super::panel_compare::contributions;
+        let (root, git, task) = work_items_repo();
+        for _ in 0..3 {
+            contribution_branch(&git, &task, &format::new_id(), Some("Alice"));
+        }
+        let store = WorkItems::open(&root).unwrap();
+        reset_test_spawn_count();
+        reset_test_budgeted_spawn_count();
+        let rows = contributions(&store, "t01", &mut ContributionCache::default()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            test_budgeted_spawn_count(),
+            test_spawn_count(),
+            "the owner-thread contribution scan ran a Git command without its bounded handle",
+        );
+        assert!(test_spawn_count() > 1, "the scan did not exercise its Git reads");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panel_contribution_label_survives_publish_close_and_refresh() {
         let (root, git, task) = work_items_repo();
         let uuid = format::new_id();
