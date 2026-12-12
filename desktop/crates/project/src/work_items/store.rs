@@ -603,31 +603,6 @@ impl WorkItems {
             .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
     }
 
-    /// Create one definition and its task branch in a single commit. The ref must not exist.
-    pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
-        let (item, bytes, ref_name) = self.prepare_create(draft)?;
-        let message = format!(
-            "Work Items: create {} {}: {}\n",
-            item.kind,
-            item.key.as_deref().unwrap_or(&item.id),
-            item.title
-        );
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            Some("HEAD"),
-            &[(Item::path(&item.id), Some(bytes))],
-            &message,
-            true,
-        )?;
-        Ok(Created {
-            item,
-            branch: ref_name,
-            commit: result.commit,
-            tree: result.tree,
-        })
-    }
-
     /// Create one definition for an actor: authorize it, base it on the right branch, then
     /// record it with the actor's trailers. The caller cannot choose the base.
     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
@@ -1164,53 +1139,6 @@ impl WorkItems {
             &ref_name,
             None,
             &[(path, Some(bytes))],
-            &message,
-            false,
-        )?;
-        Ok(Commit {
-            ref_name,
-            commit: result.commit,
-            tree: result.tree,
-            recorded: result.recorded,
-        })
-    }
-
-    /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
-    pub fn edit(
-        &self,
-        item: &Item,
-        seen: Option<&str>,
-        why: Option<&str>,
-    ) -> Result<Commit, StoreError> {
-        item.validate()?;
-        let ref_name = task_ref(&item.id);
-        let Some(tip) = self.git.ref_target(&ref_name)? else {
-            return Err(StoreError::Missing(item.id.clone()));
-        };
-        if let Some(seen) = seen
-            && seen != tip
-        {
-            return Err(StoreError::Conflict {
-                ref_name,
-                expected: seen.into(),
-                found: tip,
-            });
-        }
-        let bytes = format::item_bytes(item)?;
-        let message = match why {
-            Some(why) if !why.trim().is_empty() => format!(
-                "Work Items: edit {}: {}\n\n{}",
-                item.id,
-                item.title,
-                why.trim()
-            ),
-            _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
-        };
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            None,
-            &[(Item::path(&item.id), Some(bytes))],
             &message,
             false,
         )?;

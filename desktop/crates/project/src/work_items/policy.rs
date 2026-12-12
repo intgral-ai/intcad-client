@@ -40,6 +40,9 @@ const AGENT_DELIVERS_THROUGH_GOAL: &str =
 /// The refusal for an agent committing anything under `.intcad/`.
 const AGENT_PROJECT_FILES: &str =
     "project settings and Work Items records change only through the app";
+/// The refusal for an agent starting a contribution under someone else's name.
+const AGENT_CONTRIBUTION_LABEL: &str =
+    "an agent starts a contribution under its own name";
 /// The refusal for changing what kind of Work Item a branch holds.
 pub(crate) const KIND_CHANGE: &str = "a Work Item's kind cannot change";
 
@@ -70,14 +73,18 @@ pub enum Change<'a> {
     LegacyDeliver,
     /// Record a caller's project commit with these paths.
     Commit { paths: &'a [String] },
-    /// Start a contribution copy.
-    StartContribution,
+    /// Start a contribution copy under this label.
+    StartContribution { label: &'a str },
     /// Integrate a contribution into a candidate.
     Integrate,
     /// Publish a frozen contribution onto its task.
     PublishTask,
     /// Comment on an item.
     Comment,
+    /// Close a legacy goal through the native panel path.
+    NativeGoalClosure,
+    /// Confirm a legacy delivery through the native panel path.
+    NativeDeliveryConfirm,
     /// Restore a file from the recovery area.
     RestoreFile,
     /// Resolve an interrupted recovery.
@@ -133,14 +140,23 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
             }
         }
         Change::Commit { paths } => authorize_commit(actor, paths),
-        Change::StartContribution | Change::Integrate | Change::PublishTask | Change::Comment => {
-            Ok(())
-        }
-        Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
-            require_person(actor)
-        }
+        Change::StartContribution { label } => authorize_start_contribution(actor, label),
+        Change::Integrate | Change::PublishTask | Change::Comment => Ok(()),
+        Change::UndoDelivery
+        | Change::RestoreFile
+        | Change::ResolveRecovery
+        | Change::NativeGoalClosure
+        | Change::NativeDeliveryConfirm => require_person(actor),
         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
     }
+}
+
+/// An agent starts a contribution under its own name; a person may choose any label.
+fn authorize_start_contribution(actor: &Actor, label: &str) -> Result<(), Refusal> {
+    if actor.is_agent() && actor.agent.as_deref() != Some(label) {
+        return Err(refusal(AGENT_CONTRIBUTION_LABEL));
+    }
+    Ok(())
 }
 
 /// An agent may record project files outside `.intcad/`; project settings and Work Items records
@@ -879,10 +895,25 @@ mod tests {
     }
 
     #[test]
-    fn the_native_shared_routes_allow_both_actors() {
+    fn an_agent_starts_a_contribution_under_its_own_name() {
+        let text = "an agent starts a contribution under its own name";
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::StartContribution { label: "alice" }
+            )),
+            text
+        );
+        allowed(authorize(
+            &agent(),
+            &Change::StartContribution { label: "claude" },
+        ));
+        allowed(authorize(
+            &human(),
+            &Change::StartContribution { label: "any label" },
+        ));
         for actor in [human(), agent()] {
             for change in [
-                Change::StartContribution,
                 Change::Integrate,
                 Change::PublishTask,
                 Change::Comment,

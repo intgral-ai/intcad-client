@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::action::{self, ActionError};
+use super::actor::Actor;
 use super::format;
 use super::git::{Git, GitError, RefUpdate};
 use super::lock::{Lock, LockError};
+use super::policy::{self, Change};
 use super::store::{StoreError, WorkItems};
 
 /// Why a contribution could not be planned or started.
@@ -137,6 +139,8 @@ pub struct ContributionStartRequest {
     pub label: String,
     pub directory: PathBuf,
     pub task_tip: String,
+    #[serde(skip)]
+    pub(super) actor: Actor,
 }
 
 /// Read-only plan work for a background worker.
@@ -208,7 +212,7 @@ impl ContributionStartJob {
                 &self.request.label,
                 Some(&self.request.directory),
             )?;
-            start_contribution(&self.git, &plan)
+            start_contribution(&self.git, &self.request.actor, &plan)
         })();
         ContributionStartCompletion { request: self.request, result }
     }
@@ -266,15 +270,17 @@ pub fn plan_contribution(
 /// lock; the new ref is created only if absent and removed again if the worktree cannot be added.
 pub fn start_contribution(
     git: &Git,
+    actor: &Actor,
     plan: &ContributionPlan,
 ) -> Result<ContributionStarted, ContributionError> {
-    start_contribution_with(git, plan, |git, directory, branch| {
+    start_contribution_with(git, actor, plan, |git, directory, branch| {
         git.worktree_add_branch(directory, branch)
     })
 }
 
 fn start_contribution_with(
     git: &Git,
+    actor: &Actor,
     plan: &ContributionPlan,
     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
 ) -> Result<ContributionStarted, ContributionError> {
@@ -297,6 +303,8 @@ fn start_contribution_with(
     #[cfg(test)]
     tests::before_lock_gate();
     let _lock = Lock::acquire(git)?;
+    policy::authorize(actor, &Change::StartContribution { label: &label })
+        .map_err(|refusal| refused(refusal.to_string()))?;
     // The folder is re-validated under the lock. Between the first look and this point another
     // start may have created and registered its worktree here; that copy must be left alone.
     let (directory, existed) = validate_directory(git, &plan.directory)?;
@@ -335,7 +343,8 @@ fn start_contribution_with(
     }
     let tree = git.commit_tree(&plan.task_tip)?;
     let message = format!(
-        "Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n"
+        "Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n{}",
+        actor.trailers()
     );
     let commit = git.definition_commit(&tree, &plan.task_tip, &message)?;
     if git.parents(&commit)? != [plan.task_tip.as_str()]
@@ -748,6 +757,10 @@ pub(super) fn registered_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn human() -> Actor {
+        Actor::human("alice").unwrap()
+    }
     use crate::work_items::panel::Panel;
     use crate::work_items::test_support::Temp;
     use crate::work_items::integrate::Integration;
@@ -897,7 +910,7 @@ mod tests {
         );
         assert!(!plan.directory.exists());
 
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         assert_eq!(started.reference, plan.reference);
         assert_eq!(started.directory, plan.directory);
         assert_eq!(started.design, plan.directory.join("Bracket.sc"));
@@ -908,7 +921,7 @@ mod tests {
         );
         assert_eq!(fixture.git.parents(&started.start_commit).unwrap(), [fixture.task_tip.as_str()]);
         let message = fixture.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &started.start_commit]).unwrap();
-        assert_eq!(message, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith");
+        assert_eq!(message, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith\nWork-Items-Actor: alice");
         let author = fixture.git.text(&["show", "-s", "--no-show-signature", "--format=%an", &started.start_commit]).unwrap();
         assert_eq!(author, "IntCAD Test");
         let branch = fixture.git.text(&["-C", plan.directory.to_str().unwrap(), "branch", "--show-current"]).unwrap();
@@ -987,14 +1000,14 @@ mod tests {
         let occupied = fixture.plan("Bob", None);
         std::fs::create_dir_all(&occupied.directory).unwrap();
         std::fs::write(occupied.directory.join("user.txt"), b"keep").unwrap();
-        let error = start_contribution(&fixture.git, &occupied).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &occupied).unwrap_err();
         assert!(error.to_string().contains("not empty"), "{error}");
         assert!(fixture.git.ref_target(&occupied.reference).unwrap().is_none());
         assert_eq!(std::fs::read(occupied.directory.join("user.txt")).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&occupied.directory);
 
         let contribution = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &contribution).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &contribution).unwrap();
         let nested = started.directory.join("nested");
         let error = plan_contribution(&fixture.git, &fixture.item, "Bob", Some(&nested)).unwrap_err();
         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
@@ -1013,7 +1026,7 @@ mod tests {
             .commit_object(&tree, std::slice::from_ref(&fixture.task_tip), "moved task\n")
             .unwrap();
         fixture.git.text(&["update-ref", &fixture.reference, &moved, &fixture.task_tip]).unwrap();
-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(matches!(&error, ContributionError::Stale(_)), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());
@@ -1027,13 +1040,13 @@ mod tests {
         let journal = fixture.git.private("journal").unwrap();
         std::fs::create_dir_all(&journal).unwrap();
         std::fs::write(journal.join("action.json"), b"{}").unwrap();
-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(error.to_string().contains("unfinished action"), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         std::fs::remove_file(journal.join("action.json")).unwrap();
 
         let lock = Lock::acquire(&fixture.git).unwrap();
-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(error.to_string().contains("lock"), "{error}");
         drop(lock);
         std::fs::remove_dir_all(&fixture.root).unwrap();
@@ -1085,7 +1098,7 @@ mod tests {
         let outcome = PathBuf::from(std::env::var_os("INTCAD_TEST_CONTRIBUTION_OUTCOME").unwrap());
         let git = Git::open(&root).unwrap();
         let plan = plan_contribution(&git, &item, &label, None).unwrap();
-        let value = match start_contribution(&git, &plan) {
+        let value = match start_contribution(&git, &human(), &plan) {
             Ok(_) => json!({"status": "started"}),
             Err(error) => json!({"status": "refused", "error": error.to_string()}),
         };
@@ -1097,7 +1110,7 @@ mod tests {
         let fixture = Fixture::new();
         let directory = fixture.root.parent().unwrap().join(format!("missing-design-{}", format::new_id()));
         let plan = fixture.plan("Alice", Some(&directory));
-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
             // The add "succeeds" but the checkout has no design file.
             std::fs::create_dir_all(directory).map_err(|error| GitError::Repository(error.to_string()))
         })
@@ -1118,7 +1131,7 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("Bracket.sc"), b"").unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
             symlink(&target, directory).map_err(|error| GitError::Repository(error.to_string()))
         })
         .unwrap_err();
@@ -1135,7 +1148,7 @@ mod tests {
         let fixture = Fixture::new();
         let directory = fixture.root.parent().unwrap().join(format!("created-then-failed-{}", format::new_id()));
         let plan = fixture.plan("Alice", Some(&directory));
-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
+        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
             std::fs::create_dir_all(directory).unwrap();
             Err(GitError::Repository("synthetic worktree failure".into()))
         })
@@ -1152,9 +1165,9 @@ mod tests {
         let first = fixture.plan("Alice", None);
         // Both plans are made while the folder is still absent or empty.
         let second = fixture.plan("Bob", Some(&first.directory));
-        let started = start_contribution(&fixture.git, &first).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &first).unwrap();
         std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
-        let error = start_contribution(&fixture.git, &second).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &second).unwrap_err();
         assert!(error.to_string().contains("empty") || error.to_string().contains("worktree"), "{error}");
         assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
@@ -1166,7 +1179,7 @@ mod tests {
     fn rollback_never_removes_another_starts_registered_worktree() {
         let fixture = Fixture::new();
         let first = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &first).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &first).unwrap();
         std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
         // A losing start rolls back a different branch at the same path. It must not touch a
         // registered worktree that belongs to another branch, even though the folder exists.
@@ -1186,7 +1199,7 @@ mod tests {
     fn rollback_removes_only_the_registered_worktree_this_start_created() {
         let fixture = Fixture::new();
         let plan = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, false);
         assert!(cleanup.is_empty(), "{cleanup}");
         assert!(fixture.git.ref_target(&started.reference).unwrap().is_none());
@@ -1202,7 +1215,7 @@ mod tests {
         let directory = fixture.root.parent().unwrap().join(format!("preexisting-{}", format::new_id()));
         std::fs::create_dir(&directory).unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         assert_eq!(std::fs::canonicalize(&started.directory).unwrap(), std::fs::canonicalize(&directory).unwrap());
         let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, true);
         assert!(cleanup.is_empty(), "{cleanup}");
@@ -1225,7 +1238,7 @@ mod tests {
         let (proceed_send, proceed) = std::sync::mpsc::channel::<()>();
         let (git, plan) = (fixture.git.clone(), first.clone());
         let winner = std::thread::spawn(move || {
-            start_contribution_with(&git, &plan, move |git, directory, branch| {
+            start_contribution_with(&git, &human(), &plan, move |git, directory, branch| {
                 reached_send.send(()).expect("the test waits for the first start");
                 proceed.recv().expect("the test releases the first start");
                 git.worktree_add_branch(directory, branch)
@@ -1238,7 +1251,7 @@ mod tests {
         close_gate();
         let _gate = OpenGateOnDrop;
         let (git, plan) = (fixture.git.clone(), second.clone());
-        let loser = std::thread::spawn(move || start_contribution(&git, &plan));
+        let loser = std::thread::spawn(move || start_contribution(&git, &human(), &plan));
         std::thread::sleep(std::time::Duration::from_millis(100));
         proceed_send.send(()).expect("the first start is released");
         let started = winner.join().unwrap().expect("the first start succeeds");
@@ -1298,7 +1311,7 @@ mod tests {
         let directory = user.keep();
         std::fs::write(fixture.root.join("keep.txt"), b"user data\n").unwrap();
         let plan = fixture.plan("Alice", Some(&directory));
-        let error = start_contribution_with(&fixture.git, &plan, |_, _, _| {
+        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, _, _| {
             Err(GitError::Repository("synthetic worktree failure".into()))
         })
         .unwrap_err();
@@ -1313,7 +1326,7 @@ mod tests {
     fn a_contribution_with_no_further_change_integrates_to_no_file_change() {
         let fixture = Fixture::new();
         let plan = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         let mut integration = Integration::start(&fixture.root, &started.reference, &fixture.reference).unwrap();
         assert!(integration.conflicts().unwrap().is_empty());
         let candidate = integration.finish(&crate::work_items::Actor::human("Alice").unwrap(), "integrate the contribution\n").unwrap();
@@ -1350,7 +1363,7 @@ mod tests {
         // The plan's label is exactly what T4's trailer parser reads back.
         let plan = fixture.plan("  Alice  ", None);
         assert_eq!(plan.label, "Alice");
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         let label = super::super::panel_compare::contribution_label(
             &fixture.git, &started.reference, &fixture.reference,
         );
@@ -1407,7 +1420,7 @@ mod tests {
         let edge = "x".repeat(64);
         for label in ["A", "Alice Smith", "设计者", "أليس", "🚀 rocket", "x-y_z.1", edge.as_str()] {
             let plan = fixture.plan(label, None);
-            let started = start_contribution(&fixture.git, &plan).unwrap();
+            let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
             assert_eq!(
                 super::super::panel_compare::contribution_label(
                     &fixture.git, &started.reference, &fixture.reference,
@@ -1471,7 +1484,7 @@ mod tests {
         assert_eq!(label(&branch(&format::new_id(), &two_parents)), None, "a start commit has exactly one parent");
 
         let plan = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         assert_eq!(label(&started.reference).as_deref(), Some("Alice"));
         fixture.cleanup(&plan);
         std::fs::remove_dir_all(&fixture.root).unwrap();
@@ -1481,7 +1494,7 @@ mod tests {
     fn label_survives_a_task_that_now_contains_the_start() {
         let fixture = Fixture::new();
         let plan = fixture.plan("Alice", None);
-        let started = start_contribution(&fixture.git, &plan).unwrap();
+        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
         let tree = fixture.git.commit_tree(&fixture.task_tip).unwrap();
         let published = fixture.git.commit_object(
             &tree,

@@ -850,11 +850,7 @@ impl Panel {
         if !review.view.can_confirm {
             return Err(refused("the reviewed goal does not have a supported passing check"));
         }
-        let gate = super::policy::GateSummary {
-            satisfied: review.view.can_confirm,
-            confirmed_requirements: usize::from(review.view.check.is_some()),
-        };
-        super::policy::authorize(&actor, &super::policy::Change::CloseGoal { gate: &gate })
+        super::policy::authorize(&actor, &super::policy::Change::NativeGoalClosure)
             .map_err(|refusal| refused(refusal.to_string()))?;
         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
         let request = panel_goal::Request {
@@ -938,10 +934,6 @@ impl Panel {
         request: &str,
     ) -> Result<ContributionPlanJob, String> {
         contribution_actor(host)?;
-        let actor = crate::work_items::actor::actor(host)
-            .map_err(|_| "sign in to start a contribution".to_string())?;
-        super::policy::authorize(&actor, &super::policy::Change::StartContribution)
-            .map_err(|refusal| refusal.to_string())?;
         contribution_request_id(request)?;
         format::safe_id(item).map_err(|error| error.to_string())?;
         let detail = self.contribution_detail(context, item)?;
@@ -1004,6 +996,8 @@ impl Panel {
         request: &str,
     ) -> Result<ContributionStartJob, String> {
         contribution_actor(host)?;
+        let actor = crate::work_items::actor::actor(host)
+            .map_err(|_| "sign in to start a contribution".to_string())?;
         contribution_request_id(request)?;
         format::safe_id(item).map_err(|error| error.to_string())?;
         let detail = self.contribution_detail(context, item)?;
@@ -1022,6 +1016,11 @@ impl Panel {
             return Err("a contribution is already being planned or started".into());
         }
         let label = contribution_default_label(host, label)?;
+        super::policy::authorize(
+            &actor,
+            &super::policy::Change::StartContribution { label: &label },
+        )
+        .map_err(|refusal| refusal.to_string())?;
         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
         let request = ContributionStartRequest {
             request: request.into(),
@@ -1030,6 +1029,7 @@ impl Panel {
             label,
             directory: directory.into(),
             task_tip: task_tip.into(),
+            actor,
         };
         self.pending_contribution_start = Some(request.clone());
         Ok(ContributionStartJob::new(git, request))
@@ -1362,7 +1362,7 @@ impl Panel {
 
     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
         let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
-        super::policy::authorize(&actor, &super::policy::Change::LegacyDeliver)
+        super::policy::authorize(&actor, &super::policy::Change::NativeDeliveryConfirm)
             .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
