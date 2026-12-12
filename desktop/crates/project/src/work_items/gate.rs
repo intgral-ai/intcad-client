@@ -565,17 +565,17 @@ fn candidate_waivers(
 }
 
 /// One path-changing commit and the exact mode/blob after the change.
-struct PathVersion {
-    commit: String,
-    mode: String,
-    blob: String,
+pub(super) struct PathVersion {
+    pub(super) commit: String,
+    pub(super) mode: String,
+    pub(super) blob: String,
 }
 
 /// The commits that changed the definition path, from the plain path-limited log (never
 /// `--first-parent`). `--raw -m` gives each commit's resulting blob without a per-commit
 /// `ls-tree`, and shows a merge against every parent. At most `limit + 1` commits are returned so
 /// the caller can distinguish "at most limit" from "more history exists".
-fn path_versions(
+pub(super) fn path_versions(
     git: &Git,
     tip: &str,
     path: &str,

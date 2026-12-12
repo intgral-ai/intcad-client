@@ -18,6 +18,8 @@ use super::policy::{self, Change, KIND_CHANGE, Refusal};
 
 /// The most alternatives one decision may offer.
 const MAX_DECISION_ALTERNATIVES: usize = 16;
+/// The bounded decision history checked before attributing an alternative a person may waive.
+const MAX_DECISION_PROPOSAL_HISTORY: usize = 128;
 /// The longest accepted reason in a decision choice, in bytes.
 const MAX_CHOICE_REASON_BYTES: usize = 2000;
 /// The most local task and contribution refs checked for one alternative's candidate.
@@ -1506,11 +1508,10 @@ impl WorkItems {
             }
         }
         if waive.is_some()
-            && chosen.review.is_none()
-            && self.decision_proposer_is_agent(&tip, &path)?
+            && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
         {
             return Err(StoreError::Refused(
-                "a waiver on an agent-proposed decision needs the reviewed alternative".into(),
+                "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
             ));
         }
         if let Some(waiver) = &waive {
@@ -1590,18 +1591,72 @@ impl WorkItems {
         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
     }
 
-    /// Whether the commit that first added this decision path is agent-authored. A person may
-    /// still propose a raw candidate for a person-controlled waiver; an agent's proposal must
-    /// name the app's verified review instead.
-    fn decision_proposer_is_agent(&self, tip: &str, path: &str) -> Result<bool, StoreError> {
-        let log = self
-            .git
-            .text(&["log", "--reverse", "--format=%H", tip, "--", path])?;
-        let Some(first) = log.lines().next() else {
+    /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
+    ///
+    /// Attribute the chosen alternative's exact value across a bounded path history. A value
+    /// introduced or last changed by an agent requires a review; so do missing history, an
+    /// unreadable blob or definition, a removal, more history than the bound, and an
+    /// unattributed commit. An unrelated title/description edit leaves the alternative value
+    /// unchanged, so it does not relabel a human proposal.
+    fn alternative_needs_review_for_waiver(
+        &self,
+        tip: &str,
+        path: &str,
+        chosen: &kinds::Alternative,
+    ) -> Result<bool, StoreError> {
+        if chosen.review.is_some() {
             return Ok(false);
-        };
-        let message = self.git.text(&["log", "-1", "--format=%B", first])?;
-        Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
+        }
+        let versions =
+            match super::gate::path_versions(&self.git, tip, path, MAX_DECISION_PROPOSAL_HISTORY)
+            {
+                Ok(versions) => versions,
+                Err(_) => return Ok(true),
+            };
+        if versions.is_empty() || versions.len() > MAX_DECISION_PROPOSAL_HISTORY {
+            return Ok(true);
+        }
+        let mut previous: Option<kinds::Alternative> = None;
+        let mut needs_review = true;
+        for version in versions.iter().rev() {
+            if !matches!(version.mode.as_str(), "100644" | "100755")
+                || version.blob.bytes().all(|byte| byte == b'0')
+            {
+                return Ok(true);
+            }
+            let Ok(bytes) = super::check::read_object(&self.git, &version.blob) else {
+                return Ok(true);
+            };
+            let Ok(item) = format::parse_item(&bytes) else {
+                return Ok(true);
+            };
+            if item.kind != "decision" {
+                return Ok(true);
+            }
+            let Ok(spec) = kinds::decision(&bytes) else {
+                return Ok(true);
+            };
+            let Some(alternative) = spec
+                .alternatives
+                .iter()
+                .find(|alternative| alternative.id == chosen.id)
+            else {
+                previous = None;
+                needs_review = true;
+                continue;
+            };
+            if previous.as_ref() != Some(alternative) {
+                let message = self
+                    .git
+                    .text(&["log", "-1", "--format=%B", &version.commit])?;
+                needs_review = match actor_of_commit(&message) {
+                    Some(actor) => actor.is_agent(),
+                    None => true,
+                };
+                previous = Some(alternative.clone());
+            }
+        }
+        Ok(needs_review)
     }
 
     /// The local task branch's item kind, when its definition parses and names the same id.
