@@ -141,10 +141,40 @@ struct HistoryBudget {
     until: Instant,
     commands: usize,
     bytes: usize,
+    /// Unit tests: a simulated per-command cost, so a small real repository can prove the
+    /// wall-clock budget at the measured Windows spawn rate without sleeping for it.
+    #[cfg(test)]
+    simulated: Duration,
 }
 
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
+
+/// Unit tests count budgeted Git spawns and can charge a simulated spawn cost, matching the
+/// measured 40–60 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see
+/// each other's fake clock.
+#[cfg(test)]
+thread_local! {
+    static TEST_HISTORY_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_HISTORY_COMMAND_COST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_history_commands() {
+    TEST_HISTORY_COMMANDS.with(|count| count.set(0));
+}
+#[cfg(test)]
+pub(crate) fn test_history_commands() -> usize {
+    TEST_HISTORY_COMMANDS.with(std::cell::Cell::get)
+}
+#[cfg(test)]
+pub(crate) fn set_test_history_command_cost(cost: Duration) {
+    TEST_HISTORY_COMMAND_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
+}
+#[cfg(test)]
+fn test_history_command_cost() -> Duration {
+    Duration::from_millis(TEST_HISTORY_COMMAND_COST_MS.with(std::cell::Cell::get))
+}
 
 /// Configuration that makes a repository untrusted for Work Items writes. It can run a program
 /// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
@@ -278,6 +308,17 @@ impl Git {
         if let Some(budget) = &self.history_budget {
             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+            #[cfg(test)]
+            {
+                TEST_HISTORY_COMMANDS.with(|count| count.set(count.get() + 1));
+                let cost = test_history_command_cost();
+                if !cost.is_zero() {
+                    budget.simulated += cost;
+                    if Instant::now() + budget.simulated >= budget.until {
+                        return Err(GitError::ReadLimited);
+                    }
+                }
+            }
             let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
             let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
             let output = bounded_history_output(&self.toplevel, args, cap, until)?;
@@ -313,6 +354,8 @@ impl Git {
             until,
             commands,
             bytes: 16 * HISTORY_COMMAND_BYTES,
+            #[cfg(test)]
+            simulated: Duration::ZERO,
         })));
         git
     }

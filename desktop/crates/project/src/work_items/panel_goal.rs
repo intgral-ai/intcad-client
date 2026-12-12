@@ -1038,6 +1038,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn goal_review_budget_covers_windows_command_startup_and_reports_history() {
+        let root = super::super::test_support::scratch_repo();
+        let git = Git::open(&root).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":25}));
+        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+        goal.links.push(super::super::Link {
+            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
+        });
+        let tree = git.tree_from(Some(&head), &[
+            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
+        ]).unwrap();
+        let tip = git.commit_object(&tree, &[head], "goal candidate").unwrap();
+        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+        let request = Request {
+            id: "review".into(), context: "ctx".into(), item: "goal".into(),
+            tip, actor: "alice".into(),
+        };
+
+        super::super::git::set_test_history_command_cost(Duration::from_millis(50));
+        super::super::git::reset_test_history_commands();
+        let result = review(&git.bounded_history(false), &request);
+        let commands = super::super::git::test_history_commands();
+        assert!(result.is_ok(), "50 ms per command: {:?}", result.err());
+        assert!(commands > 0, "no Git command was counted");
+
+        // The measured Windows spawn rate rises under antivirus scanning; the old 5 s window
+        // was already too short for a review of this size.
+        super::super::git::set_test_history_command_cost(Duration::from_millis(150));
+        assert!(review(&git.bounded_history(false), &request).is_ok(),
+            "{commands} commands at 150 ms each exceed the goal review's budget");
+
+        super::super::git::set_test_history_command_cost(Duration::from_secs(2));
+        let error = review(&git.bounded_history(false), &request).err().unwrap();
+        assert_eq!(error, "reading the project history took too long; try again");
+        super::super::git::set_test_history_command_cost(Duration::ZERO);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn goal_closure_admission_ignores_the_desktop_editors_own_local_artifacts() {
         let root = super::super::test_support::scratch_repo();
         std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
