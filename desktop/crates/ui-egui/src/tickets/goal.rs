@@ -446,6 +446,8 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         Goal(GoalPublicationJob),
         Delivery(DeliveryChangePublicationJob),
     }
+    let mut reply_is_write = false;
+    let mut reply_root: Option<std::path::PathBuf> = None;
     let admitted = {
         let state = &mut app.tickets;
         // Only here, on the native owner after observe() has checked the live
@@ -479,7 +481,11 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             Completion::DeliveryConfirm(completion) => match state.work_items.begin_delivery_change_publication(&host, completion) {
                 Ok(job) => Admitted::Delivery(job),
                 Err(result) => {
+                    // The admitted delivery publication ran; its failed rescan may resolve the
+                    // journal it left. The other replies in this match are reads.
+                    reply_is_write = true;
                     if let Some(root) = state.work_items_goal.checkout.clone() {
+                        reply_root = Some(root.clone());
                         record_delivery_publication(state, &result, &root);
                     }
                     Admitted::Reply(Outcome::DeliveryResult { result })
@@ -491,7 +497,15 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     match admitted {
         Admitted::Reply(outcome) => {
             app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
-            super::work_items_record::changed(app);
+            if reply_is_write {
+                if let Some(root) = reply_root {
+                    super::work_items_record::changed_for_root(app, &root);
+                } else {
+                    super::work_items_record::changed(app);
+                }
+            } else {
+                super::work_items_record::refresh(app);
+            }
         }
         Admitted::Goal(job) => {
             let root = job.root().to_owned();
@@ -521,15 +535,18 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
 fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
     let state = &mut app.tickets;
     let mut reload = None;
+    let mut publication_root: Option<std::path::PathBuf> = None;
     let outcome = match completion {
         Completion::Publish(result) => {
             let root = result.root().to_owned();
+            publication_root = Some(root.clone());
             let publication = state.work_items.complete_goal_publication(result);
             record_goal_publication(state, &request.item, &publication, &root);
             Outcome::Publication { publication }
         }
         Completion::DeliveryPublish(result) => {
             let root = result.root().to_owned();
+            publication_root = Some(root.clone());
             let result = state.work_items.complete_delivery_change_publication(result);
             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
                 && !paths.is_empty()
@@ -549,7 +566,11 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
         crate::tickets::queue_reload_paths(app, &root, paths);
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
-    super::work_items_record::changed(app);
+    if let Some(root) = publication_root {
+        super::work_items_record::changed_for_root(app, &root);
+    } else {
+        super::work_items_record::changed(app);
+    }
 }
 
 fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {

@@ -1706,6 +1706,7 @@ fn a_failed_optional_probe_still_offers_the_goal_view() {
     assert_eq!(detail["probeError"]["action"], "retry_read", "{detail}");
 }
 
+
 #[test]
 fn a_read_scan_does_not_create_private_state() {
     let mut host = Host::new("scan-no-state");
@@ -2256,7 +2257,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
+fn record_recovery_refusal_keeps_inspect_read_only_until_explicit_recovery() {
     let mut host = Host::new("recovery-inspect");
     let base = host.count();
     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
@@ -2297,11 +2298,15 @@ fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
     }
     assert_eq!(host.count(), base, "nothing is committed by the refused record");
 
-    // Inspect is the page's recovery action for this state: it resolves the journal and rereads
-    // the banner instead of failing because the banner list is empty.
+    // Inspect is a read. Only the explicit Recover route may resolve the journal.
     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
-    assert!(!journal_dir.join("recoverytest.json").exists(), "Inspect resolved the unfinished journal");
+    for _ in 0..2 { host.app.logic(&host.ctx); }
+    assert!(journal_dir.join("recoverytest.json").exists(), "a read-only Inspect resolved the unfinished journal");
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!journal_dir.join("recoverytest.json").exists(), "the explicit recovery did not resolve the journal");
     assert_eq!(host.count(), base, "recovery never makes a second commit");
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     let state = host.state();
     assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]), "the saved bytes are offered now: {state}");
     assert_eq!(host.git_text(&["status", "--porcelain", "--untracked-files=no"]), "M Box.sc",

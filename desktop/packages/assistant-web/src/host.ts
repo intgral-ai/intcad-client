@@ -869,6 +869,8 @@ export interface WorkItemsSnapshot {
     contributionsError?: WorkItemsError | null;
     deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
     historyTargets?: WorkItemsHistoryTargets;
+    /** A failed optional probe; the definition, pin and locations stay usable. */
+    probeError?: WorkItemsError | null;
     error: WorkItemsError | null;
   } | null;
   error: WorkItemsError | null;

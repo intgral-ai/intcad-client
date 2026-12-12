@@ -6,7 +6,7 @@
 //! read-only until the person clicks **Record now**; the record worker re-reads the list right
 //! before recording, so no path is accepted from the page or from an older refresh.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -193,12 +193,12 @@ pub struct State {
     pub wait: Option<RecoveryWait>,
     /// The signed-in Recover anyway action asked to run despite the writer.
     pub(crate) force_recovery: bool,
-    /// The first checkout scanned in this state. Only this project-open scan may resolve an
-    /// interrupted journal or an abandoned writer marker without an explicit Recover.
-    pub(crate) initial_root: Option<PathBuf>,
-    /// The page's next message is an explicit recovery request (its Recover/Inspect action), so
-    /// the scan that precedes that dispatch may resolve an interrupted journal.
-    pub(crate) admit_recovery: bool,
+    /// Every root with at least one design open in this window. A close/reopen is a new open.
+    pub(crate) open_roots: BTreeSet<PathBuf>,
+    /// Roots whose one automatic project-open recovery is still available.
+    pub(crate) project_open: BTreeSet<PathBuf>,
+    /// Roots whose admitted write or explicit recovery waits for the first real scan.
+    pub(crate) pending_recovery: BTreeSet<PathBuf>,
     /// The page's Recover action after an incomplete publication, running on a worker.
     pub recovering: Option<RecoveryRun>,
     /// The page's Inspect action, reading the reported blobs on a worker.
@@ -217,9 +217,13 @@ pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.restore_confirm = None;
     app.tickets.work_items_record.discard_confirm = None;
-    // The event that triggers this rescan is an admitted write or a project change, not a
-    // read retry. Its scan may resolve a journal or marker that write left behind.
-    app.tickets.work_items_record.admit_recovery = true;
+}
+
+/// A write that ran on `root` may have left a journal. Its first real rescan of that root may
+/// resolve it; a deferred scan or another root must not consume this admission.
+pub fn changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
+    changed(app);
+    app.tickets.work_items_record.pending_recovery.insert(root.to_owned());
 }
 
 /// Read the banner again for a read retry or panel refresh. This is not a write: pending
@@ -229,11 +233,30 @@ pub fn refresh(app: &mut SolveApp) {
     app.tickets.work_items_record.inspect = None;
 }
 
+/// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
+/// transient no-snapshot frame are not opens; closing every design of a root and opening it later
+/// is. Also drops stale write admissions when their root closes.
+fn sync_open_roots(app: &mut SolveApp) {
+    let roots: BTreeSet<PathBuf> = crate::documents::open_sessions(app).into_iter()
+        .filter_map(|session| session.path.as_deref())
+        .filter_map(|path| intcad_project::project::Project::locate(std::path::Path::new(path)))
+        .collect();
+    let state = &mut app.tickets.work_items_record;
+    let closed: Vec<PathBuf> = state.open_roots.difference(&roots).cloned().collect();
+    for root in closed {
+        state.project_open.remove(&root);
+        state.pending_recovery.remove(&root);
+    }
+    let opened: Vec<PathBuf> = roots.difference(&state.open_roots).cloned().collect();
+    for root in opened {
+        state.project_open.insert(root);
+    }
+    state.open_roots = roots;
+}
+
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
 pub fn tick(app: &mut SolveApp) {
-    // The explicit Recover/Inspect message admits the scan that precedes its dispatch. Take it
-    // here so a tick that cannot scan never leaves a stale admission for a later read retry.
-    let admit_recovery = std::mem::take(&mut app.tickets.work_items_record.admit_recovery);
+    sync_open_roots(app);
     poll_background(app);
     if app.tickets.work_items.snapshot().is_none() {
         clear(&mut app.tickets.work_items_record);
@@ -293,6 +316,10 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.deferred_since = None;
     app.tickets.work_items_record.wait = None;
     app.tickets.work_items_record.force_recovery = false;
+    // This is a real scan attempt: the automatic project-open admission is consumed even if the
+    // store cannot be opened. A write admission survives until a successful scan of its root.
+    let project_open = app.tickets.work_items_record.project_open.remove(root.as_path());
+    let pending_recovery = app.tickets.work_items_record.pending_recovery.contains(root.as_path());
     app.tickets.work_items_record.scanned = Some(key);
     // A read rescan keeps pending restore/discard decisions. They are cleared only when the
     // scan is invalidated by a write or a project change, and are revalidated below otherwise.
@@ -309,6 +336,8 @@ pub fn tick(app: &mut SolveApp) {
             return;
         }
     };
+    state.pending_recovery.remove(root.as_path());
+    let admitted = project_open || pending_recovery;
     let git = store.git();
     let (journals, journal_error) = match journal_exists(git) {
         Ok(found) => (found, None),
@@ -320,14 +349,8 @@ pub fn tick(app: &mut SolveApp) {
     if let Some(error) = journal_error.as_ref() {
         state.error = Some(error.clone());
     }
-    // Only the first scan for this checkout is a project open, which may resolve an interrupted
-    // journal. Later scans are reads: a journal or abandoned lock that appeared since the last
-    // scan waits for an explicit Recover. The page's own Recover/Inspect dispatch admits one scan.
-    let first_scan = state.initial_root.as_deref() != Some(root.as_path());
-    if first_scan {
-        state.initial_root = Some(root.clone());
-    }
-    let admitted = first_scan || admit_recovery;
+    // Only an automatic project open, an admitted write of this root, or an explicit recovery
+    // may resolve an interrupted journal. Read scans do not.
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
@@ -402,16 +425,25 @@ pub fn tick(app: &mut SolveApp) {
     state.manual.extend(recovery_directories(git));
     state.manual.sort();
     state.manual.dedup();
-    state.archives = recovery_archives(git).unwrap_or_default();
-    if state.restore_confirm.as_ref().is_some_and(|files| {
-        files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
-    }) {
-        state.restore_confirm = None;
-    }
-    if state.discard_confirm.as_ref().is_some_and(|confirm| {
-        !state.archives.iter().any(|archive| archive.action == confirm.action)
-    }) {
-        state.discard_confirm = None;
+    match recovery_archives(git) {
+        Ok(archives) => {
+            state.archives = archives;
+            if state.restore_confirm.as_ref().is_some_and(|files| {
+                files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+            }) {
+                state.restore_confirm = None;
+            }
+            if state.discard_confirm.as_ref().is_some_and(|confirm| {
+                !state.archives.iter().any(|archive| archive.action == confirm.action)
+            }) {
+                state.discard_confirm = None;
+            }
+        }
+        Err(error) => {
+            // An unread archive area is a read failure; it proves neither an empty list nor that
+            // a pending decision is stale, so keep both prompts and the last verified archives.
+            state.error.get_or_insert_with(|| PageError::of_action_read(&error));
+        }
     }
     state.paths = match try_unrecorded_changes(git) {
         Ok(paths) => paths,
@@ -483,8 +515,6 @@ fn clear(state: &mut State) {
     state.deferred_since = None;
     state.wait = None;
     state.force_recovery = false;
-    state.initial_root = None;
-    state.admit_recovery = false;
     state.paths.clear();
     state.manual.clear();
     state.archives.clear();
@@ -678,7 +708,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     } else {
         keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
-    changed(app);
+    changed_for_root(app, &root);
     tick(app);
     Ok(())
 }
@@ -729,9 +759,9 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
     });
     match spawned {
         Ok(_) => {
-            app.tickets.work_items_record.recovering = Some(RecoveryRun { root, result });
+            app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result });
             app.tickets.work_items_record.error = None;
-            changed(app);
+            changed_for_root(app, &root);
             Ok(())
         }
         Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
@@ -771,7 +801,7 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
             state.error = None;
             let (notice, _) = apply_recovery(state, outcomes);
             state.recovered = notice;
-            changed(app);
+            changed_for_root(app, &reply.root);
         }
         Err(error) => {
             // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
@@ -826,7 +856,7 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
     {
         app.tickets.work_items_record.force_recovery = true;
     }
-    changed(app);
+    changed_for_root(app, &root);
     tick(app);
     Ok(())
 }
@@ -904,7 +934,7 @@ fn poll_lock(app: &mut SolveApp) {
             if !paths.is_empty() {
                 crate::tickets::queue_reload_paths(app, &reply.root, paths);
             }
-            changed(app);
+            changed_for_root(app, &reply.root);
         }
         Err(error) => {
             if current.as_deref() == Some(reply.root.as_path()) {

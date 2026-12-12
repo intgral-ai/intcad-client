@@ -463,6 +463,10 @@ struct Detail {
     delivery_targets: Vec<DeliveryTarget>,
     #[serde(rename = "historyTargets")]
     history_targets: HistoryTargets,
+    /// A failed optional probe. The definition and its own reads stay usable; only this notice
+    /// is shown, so it must not be `error` (that means the definition could not be read).
+    #[serde(rename = "probeError")]
+    probe_error: Option<PageError>,
     error: Option<PageError>,
 }
 
@@ -2504,7 +2508,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
         events: Vec::new(),
         locations: locations(discovery), contributions: Vec::new(), contributions_pending: false,
-        contributions_error: None, delivery_targets: Vec::new(), error: None,
+        contributions_error: None, delivery_targets: Vec::new(), probe_error: None, error: None,
         history_targets: HistoryTargets::Idle,
     };
     if !discovery.divergent() && discovery.errors().is_empty()
@@ -2540,9 +2544,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
             match panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id) {
                 Ok(requirement) => view.volume_requirement = requirement,
                 Err(error) => {
-                    if view.error.is_none() {
-                        view.error = Some(PageError::of_work_items_read(&error));
-                    }
+                    view.probe_error.get_or_insert_with(|| PageError::of_work_items_read(&error));
                 }
             }
         }
@@ -2553,9 +2555,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                 // another worktree) is a true absence, not a failed read.
                 Err(super::WorkItemsError::Action(super::ActionError::Verification(_))) => {}
                 Err(error) => {
-                    if view.error.is_none() {
-                        view.error = Some(PageError::of_work_items_read(&error));
-                    }
+                    view.probe_error.get_or_insert_with(|| PageError::of_work_items_read(&error));
                 }
             }
         }
@@ -2572,9 +2572,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                     }).collect();
             }
             Err(error) => {
-                if view.error.is_none() {
-                    view.error = Some(PageError::of_git_read(&error));
-                }
+                view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
             }
         }
         match store.events_at(&discovery.id, &found.tip) {
@@ -2588,9 +2586,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                 view.events = events;
             }
             Err(error) => {
-                if view.error.is_none() {
-                    view.error = Some(PageError::of_store_read(&error));
-                }
+                view.probe_error.get_or_insert_with(|| PageError::of_store_read(&error));
             }
         }
     }
@@ -2715,6 +2711,7 @@ mod tests {
             history_targets: HistoryTargets::Ready {
                 branches: vec![branch("refs/heads/release", &"b".repeat(40))],
             },
+            probe_error: None,
             error: None,
         };
         let value = serde_json::to_value(&detail).unwrap();

@@ -1029,6 +1029,10 @@ impl PageError {
         Self::new(Situation::of_integration_read(error), error.to_string())
     }
 
+    pub fn of_action_read(error: &ActionError) -> Self {
+        Self::new(Situation::of_action_read(error), error.to_string())
+    }
+
     pub fn of_work_items_read(error: &WorkItemsError) -> Self {
         Self::new(Situation::of_work_items_read(error), error.to_string())
     }
@@ -1094,7 +1098,7 @@ impl Situation {
         }
     }
 
-    pub(crate) fn of_action_read(error: &ActionError) -> Self {
+    pub fn of_action_read(error: &ActionError) -> Self {
         match error {
             ActionError::Git(error) => Self::of_git_read(error),
             // A read does not partially publish the project's files.

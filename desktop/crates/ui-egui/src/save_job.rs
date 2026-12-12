@@ -561,9 +561,22 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
             }
         }
     };
-    let status = RecordStatus { root: reply.root, path: reply.path, view };
+    let may_have_written = matches!(
+        &reply.outcome,
+        intcad_project::work_items::RecordOutcome::Recorded { warning: Some(_), .. }
+            | intcad_project::work_items::RecordOutcome::NotRecorded {
+                situation: intcad_project::work_items::Situation::Incomplete
+                    | intcad_project::work_items::Situation::Interrupted,
+                ..
+            }
+    );
+    let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report(app, status);
     crate::tickets::work_items_record_changed(app);
+    if may_have_written {
+        // A record that ran and may have left a journal admits only its own root's rescan.
+        crate::tickets::work_items_record_changed_for_root(app, &reply.root);
+    }
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);
     }

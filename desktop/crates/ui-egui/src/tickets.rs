@@ -375,6 +375,12 @@ pub fn work_items_record_changed(app: &mut SolveApp) {
     work_items_record::changed(app);
 }
 
+/// Read the saved-changes banner again for one admitted write's checkout root.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
+    work_items_record::changed_for_root(app, root);
+}
+
 /// Read the saved-changes banner again for host tests without clearing pending decisions.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn work_items_record_refreshed(app: &mut SolveApp) {
@@ -2750,11 +2756,6 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return result;
     }
-    if kind == "ticket_work_items_record_inspect" {
-        // The banner's Recover/Inspect action is an explicit recovery request: its scan may
-        // resolve an unfinished journal before the read-only worker lists the saved bytes.
-        app.tickets.work_items_record.admit_recovery = true;
-    }
     observe_work_items(app);
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
@@ -2858,15 +2859,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             if !opening && result.is_err() {
                 // A failed publication may already have written its journal; rescan so the
                 // recovery banner appears without a manual Refresh.
-                work_items_record::changed(app);
+                if let Some(root) = root(app) {
+                    work_items_record::changed_for_root(app, &root);
+                }
             }
             if result.is_ok() && !opening
                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
             {
                 if let Some(root) = root(app) {
                     queue_reload_paths(app, &root, paths);
+                    work_items_record::changed_for_root(app, &root);
+                } else {
+                    work_items_record::changed(app);
                 }
-                work_items_record::changed(app);
             }
             result
         }
@@ -3062,7 +3067,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     if app.tickets.work_items.snapshot().is_none() {
                         app.tickets.seen = None;
                         refresh(app);
-                        work_items_record::changed(app);
+                        work_items_record::refresh(app);
                         true
                     } else if app.tickets.work_items.refresh(context) {
                         snapshot::dismiss(&mut app.tickets);

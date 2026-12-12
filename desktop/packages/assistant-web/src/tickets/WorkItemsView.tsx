@@ -373,6 +373,7 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
           </div>
         )}
         {error && <div className="mb-3"><ErrorNotice error={error} words={words} context={context} /></div>}
+        {detail?.probeError && <div className="mb-3"><ErrorNotice error={detail.probeError} words={words} context={context} /></div>}
         {(recordText || record?.status === 'notRecorded') && (
           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}

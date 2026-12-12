@@ -3072,8 +3072,14 @@ pub struct RestoreConflict {
 
 /// Every unresolved adoption archive in this repository's private recovery area.
 pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError> {
-    let directory = git.private("recovery")?;
-    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(Vec::new()) };
+    // A read must not create the private state directory. A missing archive area is empty; every
+    // other failure is a typed read error the page keeps visible.
+    let directory = git.private_read_path("recovery");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ActionError::Io(error.to_string())),
+    };
     let mut archives = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
