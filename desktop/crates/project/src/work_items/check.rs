@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use super::action::{self, ActionError};
 use super::format::{self, Event};
 use super::git::{Git, GitError};
+use super::kinds;
 
 /// One pinned model, assembly, material or resource path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -65,6 +66,10 @@ pub struct Check {
     pub inputs: Inputs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured: Option<f64>,
+    /// A measured outer envelope, per design axis, in millimetres. Absent on volume checks
+    /// and on records written before envelope measurement existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extents_mm: Option<[f64; 3]>,
     #[serde(default)]
     pub uncovered: Vec<String>,
     pub result: CheckResult,
@@ -72,6 +77,8 @@ pub struct Check {
 
 const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
 const VOLUME_ENGINE: &str = "bf8988db47105666e33d29a5fad32d4d95d857db";
+/// The outer-envelope check method: one self-contained box's axis-aligned bounding box.
+pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -345,6 +352,26 @@ fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -
     compute_volume(git, candidate, item, requirement, single_box_volume)
 }
 
+fn read_definition_at(
+    git: &Git, candidate: &str, id: &str,
+) -> Result<(format::Item, Vec<u8>), CheckError> {
+    let invalid = |message: &str| CheckError::Format(message.to_string());
+    let file = format::Item::path(id);
+    let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
+        return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
+    };
+    if !matches!(mode.as_str(), "100644" | "100755") {
+        return Err(invalid("the candidate definition must be a regular file"));
+    }
+    let bytes = read_object(git, &blob)?;
+    let definition = format::parse_item(&bytes)
+        .map_err(|error| CheckError::Format(error.to_string()))?;
+    if definition.id != id {
+        return Err(invalid("the candidate definition has a different item ID"));
+    }
+    Ok((definition, bytes))
+}
+
 fn compute_volume(
     git: &Git, candidate: &str, item: &str, requirement: &str, measure: fn(&[u8]) -> Result<f64, String>,
 ) -> Result<(Check, f64), CheckError> {
@@ -352,22 +379,7 @@ fn compute_volume(
     for id in [item, requirement] {
         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
     }
-    let read_definition = |id: &str| -> Result<(format::Item, Vec<u8>), CheckError> {
-        let file = format::Item::path(id);
-        let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
-            return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
-        };
-        if !matches!(mode.as_str(), "100644" | "100755") {
-            return Err(invalid("the candidate definition must be a regular file"));
-        }
-        let bytes = read_object(git, &blob)?;
-        let definition = format::parse_item(&bytes)
-            .map_err(|error| CheckError::Format(error.to_string()))?;
-        if definition.id != id {
-            return Err(invalid("the candidate definition has a different item ID"));
-        }
-        Ok((definition, bytes))
-    };
+    let read_definition = |id: &str| read_definition_at(git, candidate, id);
     let (task, _) = read_definition(item)?;
     if !task.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
         return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
@@ -393,10 +405,89 @@ fn compute_volume(
         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
     };
-    Ok((Check { inputs, measured, uncovered, result }, limit.max_mm3))
+    Ok((Check { inputs, measured, extents_mm: None, uncovered, result }, limit.max_mm3))
+}
+
+/// Measure the typed constraint a goal links to, at one exact candidate commit.
+///
+/// The app measures the pinned bytes here; a caller's reported value is never an input.
+/// `VolumeLimit` returns the existing volume computation unchanged, `Envelope` compares one
+/// box's axis-aligned extents on the design axes X, Y and Z, and `Manual` is uncovered.
+/// This function writes nothing.
+pub fn measure_constraint(
+    git: &Git, candidate: &str, goal: &str, requirement: &str,
+) -> Result<Check, CheckError> {
+    let invalid = |message: &str| CheckError::Format(message.to_string());
+    let candidate = exact_commit(git, candidate)?;
+    for id in [goal, requirement] {
+        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+    }
+    let (goal_definition, _) = read_definition_at(git, &candidate, goal)?;
+    if !goal_definition.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
+        return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
+    }
+    let (rule, rule_bytes) = read_definition_at(git, &candidate, requirement)?;
+    if rule.kind != "requirement" {
+        return Err(invalid("the named limit is not a requirement"));
+    }
+    // Decode the typed members from the original bytes after `parse_item` has vetted the
+    // definition. A generic JSON map may already have collapsed duplicate keys.
+    let spec = kinds::requirement(&rule_bytes)
+        .map_err(|error| CheckError::Format(error.to_string()))?;
+    match spec.constraint {
+        kinds::Constraint::VolumeLimit { .. } => {
+            let (check, _) = compute_volume(git, &candidate, goal, requirement, single_box_volume)?;
+            Ok(check)
+        }
+        kinds::Constraint::Envelope { path, max_mm } => {
+            measure_envelope(git, &candidate, requirement, &path, max_mm)
+        }
+        kinds::Constraint::Manual => {
+            let (_, requirements) = pin_inputs_at(git, &candidate, &[], &[requirement.into()])?;
+            Ok(Check {
+                inputs: Inputs {
+                    paths: Vec::new(),
+                    requirements,
+                    selection: Value::String("whole_design".into()),
+                    method: ENVELOPE_METHOD.into(),
+                    version: VOLUME_ENGINE.into(),
+                    units: "mm".into(),
+                },
+                measured: None,
+                extents_mm: None,
+                uncovered: vec!["no measurable constraint".into()],
+                result: CheckResult::Manual,
+            })
+        }
+    }
+}
+
+fn measure_envelope(
+    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3],
+) -> Result<Check, CheckError> {
+    let (paths, requirements) =
+        pin_inputs_at(git, candidate, &[path.to_string()], &[requirement.into()])?;
+    let inputs = Inputs {
+        paths,
+        requirements,
+        selection: Value::String("whole_design".into()),
+        method: ENVELOPE_METHOD.into(),
+        version: VOLUME_ENGINE.into(),
+        units: "mm".into(),
+    };
+    // The bounding box comes from the same `inspect.measure` reply as the volume.
+    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?) {
+        Ok(extents) => {
+            let pass = extents.iter().zip(&max_mm).all(|(extent, limit)| *extent <= *limit + 1e-6);
+            (Some(extents), if pass { CheckResult::Pass } else { CheckResult::Miss }, Vec::new())
+        }
+        Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
+    };
+    Ok(Check { inputs, measured: None, extents_mm, uncovered, result })
 }
 
 /// Read-only outcome. Only the matching recomputed variant returns a measurement.
+#[allow(clippy::large_enum_variant)] // `Check` is the public evidence record; indirection would change its API
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum VolumeVerification {
@@ -454,6 +545,7 @@ pub(super) fn verify_volume_at(
         return Ok(VolumeVerification::Stale { reasons });
     }
     if recorded.result != fresh.result || recorded.measured != fresh.measured || recorded.uncovered != fresh.uncovered
+        || recorded.extents_mm != fresh.extents_mm
         || stored.extra.get("max_mm3").and_then(Value::as_f64) != Some(limit)
     {
         return Ok(unverified("the stored result does not match the local Engine recomputation"));
@@ -512,6 +604,46 @@ fn require_single_box(doc: &solidcraft_engine::doc::Document) -> Result<(), Stri
 }
 
 fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
+    measure_box_reply(doc).map(|(volume, _)| volume)
+}
+
+fn single_box_envelope(bytes: &[u8]) -> Result<[f64; 3], String> {
+    let doc = solidcraft_io::read_design(bytes)
+        .map_err(|_| "the pinned blob is not a readable native design".to_string())?;
+    require_single_box(&doc)?;
+    measure_box_extents(doc)
+}
+
+fn measure_box_extents(doc: solidcraft_engine::doc::Document) -> Result<[f64; 3], String> {
+    let (_, bbox) = measure_box_reply(doc)?;
+    extents_from_bbox(bbox.as_ref()).ok_or_else(|| "bounding box unavailable".to_string())
+}
+
+/// The `bbox` member of one `inspect.measure` body as three positive finite extents.
+fn extents_from_bbox(bbox: Option<&Value>) -> Option<[f64; 3]> {
+    let bbox = bbox?;
+    let point = |key: &str| -> Option<[f64; 3]> {
+        let values = bbox.get(key)?.as_array()?;
+        if values.len() != 3 {
+            return None;
+        }
+        let axis = |index: usize| values.get(index)?.as_f64();
+        Some([axis(0)?, axis(1)?, axis(2)?])
+    };
+    let min = point("min")?;
+    let max = point("max")?;
+    let mut extents = [0.0; 3];
+    for (index, extent) in extents.iter_mut().enumerate() {
+        *extent = max[index] - min[index];
+        if !extent.is_finite() || *extent <= 0.0 {
+            return None;
+        }
+    }
+    Some(extents)
+}
+
+/// One `inspect.measure` reply: the pinned volume and the body's raw bounding box.
+fn measure_box_reply(doc: solidcraft_engine::doc::Document) -> Result<(f64, Option<Value>), String> {
     let mut session = solidcraft_engine::Session::opened(doc, None);
     if !session.model.param_errors.is_empty()
         || session.model.results.iter().any(|feature| feature.error.is_some() || feature.warning.is_some() || feature.stale || feature.skipped)
@@ -526,8 +658,9 @@ fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
     if body["closed"].as_bool() != Some(true) {
         return Err("the Engine body is not closed".into());
     }
-    body["volume_mm3"].as_f64().filter(|volume| volume.is_finite() && *volume > 0.0)
-        .ok_or_else(|| "the Engine did not return a positive finite volume".into())
+    let volume = body["volume_mm3"].as_f64().filter(|volume| volume.is_finite() && *volume > 0.0)
+        .ok_or_else(|| "the Engine did not return a positive finite volume".to_string())?;
+    Ok((volume, body.get("bbox").cloned()))
 }
 
 /// Whether a recorded check still applies to the current inputs. Matching inputs establish
@@ -851,6 +984,7 @@ mod tests {
 
     fn sketch_design() -> Vec<u8> {
         let mut design = solidcraft_engine::Session::default();
+        design.execute("sketch.create", &serde_json::json!({"plane": "XY"})).unwrap();
         design
             .execute("sketch.rectangle.two_point", &serde_json::json!({"p0": [0, 0], "p1": [20, 30]}))
             .unwrap();
@@ -1046,6 +1180,7 @@ mod tests {
             serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 0.0, 40.0]}),
             serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0]}),
             serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0, "40"]}),
+            serde_json::json!({"min": [0.0, 0.0, 0.0, 0.0], "max": [20.0, 30.0, 40.0, 0.0]}),
             serde_json::json!({"min": [-1.0e308, 0.0, 0.0], "max": [1.0e308, 30.0, 40.0]}),
         ] {
             assert_eq!(extents_from_bbox(Some(&bbox)), None, "{bbox}");

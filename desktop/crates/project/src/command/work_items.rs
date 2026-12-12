@@ -364,6 +364,7 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let check = work_items::Check {
         inputs,
         measured: p.get("measured").and_then(Value::as_f64),
+        extents_mm: None,
         uncovered: p
             .get("uncovered")
             .and_then(Value::as_array)

@@ -941,7 +941,7 @@ mod tests {
                         selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                         units: "mm3".into(),
                     },
-                    measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Pass,
+                    measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Pass,
                 },
             },
         }));
@@ -1023,7 +1023,7 @@ mod tests {
                 selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
                 units: "mm3".into(),
             },
-            measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Miss,
+            measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Miss,
         };
         let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
         event.extra.insert("check".into(), serde_json::json!(check));

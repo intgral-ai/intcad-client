@@ -3325,6 +3325,7 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     let check = work_items::Check {
         inputs: inputs.clone(),
         measured: Some(12.0),
+        extents_mm: None,
         uncovered: vec!["stress is not measured".into()],
         result: work_items::CheckResult::Pass,
     };
