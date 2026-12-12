@@ -325,6 +325,9 @@ pub(crate) struct FileTree {
     pub(crate) reload_kept: BTreeSet<String>,
     /// Designs the person explicitly closed, so absence is not mistaken for a failed reload.
     pub(crate) reload_closed: BTreeSet<String>,
+    /// Designs a pending-install reload closed itself; a later absence is a failed load, not a
+    /// person's explicit close.
+    pub(crate) reload_automatic: BTreeSet<String>,
     pub(crate) report: Option<Report>,
     /// A line under the tree: what just happened, or why something could not be done.
     pub(crate) notice: Option<(String, bool)>,
@@ -514,6 +517,7 @@ impl FileTree {
             reloads: VecDeque::new(),
             reload_kept: BTreeSet::new(),
             reload_closed: BTreeSet::new(),
+            reload_automatic: BTreeSet::new(),
             report: None,
             notice: None,
             notice_reveal: None,
@@ -1675,6 +1679,7 @@ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
     let text = path.to_string_lossy();
     // Reopening a design is the person's own reconciliation after a failed reload.
     app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, &text));
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, &text));
     if solidcraft_engine::io::is_design_path(&text) {
         match crate::documents::reuse_path(app, &text) {
             Ok(true) => {}
@@ -1803,6 +1808,7 @@ pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path) {
     };
     app.file_tree.reload_kept.retain(|path| !within(path));
     app.file_tree.reload_closed.retain(|path| !within(path));
+    app.file_tree.reload_automatic.retain(|path| !within(path));
     let removed_modal = matches!(app.file_tree.modal, Some(Modal::DiscardReload))
         && app.file_tree.reloads.front().is_some_and(|request| within(&request.path));
     app.file_tree.reloads.retain(|request| !within(&request.path));
@@ -1847,6 +1853,7 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
 pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
     app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
     app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
+    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
     app.file_tree.reload_closed.insert(path.to_string());
     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
         app.file_tree.modal = None;
@@ -1856,6 +1863,16 @@ pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
 /// Whether the person explicitly closed this design rather than losing it to a failed reload.
 pub(crate) fn reload_was_closed(app: &SolveApp, path: &str) -> bool {
     app.file_tree.reload_closed.iter().any(|closed| crate::documents::same_path(closed, path))
+}
+
+/// Whether this absence came from a reload that closed the tab itself, not the person.
+pub(crate) fn reload_was_automatic(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reload_automatic.iter().any(|automatic| crate::documents::same_path(automatic, path))
+}
+
+/// A failed automatic load: treat the closed marker as ours and allow the one reopen attempt.
+pub(crate) fn clear_automatic_close(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
 }
 
 /// The designs waiting for the reload question, for host tests.
@@ -1871,6 +1888,7 @@ pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
     }
     // Closing our own stale tab is not the person's explicit close.
     app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+    app.file_tree.reload_automatic.insert(path.to_string());
     app.file_tree.dismiss_path(path);
     app.file_tree.external.retain(|e| e.path != path);
     if Path::new(path).exists() {

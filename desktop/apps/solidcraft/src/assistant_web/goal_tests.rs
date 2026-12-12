@@ -855,13 +855,13 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
         "Save As overwrote the installed bytes after the reload failed");
     // One automatic retry is allowed, then the guard stays until the person reopens it.
     ui::tickets::tick(&mut goal.app);
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
+        "the failed reload did not make its one automatic reopen attempt");
     while !goal.app.file_load.idle() {
         goal.app.logic(&goal.ctx);
         assert!(Instant::now() < until, "the retrying load never ended");
         std::thread::yield_now();
     }
-    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
-        "the failed reload did not make its one automatic reopen attempt");
     ui::tickets::tick(&mut goal.app);
     goal.app.logic(&goal.ctx);
     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");

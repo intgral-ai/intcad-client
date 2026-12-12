@@ -1753,18 +1753,28 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections:
     let Some((_mode, _blob)) = git.tree_entry(head, MANIFEST)? else {
         return Ok(std::collections::BTreeSet::new());
     };
+    // Check the committed size before loading it: the manifest only decides which tracked JSON
+    // designs Record now may list, and an oversized one lists none without a blob read.
+    let spec = format!("{head}:{MANIFEST}");
+    let size_output = git.output(&["cat-file", "-s", &spec])?;
+    if !size_output.status.success() {
+        return Err(GitError::Repository(
+            "the committed project manifest size could not be read".into(),
+        ));
+    }
+    let size = String::from_utf8_lossy(&size_output.stdout).trim().parse::<usize>()
+        .map_err(|_| GitError::Repository("the committed project manifest size is not a number".into()))?;
+    if size > MAX_MANIFEST_BYTES {
+        eprintln!(
+            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {size} bytes is over the 1 MiB manifest limit"
+        );
+        return Ok(std::collections::BTreeSet::new());
+    }
     let Some(bytes) = git.blob(head, MANIFEST)? else {
         return Err(GitError::Repository(
             "the committed project manifest could not be read".into(),
         ));
     };
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        eprintln!(
-            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {} bytes is over the 1 MiB manifest limit",
-            bytes.len()
-        );
-        return Ok(std::collections::BTreeSet::new());
-    }
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(std::collections::BTreeSet::new());
     };

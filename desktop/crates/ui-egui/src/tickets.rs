@@ -1882,13 +1882,28 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
     // A tab the reload closed disappeared. If the person did not close it, try once to reopen
     // the installed file; a second failure keeps the guard and asks for an explicit reopen.
     for path in entry.paths.clone() {
-        if !entry.sessions.contains_key(&path)
-            || still_open.contains(&path)
-            || crate::file_tree::reload_kept(app, &path)
-            || crate::file_tree::reload_was_closed(app, &path)
-            || crate::file_tree::reload_queued(app, &path)
-            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
-            || !std::path::Path::new(&path).is_file()
+        let full = if std::path::Path::new(&path).is_absolute() {
+            path.clone()
+        } else {
+            root.join(&path).to_string_lossy().into_owned()
+        };
+        // Recovery supplies paths relative to the admitted checkout, while sessions are keyed
+        // by their absolute open path.
+        let admitted = entry.sessions.keys().any(|open| crate::documents::same_path(open, &full));
+        let explicitly_closed = crate::file_tree::reload_was_closed(app, &full)
+            && !crate::file_tree::reload_was_automatic(app, &full);
+        if explicitly_closed {
+            continue;
+        }
+        if crate::file_tree::reload_was_automatic(app, &full) {
+            crate::file_tree::clear_automatic_close(app, &full);
+        }
+        if !admitted
+            || still_open.iter().any(|open| crate::documents::same_path(open, &full))
+            || crate::file_tree::reload_kept(app, &full)
+            || crate::file_tree::reload_queued(app, &full)
+            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full))
+            || !std::path::Path::new(&full).is_file()
         {
             continue;
         }
@@ -1897,20 +1912,29 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
         }
         entry.attempted.insert(path.clone());
         app.set_status(crate::i18n::format("ui.work_items_reload_failed", &[]), true);
-        crate::file_load::begin(app, &path, false);
+        crate::file_load::begin(app, &full, false);
     }
 }
 
-/// Reload open designs whose files a checked-out delivery installed, for the checkout that
-/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
+/// Run the production pending-reload pump for the current checkout.
 #[cfg(not(target_arch = "wasm32"))]
-fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, paths: &[String]) {
-    let mut entry = PendingReload {
-        paths: paths.to_vec(),
-        sessions: BTreeMap::new(),
-        attempted: std::collections::BTreeSet::new(),
+fn pump_current_pending_reload(app: &mut SolveApp) {
+    let key = match root(app) {
+        Some(root) => canonical_root(&root),
+        // With no open design, a single pending checkout can still finish its one automatic
+        // reopen; several roots wait for an explicit choice to avoid opening another project.
+        None if app.tickets.pending_reloads.len() == 1 => {
+            app.tickets.pending_reloads.keys().next().cloned().expect("one pending root")
+        }
+        None => return,
     };
-    reload_after_delivery_entry(app, root, &mut entry);
+    if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+        reload_after_delivery_entry(app, &key, &mut entry);
+        if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+            current.attempted = entry.attempted;
+        }
+    }
+    settle_pending_reloads(app);
 }
 
 /// Whether every open design in `root` already reflects the installed bytes, or its person
@@ -1930,7 +1954,12 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
         })
         .collect();
     for (path, admitted_uid) in &entry.sessions {
-        if crate::file_tree::reload_kept(app, path) || crate::file_tree::reload_was_closed(app, path) {
+        if crate::file_tree::reload_kept(app, path) {
+            continue;
+        }
+        if crate::file_tree::reload_was_closed(app, path)
+            && !crate::file_tree::reload_was_automatic(app, path)
+        {
             continue;
         }
         match open.get(path) {
@@ -1964,8 +1993,18 @@ fn settle_pending_reloads(app: &mut SolveApp) {
 #[cfg(feature = "test-support")]
 pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
     if let Some(root) = root(app) {
-        queue_reload_paths(app, &root, paths.to_vec());
-        reload_after_delivery_for_root(app, &root, paths);
+        let key = canonical_root(&root);
+        if let Some(entry) = app.tickets.pending_reloads.get_mut(&key) {
+            // A repeated test call describes the same install, not a new admission.
+            for path in paths {
+                if !entry.paths.contains(path) {
+                    entry.paths.push(path.clone());
+                }
+            }
+        } else {
+            queue_reload_paths(app, &root, paths.to_vec());
+        }
+        pump_current_pending_reload(app);
     }
 }
 
@@ -2013,13 +2052,6 @@ pub fn test_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
     work_items_save_blocked(app, command, params)
-}
-
-/// Session, cached project, file-tree folder and pending reload roots, for host diagnostics.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-pub fn test_reload_diagnostic(app: &SolveApp) -> (Option<String>, Option<std::path::PathBuf>, Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-    (app.session.path.clone(), app.tickets.root.clone(), app.file_tree.root.clone(),
-        app.tickets.pending_reloads.keys().cloned().collect())
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -2095,16 +2127,7 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
 /// the agent asked for taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut SolveApp) {
-    if let Some(root) = root(app) {
-        let key = canonical_root(&root);
-        if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
-            reload_after_delivery_entry(app, &key, &mut entry);
-            if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
-                current.attempted = entry.attempted;
-            }
-        }
-    }
-    settle_pending_reloads(app);
+    pump_current_pending_reload(app);
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
         return; // Do not run legacy automation for the read-only Work Items view.
