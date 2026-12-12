@@ -8,9 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{PageError, WorkItems, store::InitPlan};
+use intcad_project::work_items::{PageError, StoreError, WorkItems, store::InitPlan};
 
 use crate::{SolveApp, ui_kit};
+use crate::i18n::{format as localize, tr};
 
 /// How far a confirmation attempt got before it failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +90,8 @@ pub struct Baseline {
     /// This form was opened as "Set Git name and email" and may never create a repository or
     /// commit project files, even when the preview finds pending files.
     pub identity_mode: bool,
+    // The refreshed preview cannot tell whether the failed action was an identity save.
+    attempted_identity: bool,
 }
 
 impl Baseline {
@@ -112,6 +115,7 @@ impl Baseline {
             identity_saved_pending: false,
             scroll_to_confirm_error: false,
             identity_mode: false,
+            attempted_identity: false,
         };
         baseline.reload();
         baseline
@@ -139,13 +143,23 @@ impl Baseline {
                 self.error = None;
             }
             Err(error) => {
-                self.git_missing = matches!(error, intcad_project::work_items::StoreError::GitMissing(_));
+                self.git_missing = matches!(error, StoreError::GitMissing(_));
                 // A failed preview is a read that wrote nothing; its typed situation never claims
                 // recovery, and the original text waits behind Technical details.
                 self.error = Some(PageError::of_store_read(&error));
                 self.preview_details_open = false;
             }
         }
+    }
+
+    fn git_missing_before_write(&mut self, error: &StoreError) -> PageError {
+        self.plan = None;
+        self.needs_identity = false;
+        self.git_missing = true;
+        self.preview_details_open = false;
+        let error = PageError::of_store_read(error);
+        self.error = Some(error.clone());
+        error
     }
 
     /// Whether the plan itself would create a repository or a baseline commit.
@@ -226,12 +240,16 @@ impl Baseline {
                 "a Git name and email must not contain control characters or line breaks",
             ));
         }
-        if self.identity_only() {
+        self.attempted_identity = self.identity_only();
+        if self.attempted_identity {
             if plan.create_repository {
                 return Err(intcad_project::work_items::PageError::refused(
                     intcad_project::work_items::RefusalReason::ProjectUnavailable,
                     "this project has no Git repository yet; set up version history first",
                 ));
+            }
+            if let Err(error @ StoreError::GitMissing(_)) = WorkItems::identity_available(&self.root) {
+                return Err(self.git_missing_before_write(&error));
             }
             // An identity save never reads HEAD or the current branch, so it works on a detached
             // HEAD. The normal and identity-only forms share this path.
@@ -282,6 +300,10 @@ impl Baseline {
             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
         )
         .map_err(|error| {
+            // This variant is produced by apply's initial plan revalidation, before any writes.
+            if matches!(error, StoreError::GitMissing(_)) {
+                return self.git_missing_before_write(&error);
+            }
             // The repository may now exist with no baseline; show its current state so a retry
             // works instead of repeating the stale preview.
             self.confirm_state = ConfirmState::MayHaveWritten;
@@ -305,6 +327,7 @@ impl Baseline {
         self.confirm_error = None;
         self.confirm_state = ConfirmState::None;
         self.check_outcome = CheckOutcome::NotRun;
+        self.preview_details_open = false;
         let applied = Applied { branch, commit, identity_saved: false };
         self.applied = Some(applied.clone());
         Ok(applied)
@@ -314,17 +337,22 @@ impl Baseline {
     /// writes again. The three outcomes are distinct: the write was found, the read succeeded and
     /// found no write, or the project still could not be read.
     fn check_again(&mut self) {
-        let identity_check = self.identity_mode || self.identity_only();
         self.reload();
         self.scroll_to_confirm_error = false;
         if self.error.is_some() {
             self.check_outcome = CheckOutcome::Unreadable;
             return;
         }
-        if identity_check {
+        if self.attempted_identity {
             self.confirm_error = None;
             self.confirm_state = ConfirmState::None;
-            if self.needs_identity {
+            if self.plan.as_ref().is_some_and(|plan| plan.create_repository) {
+                self.check_outcome = if self.identity_mode {
+                    CheckOutcome::NotFoundIdentity
+                } else {
+                    CheckOutcome::NotFoundBaseline
+                };
+            } else if self.needs_identity {
                 self.check_outcome = CheckOutcome::NotFoundIdentity;
             } else {
                 self.check_outcome = CheckOutcome::Found;
@@ -380,36 +408,156 @@ pub fn open_identity(app: &mut SolveApp, root: &Path) {
     app.new_project_baseline = Some(Baseline::new_identity(root));
 }
 
+#[derive(Clone, Copy)]
+enum ReadAction {
+    CheckWrite,
+    RefreshPreview,
+}
+
+impl ReadAction {
+    fn label(self) -> &'static str {
+        tr("ui.work_items_baseline_check_again")
+    }
+
+    fn handle(self) -> &'static str {
+        match self {
+            Self::CheckWrite => "dialog:check_again",
+            Self::RefreshPreview => "dialog:refresh_preview",
+        }
+    }
+}
+
+struct DialogStep {
+    // The footer slots are Confirm and Close. There is at most one in-body action.
+    primary: &'static str,
+    primary_enabled: bool,
+    cancel: &'static str,
+    read: Option<ReadAction>,
+    summary: Option<(&'static str, String)>,
+    next: Option<(&'static str, String)>,
+    name: &'static str,
+    email: &'static str,
+}
+
+/// Select the one instruction and all its controls from the same snapshot. An unresolved
+/// write owns the step, then missing Git, then the preview/branch, then field validation.
+fn dialog_step(baseline: &Baseline) -> DialogStep {
+    let unresolved = baseline.confirm_state != ConfirmState::None;
+    let identity_without_history = baseline.identity_mode
+        && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository);
+    let mut step = DialogStep {
+        primary: "",
+        primary_enabled: baseline.ready(),
+        cancel: tr("ui.close"),
+        read: None,
+        summary: None,
+        next: None,
+        name: tr("ui.work_items_baseline_name"),
+        email: tr("ui.work_items_baseline_email"),
+    };
+    if baseline.applied.is_none() && !identity_without_history
+        && (unresolved || baseline.has_work() || baseline.needs_identity)
+    {
+        let identity = if unresolved { baseline.attempted_identity } else { baseline.identity_only() };
+        step.primary = if identity {
+            tr("ui.work_items_baseline_identity_save")
+        } else {
+            tr("ui.work_items_baseline_confirm")
+        };
+        step.cancel = tr("ui.work_items_baseline_later");
+    }
+
+    if let Some(error) = baseline.confirm_error.as_ref().filter(|_| unresolved) {
+        let summary = if baseline.confirm_state == ConfirmState::AppliedUnread {
+            tr("ui.work_items_baseline_applied_unread_summary").to_owned()
+        } else {
+            error.localized(language_is_zh()).0
+        };
+        let key = if baseline.git_missing {
+            "ui.work_items_baseline_still_unreadable_git"
+        } else if baseline.check_outcome == CheckOutcome::Unreadable {
+            "ui.work_items_baseline_still_unreadable"
+        } else if baseline.confirm_state == ConfirmState::AppliedUnread {
+            "ui.work_items_baseline_applied_unread_next"
+        } else {
+            "ui.work_items_baseline_maybe_written_next"
+        };
+        let read = ReadAction::CheckWrite;
+        step.summary = Some(("baseline_confirm_error", summary));
+        step.next = Some(("baseline_confirm_error_next", localize(key, &[("check", read.label())])));
+        step.read = Some(read);
+    } else if baseline.git_missing {
+        step.summary = Some(("baseline_error", tr("ui.work_items_baseline_git_missing_summary").to_owned()));
+        step.next = Some(("baseline_install", localize("ui.work_items_baseline_install", &[("cancel", step.cancel)])));
+    } else if let Some(error) = &baseline.error {
+        step.summary = Some(("baseline_error", error.localized(language_is_zh()).0));
+        step.next = Some(("baseline_error_next", localize("ui.work_items_baseline_preview_next", &[("cancel", step.cancel)])));
+    } else if let Some(applied) = &baseline.applied {
+        let (key, label) = if applied.identity_saved {
+            ("baseline_identity_applied", "ui.work_items_baseline_identity_applied")
+        } else {
+            ("baseline_applied", "ui.work_items_baseline_applied")
+        };
+        step.summary = Some((key, tr(label).to_owned()));
+        step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
+    } else if identity_without_history {
+        step.summary = Some(("identity_needs_history", tr("ui.work_items_baseline_identity_needs_history").to_owned()));
+        step.next = Some(("baseline_next", localize("ui.work_items_baseline_set_up_history_next", &[("cancel", step.cancel)])));
+    } else {
+        let not_found = match baseline.check_outcome {
+            CheckOutcome::NotFoundBaseline => Some(if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
+                ("ui.work_items_baseline_project_files_not_saved", "ui.work_items_baseline_retry_project_files")
+            } else {
+                ("ui.work_items_baseline_history_not_created", "ui.work_items_baseline_not_found")
+            }),
+            CheckOutcome::NotFoundIdentity => Some(("ui.work_items_baseline_identity_not_saved", "ui.work_items_baseline_not_saved")),
+            _ => None,
+        };
+        if baseline.branch_required() {
+            let read = ReadAction::RefreshPreview;
+            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_checkout_branch", &[("check", read.label())])));
+            step.read = Some(read);
+        } else if baseline.needs_identity && !baseline.identity_valid() {
+            step.next = Some(("baseline_identity_fields_next", localize(
+                "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
+            )));
+        } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
+            step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
+            return step;
+        }
+        if let Some((summary, _)) = not_found {
+            step.summary = Some(("baseline_check_summary", tr(summary).to_owned()));
+        }
+    }
+    step
+}
+
 /// Draw the step when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut baseline) = app.new_project_baseline.take() else { return };
-    let applied = baseline.applied.is_some();
-    // While a write may have happened, keep the primary action on screen but disabled: it must
-    // not replay a stale plan, and the person can still see what would be offered once checked.
-    let unsettled = matches!(baseline.confirm_state, ConfirmState::MayHaveWritten | ConfirmState::AppliedUnread);
-    let actionable = unsettled
-        || if baseline.identity_mode {
-            baseline.needs_identity
-        } else {
-            baseline.has_work() || baseline.needs_identity
-        };
+    let step = dialog_step(&baseline);
     let title = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_title")
     } else {
         crate::i18n::tr("ui.work_items_baseline_title")
     };
-    let (ok, cancel) = if applied || !actionable {
-        ("", crate::i18n::tr("ui.close"))
-    } else if baseline.identity_only() || baseline.identity_mode {
-        (crate::i18n::tr("ui.work_items_baseline_identity_save"), crate::i18n::tr("ui.work_items_baseline_later"))
-    } else {
-        (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
-    };
+    let mut read = None;
     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
         .cards(2.0)
-        .actions(ok, cancel, None)
+        .actions(step.primary, step.cancel, None)
         .fields()
-        .show(ctx, baseline.ready(), |ui| draw(&mut baseline, ui, ok, cancel));
+        .show(ctx, step.primary_enabled, |ui| read = draw(&mut baseline, ui, &step));
+    if closed || action == ui_kit::Action::Cancel {
+        return;
+    }
+    match read {
+        Some(ReadAction::CheckWrite) => baseline.check_again(),
+        Some(ReadAction::RefreshPreview) => {
+            baseline.check_outcome = CheckOutcome::NotRun;
+            baseline.reload();
+        }
+        None => {}
+    }
     // A check found the write landed or found nothing written: the page's setup failure is no
     // longer current, so clear it through the existing public hand-off.
     if baseline.setup_success_pending {
@@ -422,10 +570,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         crate::save_job::after_identity(app);
         crate::tickets::work_items_record_changed(app);
     }
-    if closed || action == ui_kit::Action::Cancel {
-        return;
-    }
-    if action == ui_kit::Action::Ok && baseline.ready() {
+    if read.is_none() && action == ui_kit::Action::Ok && step.primary_enabled && baseline.ready() {
         match baseline.confirm() {
             Ok(applied) => {
                 if applied.identity_saved {
@@ -442,7 +587,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 crate::tickets::work_items_setup_changed(app, None);
             }
             Err(error) => {
-                baseline.confirm_error = Some(error.clone());
+                if baseline.confirm_state != ConfirmState::None {
+                    baseline.confirm_error = Some(error.clone());
+                }
                 baseline.confirm_details_open = false;
                 baseline.scroll_to_confirm_error = true;
                 match baseline.confirm_state {
@@ -453,7 +600,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     // banner and shows a disabled New Work Item instead of the pre-attempt view.
                     // An identity-only failure wrote no repository or baseline state.
                     ConfirmState::MayHaveWritten
-                        if !baseline.identity_mode && !baseline.identity_only() =>
+                        if !baseline.attempted_identity =>
                     {
                         crate::tickets::work_items_setup_changed(app, Some(error));
                     }
@@ -467,55 +614,56 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The preview body: what would be created, the exact files and exclusions, and the identity
 /// fields when Git has none.
-fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_label: &str) {
+fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option<ReadAction> {
     let intro = if baseline.identity_mode {
         crate::i18n::tr("ui.work_items_baseline_identity_intro")
     } else {
         crate::i18n::tr("ui.work_items_baseline_intro")
     };
     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
-    draw_preview_failure(baseline, ui, cancel_label);
-    draw_confirm_failure(baseline, ui, action_label);
-    if baseline.identity_mode
-        && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
-    {
-        let note = crate::i18n::tr("ui.work_items_baseline_identity_needs_history");
-        ui_kit::text(ui, note, ui_kit::Text::Report("identity_needs_history", true));
-    }
-    if baseline.branch_required() {
-        let check = crate::i18n::tr("ui.work_items_baseline_check_again");
-        let note = crate::i18n::format("ui.work_items_baseline_checkout_branch", &[("check", check)]);
-        failure_note(ui, &note, "baseline_checkout_branch_next");
-        let reread = ui_kit::button(ui, check, ui_kit::Button::Normal);
-        crate::scenario::publish_handle("dialog:refresh_preview", reread.rect.center());
-        if reread.clicked() {
-            baseline.reload();
+    if let Some((key, summary)) = &step.summary {
+        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, baseline.applied.is_none()));
+        if baseline.scroll_to_confirm_error {
+            response.scroll_to_me(Some(egui::Align::TOP));
+            baseline.scroll_to_confirm_error = false;
         }
+    }
+    if let Some((key, sentence)) = &step.next {
+        failure_note(ui, sentence, key);
+    }
+    let read = step.read.filter(|read| {
+        let button = ui_kit::button(ui, read.label(), ui_kit::Button::Normal);
+        crate::scenario::publish_handle(read.handle(), button.rect.center());
+        button.clicked()
+    });
+    if let Some(error) = &baseline.confirm_error {
+        let raw = match &baseline.error {
+            Some(preview) if preview.details() != error.details() => {
+                format!("{}\n\n{}", error.details(), preview.details())
+            }
+            _ => error.details().to_owned(),
+        };
+        draw_details(ui, &raw, "baseline_confirm_error", &mut baseline.confirm_details_open);
+    } else if let Some(error) = &baseline.error {
+        draw_details(ui, error.details(), "baseline_error", &mut baseline.preview_details_open);
+    } else if let Some(applied) = &baseline.applied
+        && !applied.identity_saved
+    {
+        let raw = format!("{}\n{}", applied.branch, applied.commit);
+        draw_details(ui, &raw, "baseline_applied", &mut baseline.preview_details_open);
     }
     // The identity fields come before the plan's file list: they are what Confirm needs, and a
     // window at 1024x720 must show them without scrolling past every baseline file.
-    if baseline.needs_identity {
+    if baseline.needs_identity && !step.primary.is_empty() {
         ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_identity"), ui_kit::Text::Note("baseline_identity"));
-        let name_label = crate::i18n::tr("ui.work_items_baseline_name");
-        ui_kit::row(ui, name_label, |ui| {
+        ui_kit::row(ui, step.name, |ui| {
             let _ = ui_kit::text_field(ui, &mut baseline.name, "");
         });
-        let email_label = crate::i18n::tr("ui.work_items_baseline_email");
-        ui_kit::row(ui, email_label, |ui| {
+        ui_kit::row(ui, step.email, |ui| {
             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
         });
-        // Once something is typed but the pair is not valid, the fields and the primary action
-        // are the next step. The sentence takes both field labels and the action label from the
-        // same place their controls take them.
-        if (!baseline.name.is_empty() || !baseline.email.is_empty()) && !baseline.identity_valid() {
-            let note = crate::i18n::format(
-                "ui.work_items_baseline_identity_fields_next",
-                &[("name", name_label), ("email", email_label), ("action", action_label)],
-            );
-            failure_note(ui, &note, "baseline_identity_fields_next");
-        }
     }
-    if !baseline.identity_mode
+    if !baseline.identity_mode && baseline.confirm_state == ConfirmState::None && baseline.applied.is_none()
         && let Some(plan) = &baseline.plan
     {
         let repository = if plan.create_repository {
@@ -536,147 +684,38 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_l
         ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit_label"), |ui| {
             ui_kit::text(ui, &baseline_line, ui_kit::Text::Note("baseline_commit"));
         });
-        if let Some(target) = &plan.target_ref {
-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_target"), |ui| {
-                ui_kit::text(ui, target, ui_kit::Text::MonoNote("baseline_target"));
-            });
-        }
         if plan.create_baseline {
             ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_files"), ui_kit::Text::Heading("baseline_files"));
             if plan.baseline_files.is_empty() {
                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_no_files"), ui_kit::Text::Note("baseline_no_files"));
             }
-            for (path, file) in &plan.baseline_files {
-                let digests = match &file.old_sha256 {
-                    Some(old) => format!("{old} -> {}", file.sha256),
-                    None => file.sha256.clone(),
-                };
-                let line = format!("{path}  {digests}  {}", file.mode);
-                ui_kit::text(ui, &line, ui_kit::Text::MonoNote("baseline_file"));
+            for path in plan.baseline_files.keys() {
+                ui_kit::text(ui, path, ui_kit::Text::MonoNote("baseline_file"));
             }
             if !plan.pending.is_empty() {
                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_pending"), ui_kit::Text::Heading("baseline_pending"));
                 for entry in &plan.pending {
-                    ui_kit::text(ui, entry, ui_kit::Text::MonoNote("baseline_pending_entry"));
+                    let path = entry.get(3..).unwrap_or(entry);
+                    ui_kit::text(ui, path, ui_kit::Text::MonoNote("baseline_pending_entry"));
                 }
             }
             ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_exclusions"), ui_kit::Text::Heading("baseline_exclusions"));
-            for exclusion in &plan.exclusions {
-                ui_kit::text(ui, exclusion, ui_kit::Text::Note("baseline_exclusion"));
-            }
+            ui_kit::text(ui, tr("ui.work_items_baseline_exclusions_note"), ui_kit::Text::Note("baseline_exclusion"));
+            let mut technical = Vec::new();
+            technical.extend(plan.target_ref.iter().cloned());
+            technical.extend(plan.baseline_files.iter().map(|(path, file)| {
+                let digest = match &file.old_sha256 {
+                    Some(old) => format!("{old} -> {}", file.sha256),
+                    None => file.sha256.clone(),
+                };
+                format!("{path}  {digest}  {}", file.mode)
+            }));
+            technical.extend(plan.pending.iter().cloned());
+            technical.extend(plan.exclusions.iter().cloned());
+            draw_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
         }
     }
-    if let Some(applied) = &baseline.applied {
-        if applied.identity_saved {
-            ui_kit::text(
-                ui,
-                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
-                ui_kit::Text::Report("baseline_identity_applied", false),
-            );
-        } else {
-            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
-                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
-            });
-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
-                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
-            });
-        }
-    }
-}
-
-/// The preview failure: the typed summary, the dedicated Git guidance when Git is missing, and a
-/// next step that names the actual cancel control for this state. The original probe is folded.
-/// A confirmation failure owns the next step, so this only shows the preview summary then.
-fn draw_preview_failure(baseline: &mut Baseline, ui: &mut egui::Ui, cancel_label: &str) {
-    let Some(error) = baseline.error.clone() else { return };
-    let (typed_summary, _) = error.localized(language_is_zh());
-    // A missing Git executable is a known cause: do not show the generic read-failure summary
-    // that `of_store_read` gives this store error.
-    let summary = if baseline.git_missing {
-        crate::i18n::tr("ui.work_items_baseline_git_missing_summary").to_owned()
-    } else {
-        typed_summary
-    };
-    ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_error", true));
-    if baseline.confirm_error.is_some() {
-        // One next-step sentence at a time: the confirmation failure below owns it.
-        draw_details(ui, &error, "baseline_error", &mut baseline.preview_details_open);
-        return;
-    }
-    if baseline.git_missing {
-        let install = crate::i18n::format("ui.work_items_baseline_install", &[("cancel", cancel_label)]);
-        ui_kit::text(ui, &install, ui_kit::Text::Report("baseline_install", true));
-    } else {
-        let next = crate::i18n::format("ui.work_items_baseline_preview_next", &[("cancel", cancel_label)]);
-        failure_note(ui, &next, "baseline_error_next");
-    }
-    draw_details(ui, &error, "baseline_error", &mut baseline.preview_details_open);
-}
-
-/// The confirmation failure: what is known and what to do next. Every next step is formatted
-/// with the labels of the controls this state actually shows: Check again, the primary action,
-/// or the cancel action. The original text stays folded.
-fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str) {
-    let check_label = crate::i18n::tr("ui.work_items_baseline_check_again");
-    if let Some(error) = baseline.confirm_error.clone() {
-        // `show` calls `confirm()` only when `ready()` is true, so a stored confirmation error
-        // can only be a write-uncertain attempt. Pre-write refusals never reach this function.
-        let state = match baseline.confirm_state {
-            ConfirmState::MayHaveWritten => ConfirmState::MayHaveWritten,
-            ConfirmState::AppliedUnread => ConfirmState::AppliedUnread,
-            ConfirmState::None => return,
-        };
-        let (typed_summary, _) = error.localized(language_is_zh());
-        let summary = match state {
-            ConfirmState::AppliedUnread => crate::i18n::tr("ui.work_items_baseline_applied_unread_summary").to_owned(),
-            _ => typed_summary,
-        };
-        // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom of
-        // a long baseline list is out of view, and a person who pressed Confirm must see why
-        // nothing happened. A fresh failure scrolls this first line into view.
-        let response = ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_confirm_error", true));
-        if baseline.scroll_to_confirm_error {
-            response.scroll_to_me(Some(egui::Align::TOP));
-            baseline.scroll_to_confirm_error = false;
-        }
-        let next = if baseline.check_outcome == CheckOutcome::Unreadable {
-            if baseline.git_missing {
-                crate::i18n::format("ui.work_items_baseline_still_unreadable_git", &[("check", check_label)])
-            } else {
-                crate::i18n::format("ui.work_items_baseline_still_unreadable", &[("check", check_label)])
-            }
-        } else {
-            match state {
-                ConfirmState::AppliedUnread => {
-                    crate::i18n::format("ui.work_items_baseline_applied_unread_next", &[("check", check_label)])
-                }
-                _ => crate::i18n::format("ui.work_items_baseline_maybe_written_next", &[("check", check_label)]),
-            }
-        };
-        failure_note(ui, &next, "baseline_confirm_error_next");
-        // A write may have happened. This reads the project again and moves to a distinct
-        // outcome when it can; it never writes.
-        let retry = ui_kit::button(ui, check_label, ui_kit::Button::Normal);
-        crate::scenario::publish_handle("dialog:check_again", retry.rect.center());
-        if retry.clicked() {
-            baseline.check_again();
-        }
-        draw_details(ui, &error, "baseline_confirm_error", &mut baseline.confirm_details_open);
-    } else if !action_label.is_empty() {
-        let note = match baseline.check_outcome {
-            CheckOutcome::NotFoundBaseline => {
-                Some(crate::i18n::format("ui.work_items_baseline_not_found", &[("action", action_label)]))
-            }
-            CheckOutcome::NotFoundIdentity => {
-                Some(crate::i18n::format("ui.work_items_baseline_not_saved", &[("action", action_label)]))
-            }
-            _ => None,
-        };
-        if let Some(note) = note {
-            failure_note(ui, &note, "baseline_check_result");
-        }
-    }
+    read
 }
 
 fn language_is_zh() -> bool {
@@ -696,7 +735,7 @@ fn failure_note(ui: &mut egui::Ui, text: &str, key: &str) {
 /// The folded Technical details control: its label is the only text while folded, opening it
 /// shows the original text in a selectable read-only field, and Copy puts exactly that text on
 /// the clipboard. Enter and Space work the disclosure and the Copy action like a pointer.
-fn draw_details(ui: &mut egui::Ui, error: &PageError, key: &'static str, open: &mut bool) {
+fn draw_details(ui: &mut egui::Ui, raw: &str, key: &'static str, open: &mut bool) {
     let toggle = ui_kit::disclosure_label_button(ui, crate::i18n::tr("ui.work_items_technical_details"), *open);
     crate::scenario::publish_handle(&format!("dialog:details:{key}"), toggle.rect.center());
     if toggle.clicked() {
@@ -711,7 +750,7 @@ fn draw_details(ui: &mut egui::Ui, error: &PageError, key: &'static str, open: &
         .max_height(t.control_height * 5.0)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let mut text = ReadOnlyText::new(error.details());
+            let mut text = ReadOnlyText::new(raw);
             let response = ui.add(
                 egui::TextEdit::multiline(&mut text)
                     .id(egui::Id::new(("baseline_details_text", key)))
@@ -728,7 +767,7 @@ fn draw_details(ui: &mut egui::Ui, error: &PageError, key: &'static str, open: &
     let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_technical_copy"), ui_kit::Button::Normal);
     crate::scenario::publish_handle(&format!("dialog:copy:{key}"), copy.rect.center());
     if copy.clicked() {
-        ui.ctx().copy_text(error.details().to_owned());
+        ui.ctx().copy_text(raw.to_owned());
     }
 }
 
