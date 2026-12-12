@@ -624,13 +624,10 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
         return Err(PageError::refused(RefusalReason::CheckoutChanged, "the failed save belongs to another open design"));
     }
     match &status.view {
-        RecordStateView::NotRecorded { retryable: true, identity: true, .. } => {
+        RecordStateView::NotRecorded { identity: true, .. } => {
             return Err(PageError::new(Situation::Identity, "the failed save needs Git name and email; use Set Git name and email"));
         }
         RecordStateView::NotRecorded { retryable: true, .. } => {}
-        RecordStateView::NotRecorded { retryable: false, identity: true, .. } => {
-            return Err(PageError::new(Situation::Identity, "the failed save needs Git name and email; use Set Git name and email"));
-        }
         RecordStateView::NotRecorded { retryable: false, .. } => {
             return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
         }

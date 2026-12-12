@@ -8,13 +8,12 @@ export type ErrorRetry = { label?: string; run: () => void };
 /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
  * its read. The record Retry route is never reachable from a read-only notice. */
 const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
-  const message = (next: Parameters<typeof post>[0]) => ({ label: undefined, run: () => post(next) });
   switch (action) {
     case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
     case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
     case 'retry_read': return retry === null ? null
       : retry ? { label: retry.label ?? words.workItemsRetryRead, run: retry.run }
-      : { label: words.workItemsRetryRead, run: message({ type: 'ticket_work_items_refresh', context }).run };
+      : { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_refresh', context }) };
     case 'refresh': return { label: words.workItemsRefresh, run: () => post({ type: 'ticket_work_items_refresh', context }) };
     case 'record_now': return { label: words.workItemsRecordNow, run: () => post({ type: 'ticket_work_items_record_now', context }) };
     case 'sign_in': return { label: words.workItemsRecordSignIn, run: () => post({ type: 'ticket_work_items_sign_in' }) };
