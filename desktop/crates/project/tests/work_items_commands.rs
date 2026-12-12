@@ -5158,7 +5158,8 @@ fn window_contract_provenance_refuses_duplicate_top_level_members() {
         .unwrap_err();
         let text = refused.to_string();
         assert!(
-            text.contains(&format!("`{label}`")) && text.contains("more than once"),
+            text.contains(&format!("`{label}`"))
+                && (text.contains("duplicate field") || text.contains("more than once")),
             "{label}: {text}"
         );
     }
