@@ -199,6 +199,10 @@ pub enum RecordOutcome {
     NotRecorded {
         /// A person-readable explanation, including any other changed paths.
         reason: String,
+        /// The ref advanced, but a later read could not verify the result. This is a
+        /// may-have-written outcome, not a refusal before writing.
+        #[serde(default)]
+        published: bool,
         /// The typed situation the page renders with the reason.
         #[serde(default)]
         situation: super::Situation,
@@ -1880,6 +1884,7 @@ fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
 fn not_recorded_situation(reason: impl Into<String>, situation: super::Situation, retryable: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: reason.into(),
+        published: false,
         situation,
         retryable,
         identity: false,
@@ -1889,6 +1894,7 @@ fn not_recorded_situation(reason: impl Into<String>, situation: super::Situation
 fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: reason.into(),
+        published: false,
         situation: super::Situation::NotRecorded,
         retryable,
         identity,
@@ -1898,6 +1904,7 @@ fn not_recorded_flag(reason: impl Into<String>, retryable: bool, identity: bool)
 fn not_recorded_error(error: &ActionError, retryable: bool) -> RecordOutcome {
     RecordOutcome::NotRecorded {
         reason: error.to_string(),
+        published: false,
         situation: super::PageError::of_record(error).situation(),
         retryable,
         identity: error.is_identity(),
@@ -2018,6 +2025,7 @@ fn record_adoption(
     if let Err(error) = git.require_identity() {
         return RecordOutcome::NotRecorded {
             reason: error.to_string(),
+            published: false,
             situation: super::PageError::of_record(&super::ActionError::Git(error)).situation(),
             retryable: false,
             identity: true,
@@ -2397,7 +2405,11 @@ fn record_adoption(
             }
             // Once the ref advanced, only `recover` can resolve the journal; a fresh retry
             // would just hit the unfinished-action refusal.
-            not_recorded_error(&error, false)
+            let mut outcome = not_recorded_error(&error, false);
+            if let RecordOutcome::NotRecorded { published, .. } = &mut outcome {
+                *published = true;
+            }
+            outcome
         }
     }
 }

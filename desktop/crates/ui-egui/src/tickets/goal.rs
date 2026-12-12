@@ -446,8 +446,6 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
         Goal(GoalPublicationJob),
         Delivery(DeliveryChangePublicationJob),
     }
-    let mut reply_is_write = false;
-    let mut reply_root: Option<std::path::PathBuf> = None;
     let admitted = {
         let state = &mut app.tickets;
         // Only here, on the native owner after observe() has checked the live
@@ -481,11 +479,10 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
             Completion::DeliveryConfirm(completion) => match state.work_items.begin_delivery_change_publication(&host, completion) {
                 Ok(job) => Admitted::Delivery(job),
                 Err(result) => {
-                    // The admitted delivery publication ran; its failed rescan may resolve the
-                    // journal it left. The other replies in this match are reads.
-                    reply_is_write = true;
+                    // The publication job was never started by this branch. A refused
+                    // confirmation is a read; only the later `DeliveryPublish` result admits
+                    // recovery for its root.
                     if let Some(root) = state.work_items_goal.checkout.clone() {
-                        reply_root = Some(root.clone());
                         record_delivery_publication(state, &result, &root);
                     }
                     Admitted::Reply(Outcome::DeliveryResult { result })
@@ -497,15 +494,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     match admitted {
         Admitted::Reply(outcome) => {
             app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
-            if reply_is_write {
-                if let Some(root) = reply_root {
-                    super::work_items_record::changed_for_root(app, &root);
-                } else {
-                    super::work_items_record::changed(app);
-                }
-            } else {
-                super::work_items_record::refresh(app);
-            }
+            super::work_items_record::refresh(app);
         }
         Admitted::Goal(job) => {
             let root = job.root().to_owned();

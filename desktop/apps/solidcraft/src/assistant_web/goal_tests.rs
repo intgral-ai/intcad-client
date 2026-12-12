@@ -3643,9 +3643,9 @@ fn refused_delivery_confirm_is_a_read_for_the_saved_changes_banner() {
     goal_pending_decisions(&mut goal, "refuseddelivery");
     goal_adoption_journal(&mut goal, "refuseddeliveryjournal", b"journal design\n");
     let journal = goal.root.join(".git/intcad-work-items/journal/refuseddeliveryjournal.json");
-    goal.app.account = ui::account::State::default();
-    let error = goal.send(confirm).unwrap_err();
-    assert!(error.contains("sign in"), "{error}");
+    let mut refused = confirm;
+    refused["comparison"] = json!("no-such-comparison");
+    let _ = goal.send(refused);
     for _ in 0..4 {
         goal.web.logic(&mut goal.app, &goal.ctx);
         goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);

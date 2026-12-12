@@ -417,6 +417,10 @@ pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
     app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
         action: action.into(), paths: vec!["Box.sc".into()],
     });
+    if let Some(root) = root(app) {
+        app.tickets.work_items_record.restore_confirm_root = Some(root.clone());
+        app.tickets.work_items_record.discard_confirm_root = Some(root);
+    }
 }
 
 /// The tracked saved modifications the last banner scan listed, for host tests.
@@ -475,6 +479,8 @@ pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
 pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
     contribution::account_changed(&mut app.tickets);
+    // A write admission earned by one account must not resolve a journal under another.
+    app.tickets.work_items_record.pending_recovery.clear();
     crate::save_job::clear_record_state(app);
 }
 
@@ -2834,6 +2840,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let response_current = app.tickets.work_items.comparison_matches(context, (!opening).then_some(id));
             let mut failure = None;
             let mut blocked_error = None;
+            let mut delivery_write_started = false;
             let result = if let Some(blocker) = blocked {
                 let details = blocker.details().to_string();
                 blocked_error = Some(blocker);
@@ -2847,15 +2854,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         Ok(()) => Ok(()),
                         Err(error) => {
                             let details = error.details().to_string();
-                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false, may_have_written: false });
                             Err(details)
                         }
                     }
                 } else {
                     match panel.confirm_delivery_failure(host, context, id, field("targetTip"), field("tree")) {
-                        Ok(()) => Ok(()),
+                        Ok(()) => {
+                            delivery_write_started = true;
+                            Ok(())
+                        }
                         Err(refused) => {
                             let details = refused.error.details().to_string();
+                            delivery_write_started = refused.may_have_written;
                             failure = Some(refused);
                             Err(details)
                         }
@@ -2876,10 +2887,14 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 }
             }
             if !opening && result.is_err() {
-                // A failed publication may already have written its journal; rescan so the
-                // recovery banner appears without a manual Refresh.
+                // Only a publication that actually started can have left a journal. A request
+                // refused before that point is a read: keep decisions and admit nothing.
                 if let Some(root) = root(app) {
-                    work_items_record::changed_for_root(app, &root);
+                    if delivery_write_started {
+                        work_items_record::changed_for_root(app, &root);
+                    } else {
+                        work_items_record::refresh(app);
+                    }
                 }
             }
             if result.is_ok() && !opening
@@ -2959,7 +2974,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         Ok(()) => Ok(()),
                         Err(error) => {
                             let details = error.details().to_string();
-                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false });
+                            failure = Some(intcad_project::work_items::panel::ComparisonFailure { error, identity: false, may_have_written: false });
                             Err(details)
                         }
                     },

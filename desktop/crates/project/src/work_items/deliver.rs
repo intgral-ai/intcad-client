@@ -150,12 +150,35 @@ pub fn deliver(
     deliver_with_review(root, confirm, actor, decision, None)
 }
 
-pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
-    deliver_with_review(root, confirm, actor, "approved", Some(shown))
+/// A refused delivery together with the one typed fact the caller needs: did the
+/// publication step start? A request refused before that point wrote nothing.
+pub struct DeliveryAttemptError {
+    pub error: DeliveryError,
+    pub may_have_written: bool,
+}
+
+impl From<DeliveryError> for DeliveryAttemptError {
+    fn from(error: DeliveryError) -> Self {
+        Self { error, may_have_written: false }
+    }
+}
+
+pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryAttemptError> {
+    let mut may_have_written = false;
+    deliver_with_review_tracked(root, confirm, actor, "approved", Some(shown), &mut may_have_written)
+        .map_err(|error| DeliveryAttemptError { error, may_have_written })
 }
 
 fn deliver_with_review(
     root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
+) -> Result<Delivery, DeliveryError> {
+    let mut may_have_written = false;
+    deliver_with_review_tracked(root, confirm, actor, decision, shown, &mut may_have_written)
+}
+
+fn deliver_with_review_tracked(
+    root: &Path, confirm: &Confirm, actor: &str, decision: &str, shown: Option<&FrozenReview>,
+    may_have_written: &mut bool,
 ) -> Result<Delivery, DeliveryError> {
     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
     if decision != "approved" {
@@ -263,6 +286,7 @@ fn deliver_with_review(
     // The publication outcome is sampled under the writer lock: a checked-out target is
     // installed through the journal and reports its actual write set; an unchecked target is
     // one expected-old ref update transaction with the source and candidate checks.
+    *may_have_written = true;
     let publication = super::action::publish_target_outcome(
         &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
         &[

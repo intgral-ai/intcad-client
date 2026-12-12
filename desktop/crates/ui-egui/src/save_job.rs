@@ -461,12 +461,14 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
         RecordTask::Resnapshot(path) => match snapshot_saved(&path) {
             Ok(Some(snapshot)) => run_snapshot(&snapshot),
             Ok(None) => RecordOutcome::NotRecorded {
+                published: false,
                 reason: "the saved design is not in a usable Work Items repository".into(),
                 situation: intcad_project::work_items::Situation::ProjectUnusable,
                 retryable: false,
                 identity: false,
             },
             Err(error) => RecordOutcome::NotRecorded {
+                published: false,
                 reason: error.to_string(),
                 situation: intcad_project::work_items::PageError::of_action(&error).situation(),
                 retryable: true,
@@ -487,6 +489,7 @@ fn run_record_task(task: RecordTask, generation: u64) -> RecordReply {
                 }
             }
             Err(error) => RecordOutcome::NotRecorded {
+                published: false,
                 reason: error.to_string(),
                 situation: intcad_project::work_items::PageError::of_git(&error).situation(),
                 retryable: true,
@@ -505,6 +508,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
     let Ok(git) = Git::open(&snapshot.root) else {
         return RecordOutcome::NotRecorded {
+            published: false,
             reason: "the saved design belongs to a checkout that is no longer readable".into(),
             situation: intcad_project::work_items::Situation::ProjectUnusable,
             retryable: false,
@@ -529,6 +533,7 @@ fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_
         Ok(Some(_)) => RecordOutcome::Superseded,
         Ok(None) => outcome,
         Err(error) => RecordOutcome::NotRecorded {
+            published: false,
             reason: error.to_string(),
             situation: intcad_project::work_items::PageError::of_action(&error).situation(),
             retryable: true,
@@ -552,7 +557,7 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
         }
         intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
         intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
-        intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity } => {
+        intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity, .. } => {
             RecordStateView::NotRecorded {
                 reason: reason.clone(),
                 situation: *situation,
@@ -564,6 +569,7 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
     let may_have_written = matches!(
         &reply.outcome,
         intcad_project::work_items::RecordOutcome::Recorded { warning: Some(_), .. }
+            | intcad_project::work_items::RecordOutcome::NotRecorded { published: true, .. }
             | intcad_project::work_items::RecordOutcome::NotRecorded {
                 situation: intcad_project::work_items::Situation::Incomplete
                     | intcad_project::work_items::Situation::Interrupted,
@@ -912,6 +918,7 @@ mod tests {
     fn a_not_recorded_identity_flag_comes_from_the_outcome_and_arms_the_retry() {
         let mut h = crate::scenario::Harness::new();
         super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::NotRecorded {
+            published: false,
             reason: "Git has no author identity: configure user.name and user.email".into(),
             situation: intcad_project::work_items::Situation::Identity,
             retryable: false,

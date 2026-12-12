@@ -560,7 +560,10 @@ impl Comparison {
         // returns to its previous OID. Do not rebase or retry the old approval.
         self.delivery_blocked = true;
         self.delivery = Some(deliver::deliver_panel(root, &confirm, &shown, actor)
-            .map_err(super::panel::ComparisonFailure::from_delivery)?);
+            .map_err(|failure| super::panel::ComparisonFailure {
+                may_have_written: failure.may_have_written,
+                ..super::panel::ComparisonFailure::from_delivery(failure.error)
+            })?);
         Ok(())
     }
 

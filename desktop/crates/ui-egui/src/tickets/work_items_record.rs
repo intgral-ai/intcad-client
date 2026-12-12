@@ -175,8 +175,12 @@ pub struct State {
     pub archives: Vec<RecoveryArchive>,
     /// A differing current file waiting for the person's explicit replacement confirmation.
     pub restore_confirm: Option<Vec<RestoreConflict>>,
+    /// The root the restore decision belongs to.
+    pub(crate) restore_confirm_root: Option<PathBuf>,
     /// An unfinished delivery waiting for the person's explicit discard confirmation.
     pub discard_confirm: Option<DiscardConfirmation>,
+    /// The root the discard decision belongs to.
+    pub(crate) discard_confirm_root: Option<PathBuf>,
     pub inspect: Option<Vec<InspectEntry>>,
     pub error: Option<PageError>,
     /// Late worker errors kept with the checkout that admitted the work, never shown on another.
@@ -216,13 +220,25 @@ pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.restore_confirm = None;
+    app.tickets.work_items_record.restore_confirm_root = None;
     app.tickets.work_items_record.discard_confirm = None;
+    app.tickets.work_items_record.discard_confirm_root = None;
 }
 
 /// A write that ran on `root` may have left a journal. Its first real rescan of that root may
 /// resolve it; a deferred scan or another root must not consume this admission.
 pub fn changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
-    changed(app);
+    app.tickets.work_items_record.scanned = None;
+    app.tickets.work_items_record.inspect = None;
+    // An admitted write in this root invalidates only that root's pending decisions.
+    if app.tickets.work_items_record.restore_confirm_root.as_deref() == Some(root) {
+        app.tickets.work_items_record.restore_confirm = None;
+        app.tickets.work_items_record.restore_confirm_root = None;
+    }
+    if app.tickets.work_items_record.discard_confirm_root.as_deref() == Some(root) {
+        app.tickets.work_items_record.discard_confirm = None;
+        app.tickets.work_items_record.discard_confirm_root = None;
+    }
     app.tickets.work_items_record.pending_recovery.insert(root.to_owned());
 }
 
@@ -246,6 +262,14 @@ fn sync_open_roots(app: &mut SolveApp) {
     for root in closed {
         state.project_open.remove(&root);
         state.pending_recovery.remove(&root);
+        if state.restore_confirm_root.as_deref() == Some(root.as_path()) {
+            state.restore_confirm = None;
+            state.restore_confirm_root = None;
+        }
+        if state.discard_confirm_root.as_deref() == Some(root.as_path()) {
+            state.discard_confirm = None;
+            state.discard_confirm_root = None;
+        }
     }
     let opened: Vec<PathBuf> = roots.difference(&state.open_roots).cloned().collect();
     for root in opened {
@@ -432,11 +456,13 @@ pub fn tick(app: &mut SolveApp) {
                 files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
             }) {
                 state.restore_confirm = None;
+                state.restore_confirm_root = None;
             }
             if state.discard_confirm.as_ref().is_some_and(|confirm| {
                 !state.archives.iter().any(|archive| archive.action == confirm.action)
             }) {
                 state.discard_confirm = None;
+                state.discard_confirm_root = None;
             }
         }
         Err(error) => {
@@ -518,8 +544,9 @@ fn clear(state: &mut State) {
     state.paths.clear();
     state.manual.clear();
     state.archives.clear();
-    state.restore_confirm = None;
-    state.discard_confirm = None;
+    // Pending restore/discard decisions belong to their root and survive a transient
+    // no-snapshot/no-root frame. They end on the person's answer, an admitted write in that
+    // root, a verified missing archive, or a real root close (sync_open_roots).
     state.inspect = None;
     state.error = None;
     state.owner_errors.clear();
@@ -676,6 +703,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
         match outcome {
             RestoreOutcome::ConfirmationRequired { files } => {
                 app.tickets.work_items_record.restore_confirm = Some(files);
+                app.tickets.work_items_record.restore_confirm_root = Some(root.clone());
                 let error = PageError::refused(
                     RefusalReason::ConfirmReplacement,
                     "The current file differs from the archive's base. Confirm replacing it with the saved version.",
@@ -685,6 +713,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
             }
             RestoreOutcome::Restored { paths } => {
                 app.tickets.work_items_record.restore_confirm = None;
+                app.tickets.work_items_record.restore_confirm_root = None;
                 for path in paths {
                     if let Ok(Some(snapshot)) = snapshot_saved(&root.join(&path)) {
                         crate::save_job::after_save(app, Some(Ok(snapshot)));
@@ -699,10 +728,12 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
         match outcome {
             DiscardOutcome::ConfirmationRequired { action, paths } => {
                 app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
+                app.tickets.work_items_record.discard_confirm_root = Some(root.clone());
                 return Ok(());
             }
             DiscardOutcome::Discarded { .. } => {
                 app.tickets.work_items_record.discard_confirm = None;
+                app.tickets.work_items_record.discard_confirm_root = None;
             }
         }
     } else {

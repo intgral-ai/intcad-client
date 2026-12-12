@@ -45,29 +45,35 @@ pub use super::panel_history_snapshot::{
 pub struct ComparisonFailure {
     pub error: PageError,
     pub identity: bool,
+    /// The delivery publication started; a failed result may have written a journal.
+    pub may_have_written: bool,
 }
 
 impl ComparisonFailure {
     pub fn message(reason: super::RefusalReason, error: impl Into<String>) -> Self {
-        Self { error: PageError::refused(reason, error), identity: false }
+        Self { error: PageError::refused(reason, error), identity: false, may_have_written: false }
     }
 
     fn from_string(reason: super::RefusalReason, error: String) -> Self {
-        Self { error: PageError::refused(reason, error), identity: false }
+        Self { error: PageError::refused(reason, error), identity: false, may_have_written: false }
     }
 
     pub fn from_integration(error: IntegrationError) -> Self {
-        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
+        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()), may_have_written: false }
     }
 
     /// Opening, choosing or cancelling a comparison reads the project; a failed Git command
     /// there never claims a partial write.
     pub fn from_integration_read(error: IntegrationError) -> Self {
-        Self { identity: error.is_identity(), error: PageError::of_integration_read(&error) }
+        Self { identity: error.is_identity(), error: PageError::of_integration_read(&error), may_have_written: false }
     }
 
     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
-        Self { identity: error.is_identity(), error: PageError::new(Situation::from(&error), error.to_string()) }
+        Self {
+            identity: error.is_identity(),
+            error: PageError::new(Situation::from(&error), error.to_string()),
+            may_have_written: false,
+        }
     }
 }
 
