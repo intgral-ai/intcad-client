@@ -676,6 +676,244 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
 }
 
 #[test]
+fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is_shown() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path_a = root_a.join("Box.sc");
+    let rel_a = path_a.to_string_lossy().into_owned();
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    let (root_b, uid_b) = open_second_project(&mut goal.app);
+    let path_b = root_b.join("Box.sc");
+    let bytes_b = std::fs::read(&path_b).unwrap();
+    let main_b = Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap();
+    // The write completes in A while B is the shown tab.
+    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &root_a, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dialog-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "a write in A queued no reload for its checkout");
+    for frame in 0..3 {
+        // The real frame order: the always-run path (which settles), then the Tickets tick.
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+            "frame {frame} on B dropped A's pending reload");
+        assert_eq!(open_uid(&goal.app, &path_b), Some(uid_b), "frame {frame} replaced B's session");
+        assert_eq!(std::fs::read(&path_b).unwrap(), bytes_b, "frame {frame} touched B's bytes");
+        assert_eq!(Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap(), main_b,
+            "frame {frame} touched B's refs");
+        assert_eq!(std::fs::read(&path_a).unwrap(), installed, "frame {frame} touched A's installed bytes");
+        assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+            json!({"path": rel_a, "overwrite": true})),
+            "frame {frame} let Save As overwrite A while its reload was pending");
+    }
+    assert_eq!(std::fs::read(&path_a).unwrap(), installed, "a refused Save As still wrote A");
+    // Return to A: the pending reload runs and the stale pre-install model is replaced.
+    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel_a.as_str()))
+        .expect("A's tab is still open after the write");
+    ui::documents::switch(&mut goal.app, a_index);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a) {
+            break;
+        }
+        assert!(Instant::now() < until, "A's pending reload did not run after the return");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, reopened_uid, "A's stale session was not reloaded");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "A's open model is still the pre-install design");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel_a),
+        "the explicit-close marker outlived the dialog reopen");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save after A's reload was still refused");
+    ui::save_job::tick(&mut goal.app, true);
+    std::fs::remove_dir_all(root_b).unwrap();
+}
+
+#[test]
+fn a_dialog_reopened_design_reloads_when_it_is_the_shown_tab() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path);
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "shown-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // The design stays shown. The always-run settle must not retire its reload before the pump.
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the always-run settle dropped A's reload before the pump could run");
+    assert!(goal.app.file_load.idle(), "a reload ran before its pending guard was checked");
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the shown design's reload did not finish");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, reopened_uid, "the shown stale session was not reloaded");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the shown model is still the pre-install design");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the explicit-close marker outlived the dialog reopen");
+}
+
+#[test]
+fn a_dialog_reopened_dirty_design_gets_the_existing_question_and_keeps_its_edits() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path);
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    let edited = solidcraft_engine::io::write_design(&goal.app.session.doc);
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    assert_ne!(edited, installed);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "dirty-reopen".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the always-run settle dropped a dirty design's reload without asking");
+    ui::tickets::tick(&mut goal.app);
+    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
+        "the existing discard question is not shown for a reopened dirty design");
+    assert_eq!(goal.app.session.uid, reopened_uid, "the dirty design was reloaded without asking");
+    assert!(goal.app.session.is_dirty(), "the question discarded the edits");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), edited,
+        "the question changed the in-memory model");
+    assert_eq!(std::fs::read(&path).unwrap(), installed, "the question touched the installed bytes");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save over the installed bytes was allowed while the question waits");
+    ui::tickets::test_answer_reload(&mut goal.app, false);
+    goal.app.logic(&goal.ctx);
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "an explicit Keep did not release the pending-reload guard");
+    assert!(goal.app.session.is_dirty(), "the kept edits remain unsaved");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "an explicit Keep left the design unsavable");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn a_reload_runs_with_a_right_rail_panel_other_than_tickets_open() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "files-panel".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    goal.app.preferences.right_rail_open = "files".into();
+    // A real frame draws the Files panel, then the always-run Tickets tick.
+    goal.frame(vec![], false, |_| {});
+    let until = Instant::now() + Duration::from_secs(20);
+    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert!(Instant::now() < until, "the reload did not run with the Files panel open");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid, "the reload did not run with the Files panel open");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
+        "the model is not the installed bytes after reloading with the Files panel open");
+    assert_eq!(std::fs::read(&path).unwrap(), installed);
+}
+
+#[test]
+fn a_tab_closed_while_its_reload_is_pending_stays_closed_and_reopens_with_installed_bytes() {
+    let mut goal = Goal::with_branches(&[]);
+    let root_a = goal.root.clone();
+    let path = root_a.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "closed-pending".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("A starts open");
+    ui::documents::close(&mut goal.app, index, true);
+    for _ in 0..3 {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        assert_eq!(open_uid(&goal.app, &path), None, "the person's closed tab was reopened behind them");
+    }
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "an explicit close of the absent design left a reload guard behind");
+    // Reopening by the dialog gives the installed bytes and leaves no guard or close marker.
+    goal.app.open_path_async(&rel);
+    let until = Instant::now() + Duration::from_secs(20);
+    uiload(&mut goal, &until);
+    let session = ui::documents::open_sessions(&goal.app).into_iter()
+        .find(|session| session.path.as_deref() == Some(rel.as_str()))
+        .expect("the dialog reopened the design");
+    assert_eq!(solidcraft_engine::io::write_design(&session.doc), installed,
+        "the reopened design is not the installed bytes");
+    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+        "the reopened design left a reload guard");
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the explicit-close marker outlived the reopen");
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "the reopened design cannot be saved");
+    ui::save_job::tick(&mut goal.app, true);
+}
+
+#[test]
+fn an_open_admitted_session_is_not_settled_by_an_explicit_close_marker() {
+    let mut goal = Goal::with_branches(&[]);
+    let path = goal.root.join("Box.sc");
+    let rel = path.to_string_lossy().into_owned();
+    let before_uid = goal.app.session.uid;
+    let installed = write_changed_box(&goal, 20, 25, 45);
+    ui::tickets::test_apply_recovery(&mut goal.app, vec![
+        intcad_project::work_items::Recovery::PublicationCompleted {
+            action: "marker-rule".into(), paths: vec!["Box.sc".into()],
+        },
+    ]);
+    // The bug's own state: the person's close marker is still set on a design that is open with
+    // the session this install admitted.
+    ui::tickets::test_mark_reload_closed(&mut goal.app, &rel);
+    // The always-run settle alone, without the pump.
+    goal.app.logic(&goal.ctx);
+    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+        "the settle rule excused an open, stale design by its close marker");
+    assert!(ui::tickets::test_reload_closed(&goal.app, &rel));
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        goal.app.logic(&goal.ctx);
+        ui::tickets::tick(&mut goal.app);
+        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
+            break;
+        }
+        assert!(Instant::now() < until, "the marked design's reload did not run");
+        std::thread::yield_now();
+    }
+    assert_ne!(goal.app.session.uid, before_uid, "the marked design kept its stale session");
+    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed);
+    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+        "the marker outlived its reload");
+}
+
+#[test]
 fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guard() {
     let mut goal = Goal::with_branches(&[]);
         goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
@@ -756,6 +994,28 @@ fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>
     git.text(&["add", "-A"]).unwrap();
     git.text(&["commit", "-qm", "held"]).unwrap();
     (path, bytes)
+}
+
+/// The uid of the open session whose file is `path`, or `None` when no tab holds it.
+fn open_uid(app: &SolveApp, path: &std::path::Path) -> Option<u64> {
+    ui::documents::open_sessions(app).into_iter()
+        .find(|session| session.path.as_deref() == Some(path.to_string_lossy().as_ref()))
+        .map(|session| session.uid)
+}
+
+/// Close the design's tab and reopen it through the File > Open dialog route (not the Files
+/// tree), returning the uid of the reopened session.
+fn close_and_reopen_by_dialog(goal: &mut Goal, path: &std::path::Path) -> u64 {
+    let text = path.to_string_lossy().into_owned();
+    let index = ui::documents::open_sessions(&goal.app).into_iter()
+        .position(|session| session.path.as_deref() == Some(text.as_str()))
+        .expect("the design is open before its tab is closed");
+    ui::documents::close(&mut goal.app, index, true);
+    assert_eq!(open_uid(&goal.app, path), None, "the closed design still has a tab");
+    goal.app.open_path_async(&text);
+    let until = Instant::now() + Duration::from_secs(20);
+    uiload(goal, &until);
+    open_uid(&goal.app, path).expect("the dialog reopened the design")
 }
 
 /// Open a clean design file in the goal's project as another tab.
