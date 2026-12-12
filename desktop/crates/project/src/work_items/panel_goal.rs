@@ -875,7 +875,14 @@ fn gate_event(report: &GateReport) -> Value {
             object
         })
         .collect();
-    json!({"satisfied": report.satisfied, "requirements": requirements})
+    json!({
+        "satisfied": report.satisfied,
+        "requirements": requirements,
+        "reasons": report.reasons(),
+        "unintegrated_tickets": &report.unintegrated_tickets,
+        "open_decisions": &report.open_decisions,
+        "unreadable_items": &report.unreadable_items,
+    })
 }
 
 /// Whether the goal's event tree at `tip` holds a closure for this exact candidate tree.
@@ -1117,6 +1124,254 @@ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalC
         Ok(receipts)
     };
     read().map_err(|error| error.to_string())
+}
+
+/// One requirement verdict in a gated closure record.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosureVerdict {
+    pub requirement: String,
+    pub verdict: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
+/// Whether a gated closure record proved itself, went stale, or cannot be interpreted.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosureEvidenceStatus {
+    /// Every exact pin, the review, the gate and the measurements agree.
+    Verified,
+    /// The frozen review or candidate no longer matches its pins.
+    Stale(String),
+    /// The record itself is unreadable or has the wrong shape.
+    Malformed(String),
+}
+
+/// The typed evidence a gated `goal_closure` event recorded.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosureEvidence {
+    pub commit: String,
+    pub closure_path: String,
+    pub candidate: String,
+    pub candidate_tree: String,
+    pub review: String,
+    pub actor: String,
+    pub actor_provenance: String,
+    pub verdicts: Vec<ClosureVerdict>,
+    pub blockers: Vec<String>,
+    pub measurements: Vec<Check>,
+    pub status: ClosureEvidenceStatus,
+}
+
+/// Read the gated closure records in an exact local goal history.
+///
+/// This reader preserves the legacy [`read_goal_history`] surface: events written by the old
+/// panel closure (an object `review`) are skipped here. New records are verified against their
+/// exact candidate commit and tree, the app-issued frozen review, the recorded gate verdicts and
+/// the measurement events the same commit added. A stale review is reported as `Stale`; a record
+/// with a missing or malformed field is `Malformed`; only a fully matching record is `Verified`.
+pub fn read_closure_evidence(
+    root: &Path,
+    item: &str,
+    tip: &str,
+) -> Result<Vec<ClosureEvidence>, String> {
+    let read = || -> Result<Vec<ClosureEvidence>, CheckError> {
+        format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
+        let git = Git::open(root)?.bounded_history(false);
+        complete_local(&git)?;
+        let tip = check::exact_commit(&git, tip)?;
+        let mut records = Vec::new();
+        closure_claims(&git, &tip, item, |commit, path, event| {
+            if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
+                records.push(record);
+            }
+            Ok(false)
+        })?;
+        Ok(records)
+    };
+    read().map_err(|error| error.to_string())
+}
+
+fn read_gated_closure(
+    git: &Git,
+    item: &str,
+    commit: &str,
+    path: &str,
+    event: Event,
+) -> Result<Option<ClosureEvidence>, CheckError> {
+    // Legacy panel closures carry an object `review`. They stay on the legacy reader.
+    if matches!(event.extra.get("review"), Some(Value::Object(_))) {
+        return Ok(None);
+    }
+    let field = |name: &str| event.extra.get(name).and_then(Value::as_str);
+    let mut record = ClosureEvidence {
+        commit: commit.into(),
+        closure_path: path.into(),
+        candidate: field("candidate").unwrap_or_default().into(),
+        candidate_tree: field("candidate_tree").unwrap_or_default().into(),
+        review: field("review").unwrap_or_default().into(),
+        actor: event.actor.clone(),
+        actor_provenance: field("actor_provenance").unwrap_or_default().into(),
+        verdicts: Vec::new(),
+        blockers: Vec::new(),
+        measurements: Vec::new(),
+        status: ClosureEvidenceStatus::Verified,
+    };
+    macro_rules! malformed {
+        ($reason:expr) => {{
+            record.status = ClosureEvidenceStatus::Malformed($reason.into());
+            return Ok(Some(record));
+        }};
+    }
+    macro_rules! stale {
+        ($reason:expr) => {{
+            record.status = ClosureEvidenceStatus::Stale($reason.into());
+            return Ok(Some(record));
+        }};
+    }
+    if record.actor.trim().is_empty() {
+        malformed!("the closure names no actor");
+    }
+    if !matches!(
+        record.actor_provenance.as_str(),
+        "human_reported_unverified" | "agent_reported_unverified"
+    ) {
+        malformed!("the closure names no supported actor provenance");
+    }
+    if format::safe_id(&record.review).is_err() {
+        malformed!("the closure names no safe frozen review");
+    }
+    if field("goal_ref") != Some(WorkItems::task_ref_for(item).as_str()) {
+        malformed!("the closure is not for this goal branch");
+    }
+    let candidate = match check::exact_commit(git, &record.candidate) {
+        Ok(candidate) => candidate,
+        Err(_) => malformed!("the closure candidate is not an exact commit"),
+    };
+    record.candidate = candidate.clone();
+    let Some(parent) = check::raw_commit_parents(git, commit)?.as_slice().first().cloned() else {
+        malformed!("the closure commit has no parent");
+    };
+    if check::raw_commit_parents(git, commit)?.len() != 1 {
+        malformed!("the closure commit is not a single-parent addition");
+    }
+    // A later commit that merely carries the same event is not another record.
+    if git.tree_entry(&parent, path)?.is_some() {
+        return Ok(None);
+    }
+    if git.commit_tree(&candidate)? != record.candidate_tree {
+        malformed!("the closure candidate tree does not match");
+    }
+    let diff = git.output(&[
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-status",
+        &parent,
+        commit,
+    ])?;
+    if !diff.status.success() {
+        return Err(invalid("could not read the closure commit's exact additions").into());
+    }
+    let text = String::from_utf8_lossy(&diff.stdout);
+    let mut fields = text.split_terminator('\0');
+    let mut added = Vec::new();
+    while let Some(status) = fields.next() {
+        let Some(added_path) = fields.next() else {
+            malformed!("the closure commit has an invalid tree delta");
+        };
+        if status != "A" {
+            malformed!("the closure commit changes or deletes an existing path");
+        }
+        added.push(added_path.to_string());
+    }
+    if !added.iter().any(|added_path| added_path == path) {
+        malformed!("the closure commit does not add its event");
+    }
+    let gate = match event.extra.get("gate").and_then(Value::as_object) {
+        Some(gate) => gate,
+        None => malformed!("the closure gate is missing"),
+    };
+    if gate.get("satisfied").and_then(Value::as_bool).is_none() {
+        malformed!("the closure gate has no satisfied flag");
+    }
+    let Some(requirements) = gate.get("requirements").and_then(Value::as_array) else {
+        malformed!("the closure gate has no requirement verdicts");
+    };
+    for requirement in requirements {
+        let Some(requirement_id) = requirement.get("id").and_then(Value::as_str) else {
+            malformed!("a gate verdict names no requirement");
+        };
+        let Some(verdict) = requirement.get("verdict").and_then(Value::as_str) else {
+            malformed!("a gate verdict has no verdict");
+        };
+        let decision = requirement
+            .get("decision")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        record.verdicts.push(ClosureVerdict {
+            requirement: requirement_id.into(),
+            verdict: verdict.into(),
+            decision,
+        });
+    }
+    let Some(reasons) = gate.get("reasons").and_then(Value::as_array) else {
+        malformed!("the closure gate has no blocker list");
+    };
+    for reason in reasons {
+        let Some(reason) = reason.as_str() else {
+            malformed!("a closure blocker is not text");
+        };
+        record.blockers.push(reason.into());
+    }
+    for added_path in &added {
+        if added_path == path {
+            continue;
+        }
+        if format::event_id(added_path, item).is_none() {
+            malformed!("the closure commit adds an unknown path");
+        }
+        let Some((mode, object)) = git.tree_entry(commit, added_path)? else {
+            malformed!("the closure commit's added record is missing");
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            malformed!("the closure commit's added record is not a regular file");
+        }
+        let added_event = read_event(git, &mode, &object)?;
+        if added_event.kind != MEASUREMENT
+            || added_event.actor != "intcad.engine"
+            || added_event.extra.get("candidate").and_then(Value::as_str) != Some(candidate.as_str())
+        {
+            malformed!("the closure commit adds a record that is not this candidate's measurement");
+        }
+        let Some(check) = added_event
+            .extra
+            .get("check")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Check>(value).ok())
+        else {
+            malformed!("the closure measurement has no readable check");
+        };
+        record.measurements.push(check);
+    }
+    match super::deliver::read_review_record(git, &record.review) {
+        Ok(review) => {
+            if review.commit != record.candidate
+                || review.tree != record.candidate_tree
+                || review.item.as_deref() != Some(item)
+                || review.source != parent
+            {
+                stale!("the frozen review no longer matches the closure candidate");
+            }
+        }
+        Err(super::deliver::DeliveryError::Git(error)) => return Err(CheckError::Git(error)),
+        Err(error) => stale!(error.to_string()),
+    }
+    Ok(Some(record))
 }
 
 fn read_closure(

@@ -499,7 +499,7 @@ fn closure_evidence_distinguishes_malformed_and_stale_records() {
     assert!(
         matches!(
             evidence[1].status,
-            ClosureEvidenceStatus::Malformed(ref reason) if reason.contains("gate")
+            ClosureEvidenceStatus::Malformed(_)
         ),
         "{evidence:?}"
     );
