@@ -302,6 +302,8 @@ fn check_folded_details(host: &mut Host, language: &str, key: &str, needle: &str
     // The explicit Copy action, by pointer.
     let button = click_dialog(host, language, size, &copy);
     assert_eq!(copied_text(&button).as_deref(), Some(raw.as_str()), "{key}: Copy puts exactly the raw text on the clipboard");
+    click_dialog(host, language, size, &toggle);
+    settle_dialog(host, language, size);
     raw
 }
 
@@ -1379,7 +1381,8 @@ fn new_project_write_uncertain_unreadable_child() {
             assert!(says(&failed, next), "{mode}/{language}: the next step is visible: {:?}", accessible_texts(&failed));
             let read_failed = if language == "zh" { "此项目无法用于工作项。" } else { "This project cannot be used for Work Items." };
             assert!(!says(&failed, read_failed), "{mode}/{language}: only the confirmation summary is shown");
-            assert!(ui::scenario::handle_at("dialog:details:baseline_error").is_some());
+            assert!(ui::scenario::handle_at("dialog:details:baseline_error").is_none());
+            assert!(ui::scenario::handle_at("dialog:details:baseline_confirm_error").is_some());
             assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{mode}/{language}: the confirm failure owns the single next step");
             assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error_next").is_some(), "{mode}/{language}: the confirm next step is shown");
             assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{mode}/{language}: Check again is offered");
@@ -1471,9 +1474,9 @@ fn new_project_check_again_git_missing_child() {
         std::fs::rename(&git_path, &hidden_git).unwrap();
         click_dialog(&mut initial, language, size, "dialog:ok");
         let install = if language == "zh" {
-            "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。"
+            "请先安装 Git，然后选择“关闭”并重新打开此步骤。"
         } else {
-            "Git is not installed. Install Git, then choose “Close” and reopen this step to create version history."
+            "Install Git, then choose “Close” and reopen this step."
         };
         let output = settle_dialog(&mut initial, language, size);
         assert!(says(&output, summary));
@@ -1564,13 +1567,13 @@ fn new_project_missing_git_child() {
         (
             "en",
             "Git is not installed or is unavailable.",
-            "Git is not installed. Install Git, then choose “Close” and reopen this step to create version history.",
+            "Install Git, then choose “Close” and reopen this step.",
             "Close",
         ),
         (
             "zh",
             "未安装 Git 或 Git 不可用。",
-            "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
+            "请先安装 Git，然后选择“关闭”并重新打开此步骤。",
             "关闭",
         ),
     ] {
