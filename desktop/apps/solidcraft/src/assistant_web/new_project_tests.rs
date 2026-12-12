@@ -102,7 +102,9 @@ fn says(output: &egui::FullOutput, text: &str) -> bool {
 }
 
 fn text_saying(output: &egui::FullOutput, needle: &str) -> Option<String> {
-    accessible_texts(output).into_iter().find(|shown| shown.contains(needle))
+    // A text field can expose both its full value and a clipped label; the full diagnostics are
+    // the longest text that contains the probe's text.
+    accessible_texts(output).into_iter().filter(|shown| shown.contains(needle)).max_by_key(String::len)
 }
 
 fn copied_text(output: &egui::FullOutput) -> Option<String> {
@@ -808,6 +810,7 @@ fn new_project_identity_write_failure_child() {
         no_recover(&checked);
         assert!(host.app.new_project_baseline.is_some(), "{language}: the form stays for another try");
         assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
+        assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Save control is on screen");
         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Save is usable once");
         assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: checking again wrote no identity");
 
@@ -955,6 +958,51 @@ fn new_project_read_after_applied_init_child() {
 }
 
 #[test]
+fn new_project_check_again_finds_an_already_created_baseline_on_any_platform() {
+    let mut host = Host::new();
+    let root = host.project("CheckFound");
+    let mut first = ui::new_project_baseline::Baseline::new(&root);
+    enter_identity(&mut first);
+    let pre_write_plan = first.plan.clone();
+    first.confirm().unwrap();
+    let head = git_text(&root, &["rev-parse", "HEAD"]);
+
+    // The dialog state left by an applied write whose read failed: the stale plan is still on
+    // screen, and only a read-only check may settle it.
+    let mut stale = ui::new_project_baseline::Baseline::new(&root);
+    stale.plan = pre_write_plan;
+    stale.confirm_error =
+        Some(PageError::incomplete("the initialization was applied, but reading its branch failed: fixture"));
+    stale.confirm_state = ui::new_project_baseline::ConfirmState::AppliedUnread;
+    let error = stale.confirm().unwrap_err();
+    assert!(error.contains("check again"), "the stale plan is refused before another write: {error}");
+    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "the stale plan was not replayed");
+    host.app.new_project_baseline = Some(stale);
+
+    let size = egui::vec2(1400.0, 1000.0);
+    let output = settle_dialog(&mut host, "en", size);
+    assert!(says(&output, "Version history was created, but it could not be confirmed."));
+    assert!(says(&output, "Check again to confirm it. Nothing else will be written."));
+    assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "Check again is on screen");
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Create is disabled on the stale plan");
+    no_recover(&output);
+
+    // A page failure set earlier is cleared through the existing hand-off when the check finds
+    // the written baseline.
+    let failure = host.app.new_project_baseline.as_ref().unwrap().confirm_error.clone().unwrap();
+    ui::tickets::work_items_setup_changed(&mut host.app, Some(failure));
+    assert!(host.state()["workItemsSetupError"].is_object(), "the page starts from a failure");
+
+    click_dialog(&mut host, "en", size, "dialog:check_again");
+    let checked = settle_dialog(&mut host, "en", size);
+    let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("the check finds the baseline");
+    assert_eq!(applied.branch, "main");
+    assert!(says(&checked, "Version history is ready."));
+    assert_eq!(host.state()["workItemsSetupError"], Value::Null, "the check clears the page's setup failure");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "checking again writes nothing");
+}
+
+#[test]
 fn new_project_missing_git_is_reported_by_error_kind() {
     let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
     std::fs::create_dir_all(&empty).unwrap();
@@ -997,14 +1045,14 @@ fn new_project_missing_git_child() {
         (
             "en",
             "Something went wrong and this was not completed. Nothing was changed.",
-            "Git is not installed. Install Git, then reopen this step to create version history.",
+            "Git is not installed. Install Git, then choose Close and reopen this step to create version history.",
             "Fix the cause, then choose Close and reopen this step to check again.",
             "Close",
         ),
         (
             "zh",
             "出了问题，此操作未完成。没有更改任何内容。",
-            "未安装 Git。请先安装 Git，再重新打开此步骤以创建版本历史。",
+            "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
             "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
             "关闭",
         ),
@@ -1138,6 +1186,7 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
     let checked = settle_dialog(&mut host, language, size);
     assert!(says(&checked, not_found), "{language}: checking again says nothing was written: {:?}", accessible_texts(&checked));
     assert!(says(&checked, action), "{language}: the result names the Create control");
+    assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Create control is on screen");
     no_recover(&checked);
     assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
@@ -1210,6 +1259,7 @@ fn assert_check_again_unreadable(language: &str) {
     let checked = settle_dialog(&mut host, language, size);
     assert!(says(&checked, not_found), "{language}: the next check reports no version history was created: {:?}", accessible_texts(&checked));
     assert!(says(&checked, action), "{language}: the result names the Create control");
+    assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Create control is on screen");
     no_recover(&checked);
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
