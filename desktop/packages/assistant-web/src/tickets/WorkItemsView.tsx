@@ -137,19 +137,20 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
   const recordNow = () => post({ type: 'ticket_work_items_record_now', context });
   const recoverLock = () => post({ type: 'ticket_work_items_lock_recover', context });
   const recoverAnyway = () => post({ type: 'ticket_work_items_recovery_force', context });
-  const restoreArchive = (action: string) => post({ type: 'ticket_work_items_recovery_restore', context, action });
-  const keepArchive = (action: string) => post({ type: 'ticket_work_items_recovery_keep', context, action });
+  const projectRoot = view.checkout?.root;
+  const restoreArchive = (action: string) => post({ type: 'ticket_work_items_recovery_restore', context, action, root: projectRoot });
+  const keepArchive = (action: string) => post({ type: 'ticket_work_items_recovery_keep', context, action, root: projectRoot });
   const [discardPending, setDiscardPending] = useState<string | null>(null);
   const discardArchive = (action: string) => {
     setDiscardPending(action);
-    post({ type: 'ticket_work_items_recovery_discard', context, action });
+    post({ type: 'ticket_work_items_recovery_discard', context, action, root: projectRoot });
   };
   const confirmDiscard = (action: string) => {
     setDiscardPending(null);
-    post({ type: 'ticket_work_items_recovery_discard', context, action, confirm: true });
+    post({ type: 'ticket_work_items_recovery_discard', context, action, confirm: true, root: projectRoot });
   };
   const replaceArchive = (action: string, pins: Record<string, string | null>) =>
-    post({ type: 'ticket_work_items_recovery_restore', context, action, confirm: true, currentSha256: pins });
+    post({ type: 'ticket_work_items_recovery_restore', context, action, confirm: true, currentSha256: pins, root: projectRoot });
   const inspect = () => {
     if (inspectOpen) setInspectOpen(false);
     else {

@@ -167,6 +167,9 @@ pub struct State {
     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
     #[cfg(not(target_arch = "wasm32"))]
     third_retained: Option<String>,
+    /// Monotonic account generation: a write admitted under one account cannot recover under
+    /// another. Bumped on sign-in, sign-out and account switch.
+    pub(crate) account_epoch: u64,
     /// Current native host state, populated by `pass_host` from preferences and account.
     pub(crate) host: tickets::Host,
     /// The project's tickets, by number, as last read.
@@ -349,7 +352,7 @@ pub fn project_changed(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     app.tickets.work_items.observe(None);
     #[cfg(not(target_arch = "wasm32"))]
-    work_items_record::changed(app);
+    work_items_record::read_again(app);
 }
 
 /// A version-history setup attempt finished: keep `error` beside the setup banner and re-read the
@@ -369,22 +372,25 @@ pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
     app.tickets.work_items.clear_comparison_identity(root, &context);
 }
 
-/// Read the saved-changes banner again after a record, recovery or refresh.
+/// Invalidate the saved-changes scan for a read or refused request.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_record_changed(app: &mut SolveApp) {
-    work_items_record::changed(app);
+pub fn work_items_record_read_again(app: &mut SolveApp) {
+    work_items_record::read_again(app);
 }
 
-/// Read the saved-changes banner again for one admitted write's checkout root.
+/// Report a write-shaped result through the one typed recovery entry point.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work_items_record_changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
-    work_items_record::changed_for_root(app, root);
+pub use work_items_record::{AccountEpoch, WriteReport};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
+    work_items_record::write_finished(app, report);
 }
 
 /// Read the saved-changes banner again for host tests without clearing pending decisions.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn work_items_record_refreshed(app: &mut SolveApp) {
-    work_items_record::refresh(app);
+    work_items_record::read_again(app);
 }
 
 /// Run exactly one saved-changes scan for host tests, even without a Work Items snapshot.
@@ -416,18 +422,7 @@ pub fn test_no_snapshot_record_tick(app: &mut SolveApp) {
 /// Seed both pending archive decisions for an archive already listed by the banner.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
-    use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
-    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
-        action: action.into(), path: "Box.sc".into(), current_size: Some(1),
-        current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
-    }]);
-    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
-        action: action.into(), paths: vec!["Box.sc".into()],
-    });
-    if let Some(root) = root(app) {
-        app.tickets.work_items_record.restore_confirm_root = Some(root.clone());
-        app.tickets.work_items_record.discard_confirm_root = Some(root);
-    }
+    work_items_record::test_set_pending_archive_decisions(app, action);
 }
 
 /// The tracked saved modifications the last banner scan listed, for host tests.
@@ -487,7 +482,7 @@ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     goal::account_changed(&mut app.tickets);
     contribution::account_changed(&mut app.tickets);
     // A write admission earned by one account must not resolve a journal under another.
-    app.tickets.work_items_record.pending_recovery.clear();
+    work_items_record::account_changed(app);
     crate::save_job::clear_record_state(app);
 }
 
@@ -2252,7 +2247,7 @@ pub fn test_clear_file_tree_modal(app: &mut SolveApp) {
 #[cfg(feature = "test-support")]
 pub fn test_pending_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
     app.tickets.work_items_record.test_recovery = Some(outcomes);
-    work_items_record::changed(app);
+    work_items_record::read_again(app);
 }
 
 #[cfg(feature = "test-support")]
@@ -2350,7 +2345,7 @@ pub fn work_items_setup_changed(_app: &mut SolveApp, _error: Option<intcad_proje
 pub fn work_items_identity_saved(_app: &mut SolveApp, _root: &std::path::Path) {}
 
 #[cfg(target_arch = "wasm32")]
-pub fn work_items_record_changed(_app: &mut SolveApp) {}
+pub fn work_items_record_read_again(_app: &mut SolveApp) {}
 
 /// The agent asked, drafting a ticket, for a picture of the 3D view: `picture` takes it as the view
 /// is now, once per ticket (a picture that cannot be taken is not tried again every frame), and the
@@ -2897,11 +2892,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                 // Only a publication that actually started can have left a journal. A request
                 // refused before that point is a read: keep decisions and admit nothing.
                 if let Some(root) = root(app) {
-                    if delivery_write_started {
-                        work_items_record::changed_for_root(app, &root);
-                    } else {
-                        work_items_record::refresh(app);
-                    }
+                    work_items_record::write_finished(app, work_items_record::WriteReport {
+                        root,
+                        started: delivery_write_started,
+                        account: work_items_record::AccountEpoch(app.tickets.account_epoch),
+                    });
                 }
             }
             if result.is_ok() && !opening
@@ -2909,9 +2904,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             {
                 if let Some(root) = root(app) {
                     queue_reload_paths(app, &root, paths);
-                    work_items_record::changed_for_root(app, &root);
+                    work_items_record::write_finished(app, work_items_record::WriteReport {
+                        root,
+                        started: true,
+                        account: work_items_record::AccountEpoch(app.tickets.account_epoch),
+                    });
                 } else {
-                    work_items_record::changed(app);
+                    work_items_record::read_again(app);
                 }
             }
             result
@@ -3108,13 +3107,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                     if app.tickets.work_items.snapshot().is_none() {
                         app.tickets.seen = None;
                         refresh(app);
-                        work_items_record::refresh(app);
+                        work_items_record::read_again(app);
                         true
                     } else if app.tickets.work_items.refresh(context) {
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
                         contribution::after_refresh(&mut app.tickets);
-                        work_items_record::refresh(app);
+                        work_items_record::read_again(app);
                         true
                     } else {
                         // A stale context or an open comparison refuses the full reread. It is

@@ -143,6 +143,9 @@ pub struct RecordState {
     /// The generation the running worker was started with.
     #[cfg(not(target_arch = "wasm32"))]
     running_generation: u64,
+    /// The account generation the running worker was admitted under.
+    #[cfg(not(target_arch = "wasm32"))]
+    running_account_epoch: u64,
     pub(crate) last: Option<RecordStatus>,
 }
 
@@ -371,6 +374,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask) {
         Ok(_) => {
             app.save_record.running = Some(rx);
             app.save_record.running_generation = generation;
+            app.save_record.running_account_epoch = app.tickets.account_epoch;
         }
         Err(error) => {
             let root = current_root(app).unwrap_or_default();
@@ -426,10 +430,16 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
             if app.save_record.running_generation != app.save_record.generation {
                 continue;
             }
+            let root = current_root(app).unwrap_or_default();
+            crate::tickets::work_items_record_write_finished(app, crate::tickets::WriteReport {
+                root: root.clone(),
+                started: false,
+                account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
+            });
             report(
                 app,
                 RecordStatus {
-                    root: current_root(app).unwrap_or_default(),
+                    root,
                     path: None,
                     view: RecordStateView::NotRecorded {
                         reason: "the record worker stopped".into(),
@@ -578,11 +588,11 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
     );
     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
     report(app, status);
-    crate::tickets::work_items_record_changed(app);
-    if may_have_written {
-        // A record that ran and may have left a journal admits only its own root's rescan.
-        crate::tickets::work_items_record_changed_for_root(app, &reply.root);
-    }
+    crate::tickets::work_items_record_write_finished(app, crate::tickets::WriteReport {
+        root: reply.root.clone(),
+        started: may_have_written,
+        account: crate::tickets::AccountEpoch(app.save_record.running_account_epoch),
+    });
     if let Some(task) = app.save_record.queued.take() {
         spawn_record(app, task);
     }

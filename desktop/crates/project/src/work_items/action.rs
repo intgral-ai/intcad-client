@@ -2295,8 +2295,12 @@ fn record_adoption(
         published = true;
         #[cfg(test)]
         tests::interrupt_at("adoption-ref");
-        #[cfg(test)]
-        tests::fail_at("adoption-after-ref")?;
+        #[cfg(any(test, feature = "test-support"))]
+        if take_test_fail_after_ref() {
+            return Err(ActionError::Verification(
+                "injected failure at `adoption-after-ref`".into(),
+            ));
+        }
         if git.ref_target(&branch_ref)?.as_deref() != Some(commit.as_str()) {
             return Err(ActionError::Verification(format!(
                 "the branch `{branch}` did not advance to {commit}"
@@ -4792,6 +4796,20 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
         paths.insert(path.to_string(), object.to_string());
     }
     Ok(paths)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_FAIL_AFTER_REF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Host tests: make the next adoption fail after its ref advanced, before read-back.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_fail_after_ref(fail: bool) {
+    TEST_FAIL_AFTER_REF.store(fail, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_test_fail_after_ref() -> bool {
+    TEST_FAIL_AFTER_REF.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

@@ -56,6 +56,7 @@ pub struct RecoveryNotice {
 pub struct RecoveryRun {
     root: PathBuf,
     result: std::sync::mpsc::Receiver<RecoveryReply>,
+    account_epoch: u64,
 }
 
 struct RecoveryReply {
@@ -81,6 +82,7 @@ struct InspectReply {
 pub struct LockRun {
     root: PathBuf,
     result: std::sync::mpsc::Receiver<LockReply>,
+    account_epoch: u64,
 }
 
 struct LockReply {
@@ -164,6 +166,22 @@ fn take_test_gate() -> Option<std::sync::mpsc::Receiver<()>> {
     TEST_RECOVERY_GATES.lock().expect("test recovery gates").pop()
 }
 
+/// Host tests: seed both pending archive decisions for an archive already listed.
+#[cfg(feature = "test-support")]
+pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
+    use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
+    let root = crate::tickets::root(app);
+    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
+        action: action.into(), path: "Box.sc".into(), current_size: Some(1),
+        current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
+    }]);
+    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
+        action: action.into(), paths: vec!["Box.sc".into()],
+    });
+    app.tickets.work_items_record.restore_confirm_root = root.clone();
+    app.tickets.work_items_record.discard_confirm_root = root;
+}
+
 /// The saved changes banner, read once per project open or panel refresh.
 #[derive(Default)]
 pub struct State {
@@ -214,39 +232,75 @@ pub struct State {
     pub test_recovery: Option<Vec<Recovery>>,
 }
 
-/// Read the banner again after a save recorded, a recovery ran, or the project changed. A
-/// data-changing event invalidates the pending decisions its scan produced.
-pub fn changed(app: &mut SolveApp) {
-    app.tickets.work_items_record.scanned = None;
-    app.tickets.work_items_record.inspect = None;
-    app.tickets.work_items_record.restore_confirm = None;
-    app.tickets.work_items_record.restore_confirm_root = None;
-    app.tickets.work_items_record.discard_confirm = None;
-    app.tickets.work_items_record.discard_confirm_root = None;
+/// The account generation that earned a write. A job captures it when it starts; a completion
+/// from another account may report its bytes but cannot admit recovery under the new session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountEpoch(pub u64);
+
+/// What a write-shaped request actually did. `started` means it was admitted and a worker for
+/// `root` began; it may have written. Refusals, spawn failures and read-only replies set false.
+pub struct WriteReport {
+    pub root: PathBuf,
+    pub started: bool,
+    pub account: AccountEpoch,
 }
 
-/// A write that ran on `root` may have left a journal. Its first real rescan of that root may
-/// resolve it; a deferred scan or another root must not consume this admission.
-pub fn changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
-    app.tickets.work_items_record.scanned = None;
-    app.tickets.work_items_record.inspect = None;
-    // An admitted write in this root invalidates only that root's pending decisions.
-    if app.tickets.work_items_record.restore_confirm_root.as_deref() == Some(root) {
-        app.tickets.work_items_record.restore_confirm = None;
-        app.tickets.work_items_record.restore_confirm_root = None;
-    }
-    if app.tickets.work_items_record.discard_confirm_root.as_deref() == Some(root) {
-        app.tickets.work_items_record.discard_confirm = None;
-        app.tickets.work_items_record.discard_confirm_root = None;
-    }
-    app.tickets.work_items_record.pending_recovery.insert(root.to_owned());
+/// An account transition: bump the generation and drop every write admission earned by the old
+/// account. Pending decisions may stay visible; acting on them is re-gated by sign-in.
+pub fn account_changed(app: &mut SolveApp) {
+    app.tickets.account_epoch = app.tickets.account_epoch.wrapping_add(1);
+    app.tickets.work_items_record.pending_recovery.clear();
 }
 
-/// Read the banner again for a read retry or panel refresh. This is not a write: pending
-/// restore/discard decisions stay visible, and recovery is not admitted by the rescan.
-pub fn refresh(app: &mut SolveApp) {
+/// A read, retry or refused request: invalidate the scan only. Never admits recovery and never
+/// touches a pending decision.
+pub fn read_again(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
+}
+
+/// The one entry point for a write-shaped result. A started write admits its own root's first
+/// real rescan and invalidates only that root's decisions, and only under the account that
+/// earned it. Everything else behaves exactly like a read.
+pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
+    read_again(app);
+    if !report.started || report.account != AccountEpoch(app.tickets.account_epoch) {
+        return;
+    }
+    let state = &mut app.tickets.work_items_record;
+    if state.restore_confirm_root.as_deref() == Some(report.root.as_path()) {
+        state.restore_confirm = None;
+        state.restore_confirm_root = None;
+    }
+    if state.discard_confirm_root.as_deref() == Some(report.root.as_path()) {
+        state.discard_confirm = None;
+        state.discard_confirm_root = None;
+    }
+    state.pending_recovery.insert(report.root);
+}
+
+/// A root's first design opened in this window: the one automatic project-open recovery.
+pub fn project_opened(app: &mut SolveApp, root: &std::path::Path) {
+    let state = &mut app.tickets.work_items_record;
+    if state.open_roots.insert(root.to_owned()) {
+        state.project_open.insert(root.to_owned());
+    }
+}
+
+/// Every design of `root` closed. Its automatic/write admissions and decisions end here.
+pub fn project_closed(app: &mut SolveApp, root: &std::path::Path) {
+    let state = &mut app.tickets.work_items_record;
+    state.open_roots.remove(root);
+    state.project_open.remove(root);
+    state.pending_recovery.remove(root);
+    if state.restore_confirm_root.as_deref() == Some(root) {
+        state.restore_confirm = None;
+        state.restore_confirm_root = None;
+    }
+    if state.discard_confirm_root.as_deref() == Some(root) {
+        state.discard_confirm = None;
+        state.discard_confirm_root = None;
+    }
 }
 
 /// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
@@ -258,25 +312,14 @@ fn sync_open_roots(app: &mut SolveApp) {
         .filter_map(|session| session.path.as_deref())
         .filter_map(|path| intcad_project::project::Project::locate(std::path::Path::new(path)))
         .collect();
-    let state = &mut app.tickets.work_items_record;
-    let closed: Vec<PathBuf> = state.open_roots.difference(&roots).cloned().collect();
+    let closed: Vec<PathBuf> = app.tickets.work_items_record.open_roots.difference(&roots).cloned().collect();
     for root in closed {
-        state.project_open.remove(&root);
-        state.pending_recovery.remove(&root);
-        if state.restore_confirm_root.as_deref() == Some(root.as_path()) {
-            state.restore_confirm = None;
-            state.restore_confirm_root = None;
-        }
-        if state.discard_confirm_root.as_deref() == Some(root.as_path()) {
-            state.discard_confirm = None;
-            state.discard_confirm_root = None;
-        }
+        project_closed(app, &root);
     }
-    let opened: Vec<PathBuf> = roots.difference(&state.open_roots).cloned().collect();
+    let opened: Vec<PathBuf> = roots.difference(&app.tickets.work_items_record.open_roots).cloned().collect();
     for root in opened {
-        state.project_open.insert(root);
+        project_opened(app, &root);
     }
-    state.open_roots = roots;
 }
 
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
@@ -580,6 +623,11 @@ pub fn page(app: &SolveApp) -> Value {
     let active_error = state.error.clone().or_else(|| {
         app.tickets.root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
     });
+    let shown = app.tickets.root.as_deref();
+    let restore = state.restore_confirm.as_ref()
+        .filter(|_| state.restore_confirm_root.as_deref() == shown);
+    let discard = state.discard_confirm.as_ref()
+        .filter(|_| state.discard_confirm_root.as_deref() == shown);
     json!({
         "paths": state.paths,
         "manual": state.manual,
@@ -590,8 +638,8 @@ pub fn page(app: &SolveApp) -> Value {
         "recoveryWait": state.wait,
         "recoveryRunning": state.recovering.is_some() || state.inspecting.is_some() || state.locking.is_some(),
         "recoveryArchives": state.archives,
-        "restoreConfirm": state.restore_confirm,
-        "discardConfirm": state.discard_confirm,
+        "restoreConfirm": restore,
+        "discardConfirm": discard,
     })
 }
 
@@ -663,8 +711,35 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
 /// Restore a saved adoption archive, keep the work-tree bytes, or discard an unfinished delivery.
 /// A design open with unsaved edits refuses every write through the same window guard as delivery.
 fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), PageError> {
-    let root = crate::tickets::root(app)
-        .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    let shown = crate::tickets::root(app);
+    let sent_root = action.get("root").and_then(Value::as_str).map(PathBuf::from);
+    let decision_root = match kind {
+        "ticket_work_items_recovery_restore" => app.tickets.work_items_record.restore_confirm_root.clone(),
+        "ticket_work_items_recovery_discard" => app.tickets.work_items_record.discard_confirm_root.clone(),
+        _ => None,
+    };
+    let root = if let Some(decision_root) = decision_root {
+        if sent_root.as_ref().is_some_and(|root| root != &decision_root)
+            || sent_root.is_none() && shown.as_ref() != Some(&decision_root)
+        {
+            return Err(PageError::refused(
+                RefusalReason::CheckoutChanged,
+                "that saved decision belongs to another project checkout; open it before acting",
+            ));
+        }
+        decision_root
+    } else {
+        let root = shown.ok_or_else(|| PageError::refused(
+            RefusalReason::ProjectUnavailable, "the open design is not in a project",
+        ))?;
+        if sent_root.as_ref().is_some_and(|sent| sent != &root) {
+            return Err(PageError::refused(
+                RefusalReason::CheckoutChanged,
+                "that recovery archive belongs to another project checkout; open it before acting",
+            ));
+        }
+        root
+    };
     let id = action.get("action").and_then(Value::as_str)
         .ok_or_else(|| PageError::refused(RefusalReason::NothingToRecover, "no recovery archive"))?;
     let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
@@ -745,7 +820,7 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     } else {
         keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
-    changed_for_root(app, &root);
+    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch) });
     tick(app);
     Ok(())
 }
@@ -796,9 +871,10 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
     });
     match spawned {
         Ok(_) => {
-            app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result });
+            let account_epoch = app.tickets.account_epoch;
+            app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result, account_epoch });
             app.tickets.work_items_record.error = None;
-            changed_for_root(app, &root);
+            write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(account_epoch) });
             Ok(())
         }
         Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
@@ -810,6 +886,7 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
 pub(crate) fn poll_recovery(app: &mut SolveApp) {
     use std::sync::mpsc::TryRecvError;
     let Some(run) = app.tickets.work_items_record.recovering.as_ref() else { return };
+    let account_epoch = run.account_epoch;
     let reply = match run.result.try_recv() {
         Ok(reply) => reply,
         Err(TryRecvError::Empty) => return,
@@ -838,7 +915,7 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
             state.error = None;
             let (notice, _) = apply_recovery(state, outcomes);
             state.recovered = notice;
-            changed_for_root(app, &reply.root);
+            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch) });
         }
         Err(error) => {
             // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
@@ -893,7 +970,7 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
     {
         app.tickets.work_items_record.force_recovery = true;
     }
-    changed_for_root(app, &root);
+    write_finished(app, WriteReport { root: root.clone(), started: true, account: AccountEpoch(app.tickets.account_epoch) });
     tick(app);
     Ok(())
 }
@@ -929,7 +1006,8 @@ fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError
     });
     match spawned {
         Ok(_) => {
-            app.tickets.work_items_record.locking = Some(LockRun { root, result });
+            let account_epoch = app.tickets.account_epoch;
+            app.tickets.work_items_record.locking = Some(LockRun { root, result, account_epoch });
             app.tickets.work_items_record.error = None;
             Ok(())
         }
@@ -941,6 +1019,7 @@ fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError
 fn poll_lock(app: &mut SolveApp) {
     use std::sync::mpsc::TryRecvError;
     let Some(run) = app.tickets.work_items_record.locking.as_ref() else { return };
+    let account_epoch = run.account_epoch;
     let reply = match run.result.try_recv() {
         Ok(reply) => reply,
         Err(TryRecvError::Empty) => return,
@@ -971,7 +1050,7 @@ fn poll_lock(app: &mut SolveApp) {
             if !paths.is_empty() {
                 crate::tickets::queue_reload_paths(app, &reply.root, paths);
             }
-            changed_for_root(app, &reply.root);
+            write_finished(app, WriteReport { root: reply.root.clone(), started: true, account: AccountEpoch(account_epoch) });
         }
         Err(error) => {
             if current.as_deref() == Some(reply.root.as_path()) {

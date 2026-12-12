@@ -193,6 +193,10 @@ struct Worker {
     thread: thread::JoinHandle<()>,
     result: mpsc::Receiver<Completion>,
     epoch: u64,
+    /// The account generation that admitted this worker.
+    account_epoch: u64,
+    /// A worker thread actually began. A spawn failure is not a started write.
+    started: bool,
     request: Request,
     /// An admitted publication runs to completion and is reconciled even if the view is gone.
     protected: bool,
@@ -508,7 +512,7 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
     match admitted {
         Admitted::Reply(outcome) => {
             app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
-            super::work_items_record::refresh(app);
+            super::work_items_record::read_again(app);
         }
         Admitted::Goal(job) => {
             let root = job.root().to_owned();
@@ -530,12 +534,12 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
     let completion = worker.result.try_recv().ok()
         .or_else(|| worker.unavailable.take())
         .expect("an admitted publication always has an unavailable result");
-    apply_publication(app, worker.request, completion);
+    apply_publication(app, worker.request, completion, worker.started, worker.account_epoch);
 }
 
 /// The owner takes one admitted publication result. `request` is the page's corroborating
 /// request; reconciliation does not depend on the view still showing it.
-fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
+fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion, started: bool, account_epoch: u64) {
     let state = &mut app.tickets;
     let mut reload = None;
     let mut publication_root: Option<std::path::PathBuf> = None;
@@ -570,9 +574,13 @@ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completio
     }
     // A revoked page reply loses only its text; the hold and reload above remain recorded.
     if let Some(root) = publication_root {
-        super::work_items_record::changed_for_root(app, &root);
+        super::work_items_record::write_finished(app, super::work_items_record::WriteReport {
+            root,
+            started,
+            account: super::work_items_record::AccountEpoch(account_epoch),
+        });
     } else {
-        super::work_items_record::changed(app);
+        super::work_items_record::read_again(app);
     }
 }
 
@@ -613,7 +621,7 @@ fn spawn(
     state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
     match thread {
         Ok(thread) => state.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, request, protected: false, root: None, unavailable: None,
+            thread, result, epoch, account_epoch: 0, started: false, request, protected: false, root: None, unavailable: None,
         }),
         Err(_) => {
             dismiss(state);
@@ -633,7 +641,7 @@ fn spawn_publication(
     #[cfg(feature = "test-support")]
     if take_test_fail_publication_spawn(&root) {
         // The worker never started: no write may be admitted.
-        apply_publication(app, request, unavailable);
+        apply_publication(app, request, unavailable, false, app.tickets.account_epoch);
         return;
     }
     let (send, result) = mpsc::channel();
@@ -655,11 +663,12 @@ fn spawn_publication(
     });
     let epoch = app.tickets.work_items_goal.epoch;
     app.tickets.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+    let account_epoch = app.tickets.account_epoch;
     match thread {
         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
-            thread, result, epoch, request, protected: true, root: Some(root), unavailable: Some(unavailable),
+            thread, result, epoch, account_epoch, started: true, request, protected: true, root: Some(root), unavailable: Some(unavailable),
         }),
-        Err(_) => apply_publication(app, request, unavailable),
+        Err(_) => apply_publication(app, request, unavailable, false, account_epoch),
     }
 }
 

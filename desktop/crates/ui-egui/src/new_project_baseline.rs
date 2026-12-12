@@ -283,7 +283,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     // contribution or delivery.
                     crate::tickets::work_items_identity_saved(app, &baseline.root);
                     crate::save_job::after_identity(app);
-                    crate::tickets::work_items_record_changed(app);
+                    crate::tickets::work_items_record_read_again(app);
                     return;
                 }
                 crate::tickets::work_items_setup_changed(app, None);

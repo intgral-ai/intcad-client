@@ -1784,7 +1784,8 @@ fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
     let (root_b, _) = open_second_project(&mut host.app);
     ui::tickets::tick(&mut host.app);
     let b = host.state();
-    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_array());
+    assert!(b["workItemsUnrecorded"]["restoreConfirm"].is_null(),
+        "A's prompt was offered while B was shown: {b}");
     activate_root(&mut host.app, &host.root);
     ui::tickets::tick(&mut host.app);
     let back = host.state();
@@ -1804,6 +1805,7 @@ fn pending_decisions_survive_hidden_panel_and_root_switch_until_close() {
 fn record_after_ref_read_failure_child() {
     if std::env::var_os("INTCAD_RECORD_AFTER_REF_CHILD").is_none() { return; }
     let mut host = Host::new("after-ref-child");
+    intcad_project::work_items::set_test_fail_after_ref(true);
     host.change_design();
     host.save("file.save", json!({}));
     let journal_dir = intcad_project::work_items::Git::open(&host.root).unwrap()
@@ -1858,7 +1860,7 @@ fn pending_decisions_are_not_offered_or_acted_on_for_another_root() {
     let error = host.send(json!({"type":"ticket_work_items_recovery_restore",
         "context":context,"action":"crossroot","root":root_b.to_string_lossy()}))
         .unwrap_err();
-    assert!(error.contains("current") || error.contains("archive") || error.contains("root"), "{error}");
+    assert!(error.contains("current") || error.contains("archive") || error.contains("root") || error.contains("belongs"), "{error}");
     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
     activate_root(&mut host.app, &host.root);
     let a = host.state();
@@ -1882,6 +1884,11 @@ fn a_record_in_root_b_does_not_drop_root_as_decisions() {
     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
     host.wait_record();
     for _ in 0..3 { host.app.logic(&host.ctx); }
+    // A landed record in B clears only B's decisions; A's prompts must survive.
+    host.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let design_b = host.app.session.path.clone().expect("B design");
+    std::fs::write(&design_b, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+    host.save("file.save", json!({}));
     activate_root(&mut host.app, &host.root);
     let a = host.state();
     assert!(a["workItemsUnrecorded"]["restoreConfirm"].is_array(),
@@ -1970,7 +1977,7 @@ fn a_failed_banner_open_is_a_read_error_not_a_silent_empty_list() {
     let before = host.state();
     assert!(!before["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{before}");
     let moved = break_git_root(&host.root);
-    ui::tickets::work_items_record_changed(&mut host.app);
+    ui::tickets::work_items_record_refreshed(&mut host.app);
     let state = host.state();
     let error = &state["workItemsUnrecorded"]["error"];
     assert_eq!(error["situation"], "unknown", "a failed banner open is a read failure: {state}");
@@ -1986,7 +1993,7 @@ fn an_unreadable_journal_directory_is_a_read_error_not_a_journal() {
     let journal = git.private("journal").unwrap();
     std::fs::remove_dir(&journal).unwrap();
     std::fs::write(&journal, b"not a directory").unwrap();
-    ui::tickets::work_items_record_changed(&mut host.app);
+    ui::tickets::work_items_record_refreshed(&mut host.app);
     let state = host.state();
     let error = &state["workItemsUnrecorded"]["error"];
     assert_eq!(error["situation"], "unknown", "a journal read failure is a read error: {state}");

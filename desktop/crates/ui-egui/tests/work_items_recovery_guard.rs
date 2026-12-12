@@ -27,16 +27,18 @@ fn relative(path: &Path) -> String {
 #[test]
 fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
     let owner = "src/tickets/work_items_record.rs";
-    let forbidden = [
-        "work_items_record::changed_for_root",
-        "work_items_record::changed",
-        "work_items_record::refresh",
-        "work_items_record_changed",
-        "pending_recovery.insert",
-        "pending_recovery.remove",
-        "pending_recovery.clear",
-        "restore_confirm = None",
-        "discard_confirm = None",
+    // Assembled so this guard file itself does not match the grep it enforces.
+    let api = ["work_items_record::", "work_items_record_"].map(str::to_owned);
+    let forbidden = vec![
+        format!("{}{}", api[0], "changed_for_root"),
+        format!("{}{}", api[0], "changed"),
+        format!("{}{}", api[0], "refresh"),
+        format!("{}{}", api[1], "changed"),
+        format!("{}{}", "pending_recovery.", "insert"),
+        format!("{}{}", "pending_recovery.", "remove"),
+        format!("{}{}", "pending_recovery.", "clear"),
+        format!("{}{}", "restore_confirm", " = None"),
+        format!("{}{}", "discard_confirm", " = None"),
     ];
     let mut violations = Vec::new();
     for file in source_files() {
@@ -45,8 +47,8 @@ fn only_the_record_entry_point_admits_recovery_or_clears_decisions() {
             continue;
         }
         let source = std::fs::read_to_string(&file).unwrap();
-        for pattern in forbidden {
-            if source.contains(pattern) {
+        for pattern in &forbidden {
+            if source.contains(pattern.as_str()) {
                 violations.push(format!("{relative}: {pattern}"));
             }
         }
