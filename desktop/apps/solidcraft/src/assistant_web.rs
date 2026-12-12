@@ -228,6 +228,12 @@ fn start_gtk() -> bool {
 #[cfg(all(target_os = "linux", test))]
 static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether this start should ask GDK for core device events.
+#[cfg(target_os = "linux")]
+fn should_disable_multidevice(_configured: Option<&std::ffi::OsStr>) -> bool {
+    false
+}
+
 /// [`start_gtk`]'s one start.
 #[cfg(target_os = "linux")]
 fn start_gtk_now() -> bool {
@@ -1275,6 +1281,15 @@ mod tests {
     /// (#128). Without a display GTK cannot start, and the count shows the second call did not try
     /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
     /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn core_device_events_follow_the_explicit_environment_choice() {
+        use std::ffi::OsStr;
+        assert!(!super::should_disable_multidevice(Some(OsStr::new("0"))), "an explicit 0 is respected");
+        assert!(super::should_disable_multidevice(None), "an unset variable enables core events");
+        assert!(super::should_disable_multidevice(Some(OsStr::new("1"))));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn gtk_starts_once_for_both_web_views() {
