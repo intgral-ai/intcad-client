@@ -378,7 +378,8 @@ fn complete(app: &mut SolveApp, worker: Worker) {
             {
                 state.reload_paths = Some(paths.clone());
             }
-            if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
+            if let DeliveryChangeOutcome::Uncertain { target, .. }
+                | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } = &result
                 && let Some(root) = &state.work_items_goal.checkout
             {
                 state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());

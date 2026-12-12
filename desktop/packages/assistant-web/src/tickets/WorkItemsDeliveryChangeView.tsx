@@ -60,7 +60,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
   const pending = attempt !== null && (!reply || reply.status === 'pending');
   const ready = reply?.status === 'delivery_ready' && !!review && exactVersion;
   const failed = reply?.status === 'failed' ? reply.error : reply?.status === 'delivery_ready' && (!review || !exactVersion) ? '' : null;
-  const invalidPin = result?.status === 'stale' || result?.status === 'recorded';
+  const invalidPin = result?.status === 'stale' || result?.status === 'recorded' || result?.status === 'recorded_needs_recovery';
   const recordedCommit = result?.status === 'recorded' ? result.commit : null;
   const inspectionRefusal = inspection && snapshotRefusals?.find(refusal =>
     refusal.page === inspection.page && (refusal.kind ?? 'snapshot') === 'result' && refusal.request === inspection.request);
@@ -258,16 +258,20 @@ export function DeliveryResult({ result, words, context }: { result: WorkItemsDe
   const message = {
     recorded: words.workItemsChangeRecorded, no_change: words.workItemsChangeNoChange, conflict: words.workItemsChangeConflict,
     stale: words.workItemsChangeStale, limited: words.workItemsChangeLimited, refused: words.workItemsChangeRefused,
-    uncertain: words.workItemsChangeUncertain,
+    uncertain: words.workItemsChangeUncertain, recorded_needs_recovery: words.workItemsErrorIncomplete,
   }[result.status];
   return <>
     <p>{message}</p>
-    {(result.status === 'uncertain' || result.status === 'recorded') && <dl className="space-y-2 text-xs">
+    {(result.status === 'uncertain' || result.status === 'recorded' || result.status === 'recorded_needs_recovery') && <dl className="space-y-2 text-xs">
       <Pin label={words.workItemsHistoryBranch} value={result.target} />
       <Pin label={words.workItemsChangeCommit} value={result.commit} />
     </dl>}
     {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
-    {(result.status === 'uncertain' || result.status === 'refused') && <ErrorNotice error={result.error} words={words} />}
+    {(result.status === 'uncertain' || result.status === 'refused' || result.status === 'recorded_needs_recovery')
+      && <ErrorNotice error={result.error} words={words} />}
+    {result.status === 'recorded_needs_recovery' && <Button size="sm" onClick={() => post({ type: 'ticket_work_items_recovery_run' })}>
+      {words.workItemsRecordInspect}
+    </Button>}
     {result.status === 'refused' && result.identity && <GitIdentity context={context} words={words} />}
   </>;
 }

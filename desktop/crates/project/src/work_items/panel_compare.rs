@@ -61,7 +61,7 @@ pub(super) fn contributions(
     let prefix = format!("refs/heads/work/{id}/");
     let task = WorkItems::task_ref_for(id);
     let git = store.git();
-    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+    let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
     let task_tip = git.ref_target(&task).ok().flatten();
     let design = task_tip
         .as_deref()

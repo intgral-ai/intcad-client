@@ -3389,7 +3389,7 @@ fn panel_history_bounds_work_even_with_many_small_malformed_events() {
     let context = panel.context();
     let dir = root.join(Item::event_dir(&item));
     std::fs::create_dir_all(&dir).unwrap();
-    for i in 0..600 {
+    for i in 0..3000 {
         std::fs::write(dir.join(format!("{i}.json")), b"not an event").unwrap();
     }
     git.text(&["add", "--", &Item::event_dir(&item)]).unwrap();

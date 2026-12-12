@@ -694,7 +694,10 @@ impl Panel {
             Err(outcome) => outcome,
         };
         self.record_delivery_outcome(&request, &result);
-        if matches!(result, DeliveryChangeOutcome::Uncertain { .. }) {
+        if matches!(
+            result,
+            DeliveryChangeOutcome::Uncertain { .. } | DeliveryChangeOutcome::RecordedNeedsRecovery { .. }
+        ) {
             self.uncertain_delivery_targets.insert((root, request.target));
         }
         result
@@ -746,6 +749,13 @@ impl Panel {
     /// confirmation time (the page does not need to repeat it).
     pub fn delivery_change_target(&self, context: &str, generation: &str) -> Option<String> {
         self.delivery_history(context, generation).map(|history| history.request.target.clone())
+    }
+
+    /// A recovery finished for `root`: earlier uncertain/needs-recovery outcomes may be retried.
+    pub fn clear_recovery_holds(&mut self, root: &std::path::Path) {
+        self.uncertain_delivery_targets.retain(|(at, _)| at != root);
+        self.uncertain_goals.clear();
+        self.uncertain_items.clear();
     }
 
     fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
@@ -1965,7 +1975,7 @@ fn checkout(root: &Path, items: &[Discovery], cache: &mut ContributionCache) -> 
     let key = found_item.and_then(|found| found.key.clone());
     let label = match (item.as_deref(), branch.as_deref(), kind) {
         (Some(id), Some(reference), "contribution") => {
-            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(5), 512);
+            let bounded = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
             git.resolve(reference).ok().and_then(|tip| {
                 cached_contribution(&bounded, cache, reference, &tip, &WorkItems::task_ref_for(id)).0
             })

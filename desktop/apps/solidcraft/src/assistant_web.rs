@@ -228,16 +228,24 @@ fn start_gtk() -> bool {
 #[cfg(all(target_os = "linux", test))]
 static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Whether this start should ask GDK for core device events. XI2 emulated button 4/5 wheel
-/// events (VNC, VMs, remote desktops) are not forwarded by GDK's XI2 path into the embedded
-/// WebKitGTK child; core device events deliver them. The GDK API is a process-wide switch that
-/// must be set before the display opens, so an explicit `GDK_CORE_DEVICE_EVENTS=0` is respected
-/// and every other value (including an unset variable) takes the API. The variable is never
-/// written: GTK is started on the app's main thread before the first window, so there is no
-/// other thread to race with.
+/// Prepare the process-wide core-device-events switch before GDK reads it. XI2 emulated button
+/// 4/5 wheel events (VNC, VMs, remote desktops) are not forwarded by GDK's XI2 path into the
+/// embedded WebKitGTK child; core device events deliver them. GDK treats *any* set value of
+/// `GDK_CORE_DEVICE_EVENTS` — including `0` — as "use core events", so the opt-out must remove
+/// the variable before `gtk::init()`, not merely skip the API call. Returns whether to call
+/// `DeviceManager::disable_multidevice()`; `false` means the variable was removed for the opt-out.
+/// GTK starts on the app's main thread before any window or worker, so this environment change has
+/// no other thread to race with.
 #[cfg(target_os = "linux")]
-fn should_disable_multidevice(configured: Option<&std::ffi::OsStr>) -> bool {
-    configured != Some(std::ffi::OsStr::new("0"))
+#[allow(unsafe_code)]
+fn prepare_core_device_events(configured: Option<std::ffi::OsString>) -> bool {
+    if configured.as_deref() == Some(std::ffi::OsStr::new("0")) {
+        // SAFETY: called once on the main thread before GTK (and any background thread that reads
+        // the environment) starts; no other thread is running in this process yet.
+        unsafe { std::env::remove_var("GDK_CORE_DEVICE_EVENTS") };
+        return false;
+    }
+    true
 }
 
 /// [`start_gtk`]'s one start.
@@ -249,7 +257,7 @@ fn start_gtk_now() -> bool {
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
     // Core device events for XI2 emulated wheel buttons (#168), before any display opens.
-    if should_disable_multidevice(std::env::var_os("GDK_CORE_DEVICE_EVENTS").as_deref()) {
+    if prepare_core_device_events(std::env::var_os("GDK_CORE_DEVICE_EVENTS")) {
         gtk::gdk::DeviceManager::disable_multidevice();
     }
     // GTK would set the process to the user's locale; the app reads and writes numbers in C's.
@@ -1292,6 +1300,7 @@ mod tests {
     /// again; under a display (`xvfb-run`) GTK starts for real. This is the only test that starts
     /// GTK: it does so on its own test thread, which GTK then takes as its main thread.
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
     #[test]
     fn gdk_core_device_events_opt_out_is_real() {
         let previous = std::env::var_os("GDK_CORE_DEVICE_EVENTS");

@@ -2625,6 +2625,96 @@ fn active_journal_exists(git: &Git) -> bool {
     false
 }
 
+/// What a checked-out publication leaves after its ref update.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PublicationCompletion {
+    /// The ref, checkout and journal all describe the new commit. `paths` is the write set.
+    Complete { paths: Vec<String> },
+    /// The ref moved but the journal remains or the checkout does not match the new tree.
+    NeedsRecovery,
+}
+
+/// Finish a checked-out publication whose compare-and-swap may have landed. If a publication
+/// journal remains, run the existing recovery once; only then require all of: the exact ref, no
+/// remaining journal for this publication, and a checkout equal to the new tree. Callers must
+/// not hold the writer lock (recovery takes its own).
+pub(super) fn finish_checked_out_publication(
+    git: &Git,
+    reference: &str,
+    old: &str,
+    new: &str,
+) -> Result<PublicationCompletion, ActionError> {
+    if publication_journal_pending(git, reference, new) {
+        let _ = recover(git);
+    }
+    if publication_journal_pending(git, reference, new)
+        || !publication_checkout_matches(git, reference, old, new)?
+    {
+        return Ok(PublicationCompletion::NeedsRecovery);
+    }
+    Ok(PublicationCompletion::Complete { paths: checkout_write_set(git, old, new)? })
+}
+
+/// Whether any active journal or preserved recovery archive names this publication.
+fn publication_journal_pending(git: &Git, reference: &str, new: &str) -> bool {
+    let active = git.private_read_path("journal");
+    if let Ok(entries) = std::fs::read_dir(active) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|extension| extension.to_str()) != Some("json") { continue; }
+            let Ok(bytes) = std::fs::read(entry.path()) else { return true };
+            let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) else { return true };
+            if journal.kind == JournalKind::Install
+                && journal.publication.as_ref().is_some_and(|guard| guard.reference == reference && guard.new == new)
+            {
+                return true;
+            }
+        }
+    }
+    let recovery = git.private_read_path("recovery");
+    if let Ok(entries) = std::fs::read_dir(recovery) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "resolved" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
+            let Ok(bytes) = std::fs::read(entry.path().join("action.json")) else { continue };
+            let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&bytes) else { return true };
+            if matches!(manifest.journal.kind, JournalKind::Install)
+                && manifest.journal.publication.as_ref().is_some_and(|guard| guard.reference == reference && guard.new == new)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the checkout is exactly the publication's new tree: ref, HEAD, index, and every
+/// changed work-tree path.
+fn publication_checkout_matches(
+    git: &Git,
+    reference: &str,
+    old: &str,
+    new: &str,
+) -> Result<bool, ActionError> {
+    if git.ref_target(reference)?.as_deref() != Some(new)
+        || git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(reference)
+        || git.resolve("HEAD").ok().as_deref() != Some(new)
+        || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(git.commit_tree(new)?.as_str())
+        || checkout_status_is_safe(git)?.is_some()
+        || !git.blocking_status_at(Some(new))?.is_empty()
+    {
+        return Ok(false);
+    }
+    for path in checkout_write_set(git, old, new)? {
+        let expected = git.blob(new, &path)?.as_deref().map(sha256);
+        let installed = match checkout_file_digest(git.root(), &path, false) {
+            Ok(digest) => digest,
+            Err(ActionError::Path(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if installed != expected { return Ok(false); }
+    }
+    Ok(true)
+}
+
 /// The commit message "Record now" uses for a saved change it did not observe a save for.
 const RECORD_CURRENT_MESSAGE: &str = "Record saved design changes";
 

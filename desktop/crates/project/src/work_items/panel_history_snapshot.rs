@@ -16,9 +16,9 @@ const MAX_RESULT_EVIDENCE: usize = 32;
 // Each evidence row gets its own fresh read budget so the declared evidence
 // bound is reachable. Exhausting that row budget is reported for that row, not
 // for the whole result view.
-const EVIDENCE_ROW_COMMANDS: usize = 256;
+const EVIDENCE_ROW_COMMANDS: usize = 2048;
 const EVIDENCE_WORK_ROWS: usize = 48;
-const EVIDENCE_TOTAL_SECONDS: u64 = 30;
+const EVIDENCE_TOTAL_SECONDS: u64 = 60;
 
 #[derive(Clone, Copy)]
 struct EvidenceLimits {
@@ -387,7 +387,7 @@ impl DeliveryResultModelJob {
 fn local_read(git: &Git) -> Result<Git> {
     // The snapshot classifies every delivered file; its 30 s budget needs the command room of
     // the old 512-command view scan (the goal review's 129-command cap is for a different job).
-    let git = git.bounded_reads(Instant::now() + Duration::from_secs(30), 512);
+    let git = git.bounded_reads(Instant::now() + Duration::from_secs(60), 2048);
     if git.is_partial_clone()? {
         return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
     }

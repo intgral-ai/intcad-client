@@ -752,8 +752,8 @@ fn publish_inner(
         task_refs: inspected_refs,
     } = prepared;
     let reference = &receipt.reference;
-    let until = Instant::now() + Duration::from_secs(30);
-    let read = git.bounded_reads(until, 111);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     let stale = || -> Result<bool, GitError> {
         Ok(!read.live_location_matches()?
             || !unchanged(&read, &checkout, reference, &tip)?

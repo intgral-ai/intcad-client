@@ -664,7 +664,8 @@ export type WorkItemsDeliveryResult =
   | { status: 'no_change' | 'stale' | 'limited' }
   | { status: 'conflict'; paths: string[] }
   | { status: 'refused'; error: WorkItemsError; identity: boolean }
-  | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
+  | ({ status: 'uncertain' } & WorkItemsDeliveryHold)
+  | ({ status: 'recorded_needs_recovery'; error: WorkItemsError } & WorkItemsDeliveryHold);
 export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
   | { status: 'pending' }
   | { status: 'failed'; error: WorkItemsError }

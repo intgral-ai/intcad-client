@@ -1398,11 +1398,22 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
 /// would lose it. Conservative on purpose: a pending command or an open feature dialog counts.
 #[cfg(not(target_arch = "wasm32"))]
 fn edit_in_flight(app: &SolveApp) -> bool {
+    // A dialog counts only when it is bound to the active design and can change it. Pickers
+    // (chat context), export and view-only dialogs do not.
+    let dialog_edits_design = |dialog: &crate::dialogs::Dialog| !matches!(
+        dialog.kind,
+        crate::dialogs::Kind::ChatContext
+            | crate::dialogs::Kind::SaveMesh(_)
+            | crate::dialogs::Kind::ViewNavigator(_)
+            | crate::dialogs::Kind::ViewDxf { .. }
+    );
     app.applying.is_some()
         || app.editing_state.is_some()
         || app.pending_feature_edit.is_some()
-        || app.dialog.is_some()
+        || app.dialog.as_ref().is_some_and(dialog_edits_design)
         || app.params.is_some()
+        || app.design_properties.is_some()
+        || app.start_after_roll.is_some()
         || app.deferred.is_some()
         || !app.deferred_queue.is_empty()
         || app.delete_check.is_some()
@@ -2260,7 +2271,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             result
         }
         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
-        | "ticket_work_items_record_inspect" | "ticket_work_items_lock_recover"
+        | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
         | "ticket_work_items_recovery_force"
         | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
         | "ticket_work_items_recovery_discard" => {

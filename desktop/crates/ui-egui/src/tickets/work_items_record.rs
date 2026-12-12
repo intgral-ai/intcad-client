@@ -211,6 +211,9 @@ pub fn tick(app: &mut SolveApp) {
     } else {
         Vec::new()
     };
+    if !recovered.is_empty() {
+        app.tickets.work_items.clear_recovery_holds(&root);
+    }
     state.lock = lock;
     let (notice, reload_paths) = apply_recovery(state, recovered);
     state.recovered = notice;
@@ -346,6 +349,7 @@ pub fn receive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<(), Str
         "ticket_work_items_record_retry" => crate::save_job::retry_record(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
         "ticket_work_items_record_now" => crate::save_job::record_now(app).map_err(|message| PageError::refused(RefusalReason::Unspecified, message)),
         "ticket_work_items_record_inspect" => inspect(app),
+        "ticket_work_items_recovery_run" => recovery_now(app),
         "ticket_work_items_lock_recover" => recover_lock(app),
         _ => Err(PageError::refused(RefusalReason::Unspecified, format!("unknown Work Items record action {kind}"))),
     };
@@ -440,6 +444,20 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
     } else {
         keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
     }
+    changed(app);
+    tick(app);
+    Ok(())
+}
+
+/// The page's Recover action after an incomplete publication: run recovery now and clear the
+/// earlier hold once the journal is gone or archived.
+fn recovery_now(app: &mut SolveApp) -> Result<(), intcad_project::work_items::PageError> {
+    use intcad_project::work_items::PageError;
+    let root = crate::tickets::root(app)
+        .ok_or_else(|| PageError::refused(intcad_project::work_items::RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+    let git = Git::open(&root).map_err(|error| PageError::of_git(&error))?;
+    intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error))?;
+    app.tickets.work_items.clear_recovery_holds(&root);
     changed(app);
     tick(app);
     Ok(())

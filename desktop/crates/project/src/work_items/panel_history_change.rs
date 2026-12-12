@@ -114,6 +114,13 @@ pub enum DeliveryChangeOutcome {
         commit: String,
         error: super::PageError,
     },
+    /// The ref moved but the publication journal or checkout is still incomplete. This is not
+    /// success: the page shows `incomplete` with Recover.
+    RecordedNeedsRecovery {
+        target: String,
+        commit: String,
+        error: super::PageError,
+    },
 }
 
 pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) -> DeliveryChangeOutcome {
@@ -125,6 +132,16 @@ pub(super) fn refused(reason: super::RefusalReason, error: impl Into<String>) ->
 
 fn invalid(message: impl Into<String>) -> GitError {
     GitError::Repository(message.into())
+}
+
+/// A budget exhaustion is the typed slow outcome on every path, never a generic refusal that
+/// happens to carry the slow text.
+fn typed_slow(outcome: DeliveryChangeOutcome) -> DeliveryChangeOutcome {
+    match outcome {
+        DeliveryChangeOutcome::Refused { error, .. }
+            if error.situation == super::Situation::Slow => DeliveryChangeOutcome::Limited,
+        other => other,
+    }
 }
 
 impl From<GitError> for DeliveryChangeOutcome {
@@ -164,7 +181,7 @@ pub(super) struct Review {
 
 impl DeliveryChangePreviewJob {
     pub fn run(self) -> DeliveryChangePreviewCompletion {
-        let result = preview(&self.git, &self.request);
+        let result = preview(&self.git, &self.request).map_err(typed_slow);
         DeliveryChangePreviewCompletion {
             request: self.request,
             result,
@@ -507,8 +524,8 @@ fn prepare(
     use DeliveryChangeOutcome::Stale;
     let view = &review.view;
     let request = &view.request;
-    let until = Instant::now() + Duration::from_secs(30);
-    let read = git.bounded_reads(until, 120);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     if !unchanged(&read, view)? {
         return Err(Stale);
     }
@@ -817,8 +834,8 @@ fn publish_with_ack(
     let Prepared { review, commit } = prepared;
     let view = &review.view;
     let request = &view.request;
-    let until = Instant::now() + Duration::from_secs(30);
-    let read = git.bounded_reads(until, 126);
+    let until = Instant::now() + Duration::from_secs(60);
+    let read = git.bounded_reads(until, 2048);
     if !unchanged(&read, view)? {
         return Ok(Stale);
     }
@@ -867,6 +884,26 @@ fn publish_with_ack(
         ), Vec::new())
     };
     let target = update.name;
+    let old = view.request.tip.clone();
+    // Recovery takes the writer lock; this function's admission lock must be released first.
+    drop(_lock);
+    let checked_out_outcome = |git: &Git| -> Result<DeliveryChangeOutcome, GitError> {
+        match super::action::finish_checked_out_publication(git, &target, &old, &commit) {
+            Ok(super::action::PublicationCompletion::Complete { paths }) => {
+                Ok(Recorded { target: target.clone(), commit: commit.clone(), paths })
+            }
+            Ok(super::action::PublicationCompletion::NeedsRecovery) => {
+                Ok(DeliveryChangeOutcome::RecordedNeedsRecovery {
+                    target: target.clone(),
+                    commit: commit.clone(),
+                    error: super::PageError::incomplete(
+                        "the delivery ref advanced but its checkout or journal needs recovery",
+                    ),
+                })
+            }
+            Err(error) => Err(GitError::Repository(error.to_string())),
+        }
+    };
     Ok(match ack {
         Err(DefinitionRefError::BeforeCommit(_))
             if unchanged(&read, view).is_ok_and(|same| !same) =>
@@ -875,25 +912,18 @@ fn publish_with_ack(
         }
         Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
         Err(DefinitionRefError::PossiblyCommitted(error)) => {
-            if git.ref_published(&target, &commit).unwrap_or(false) {
-                let paths = if checked_out {
-                    action::checkout_write_set(git, &view.request.tip, &commit).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                Recorded { target, commit, paths }
+            if checked_out {
+                checked_out_outcome(git)?
+            } else if git.ref_published(&target, &commit).unwrap_or(false) {
+                Recorded { target, commit, paths: Vec::new() }
             } else {
                 Uncertain { target, commit, error: super::PageError::interrupted(error.to_string()) }
             }
         }
         Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
+        Ok(()) if checked_out => checked_out_outcome(git)?,
         Ok(()) if git.ref_published(&target, &commit).unwrap_or(false) => {
-            let paths = if checked_out {
-                action::checkout_write_set(git, &view.request.tip, &commit).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            Recorded { target, commit, paths }
+            Recorded { target, commit, paths: Vec::new() }
         }
         Ok(()) => Uncertain {
             target,
@@ -908,6 +938,7 @@ fn publish_with_ack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::action::{PublicationCompletion, finish_checked_out_publication};
 
     fn publication_child_revision(root: &std::path::Path) -> (String, String, String) {
         let git = Git::open(root).unwrap();
@@ -930,9 +961,8 @@ mod tests {
     #[test]
     fn a_publication_with_a_left_journal_recovers_before_reporting_recorded() {
         let root = super::super::test_support::scratch_repo();
-        let (_base, incoming, path) = publication_child_revision(&root);
+        let (_base, _incoming, path) = publication_child_revision(&root);
         let git = Git::open(&root).unwrap();
-        let old = git.resolve("HEAD^").unwrap_or_else(|_| git.resolve("HEAD").unwrap());
         // The journal names the old and new commits; recover must retire it.
         let journal_dir = git.private_read_path("journal");
         let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
@@ -949,7 +979,7 @@ mod tests {
     #[test]
     fn a_publication_with_a_mismatched_checkout_needs_recovery_and_recovery_fixes_it() {
         let root = super::super::test_support::scratch_repo();
-        let (_base, incoming, path) = publication_child_revision(&root);
+        let (_base, _incoming, path) = publication_child_revision(&root);
         let git = Git::open(&root).unwrap();
         let journal_dir = git.private_read_path("journal");
         let journal_path = std::fs::read_dir(&journal_dir).unwrap().next().unwrap().unwrap().path();
@@ -966,7 +996,6 @@ mod tests {
             finish_checked_out_publication(&git, "refs/heads/main", &old, &new).unwrap(),
             PublicationCompletion::Complete { .. }
         ));
-        let _ = incoming;
     }
 
     #[test]

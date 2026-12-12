@@ -412,6 +412,15 @@ impl Git {
         run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
     }
 
+    /// Drop every cached repository fact. Called when the writer lock is acquired, so no fact
+    /// cached before a writer-lock release can be reused after it.
+    pub(crate) fn clear_facts(&self) {
+        if let Ok(mut common) = self.facts.common_dir.lock() { *common = None; }
+        if let Ok(mut partial) = self.facts.partial_clone.lock() { *partial = None; }
+        if let Ok(mut shallow) = self.facts.shallow.lock() { *shallow = None; }
+        if let Ok(mut configs) = self.facts.configs.lock() { configs.clear(); }
+    }
+
     /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at
     /// admission; facts then cannot go stale across operations that reuse the store's handle.
     pub(crate) fn operation(&self) -> Self {
@@ -430,10 +439,10 @@ impl Git {
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
         let now = Instant::now();
         let until = now
-            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(30) };
+            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(60) };
         self.bounded_reads_with_command_time(
             until,
-            if final_probe { 1 } else { 129 },
+            if final_probe { 1 } else { 2048 },
             until.saturating_duration_since(now),
         )
     }
