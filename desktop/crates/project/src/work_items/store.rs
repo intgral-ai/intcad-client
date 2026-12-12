@@ -684,7 +684,7 @@ impl WorkItems {
                 source,
                 item: None,
                 error: Some(error.to_string()),
-                error_situation: super::Situation::of_git(&error),
+                error_situation: super::Situation::of_git_read(&error),
             },
         }
     }

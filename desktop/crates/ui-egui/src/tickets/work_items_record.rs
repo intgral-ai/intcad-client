@@ -284,13 +284,23 @@ pub fn tick(app: &mut SolveApp) {
     let state = &mut app.tickets.work_items_record;
     let store = match WorkItems::open(&root) {
         Ok(store) => store,
-        Err(_) => {
+        Err(error) => {
             state.paths.clear();
+            state.error = Some(PageError::of_store_read(&error));
             return;
         }
     };
     let git = store.git();
-    let journals = journal_exists(git);
+    let (journals, journal_error) = match journal_exists(git) {
+        Ok(found) => (found, None),
+        Err(error) => (false, Some(PageError::new(
+            Situation::Unknown,
+            format!("the saved-changes journal could not be read: {error}"),
+        ))),
+    };
+    if let Some(error) = journal_error.as_ref() {
+        state.error = Some(error.clone());
+    }
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
@@ -300,6 +310,10 @@ pub fn tick(app: &mut SolveApp) {
         Ok(Presence::Stale { pid }) => {
             if journals {
                 Some(LockNotice { pid, error: None })
+            } else if let Some(error) = journal_error.clone() {
+                // An unread journal directory is a read failure, not proof that there is no
+                // journal. Recovery must not run over a state the page could not read.
+                Some(LockNotice { pid, error: Some(error) })
             } else {
                 match store.recover() {
                     Ok(_) => None,
@@ -379,15 +393,16 @@ pub fn tick(app: &mut SolveApp) {
 }
 
 /// Whether an unfinished action journal waits for recovery. Reading it must not create the
-/// private state directories (a plain project open stays read-only).
-fn journal_exists(git: &Git) -> bool {
+/// private state directories (a plain project open stays read-only). A directory this cannot
+/// read is an error, never proof that no journal exists.
+fn journal_exists(git: &Git) -> Result<bool, std::io::Error> {
     let directory = git.git_dir().join("intcad-work-items").join("journal");
     match std::fs::read_dir(directory) {
-        Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
+        Ok(entries) => Ok(entries.filter_map(Result::ok).any(|entry| {
             entry.path().extension().is_some_and(|extension| extension == "json")
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
+        })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -922,13 +937,18 @@ fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
             std::time::Instant::now() + std::time::Duration::from_secs(BACKGROUND_READ_SECONDS),
             BACKGROUND_READ_COMMANDS,
         )
-        .map_err(|error| PageError::of_store(&error))?;
+        .map_err(|error| PageError::of_store_read(&error))?;
         let git = store.git();
-        if journal_exists(git) {
-            return Err(PageError::refused(
+        match journal_exists(git) {
+            Ok(true) => return Err(PageError::refused(
                 RefusalReason::TryAgain,
                 "recover the unfinished saved change before inspecting the saved changes",
-            ));
+            )),
+            Ok(false) => {}
+            Err(error) => return Err(PageError::new(
+                intcad_project::work_items::Situation::Unknown,
+                format!("the saved-changes journal could not be read: {error}"),
+            )),
         }
         let paths = try_unrecorded_changes(git).map_err(|error| PageError::of_git_read(&error))?;
         if paths.is_empty() {

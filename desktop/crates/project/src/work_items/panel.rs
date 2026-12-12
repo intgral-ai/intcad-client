@@ -2520,31 +2520,60 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                 return view;
             }
             Err(error) => {
-                view.error = Some(PageError::of_git(&error));
+                view.error = Some(PageError::of_git_read(&error));
                 return view;
             }
         }
         view.definition = found.item.clone();
         if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
-            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
-                .unwrap_or_default();
-            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
-                .err().map(|error| PageError::of_work_items_read(&error));
-            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
-                .ok().flatten();
+            match panel_definition::requirement_models(store.git(), &found.tip) {
+                Ok(models) => view.requirement_models = models,
+                Err(error) if view.requirement_error.is_none() => {
+                    view.requirement_error = Some(PageError::of_git_read(&error));
+                }
+                Err(_) => {}
+            }
+            if view.requirement_error.is_none() {
+                view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+                    .err().map(|error| PageError::of_work_items_read(&error));
+            }
+            match panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id) {
+                Ok(requirement) => view.volume_requirement = requirement,
+                Err(error) => {
+                    if view.error.is_none() {
+                        view.error = Some(PageError::of_work_items_read(&error));
+                    }
+                }
+            }
         }
         if writable {
-            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
+            match panel_definition::edit_target(store.git(), discovery) {
+                Ok(target) => view.edit_target = target,
+                Err(error) => {
+                    if view.error.is_none() {
+                        view.error = Some(PageError::of_work_items_read(&error));
+                    }
+                }
+            }
         }
         // These remain owner probes: each is one command under its own 1 s/1 budget.
         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
-        view.delivery_targets = store.git().final_probe().refs(&["refs/heads"]).unwrap_or_default().into_iter()
-            .filter(|(reference, _)| is_panel_destination(reference))
-            .map(|(reference, tip)| DeliveryTarget {
-                open: checked_out.as_deref() == Some(reference.as_str()),
-                reference,
-                tip,
-            }).collect();
+        match store.git().final_probe().refs(&["refs/heads"]) {
+            Ok(refs) => {
+                view.delivery_targets = refs.into_iter()
+                    .filter(|(reference, _)| is_panel_destination(reference))
+                    .map(|(reference, tip)| DeliveryTarget {
+                        open: checked_out.as_deref() == Some(reference.as_str()),
+                        reference,
+                        tip,
+                    }).collect();
+            }
+            Err(error) => {
+                if view.error.is_none() {
+                    view.error = Some(PageError::of_git_read(&error));
+                }
+            }
+        }
         match store.events_at(&discovery.id, &found.tip) {
             Ok(mut events) => {
                 for event in &mut events {
@@ -2555,7 +2584,11 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
                 }
                 view.events = events;
             }
-            Err(error) => view.error = Some(PageError::of_store_read(&error)),
+            Err(error) => {
+                if view.error.is_none() {
+                    view.error = Some(PageError::of_store_read(&error));
+                }
+            }
         }
     }
     view

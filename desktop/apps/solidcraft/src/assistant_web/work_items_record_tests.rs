@@ -1500,8 +1500,7 @@ fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
     let context = host.context();
     assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(), "the fixture has a saved change");
     let moved = break_git_root(&host.root);
-    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
-    assert!(error.contains("read") || error.contains("Git") || error.contains("inspect"), "{error}");
+    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while ui::tickets::work_items_inspect_busy(&host.app) {
         host.app.logic(&host.ctx);
