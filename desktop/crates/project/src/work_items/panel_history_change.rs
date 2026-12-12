@@ -1036,6 +1036,7 @@ mod tests {
         let prepared = prepare(&git, preview(&git, &request).unwrap(), None).unwrap();
         assert!(prepared.commit.is_some(), "the undo prepares a real commit");
         super::super::git::reset_test_fact_clear_count();
+        let handle_clears = git.test_clear_count();
         let outcome = publish_with_ack(&git, prepared, |actual| {
             actual.expect("the checked-out publication succeeded");
             // The ref is now the exact published commit, so a `direct` ref check is true. A file
@@ -1045,6 +1046,8 @@ mod tests {
         }).unwrap();
         assert!(super::super::git::test_fact_clear_count() >= 2,
             "the publication handle's repository facts were not cleared under the lock");
+        assert!(git.test_clear_count() > handle_clears,
+            "the exact publication handle did not clear its own repository facts; only a split bounded-read handle did");
         assert!(
             matches!(outcome, DeliveryChangeOutcome::RecordedNeedsRecovery { .. }),
             "a checked-out publication skipped its checkout verification: {outcome:?}"

@@ -66,6 +66,20 @@ struct RecoveryReply {
 static TEST_RECOVERY_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Host tests: make the next recovery worker stop with an error instead of reading a journal.
+#[cfg(feature = "test-support")]
+static TEST_FAIL_NEXT_RECOVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(super) fn test_fail_next() {
+    TEST_FAIL_NEXT_RECOVERY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "test-support")]
+fn take_test_failure() -> bool {
+    TEST_FAIL_NEXT_RECOVERY.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "test-support")]
 pub(super) fn test_gate() -> std::sync::mpsc::Sender<()> {
     let (send, receive) = std::sync::mpsc::channel();
@@ -502,6 +516,11 @@ fn recovery_now(app: &mut SolveApp) -> Result<(), intcad_project::work_items::Pa
         move || {
             #[cfg(feature = "test-support")]
             if let Some(gate) = gate { let _ = gate.recv(); }
+            #[cfg(feature = "test-support")]
+            if take_test_failure() {
+                let _ = send.send(RecoveryReply { root, result: Err(PageError::incomplete("the recovery worker stopped")) });
+                return;
+            }
             let result = Git::open(&root)
                 .map_err(|error| PageError::of_git(&error))
                 .and_then(|git| intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error)));

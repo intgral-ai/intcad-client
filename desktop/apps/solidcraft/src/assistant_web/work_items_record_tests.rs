@@ -209,6 +209,69 @@ impl Host {
 }
 
 #[test]
+fn a_failed_recovery_keeps_the_goal_hold_and_a_successful_one_clears_it() {
+    let mut host = Host::new("recovery-holds");
+    let context = host.context();
+    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "the test hold was not recorded");
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    ui::tickets::test_fail_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    gate.send(()).unwrap();
+    host.wait_recovery();
+    assert!(ui::tickets::test_goal_held(&host.app, "goal"),
+        "a failed recovery cleared the uncertain goal hold");
+    let state = host.state();
+    assert!(state["workItemsUnrecorded"]["error"].is_object(),
+        "a failed recovery must show an uncertain notice: {state}");
+    // A later, successful recovery of this checkout clears only its own hold.
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    host.wait_recovery();
+    assert!(!ui::tickets::test_goal_held(&host.app, "goal"),
+        "a successful recovery did not clear this checkout's hold");
+}
+
+#[test]
+fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path() {
+    let mut host = Host::new("hidden-recovery");
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    // Home skips the Tickets frame and the painted window; only the always-run logic remains.
+    host.app.home.open = true;
+    host.app.preferences.right_rail_open.clear();
+    gate.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_recovery_busy(&host.app) {
+        host.app.logic(&host.ctx);
+        assert!(Instant::now() < deadline,
+            "a hidden view never reconciled the recovery from the always-run frame path");
+        std::thread::yield_now();
+    }
+    assert!(!ui::tickets::work_items_recovery_busy(&host.app));
+}
+
+#[test]
+fn a_save_waits_for_a_recovery_that_owns_the_checkout() {
+    let mut host = Host::new("save-during-recovery");
+    host.change_design();
+    let published = std::fs::read(&host.design).unwrap();
+    let context = host.context();
+    let gate = ui::tickets::test_stall_next_recovery_worker();
+    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+    assert!(ui::tickets::work_items_recovery_busy(&host.app));
+    assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})),
+        "a save started while recovery owned the design");
+    assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| !*error && !text.is_empty()),
+        "the refused save must show a plain wait status");
+    assert_eq!(std::fs::read(&host.design).unwrap(), published,
+        "the refused save changed the design file during recovery");
+    gate.send(()).unwrap();
+    host.wait_recovery();
+}
+
+#[test]
 fn recovery_runs_off_the_owner_and_reconciles_after_the_view_closes() {
     let mut host = Host::new("recovery-worker");
     let context = host.context();

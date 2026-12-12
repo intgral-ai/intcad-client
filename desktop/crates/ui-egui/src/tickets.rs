@@ -482,6 +482,30 @@ pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
     work_items_record::test_gate()
 }
 
+/// Make the next recovery worker stop with an error, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_fail_next_recovery_worker() {
+    work_items_record::test_fail_next();
+}
+
+/// Record an uncertain goal decision for this checkout, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_mark_goal_uncertain(app: &mut SolveApp, item: &str) {
+    app.tickets.work_items.test_mark_goal_uncertain(item);
+}
+
+/// Whether this checkout still holds an uncertain goal decision, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_goal_held(app: &SolveApp, item: &str) -> bool {
+    app.tickets.work_items.test_goal_held(item)
+}
+
+/// Report the next real goal publication as unverifiable, for host tests.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_force_next_goal_publication_uncertain() {
+    intcad_project::work_items::panel::test_force_next_goal_publication_uncertain();
+}
+
 /// Stall the next Tickets goal or publication worker before it runs, for host tests.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_stall_next_tickets_worker() -> std::sync::mpsc::Sender<()> {

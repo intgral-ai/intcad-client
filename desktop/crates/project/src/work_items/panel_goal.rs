@@ -776,7 +776,27 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
 }
 
 pub(super) fn publish(git: &Git, prepared: PreparedClosure) -> GoalPublication {
-    publish_with_ack(git, prepared, |ack| ack)
+    let result = publish_with_ack(git, prepared, |ack| ack);
+    #[cfg(any(test, feature = "test-support"))]
+    if TEST_FORCE_UNCERTAIN.swap(false, std::sync::atomic::Ordering::Relaxed)
+        && let GoalPublication::Recorded { receipt } = &result
+    {
+        return GoalPublication::Uncertain {
+            receipt: receipt.clone(),
+            error: super::PageError::interrupted("the goal publication result could not be verified"),
+        };
+    }
+    result
+}
+
+/// Host tests: the next real publication records its commit but reports an unverifiable result,
+/// so the owner must keep the propose-and-recover hold.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_FORCE_UNCERTAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn test_force_next_uncertain() {
+    TEST_FORCE_UNCERTAIN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 // This boundary also permits testing a lost acknowledgement after real Git has committed.

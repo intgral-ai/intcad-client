@@ -154,6 +154,10 @@ struct RepoFacts {
     partial_clone: Arc<Mutex<Option<bool>>>,
     shallow: Arc<Mutex<Option<bool>>>,
     configs: Arc<Mutex<std::collections::BTreeMap<String, Vec<ConfigEntry>>>>,
+    /// A host test can prove that this exact handle, not only the split bounded-read handle
+    /// beside it, had its cache cleared under the writer lock.
+    #[cfg(any(test, feature = "test-support"))]
+    clears: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Bounds apply to verification as well as traversal, including probes of malformed events.
@@ -458,10 +462,19 @@ impl Git {
     pub(crate) fn clear_facts(&self) {
         #[cfg(any(test, feature = "test-support"))]
         TEST_FACT_CLEARS.with(|count| count.set(count.get() + 1));
+        #[cfg(any(test, feature = "test-support"))]
+        self.facts.clears.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut common) = self.facts.common_dir.lock() { *common = None; }
         if let Ok(mut partial) = self.facts.partial_clone.lock() { *partial = None; }
         if let Ok(mut shallow) = self.facts.shallow.lock() { *shallow = None; }
         if let Ok(mut configs) = self.facts.configs.lock() { configs.clear(); }
+    }
+
+    /// How many times this handle's own repository-fact cache was cleared, for host tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn test_clear_count(&self) -> usize {
+        self.facts.clears.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at

@@ -382,6 +382,98 @@ fn tickets_goal_host_ready_worker_cannot_publish_when_app_requests_quit_this_fra
 }
 
 #[test]
+fn a_save_waits_while_an_admitted_publication_owns_the_checkout() {
+    let mut goal = Goal::new();
+    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    let published = std::fs::read(goal.root.join("Box.sc")).unwrap();
+    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+        "a save started while a publication owned the design");
+    assert!(goal.app.status.as_ref().is_some_and(|(text, _, error)| !*error && !text.is_empty()),
+        "the refused save must show a plain wait status");
+    assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), published,
+        "the save changed the design file during publication");
+    let other = goal.root.join("Other.sc");
+    assert!(!ui::save_job::start(&mut goal.app, "file.save_as", json!({"path": other.to_string_lossy(), "overwrite": true})),
+        "Save As onto a tracked path in the publishing project started");
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_save_in_flight_refuses_a_goal_publication_admission() {
+    let mut goal = Goal::new();
+    let uid = goal.app.session.uid;
+    ui::save_job::begin_test_save(&mut goal.app, uid);
+    goal.prepare_confirmation();
+    goal.web.logic(&mut goal.app, &goal.ctx);
+    goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+    assert!(!ui::tickets::goal_publishing(&goal.app),
+        "an admitted publication started while a save was still writing the design");
+    let state = goal.state();
+    assert_ne!(state["workItemsGoal"]["status"], "pending",
+        "the refused confirmation must not look like a running publication: {state}");
+    goal.assert_not_published();
+    ui::save_job::end_test_save(&mut goal.app);
+    goal.settle_publication();
+}
+
+#[test]
+fn tickets_page_actions_wait_for_a_running_publication() {
+    let mut goal = Goal::new();
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
+    for kind in ["ticket_work_items_record_now", "ticket_work_items_record_inspect", "ticket_work_items_lock_recover"] {
+        let error = goal.send(json!({"type":kind, "context":context})).unwrap_err();
+        assert!(error.contains("operation") || error.contains("wait") || error.contains("Wait"),
+            "{kind} was not refused while a publication ran: {error}");
+    }
+    publish.send(()).unwrap();
+    goal.settle_publication();
+}
+
+#[test]
+fn a_hidden_tickets_view_keeps_an_uncertain_publication_hold() {
+    let mut goal = Goal::new();
+    ui::tickets::test_force_next_goal_publication_uncertain();
+    goal.prepare_confirmation();
+    let publish = ui::tickets::test_stall_next_tickets_worker();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ui::tickets::goal_publishing(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the owner never admitted the prepared publication");
+        std::thread::yield_now();
+    }
+    goal.app.preferences.right_rail_open.clear();
+    publish.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::goal_busy(&goal.app) {
+        goal.web.logic(&mut goal.app, &goal.ctx);
+        assert!(Instant::now() < deadline, "the hidden publication did not reconcile");
+        std::thread::yield_now();
+    }
+    assert!(ui::tickets::test_goal_held(&goal.app, "goal"),
+        "a hidden view lost the uncertain publication's propose-and-recover hold");
+}
+
+#[test]
 fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
     let mut goal = Goal::new();
     goal.prepare_confirmation();

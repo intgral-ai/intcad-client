@@ -208,6 +208,12 @@ impl HistoryJob {
     }
 }
 
+/// Host tests: report the next real goal publication as unverifiable, keeping its hold.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_force_next_goal_publication_uncertain() {
+    super::panel_goal::test_force_next_uncertain();
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct HistoryTargetsRequest {
     context: String,
@@ -785,6 +791,18 @@ impl Panel {
         self.uncertain_delivery_targets.retain(|(at, _)| at != root);
         self.uncertain_goals.clear();
         self.uncertain_items.clear();
+    }
+
+    /// Host tests: record an uncertain goal decision for this checkout without a real Git write.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_mark_goal_uncertain(&mut self, item: &str) {
+        self.uncertain_goals.insert(item.to_owned());
+    }
+
+    /// Host tests: whether an uncertain goal decision still holds for this checkout.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_goal_held(&self, item: &str) -> bool {
+        self.uncertain_goals.contains(item)
     }
 
     fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
@@ -2886,6 +2904,30 @@ mod tests {
             assert_eq!(row["author"].as_str().map(str::to_string), author, "{reference}");
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_holds_are_keyed_by_root_and_survive_a_project_switch() {
+        let root_a = scratch_repo();
+        let root_b = scratch_repo();
+        let mut panel = Panel::default();
+        panel.observe(Some(&root_a));
+        panel.uncertain_goals.insert("goal".into());
+        panel.uncertain_delivery_targets.insert((root_a.clone(), "refs/heads/main".into()));
+        panel.observe(Some(&root_b));
+        assert!(panel.uncertain_goals.contains("goal"),
+            "switching to another project dropped root A's uncertain goal hold");
+        assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
+        // A recovery of B may only clear B's holds.
+        panel.clear_recovery_holds(&root_b);
+        assert!(panel.uncertain_goals.contains("goal"),
+            "a recovery of another project cleared root A's uncertain goal hold");
+        assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
+        panel.clear_recovery_holds(&root_a);
+        assert!(!panel.uncertain_goals.contains("goal"));
+        assert!(panel.uncertain_delivery_targets.is_empty());
+        std::fs::remove_dir_all(root_a).unwrap();
+        std::fs::remove_dir_all(root_b).unwrap();
     }
 
     #[test]
