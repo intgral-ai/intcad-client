@@ -3215,11 +3215,13 @@ pub fn discard_publication_archive(
         // only the journal's old or new index entry (or no entry for a path absent from both).
         let old_entry = git.tree_entry(&publication.old, &entry.path)?;
         let new_entry = git.tree_entry(commit, &entry.path)?;
-        let index_matches = match staged_entry(git, &entry.path)? {
-            Some((mode, object, 0)) => [old_entry, new_entry].into_iter().flatten()
+        let index_matches = match staged_entry(git, &entry.path) {
+            Ok(Some((mode, object, 0))) => [old_entry, new_entry].into_iter().flatten()
                 .any(|(expected_mode, expected_object)| expected_mode == mode && expected_object == object),
-            None => old_entry.is_none(),
-            Some(_) => false,
+            Ok(None) => old_entry.is_none(),
+            // A conflict stage, several entries or an unreadable entry are not either version.
+            Ok(Some(_)) | Err(ActionError::Verification(_)) => false,
+            Err(error) => return Err(error),
         };
         if !index_matches {
             return Err(ActionError::Refused(format!(
