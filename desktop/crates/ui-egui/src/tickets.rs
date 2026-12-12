@@ -2170,6 +2170,19 @@ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
     crate::file_tree::answer_reload(app, discard);
 }
 
+/// Whether the person's explicit-close marker is set for this design, for host tests.
+#[cfg(feature = "test-support")]
+pub fn test_reload_closed(app: &SolveApp, path: &str) -> bool {
+    crate::file_tree::reload_was_closed(app, path)
+}
+
+/// Leave the same explicit-close marker a tab close does, without closing the tab, for host
+/// tests of the settle rule.
+#[cfg(feature = "test-support")]
+pub fn test_mark_reload_closed(app: &mut SolveApp, path: &str) {
+    app.file_tree.reload_closed.insert(path.to_string());
+}
+
 #[cfg(feature = "test-support")]
 pub fn test_discard_reload_modal(app: &mut SolveApp) {
     app.file_tree.modal = Some(crate::file_tree::Modal::DiscardReload);
