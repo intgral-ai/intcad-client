@@ -980,6 +980,33 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_requirement_cannot_become_pending() {
+        let text = "a confirmed requirement cannot become pending; remove it from the goal instead";
+        let confirmed = requirement(RequirementState::Confirmed, None);
+        let pending = requirement(RequirementState::Pending, None);
+
+        for actor in [human(), agent()] {
+            assert_eq!(
+                refused(authorize(
+                    &actor,
+                    &Change::Edit {
+                        before: &confirmed,
+                        after: &pending
+                    }
+                )),
+                text
+            );
+        }
+        allowed(authorize(
+            &human(),
+            &Change::Edit {
+                before: &confirmed,
+                after: &with_title(&confirmed, "Tighter but still confirmed"),
+            },
+        ));
+    }
+
+    #[test]
     fn an_agent_cannot_detach_a_ticket_from_its_goal() {
         let text = "only a person can detach a ticket from its goal";
         let linked = item_bytes("ticket", |item| {

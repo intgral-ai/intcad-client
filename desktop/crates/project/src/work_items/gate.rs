@@ -732,10 +732,9 @@ mod tests {
                 &[(path.clone(), Some(format::item_bytes(&item).unwrap()))],
             )
             .unwrap();
-        let first = git
+        let mut tip = git
             .commit_object(&tree, std::slice::from_ref(&base), "choice\n")
             .unwrap();
-        let mut tip = first.clone();
         for edit in 0..3 {
             let mut changed = item.clone();
             changed.title = format!("Bound {edit}");
@@ -750,15 +749,13 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            choice_introducer(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
-            None,
+            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
+            false,
             "more path history than the limit must not count"
         );
         assert_eq!(
-            choice_introducer(&git, &tip, &path, "decision-bound", &choice, 4)
-                .unwrap()
-                .as_deref(),
-            Some(first.as_str())
+            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap(),
+            true
         );
         let _ = std::fs::remove_dir_all(root);
     }
