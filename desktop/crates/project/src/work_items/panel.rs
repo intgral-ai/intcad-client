@@ -782,7 +782,8 @@ impl Panel {
         }
         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
         let request = panel_goal::Request {
-            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(), actor: actor.into(),
+            id: format::new_id(), context: context.into(), item: item.into(), tip: tip.into(),
+            actor: actor.label(), trailers: actor.trailers(),
         };
         let job = GoalReviewJob::new(git, request.clone());
         self.goal_review = None;
@@ -799,7 +800,7 @@ impl Panel {
         let request = self.pending_goal.take().expect("matched pending goal review");
         let detail = self.goal_detail(&request.context, &request.item)?;
         let reference = WorkItems::task_ref_for(&request.item);
-        if goal_actor(host)? != request.actor
+        if !goal_actor(host).is_ok_and(|actor| actor.label() == request.actor)
             || !detail.locations.iter().any(|entry| entry.reference == reference && entry.tip == request.tip)
         {
             return Err("the signed-in account or displayed goal changed; start a new review".into());
@@ -825,17 +826,18 @@ impl Panel {
         if review.view.tip != tip || review.view.tree != tree {
             return Err(GoalPublication::Stale);
         }
-        match goal_actor(host) {
-            Ok(actor) if actor == review.view.actor => {}
+        let actor = match goal_actor(host) {
+            Ok(actor) if actor.label() == review.view.actor => actor,
             _ => return Err(refused("the signed-in account changed; start a new goal review")),
-        }
+        };
         if !review.view.can_confirm {
             return Err(refused("the reviewed goal does not have a supported passing check"));
         }
         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
         let request = panel_goal::Request {
             id: review.view.id.clone(), context: context.into(), item: item.into(),
-            tip: tip.into(), actor: review.view.actor.clone(),
+            tip: tip.into(), actor: actor.label(),
+            trailers: actor.trailers(),
         };
         let job = GoalConfirmJob::new(store.git(), request.clone(), review);
         self.pending_goal_confirmation = Some(request);
@@ -866,7 +868,7 @@ impl Panel {
         if !detail.locations.iter().any(|location| location.reference == reference && location.tip == request.tip) {
             return GoalPublication::Stale;
         }
-        if !goal_actor(host).is_ok_and(|actor| request.actor == actor) {
+        if !goal_actor(host).is_ok_and(|actor| actor.label() == request.actor) {
             return refused("the signed-in account changed; start a new goal review");
         }
         let Some(store) = &self.store else { return refused("the local project is unavailable") };
@@ -1459,7 +1461,10 @@ impl Panel {
             request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
         };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
-            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
         match identity {
             Err(error) => receipt.result = DefinitionResult::refused(error),
             Ok((actor, fingerprint)) => {
@@ -1479,7 +1484,7 @@ impl Panel {
                     };
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
-                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
+                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, &actor, &draft)
                             .unwrap_or_else(|error| DefinitionResult::refused_error(&error)),
                         (Some(_), Some(_)) => DefinitionResult::Stale,
                         _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
@@ -1505,7 +1510,10 @@ impl Panel {
         }
         let mut receipt = RequirementReceipt { request: request.into(), result: RequirementResult::Stale };
         let identity = panel_definition::actor(host).map_err(str::to_owned)
-            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
+            .and_then(|account| {
+                let actor = crate::work_items::actor::actor(host).map_err(str::to_owned)?;
+                draft.fingerprint(account).map(|digest| (actor, digest))
+            });
         match identity {
             Err(error) => receipt.result = RequirementResult::refused(error),
             Ok((actor, fingerprint)) => {
@@ -1522,7 +1530,7 @@ impl Panel {
                         .and_then(|detail| detail.edit_target.as_ref());
                     receipt.result = match (&self.store, displayed) {
                         _ if view.comparison.is_some() => RequirementResult::refused("close the open comparison before recording a requirement"),
-                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, actor, &draft)
+                        (Some(store), Some(pin)) if pin == &draft.target => panel_definition::record_requirement(store, &actor, &draft)
                             .unwrap_or_else(|error| RequirementResult::refused_error(&error)),
                         (Some(_), Some(_)) => RequirementResult::Stale,
                         _ => RequirementResult::refused("choose a writable local goal in this checkout"),
@@ -1559,7 +1567,7 @@ impl Panel {
         let refuse = |error: &str| CommentResult::Refused { error: error.into(), identity: false };
         let result = if let Some(pending) = self.uncertain_items.get(id) {
             pending.result.clone()
-        } else if let Some(person) = host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty()) {
+        } else if host.account.as_ref().is_some_and(|person| host.enabled && !person.account.trim().is_empty()) {
             let reference = format!("refs/heads/task/{id}");
             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
@@ -1567,8 +1575,10 @@ impl Panel {
                 // A comment queued behind a delayed comparison still needs a reply.
                 _ if comparing => refuse("close the open comparison before submitting a comment"),
                 (Some(store), Some(tip)) if tip.tip == seen => {
-                    let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
-                    record_comment(store, id, &reference, seen, actor, text)
+                    match crate::work_items::actor::actor(host) {
+                        Ok(actor) => record_comment(store, id, &reference, seen, &actor, text),
+                        Err(error) => refuse(error),
+                    }
                 }
                 (Some(_), Some(_)) => CommentResult::Stale,
                 _ => refuse("select a local Work Item without conflicting versions before submitting"),
@@ -1833,8 +1843,8 @@ fn contribution_request_id(request: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn goal_actor(host: &Host) -> Result<&str, String> {
-    panel_definition::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
+fn goal_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+    crate::work_items::actor::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
 }
 
 fn comparison_account(host: &Host) -> Result<&str, String> {
@@ -1842,7 +1852,7 @@ fn comparison_account(host: &Host) -> Result<&str, String> {
         .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
 }
 
-fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &str, text: &str) -> CommentResult {
+fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
     let git = store.git();
     let write = || -> Result<CommentResult, super::ActionError> {
         let text = text.trim();
@@ -1863,9 +1873,10 @@ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, acto
             return Err(super::ActionError::UnsafeConfiguration(configuration));
         }
         let path = Item::event_path(id, &format::new_id());
-        let bytes = format::event_bytes(&Event::new("comment", actor.into(), Some(text.into())))?;
+        let bytes = format::event_bytes(&Event::new("comment", actor.label(), Some(text.into())))?;
         let tree = git.tree_from(Some(seen), &[(path.clone(), Some(bytes.clone()))])?;
-        let commit = git.commit_object(&tree, &[seen.into()], "Work Items: record a local comment\n")?;
+        let message = format!("Work Items: record a local comment\n\n{}", actor.trailers());
+        let commit = git.commit_object(&tree, &[seen.into()], &message)?;
         if git.blob(&commit, &path)?.as_deref() != Some(bytes.as_slice()) {
             return Err(super::ActionError::Verification("the commit did not contain the comment".into()));
         }

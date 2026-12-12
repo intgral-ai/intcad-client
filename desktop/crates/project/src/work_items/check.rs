@@ -152,7 +152,7 @@ impl From<ActionError> for CheckError {
 pub fn record_report(
     root: &Path,
     item: &str,
-    actor: &str,
+    actor: &super::actor::Actor,
     check: &Check,
     action: Option<&str>,
 ) -> Result<super::store::Commit, CheckError> {
@@ -178,7 +178,7 @@ pub fn record_report(
             recorded: false,
         });
     }
-    let mut event = Event::new("check_report", actor.into(), None);
+    let mut event = Event::new("check_report", actor.label(), None);
     let mut extra = Map::new();
     extra.insert(
         "check".into(),
@@ -187,12 +187,15 @@ pub fn record_report(
     event.extra = extra;
     let bytes =
         format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+    let subject = format!("Work Items: record a check report on {item}");
+    let message = super::actor::attributed_message(&subject, actor)
+        .map_err(|error| CheckError::Format(error.to_string()))?;
     let committed = action::commit_on_ref(
         &git,
         &ref_name,
         None,
         &[(path, Some(bytes))],
-        &format!("Work Items: record a check report on {item}\n"),
+        &message,
         false,
     )?;
     Ok(super::store::Commit {
@@ -273,7 +276,13 @@ fn pin_inputs_at(
 
 /// Measure a single self-contained box from a pinned commit. The task and typed limit must
 /// both be present there. Neither caller measurements nor the current workspace are inputs.
-pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &str) -> Result<VolumeRun, CheckError> {
+pub fn measure_volume(
+    root: &Path,
+    actor: &super::actor::Actor,
+    candidate: &str,
+    item: &str,
+    requirement: &str,
+) -> Result<VolumeRun, CheckError> {
     let git = open_local_evidence(root)?;
     let candidate = exact_commit(&git, candidate)?;
     let (check, limit) = recompute_volume(&git, &candidate, item, requirement)?;
@@ -284,9 +293,14 @@ pub fn measure_volume(root: &Path, candidate: &str, item: &str, requirement: &st
     event.extra.insert("max_mm3".into(), Value::from(limit));
     event.extra.insert("check".into(), serde_json::to_value(&check).map_err(|error| CheckError::Format(error.to_string()))?);
     let bytes = format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+    let message = super::actor::attributed_message(
+        "Work Items: record local Engine volume evidence",
+        actor,
+    )
+    .map_err(|error| CheckError::Format(error.to_string()))?;
     let recorded = action::commit_on_ref(
         &git, &format!("refs/intcad/checks/{id}"), Some(&candidate), &[(event_path.clone(), Some(bytes))],
-        "Work Items: record local Engine volume evidence\n", true,
+        &message, true,
     )?;
     Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
 }
@@ -817,7 +831,7 @@ mod tests {
         let full = git.resolve("HEAD").unwrap();
         assert_eq!(full.len(), 64);
         assert_eq!(git.resolve(&full[..40]).unwrap(), full);
-        let error = measure_volume(&repo, &full[..40], "ticket", "requirement").unwrap_err();
+        let error = measure_volume(&repo, &crate::work_items::Actor::human("alice").unwrap(), &full[..40], "ticket", "requirement").unwrap_err();
         assert!(error.to_string().contains("exact commit object ID"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
     }

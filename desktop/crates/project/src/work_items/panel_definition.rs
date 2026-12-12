@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::project::tickets::{Host, MAX_TEXT, MAX_TITLE};
 
 use super::{
-    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action, format,
+    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError,
+    actor::Actor, action, format,
     git::{DefinitionRefError, RefUpdate, Version},
 };
 
@@ -663,7 +664,7 @@ fn finish_requirement_publication(
 }
 
 pub(super) fn record_requirement(
-    store: &WorkItems, actor: &str, draft: &AddVolumeRequirement,
+    store: &WorkItems, actor: &Actor, draft: &AddVolumeRequirement,
 ) -> Result<RequirementResult, WorkItemsError> {
     draft.validate().map_err(refused)?;
     let git = store.git();
@@ -708,7 +709,7 @@ pub(super) fn record_requirement(
     rule.extra.insert("volume_limit".into(), json!({"path": draft.path, "max_mm3": draft.max_mm3}));
     let requirement_bytes = format::item_bytes(&rule)?;
     let tree = git.record_tree(parent, &[(&goal_path, &goal_bytes), (&requirement_path, &requirement_bytes)])?;
-    let message = format!("Work Items: add volume requirement\n\nWork-Items-Actor: {actor}\n");
+    let message = format!("Work Items: add volume requirement\n\n{}", actor.trailers());
     let commit = git.definition_commit(&tree, parent, &message)?;
     verify_requirement_candidate(git, &commit, parent, &goal_path, &goal_bytes, &requirement_path, &requirement_bytes)?;
     let evidence = RequirementEvidence {
@@ -730,7 +731,7 @@ pub(super) fn record_requirement(
     Ok(finish_requirement_publication(git, evidence, publish))
 }
 
-pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
+pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
     let git = store.git();
     let _lock = Lock::acquire(git)?;
     available(git)?;
@@ -782,7 +783,7 @@ pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Resul
     let path = Item::path(&id);
     let reference = WorkItems::task_ref_for(&id);
     let tree = git.definition_tree(parent, &path, &bytes)?;
-    let message = format!("Work Items: {message} definition\n\nWork-Items-Actor: {actor}\n");
+    let message = format!("Work Items: {message} definition\n\n{}", actor.trailers());
     let commit = git.definition_commit(&tree, parent, &message)?;
     verify_candidate(git, &commit, parent, &path, &bytes)?;
     let blob = git.hash_blob(&bytes)?;
@@ -831,8 +832,12 @@ fn publish_prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_items::Link;
+    use crate::work_items::{Actor, Link};
     use crate::work_items::panel_goal;
+
+    fn actor() -> Actor {
+        Actor::human("alice").unwrap()
+    }
 
     fn requirement_project() -> (std::path::PathBuf, Git, String) {
         let root = crate::work_items::test_support::scratch_repo();
@@ -900,7 +905,7 @@ mod tests {
             let moved = git.commit_object(&tree, &[tip.clone()], "goal shape\n").unwrap();
             git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
             let store = WorkItems::open(&root).unwrap();
-            let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+            let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
             assert!(error.contains("standalone") || error.contains("description") || error.contains("link") || error.contains("field"),
                 "{label}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{label}: nothing was written");
@@ -930,7 +935,7 @@ mod tests {
     fn requirement_add_commits_the_closure_shape_and_a_goal_review_confirms() {
         let (root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
-        let result = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap();
+        let result = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap();
         let RequirementResult::Recorded { item, requirement, reference, commit } = result else {
             panic!("the requirement was not recorded: {result:?}");
         };
@@ -965,6 +970,7 @@ mod tests {
         let request = || panel_goal::Request {
             id: "review".into(), context: "1".into(), item: "goal".into(),
             tip: commit.clone(), actor: "alice".into(),
+            trailers: Actor::human("alice").unwrap().trailers(),
         };
         let review = panel_goal::GoalReviewJob::new(&git, request()).run().result.unwrap();
         assert!(review.view.can_confirm, "reasons: {:?}", review.view.reasons);
@@ -981,13 +987,13 @@ mod tests {
         let (root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
                 panic!("the first requirement was not recorded");
             };
-        let error = record_requirement(&store, "alice", &draft(&commit, "Bracket.sc", 30.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&commit, "Bracket.sc", 30.0)).unwrap_err().to_string();
         assert!(error.contains("one requirement per goal in this release"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit, "a refused requirement writes nothing");
-        assert!(matches!(record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap(), RequirementResult::Stale));
+        assert!(matches!(record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap(), RequirementResult::Stale));
         for (path, max_mm3) in [
             ("Missing.sc", 25.0),
             ("../Bracket.sc", 25.0),
@@ -998,7 +1004,7 @@ mod tests {
             ("Bracket.sc", f64::NAN),
             ("Bracket.sc", MAX_VOLUME_MM3 + 1.0),
         ] {
-            let refused = record_requirement(&store, "alice", &draft(&commit, path, max_mm3)).unwrap_err().to_string();
+            let refused = record_requirement(&store, &actor(), &draft(&commit, path, max_mm3)).unwrap_err().to_string();
             assert!(!refused.is_empty(), "{path} {max_mm3}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), commit);
         }
@@ -1028,7 +1034,7 @@ mod tests {
         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
                 panic!("the requirement was not recorded");
             };
         let patched = format::parse_item(&git.blob(&commit, &Item::path("goal")).unwrap().unwrap()).unwrap();
@@ -1047,7 +1053,7 @@ mod tests {
         git.text(&["config", "user.name", ""]).unwrap();
         git.text(&["config", "user.email", ""]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let error = record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("Git has no author identity") && error.contains("user.name") && error.contains("user.email"), "{error}");
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), tip);
         std::fs::remove_dir_all(root).unwrap();
@@ -1077,7 +1083,7 @@ mod tests {
         git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
         for path in ["Missing.sc", "Other.sc", ".intcad/project.toml", "Bracket:1.sc"] {
-            let error = record_requirement(&store, "alice", &draft(&moved, path, 25.0)).unwrap_err().to_string();
+            let error = record_requirement(&store, &actor(), &draft(&moved, path, 25.0)).unwrap_err().to_string();
             assert!(error.contains("design") || error.contains("path") || error.contains("manifest"), "{path}: {error}");
             assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved, "{path}: a refusal writes nothing");
         }
@@ -1093,13 +1099,13 @@ mod tests {
         let moved = git.commit_object(&tree, &[tip.clone()], "ticket\n").unwrap();
         git.text(&["update-ref", "refs/heads/task/goal", &moved, &tip]).unwrap();
         let store = WorkItems::open(&root).unwrap();
-        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("editable goal"), "{error}");
 
         // An unfinished action blocks a new requirement before anything is staged.
         let journal = git.private("journal").unwrap();
         std::fs::write(journal.join("action.json"), b"{}").unwrap();
-        let error = record_requirement(&store, "alice", &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
+        let error = record_requirement(&store, &actor(), &draft(&moved, "Bracket.sc", 25.0)).unwrap_err().to_string();
         assert!(error.contains("unfinished action"), "{error}");
         std::fs::remove_file(journal.join("action.json")).unwrap();
 
@@ -1107,7 +1113,7 @@ mod tests {
         for title in ["", "line\nbreak", "control\u{7}title", &"x".repeat(201)] {
             let mut bad = draft(&moved, "Bracket.sc", 25.0);
             bad.title = title.into();
-            assert!(record_requirement(&store, "alice", &bad).is_err(), "{title:?} must be refused");
+            assert!(record_requirement(&store, &actor(), &bad).is_err(), "{title:?} must be refused");
         }
         assert_eq!(git.resolve("refs/heads/task/goal").unwrap(), moved);
         std::fs::remove_dir_all(root).unwrap();
@@ -1152,7 +1158,7 @@ mod tests {
         let (root, git, tip) = requirement_project();
         let store = WorkItems::open(&root).unwrap();
         let RequirementResult::Recorded { commit, requirement, .. } =
-            record_requirement(&store, "alice", &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
+            record_requirement(&store, &actor(), &draft(&tip, "Bracket.sc", 25.0)).unwrap() else {
             panic!("the requirement was not recorded");
         };
         let goal = git.blob(&commit, &Item::path("goal")).unwrap().unwrap();

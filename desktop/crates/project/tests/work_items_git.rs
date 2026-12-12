@@ -786,11 +786,11 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
     let id = created.item.id.clone();
     let action = format::new_id();
     let first = store
-        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .comment(&id, &human(), "The hole clears.", Some(&action))
         .unwrap();
     assert!(first.recorded);
     let second = store
-        .comment(&id, "alice", "The hole clears.", Some(&action))
+        .comment(&id, &human(), "The hole clears.", Some(&action))
         .unwrap();
     assert!(!second.recorded);
     assert_eq!(second.commit, first.commit);
@@ -2187,7 +2187,7 @@ fn legacy_import_preserves_uid_links_written_in_schema_three() {
     let preview = serde_json::to_value(migrate::preview(&repo.path).unwrap()).unwrap();
     assert_eq!(preview["schemaVersions"], json!({"3":3}));
     assert_eq!(preview["unresolved"], json!([]));
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert!(report.unresolved.is_empty());
     let item = WorkItems::open(&repo.path).unwrap().load(child).unwrap().item.unwrap();
     for (rel, id) in [("parent", parent), ("parent", goal), ("requires", parent)] {
@@ -2231,7 +2231,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     repo.write(".intcad/rounds/close.sc", b"round design\n");
     repo.write(".intcad/rounds/close.png", b"synthetic screenshot bytes");
     repo.commit_all("legacy store");
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert_eq!(report.items, 3, "goal, ticket and one requirement");
     assert_eq!(report.events, 1);
     assert_eq!(report.requirements, 1);
@@ -2244,11 +2244,11 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
         assert_eq!(evidence.blob, repo.run(&["rev-parse", &format!("HEAD:{path}")]));
     }
     repo.write("attachments/comment.txt", b"comment evidence\r\n");
-    let converted = migrate::import(&repo.path).unwrap_err();
+    let converted = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(converted.to_string().contains("differs only in line endings"), "{converted}");
     repo.write("attachments/comment.txt", b"edited evidence\n");
     let changed_evidence = repo.commit_all("change saved evidence");
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.resolve("HEAD").unwrap(), changed_evidence);
     assert_eq!(repo.read(&report.receipt), original_receipt);
     for (reference, expected) in &report.refs {
@@ -2287,8 +2287,8 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     assert!(repo.path.join(&report.receipt).is_file());
     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
     let store = WorkItems::open(&repo.path).unwrap();
-    let comment = store.comment(ticket_id, "Pat", "Follow-up", None).unwrap();
-    let rerun = migrate::import(&repo.path).unwrap();
+    let comment = store.comment(ticket_id, &Actor::human("Pat").unwrap(), "Follow-up", None).unwrap();
+    let rerun = migrate::import(&repo.path, &human()).unwrap();
     assert!(rerun.rerun);
     assert_eq!(rerun.items, 3);
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(comment.commit.clone()));
@@ -2298,10 +2298,10 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     let tree = git.commit_tree(&comment.commit).unwrap();
     let replacement = git.commit_object(&tree, &[base], "same files, different history\n").unwrap();
     repo.run(&["update-ref", &comment.ref_name, &replacement, &comment.commit]);
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), Some(replacement.clone()));
     repo.run(&["update-ref", "-d", &comment.ref_name, &replacement]);
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
     assert_eq!(git.ref_target(&comment.ref_name).unwrap(), None);
     repo.run(&["update-ref", &comment.ref_name, &comment.commit]);
 
@@ -2311,7 +2311,7 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
     incomplete["commits"].as_object_mut().unwrap().remove(&requirement.id);
     repo.write(&report.receipt, &serde_json::to_vec(&incomplete).unwrap());
     repo.commit_all("incomplete receipt");
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
 
     // A changed legacy input is refused instead of silently rewritten.
     let mut changed = legacy.clone();
@@ -2320,10 +2320,10 @@ fn legacy_import_maps_ids_and_reruns_without_duplicates() {
         ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json",
         serde_json::to_string(&changed).unwrap().as_bytes(),
     );
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(error.to_string().contains("different inputs"), "{error}");
     std::fs::remove_dir_all(repo.path.join(".intcad/tickets")).unwrap();
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Changed(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Changed(_))));
 }
 
 #[test]
@@ -2335,7 +2335,7 @@ fn legacy_import_refuses_an_oversized_legacy_record() {
     let file = std::fs::File::create(&path).unwrap();
     file.set_len(64 * 1024 * 1024 + 1).unwrap();
     drop(file);
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(error.to_string().contains("limit"), "{error}");
 }
 
@@ -2352,7 +2352,7 @@ fn legacy_import_accepts_a_symlinked_project_root() {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     std::os::unix::fs::symlink(&repo.path, &alias).unwrap();
-    let report = migrate::import(&alias).unwrap();
+    let report = migrate::import(&alias, &human()).unwrap();
     assert_eq!(report.items, 1);
     std::fs::remove_file(&alias).unwrap();
 }
@@ -2389,7 +2389,7 @@ fn legacy_import_refuses_a_symlinked_legacy_record_and_reads_nothing_outside() {
     repo.commit_all("symlinked legacy record");
     let head = git.resolve("HEAD").unwrap();
 
-    let error = migrate::import(&repo.path).unwrap_err();
+    let error = migrate::import(&repo.path, &human()).unwrap_err();
     assert!(
         error.to_string().contains("regular") || error.to_string().contains("link") || error.to_string().contains("safe"),
         "{error}"
@@ -2410,7 +2410,7 @@ fn legacy_import_refuses_a_fifo_legacy_record_without_blocking() {
     let root = repo.path.clone();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(migrate::import(&root));
+        let _ = send.send(migrate::import(&root, &human()));
     });
     let outcome = receive
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -2430,7 +2430,7 @@ fn legacy_import_reports_linked_evidence_as_unknown() {
     }).to_string().as_bytes());
     repo.commit_all("legacy store with linked evidence");
 
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     assert_eq!(report.items, 1);
     assert_eq!(report.missing_attachments, ["alias.txt", "original.txt/missing.png"]);
 }
@@ -2441,12 +2441,12 @@ fn legacy_import_does_not_adopt_a_matching_task_without_a_receipt() {
     let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
     repo.write(&format!(".intcad/tickets/{id}.json"), json!({"uid": id, "id": "T-1", "title": "Bracket"}).to_string().as_bytes());
     repo.commit_all("legacy store");
-    let report = migrate::import(&repo.path).unwrap();
+    let report = migrate::import(&repo.path, &human()).unwrap();
     repo.run(&["revert", "--no-edit", report.receipt_commit.as_deref().unwrap()]);
     let base = git.resolve("HEAD").unwrap();
     let (reference, tip) = &report.refs[0];
 
-    assert!(matches!(migrate::import(&repo.path), Err(migrate::ImportError::Collision(_))));
+    assert!(matches!(migrate::import(&repo.path, &human()), Err(migrate::ImportError::Collision(_))));
     assert_eq!(git.resolve("HEAD").unwrap(), base);
     assert_eq!(git.ref_target(reference).unwrap().as_ref(), Some(tip));
 }
@@ -2463,7 +2463,7 @@ fn legacy_import_does_not_publish_unrelated_staged_changes() {
     let base = git.resolve("HEAD").unwrap();
     let index = repo.run(&["write-tree"]);
 
-    assert!(migrate::import(&repo.path).is_err());
+    assert!(migrate::import(&repo.path, &human()).is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), base);
     assert_eq!(repo.run(&["write-tree"]), index);
     assert!(git.ref_target(&format!("refs/heads/task/{id}")).unwrap().is_none());
@@ -2506,7 +2506,7 @@ fn integration_resume_preserves_one_of_two_resolutions() {
     assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), b"incoming\n");
     assert_eq!(resumed.conflicts().unwrap().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["second.txt"]);
     resumed.resolve("second.txt", integrate::Choice::Current).unwrap();
-    let candidate = resumed.finish("resolved\n").unwrap();
+    let candidate = resumed.finish(&human(), "resolved\n").unwrap();
     assert_eq!(candidate.parents, [target.clone(), source.clone()]);
     assert_eq!(git.blob(&candidate.commit, "first.txt").unwrap().unwrap(), b"incoming\n");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
@@ -2713,7 +2713,7 @@ fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
 
     assert_eq!(integration.conflicts().unwrap()[0].path, "record.txt");
     assert!(integration.resolve("record.txt", integrate::Choice::Incoming).unwrap().is_empty());
-    let candidate = integration.finish("accept removal\n").unwrap();
+    let candidate = integration.finish(&human(), "accept removal\n").unwrap();
     assert_eq!(candidate.parents, [target.clone(), source.clone()]);
     assert_eq!(git.blob(&candidate.commit, "record.txt").unwrap(), None);
     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
@@ -2752,7 +2752,7 @@ fn integration_merges_two_histories_with_an_explicit_path_choice() {
         .resolve("record.json", integrate::Choice::Third(third.to_vec()))
         .unwrap();
     assert!(remaining.is_empty());
-    let candidate = integration.finish("integrate bob\n").unwrap();
+    let candidate = integration.finish(&human(), "integrate bob\n").unwrap();
     assert_eq!(candidate.parents, vec![bob.clone(), bob_edit]);
     assert_eq!(
         candidate.base,
@@ -2785,7 +2785,7 @@ fn delivery_refuses_a_tree_that_was_not_frozen_for_review() {
         candidate: tree,
     };
 
-    assert!(deliver::deliver(&repo.path, &confirm, "alice", "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &confirm, &human(), "approved").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     assert_eq!(repo.read("README.md"), b"# Synthetic project\n");
 }
@@ -2828,7 +2828,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     let target = git.resolve("HEAD").unwrap();
     let item = task.item.id.as_str();
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), "review alice\n").unwrap();
+        .finish_review(Some(item), &human(), "review alice\n").unwrap();
     let tree = candidate.tree.clone();
     let confirm = Confirm {
         review: candidate.review.clone(),
@@ -2840,23 +2840,23 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     };
     let mut different_item = confirm.clone();
     different_item.item = other.id;
-    assert!(deliver::deliver(&repo.path, &different_item, "alice", "approved").is_err());
-    assert!(deliver::deliver(&repo.path, &confirm, "alice", "rejected").is_err());
+    assert!(deliver::deliver(&repo.path, &different_item, &human(), "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &confirm, &human(), "rejected").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     let mut substituted = confirm.clone();
     substituted.candidate = git.commit_tree(&target).unwrap();
-    assert!(deliver::deliver(&repo.path, &substituted, "alice", "approved").is_err());
+    assert!(deliver::deliver(&repo.path, &substituted, &human(), "approved").is_err());
     assert_eq!(git.resolve("HEAD").unwrap(), target);
 
     let source_ref = "refs/heads/work/alice";
     repo.run(&["update-ref", source_ref, &target, &alice]);
     assert!(matches!(
-        deliver::deliver(&repo.path, &confirm, "alice", "approved"),
+        deliver::deliver(&repo.path, &confirm, &human(), "approved"),
         Err(deliver::DeliveryError::Stale { .. })
     ));
     assert_eq!(git.resolve("HEAD").unwrap(), target);
     repo.run(&["update-ref", source_ref, &alice, &target]);
-    let delivery = deliver::deliver(&repo.path, &confirm, "alice", "approved").unwrap();
+    let delivery = deliver::deliver(&repo.path, &confirm, &human(), "approved").unwrap();
     assert_eq!(git.parents(&delivery.commit).unwrap(), [target.clone(), alice.clone()]);
     assert_eq!(git.resolve("HEAD").unwrap(), delivery.commit);
     assert_eq!(
@@ -2883,7 +2883,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         target: target.clone(),
         candidate: tree.clone(),
     };
-    let error = deliver::deliver(&repo.path, &stale, "alice", "approved").unwrap_err();
+    let error = deliver::deliver(&repo.path, &stale, &human(), "approved").unwrap_err();
     assert!(
         matches!(error, deliver::DeliveryError::Stale { .. }),
         "{error}"
@@ -2920,13 +2920,13 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
     assert!(!forged.receipts[0].undone, "the right paths with the wrong content do not prove an undo");
     assert!(deliver::history(&repo.path, item, "refs/heads/another", &reverted).unwrap().receipts.is_empty());
     let restored = deliver::restore(
-        &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
+        &repo.path, &human(), "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
         "restore only the work record and receipt",
     ).unwrap();
     let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
     let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
-        .finish_review(Some(item), "review an already reachable source\n").unwrap();
+        .finish_review(Some(item), &human(), "review an already reachable source\n").unwrap();
     assert_eq!(candidate.parents, std::slice::from_ref(&restored.commit));
     let repeated = Confirm {
         review: candidate.review,
@@ -2936,7 +2936,7 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
         target: restored.commit.clone(),
         candidate: candidate.tree,
     };
-    let error = deliver::deliver(&repo.path, &repeated, "alice", "approved").unwrap_err();
+    let error = deliver::deliver(&repo.path, &repeated, &human(), "approved").unwrap_err();
     assert!(error.to_string().contains("delivered before"), "{error}");
     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
     let _ = (repo, json!({}));
@@ -3347,17 +3347,17 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
     };
     let action = format::new_id();
     let commit =
-        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, &Actor::human("operator").unwrap(), &check, Some(&action)).unwrap();
     assert!(commit.recorded);
     let again =
-        work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+        work_items::check::record_report(&repo.path, &id, &Actor::human("operator").unwrap(), &check, Some(&action)).unwrap();
     assert!(!again.recorded);
     let events = store.events(&id).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "check_report");
     assert_eq!(events[0].extra["check"]["result"], json!("pass"));
     // A comment does not change the check's inputs.
-    store.comment(&id, "alice", "Reviewed", None).unwrap();
+    store.comment(&id, &human(), "Reviewed", None).unwrap();
     assert!(work_items::check::applies(&inputs, &inputs));
     let changed = work_items::Inputs {
         paths: vec![work_items::check::Pin {
@@ -3401,7 +3401,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         ],
         dry_run: false,
     };
-    let report = work_items::transport::publish(&repo.path, &spec).unwrap();
+    let report = work_items::transport::publish(&repo.path, &human(), &spec).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
     let clone = std::env::temp_dir().join(format!(
         "intcad-wi-clone-{}-{}",
@@ -3480,7 +3480,7 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
         refspecs: vec!["refs/heads/main:refs/heads/main".into()],
         dry_run: false,
     };
-    let raced = work_items::transport::publish(&repo.path, &raced).unwrap();
+    let raced = work_items::transport::publish(&repo.path, &human(), &raced).unwrap();
     assert!(
         !raced.rejected.is_empty(),
         "a non-fast-forward push is rejected"
@@ -3522,7 +3522,7 @@ fn conflicting_revert_reports_paths_and_cleans_its_scratch_worktree() {
     let tip = repo.commit_all("overlapping edit");
     let before = repo.run(&["worktree", "list", "--porcelain"]);
 
-    let error = deliver::revert(&repo.path, "main", &delivered, None).unwrap_err();
+    let error = deliver::revert(&repo.path, &human(), "main", &delivered, None).unwrap_err();
 
     assert!(matches!(error, deliver::DeliveryError::Unresolved(paths) if paths == ["README.md"]));
     assert_eq!(git.resolve("HEAD").unwrap(), tip);
@@ -3538,6 +3538,7 @@ fn selected_path_restore_rejects_an_unknown_revision_without_changing_the_target
 
     let result = deliver::restore(
         &repo.path,
+        &human(),
         "main",
         "no-such-revision",
         &["README.md".into()],
@@ -3559,7 +3560,7 @@ fn selected_path_restore_defers_to_the_worktree_that_owns_the_target() {
     let checkout = repo.path.join(".git/other-checkout");
     repo.run(&["worktree", "add", "-qb", "review", checkout.to_str().unwrap()]);
 
-    let result = deliver::restore(&repo.path, "review", &first, &["README.md".into()], "restore file");
+    let result = deliver::restore(&repo.path, &human(), "review", &first, &["README.md".into()], "restore file");
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains(&format!("`review` is open in {}", checkout.display())), "{error}");
@@ -3577,7 +3578,7 @@ fn selected_path_restore_recognizes_the_checkout_even_when_a_tag_shares_its_name
     repo.commit_all("update readme");
 
     let restored = deliver::restore(
-        &repo.path, "refs/heads/main", &first, &["README.md".into()], "restore file",
+        &repo.path, &human(), "refs/heads/main", &first, &["README.md".into()], "restore file",
     ).unwrap();
     assert!(restored.recorded);
     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
@@ -3597,6 +3598,7 @@ fn selected_path_restore_preserves_the_source_file_mode() {
 
     let restored = deliver::restore(
         &repo.path,
+        &human(),
         "main",
         &executable,
         &["tool".into()],
@@ -3621,7 +3623,7 @@ fn selected_paths_restore_without_rolling_back_other_records() {
     let second = repo.commit_all("move hole");
     repo.write("other.json", b"{\"unchanged\": false, \"later\": 1}\n");
     repo.commit_all("later record");
-    let restored = deliver::restore(&repo.path, "refs/heads/main", &first, &["record.json".into()], "Work Items: restore the hole\n").unwrap();
+    let restored = deliver::restore(&repo.path, &human(), "refs/heads/main", &first, &["record.json".into()], "Work Items: restore the hole\n").unwrap();
     assert!(restored.recorded);
     assert_eq!(repo.read("record.json"), b"{\"hole\": 10}\n");
     assert_eq!(repo.read("other.json"), b"{\"unchanged\": false, \"later\": 1}\n", "the other path is untouched");

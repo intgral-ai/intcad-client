@@ -1125,7 +1125,7 @@ impl WorkItems {
     pub fn comment(
         &self,
         id: &str,
-        actor: &str,
+        actor: &Actor,
         text: &str,
         action: Option<&str>,
     ) -> Result<Commit, StoreError> {
@@ -1150,9 +1150,14 @@ impl WorkItems {
                 recorded: false,
             });
         }
-        let event = Event::new("comment", actor.into(), Some(text.into()));
+        let event = Event::new("comment", actor.label(), Some(text.into()));
         let bytes = format::event_bytes(&event)?;
-        let message = format!("Work Items: comment on {id}\n");
+        let subject = format!("Work Items: comment on {id}");
+        let message = format!(
+            "{}\n\n{}",
+            subject,
+            actor.trailers()
+        );
         let result = action::commit_on_ref(
             &self.git,
             &ref_name,

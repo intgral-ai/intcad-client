@@ -471,7 +471,13 @@ impl<'a> Writer<'a> {
                     recorded: false,
                 });
             }
-            let message = format!("{message}\n\nWork-Items-Action: {action}\n");
+            let message = if message.lines().any(|line| line.starts_with("Work-Items-")) {
+                // Keep the actor trailers in the final trailer paragraph; the action id follows
+                // them and is ignored by the actor reader.
+                format!("{message}Work-Items-Action: {action}\n")
+            } else {
+                format!("{message}\n\nWork-Items-Action: {action}\n")
+            };
             let commit =
                 self.git
                     .commit_object(&tree, std::slice::from_ref(&self.base), &message)?;
@@ -3113,11 +3119,13 @@ pub fn set_test_publication_failure(fail: bool) {
 }
 
 #[cfg(feature = "test-support")]
-static TEST_FAIL_REPLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+thread_local! {
+    static TEST_FAIL_REPLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
 
 #[cfg(feature = "test-support")]
 pub fn set_test_replace_failure(index: usize) {
-    TEST_FAIL_REPLACE.store(index, std::sync::atomic::Ordering::SeqCst);
+    TEST_FAIL_REPLACE.with(|value| value.set(index));
 }
 
 /// Stage every file, then replace them all. Any failure removes the staged and backup names and
@@ -3144,7 +3152,7 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
         // Concurrent same-user processes are out of scope by this module's threat model; the
         // writer lock protects this application's own writers, not hostile peers.
         #[cfg(feature = "test-support")]
-        if TEST_FAIL_REPLACE.load(std::sync::atomic::Ordering::SeqCst) == index {
+        if TEST_FAIL_REPLACE.with(|value| value.get()) == index {
             cleanup_staged(&staged);
             return Err(ActionError::Io(format!("injected replacement failure at {index}")));
         }
@@ -4151,6 +4159,10 @@ pub fn indexed_paths(git: &Git) -> Result<BTreeMap<String, String>, ActionError>
 pub(super) mod tests {
     use super::*;
 
+    fn test_actor() -> crate::work_items::Actor {
+        crate::work_items::Actor::human("alice").unwrap()
+    }
+
     pub(crate) fn interrupt_at(point: &str) {
         if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
             // Exit without unwinding the writer or unlinking its lock and journals.
@@ -4871,7 +4883,7 @@ pub(super) mod tests {
                 std::fs::remove_dir_all(root).unwrap();
                 continue;
             }
-            assert!(migrate::import(&root).is_err(), "explicit recovery is required");
+            assert!(migrate::import(&root, &test_actor()).is_err(), "explicit recovery is required");
             if stop == "replaced-base" {
                 let tree = git.tree_from(Some(&base), &[("untouched.txt".into(), Some(b"replacement\n".to_vec()))]).unwrap();
                 let replacement = git.commit_object(&tree, &git.parents(&base).unwrap(), "replacement fixture\n").unwrap();
@@ -4894,7 +4906,7 @@ pub(super) mod tests {
             }
             assert!(git.status().unwrap().is_empty());
             assert_eq!(std::fs::read(root.join(&legacy)).unwrap(), source);
-            let retry = migrate::import(&root).unwrap();
+            let retry = migrate::import(&root, &test_actor()).unwrap();
             assert_eq!(retry.rerun, stop == "publication-ref");
             assert_eq!(retry.items, 2);
             let published = git.resolve("HEAD").unwrap();
@@ -4903,7 +4915,7 @@ pub(super) mod tests {
             assert_eq!(git.text(&["ls-tree", "-r", "--name-only", "HEAD", "--", migrate::RECEIPT_DIR])
                 .unwrap().lines().count(), 1);
             assert_eq!(git.parents(&published).unwrap(), [base]);
-            assert!(migrate::import(&root).unwrap().rerun);
+            assert!(migrate::import(&root, &test_actor()).unwrap().rerun);
             assert_eq!(git.resolve("HEAD").unwrap(), published);
             assert_eq!(task_refs(), published_tasks);
             assert!(recover(&git).unwrap().is_empty());
@@ -4931,7 +4943,7 @@ pub(super) mod tests {
                 git.text(&["merge", "--no-commit", "--no-ff", "-s", "ours", &other]).unwrap();
                 assert!(git.status().unwrap().is_empty());
             }
-            let error = migrate::import(&root).unwrap_err();
+            let error = migrate::import(&root, &test_actor()).unwrap_err();
             let expected = if case == "merge" { "Git operation" } else { "checkout conversion" };
             assert!(error.to_string().contains(expected), "{case}: {error}");
             assert_eq!(git.resolve("HEAD").unwrap(), base);
@@ -4948,7 +4960,7 @@ pub(super) mod tests {
     #[ignore = "launched by interrupted_import_can_retry_without_duplicate_receipts_or_tasks"]
     fn interrupt_import_child() {
         let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
-        super::super::migrate::import(Path::new(&root)).unwrap();
+        super::super::migrate::import(Path::new(&root), &crate::work_items::Actor::human("alice").unwrap()).unwrap();
     }
 
     #[test]
@@ -5010,7 +5022,7 @@ pub(super) mod tests {
             }
             let installed = std::fs::read(root.join("model.txt")).unwrap();
             let retry_revision = if head == base { &incoming } else { &base };
-            let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
+            let retry = super::super::deliver::restore(&root, &test_actor(), "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
             assert!(retry.to_string().contains("holds the project lock") || retry.to_string().contains("unfinished action"), "{retry}");
             let outcomes = recover(&git).unwrap();
             assert!(!lock.exists());
@@ -5135,7 +5147,7 @@ pub(super) mod tests {
     fn interrupt_publication_child() {
         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
         let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
-        super::super::deliver::restore(&root, "main", &revision, &["model.txt".into()], "restore model").unwrap();
+        super::super::deliver::restore(&root, &test_actor(), "main", &revision, &["model.txt".into()], "restore model").unwrap();
     }
 
     #[test]
@@ -5150,7 +5162,7 @@ pub(super) mod tests {
         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
         std::fs::write(root.join("model.txt"), b"external untracked bytes\n").unwrap();
 
-        let refused = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        let refused = super::super::deliver::restore(&root, &test_actor(), "main", &incoming, &["model.txt".into()], "restore");
         assert!(refused.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
@@ -5170,7 +5182,7 @@ pub(super) mod tests {
         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
         git.text(&["config", "filter.publication.smudge", "echo invoked > ran-smudge; cat"]).unwrap();
 
-        let result = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+        let result = super::super::deliver::restore(&root, &test_actor(), "main", &incoming, &["model.txt".into()], "restore");
         assert!(!root.join("ran-smudge").exists(), "checkout must not run the filter");
         assert!(result.is_err());
         assert_eq!(git.resolve("HEAD").unwrap(), base);
@@ -6963,7 +6975,7 @@ pub(super) mod tests {
         let second = git.resolve("HEAD").unwrap();
         git.text(&["update-ref", "refs/heads/release", &second]).unwrap();
         let reverted =
-            crate::work_items::deliver::revert(&root, "refs/heads/release", &second, None).unwrap();
+            crate::work_items::deliver::revert(&root, &test_actor(), "refs/heads/release", &second, None).unwrap();
         assert!(!reverted.is_empty());
         assert!(!marker.exists(), "delivery revert ran core.fsmonitor");
         std::fs::remove_dir_all(parent).unwrap();
@@ -7046,6 +7058,7 @@ pub(super) mod tests {
                 git.text(&["update-ref", "refs/heads/release", commit]).unwrap();
                 match crate::work_items::deliver::revert(
                     &root,
+                    &test_actor(),
                     "refs/heads/release",
                     commit,
                     None,

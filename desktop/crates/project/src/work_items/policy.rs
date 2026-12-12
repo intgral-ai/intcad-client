@@ -34,6 +34,12 @@ const DECISION_RESOLVED: &str = "this decision is resolved; open a new one";
 const CHOOSE_DECISION: &str = "only a person chooses in a decision";
 /// The refusal for an agent closing or delivering without enough evidence.
 const GATE_UNSATISFIED: &str = "the evidence gate is not satisfied; open a decision";
+/// The refusal for an agent using the legacy delivery path instead of `deliver_goal`.
+const AGENT_DELIVERS_THROUGH_GOAL: &str =
+    "an agent delivers a goal through deliver_goal";
+/// The refusal for an agent committing anything under `.intcad/`.
+const AGENT_PROJECT_FILES: &str =
+    "project settings and Work Items records change only through the app";
 /// The refusal for changing what kind of Work Item a branch holds.
 pub(crate) const KIND_CHANGE: &str = "a Work Item's kind cannot change";
 
@@ -56,6 +62,14 @@ pub enum Change<'a> {
     Deliver { gate: &'a GateSummary },
     /// Undo a delivery.
     UndoDelivery,
+    /// Import the legacy ticket store.
+    Migrate,
+    /// Push named branches to a remote.
+    Publish,
+    /// Deliver through the legacy confirmation tuple instead of `deliver_goal`.
+    LegacyDeliver,
+    /// Record a caller's project commit with these paths.
+    Commit { paths: &'a [String] },
     /// Restore a file from the recovery area.
     RestoreFile,
     /// Resolve an interrupted recovery.
@@ -102,11 +116,34 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
                 Ok(())
             }
         }
+        Change::Migrate | Change::Publish => require_person(actor),
+        Change::LegacyDeliver => {
+            if actor.is_agent() {
+                Err(refusal(AGENT_DELIVERS_THROUGH_GOAL))
+            } else {
+                Ok(())
+            }
+        }
+        Change::Commit { paths } => authorize_commit(actor, paths),
         Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
             require_person(actor)
         }
         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
     }
+}
+
+/// An agent may record project files outside `.intcad/`; project settings and Work Items records
+/// change only through the app. A person keeps the behavior it had before this rule.
+fn authorize_commit(actor: &Actor, paths: &[String]) -> Result<(), Refusal> {
+    if actor.is_agent()
+        && paths.iter().any(|path| {
+            let path = path.to_ascii_lowercase();
+            path == ".intcad" || path.starts_with(".intcad/")
+        })
+    {
+        return Err(refusal(AGENT_PROJECT_FILES));
+    }
+    Ok(())
 }
 
 /// A kind's typed members, or none when the kind has no typed membership.
@@ -797,6 +834,37 @@ mod tests {
         for change in &changes {
             allowed(authorize(&human(), change));
         }
+    }
+
+    #[test]
+    fn an_agent_cannot_migrate_publish_or_use_legacy_delivery() {
+        let text = "only a person can do this";
+        for change in [Change::Migrate, Change::Publish] {
+            assert_eq!(refused(authorize(&agent(), &change)), text);
+            allowed(authorize(&human(), &change));
+        }
+        assert_eq!(
+            refused(authorize(&agent(), &Change::LegacyDeliver)),
+            "an agent delivers a goal through deliver_goal"
+        );
+        allowed(authorize(&human(), &Change::LegacyDeliver));
+    }
+
+    #[test]
+    fn an_agent_cannot_commit_under_dot_intcad() {
+        let text = "project settings and Work Items records change only through the app";
+        let record = [".intcad/work-items/a/item.json".to_string()];
+        let settings = [".intcad/project.toml".to_string()];
+        let model = ["notes.txt".to_string()];
+        for paths in [&record, &settings] {
+            assert_eq!(
+                refused(authorize(&agent(), &Change::Commit { paths })),
+                text
+            );
+            allowed(authorize(&human(), &Change::Commit { paths }));
+        }
+        allowed(authorize(&agent(), &Change::Commit { paths: &model }));
+        allowed(authorize(&human(), &Change::Commit { paths: &model }));
     }
 
     #[test]

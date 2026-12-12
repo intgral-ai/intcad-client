@@ -444,6 +444,8 @@ impl Comparison {
         if !unresolved.is_empty() {
             return Err(IntegrationError::Unresolved(unresolved));
         }
+        let work_actor = super::Actor::human(actor)
+            .map_err(|reason| IntegrationError::Invalid(reason.into()))?;
         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
         let mut integration = Integration::resume(root, checkpoint)?;
         self.choices_locked = true;
@@ -462,7 +464,7 @@ impl Comparison {
                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
                 }
             }
-            integration.finish_review(Some(&self.item), "Work Items: prepare a comparison result\n")
+            integration.finish_review(Some(&self.item), &work_actor, "Work Items: prepare a comparison result\n")
         })();
         match result {
             Ok(result) => {

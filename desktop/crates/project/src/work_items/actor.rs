@@ -3,6 +3,8 @@
 //! A commit names its actor in trailers, so the history says whether a person or an agent
 //! recorded the change, which agent it was, and which signed-in account it belongs to.
 
+use crate::project::tickets::Host;
+
 /// Which kind of actor recorded a Work Item change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActorKind {
@@ -80,6 +82,37 @@ impl Actor {
             ActorKind::Agent => "agent_reported_unverified",
         }
     }
+}
+
+/// The actor this host records: an agent when `host.agent` names one, else the signed-in person.
+/// Neither exists without an account, so a write with nobody signed in refuses.
+pub fn actor(host: &Host) -> Result<Actor, &'static str> {
+    let account = host
+        .account
+        .as_ref()
+        .map(|person| person.account.as_str())
+        .unwrap_or_default();
+    match host.agent.as_deref() {
+        Some(agent) => Actor::agent(account, agent),
+        None => Actor::human(account),
+    }
+}
+
+/// A caller's commit message with the actor's trailers as its final paragraph.
+///
+/// A message may not supply its own `Work-Items-` trailer lines: only this function names who
+/// acted.
+pub fn attributed_message(message: &str, actor: &Actor) -> Result<String, &'static str> {
+    if message.lines().any(|line| line.starts_with("Work-Items-")) {
+        return Err("a commit message cannot contain Work-Items trailers");
+    }
+    Ok(format!("{}\n\n{}", message.trim_end(), actor.trailers()))
+}
+
+/// Append the actor's trailers to a message that already ends with its own trailer line, such as
+/// `Work-Items-Reverts`.
+pub fn append_trailers(message: &str, actor: &Actor) -> String {
+    format!("{}\n{}", message.trim_end(), actor.trailers())
 }
 
 /// The actor a Work Items commit names in its trailers, if it names one. A final trailer

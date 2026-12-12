@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
+use super::actor::Actor;
 use super::format;
 use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
 use super::lock::{Lock, LockError};
@@ -628,12 +629,12 @@ impl Integration {
     }
 
     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
-    pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
-        self.finish_review(None, message)
+    pub fn finish(&mut self, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+        self.finish_review(None, actor, message)
     }
 
     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
-    pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+    pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
         self.bind_review_item(item)?;
         let admin = self.verify_before_edit()?;
         let item = self.item.as_deref();
@@ -667,7 +668,9 @@ impl Integration {
             parents.push(self.source_tip.clone());
         }
         self.git.require_identity()?;
-        let commit = self.git.commit_object(&tree, &parents, message)?;
+        let message = super::actor::attributed_message(message, actor)
+            .map_err(|error| IntegrationError::Invalid(error.into()))?;
+        let commit = self.git.commit_object(&tree, &parents, &message)?;
         let review = format::new_id();
         let candidate_ref = format!("refs/intcad/candidates/{review}");
         let record = FrozenReview {

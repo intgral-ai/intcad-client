@@ -150,9 +150,11 @@ pub struct History {
 pub fn deliver(
     root: &Path,
     confirm: &Confirm,
-    actor: &str,
+    actor: &Actor,
     decision: &str,
 ) -> Result<Delivery, DeliveryError> {
+    policy::authorize(actor, &Change::LegacyDeliver)
+        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
     if decision != "approved" {
         return Err(DeliveryError::Invalid(
             "delivery records only an approved decision; an agent delivers a goal with evidence"
@@ -163,7 +165,8 @@ pub fn deliver(
 }
 
 pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
-    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
+    let actor = Actor::human(actor).map_err(|reason| DeliveryError::Invalid(reason.into()))?;
+    deliver_with_review(root, confirm, &actor, "approved", Some(shown), None)
 }
 
 /// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
@@ -172,7 +175,7 @@ pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview
 fn deliver_with_review(
     root: &Path,
     confirm: &Confirm,
-    actor: &str,
+    actor: &Actor,
     decision: &str,
     shown: Option<&FrozenReview>,
     source_tip: Option<&str>,
@@ -251,7 +254,7 @@ fn deliver_with_review(
             "the candidate already has a receipt at `{path}`"
         )));
     }
-    let mut event = Event::new("delivery", actor.into(), None);
+    let mut event = Event::new("delivery", actor.label(), None);
     let mut extra = Map::new();
     extra.insert("actor_provenance".into(), Value::String("reported_unverified".into()));
     extra.insert("source_ref".into(), Value::String(frozen.source_ref.clone()));
@@ -268,10 +271,12 @@ fn deliver_with_review(
     let bytes =
         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
     let tree = git.tree_from(Some(&confirm.candidate), &[(path.clone(), Some(bytes))])?;
-    let message = format!(
-        "Work Items: deliver {} to {} at {}\n",
+    let subject = format!(
+        "Work Items: deliver {} to {} at {}",
         confirm.item, confirm.target_ref, confirm.candidate
     );
+    let message = super::actor::attributed_message(&subject, actor)
+        .map_err(|error| DeliveryError::Invalid(error.into()))?;
     // Verify the receipt before publishing. It must be the candidate's only addition.
     let reconstructed = git.tree_from(Some(&tree), &[(path.clone(), None)])?;
     if reconstructed != confirm.candidate {
@@ -409,7 +414,7 @@ pub fn deliver_goal(
     deliver_with_review(
         root,
         &confirm,
-        &actor.label(),
+        actor,
         decision,
         None,
         Some(&source_tip),
@@ -874,10 +879,13 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: 
 /// Add a revert of `commit` to the target ref, using the named mainline for a merge.
 pub fn revert(
     root: &Path,
+    actor: &Actor,
     target_ref: &str,
     commit: &str,
     mainline: Option<u32>,
 ) -> Result<String, DeliveryError> {
+    policy::authorize(actor, &Change::UndoDelivery)
+        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
     let git = Git::open(root)?;
     let _lock = Lock::acquire(&git)?;
     let unsafe_configuration = git.unsafe_configuration()?;
@@ -926,6 +934,7 @@ pub fn revert(
     }
     let tree = run_text(worktree, &["write-tree"])?;
     let message = format!("Work Items: undo {commit} on {target_ref}\n\nWork-Items-Reverts: {commit}\n");
+    let message = super::actor::append_trailers(&message, actor);
     let new_commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
     publish_target(&git, RefUpdate {
         name: target_ref,
@@ -958,11 +967,16 @@ impl Drop for RevertWorktree<'_> {
 /// Restore selected paths from a revision onto the target, without touching other paths.
 pub fn restore(
     root: &Path,
+    actor: &Actor,
     target_ref: &str,
     revision: &str,
     paths: &[String],
     message: &str,
 ) -> Result<super::action::ActionResult, DeliveryError> {
+    policy::authorize(actor, &Change::RestoreFile)
+        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
+    let message = super::actor::attributed_message(message, actor)
+        .map_err(|error| DeliveryError::Invalid(error.into()))?;
     let git = Git::open(root)?;
     let _lock = Lock::acquire(&git)?;
     git.require_identity()?;
@@ -984,7 +998,7 @@ pub fn restore(
             recorded: false,
         });
     }
-    let commit = git.commit_object(&tree, std::slice::from_ref(&tip), message)?;
+    let commit = git.commit_object(&tree, std::slice::from_ref(&tip), &message)?;
     publish_target(&git, RefUpdate {
         name: target_ref,
         new: commit.clone(),
@@ -1080,6 +1094,10 @@ mod delivery_tests {
     use super::*;
     use crate::work_items::{Item, Recovery, WorkItems, integrate, recover, test_support::Temp};
 
+    fn actor() -> Actor {
+        Actor::human("alice").unwrap()
+    }
+
     fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
         let parent = Temp::new("deliver-checked-out").keep();
         let created = crate::project::create(&parent, "project", "Box").unwrap();
@@ -1111,7 +1129,7 @@ mod delivery_tests {
         let reference = WorkItems::task_ref_for(&item);
         git.text(&["update-ref", &reference, &source]).unwrap();
         let candidate = integrate::Integration::start(&root, &reference, "main").unwrap()
-            .finish_review(Some(&item), "review\n").unwrap();
+            .finish_review(Some(&item), &actor(), "review\n").unwrap();
         let confirm = Confirm {
             item, source, target_ref: "refs/heads/main".into(), target: base,
             candidate: candidate.tree, review: candidate.review,
@@ -1131,7 +1149,7 @@ mod delivery_tests {
             candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
             review: env("INTCAD_TEST_DELIVERY_REVIEW"),
         };
-        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, "reported-actor", "approved", None, None).unwrap();
+        deliver_with_review(std::path::Path::new(&env("INTCAD_TEST_ACTION_ROOT")), &confirm, &Actor::human("reported-actor").unwrap(), "approved", None, None).unwrap();
     }
 
     #[test]
@@ -1205,12 +1223,12 @@ mod delivery_tests {
     #[test]
     fn the_legacy_delivery_path_records_only_an_approved_decision() {
         let (root, _git, confirm, parent) = fixture();
-        let error = deliver(&root, &confirm, "alice", "evidence").unwrap_err();
+        let error = deliver(&root, &confirm, &actor(), "evidence").unwrap_err();
         assert_eq!(
             error.to_string(),
             "delivery records only an approved decision; an agent delivers a goal with evidence"
         );
-        let delivery = deliver(&root, &confirm, "alice", "approved").unwrap();
+        let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
         assert!(!delivery.commit.is_empty());
         let _ = std::fs::remove_dir_all(parent);
     }

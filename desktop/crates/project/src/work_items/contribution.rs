@@ -1316,7 +1316,7 @@ mod tests {
         let started = start_contribution(&fixture.git, &plan).unwrap();
         let mut integration = Integration::start(&fixture.root, &started.reference, &fixture.reference).unwrap();
         assert!(integration.conflicts().unwrap().is_empty());
-        let candidate = integration.finish("integrate the contribution\n").unwrap();
+        let candidate = integration.finish(&crate::work_items::Actor::human("Alice").unwrap(), "integrate the contribution\n").unwrap();
         let delta = fixture.git.output(&[
             "diff-tree", "-r", "--no-renames", "--name-only", &fixture.task_tip, &candidate.commit,
         ]).unwrap();

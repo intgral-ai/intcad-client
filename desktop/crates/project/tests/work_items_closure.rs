@@ -149,7 +149,7 @@ impl Project {
         )
         .unwrap();
         integration
-            .finish_review(Some(goal), "Freeze the delivery review\n")
+            .finish_review(Some(goal), &human_actor(), "Freeze the delivery review\n")
             .unwrap()
     }
 
@@ -768,7 +768,7 @@ fn a_moved_target_invalidates_the_review() {
         candidate: candidate.tree.clone(),
     };
     let stale =
-        intcad_project::work_items::deliver::deliver(&project.root, &confirm, "alice", "approved")
+        intcad_project::work_items::deliver::deliver(&project.root, &confirm, &human_actor(), "approved")
             .unwrap_err();
     assert!(
         matches!(

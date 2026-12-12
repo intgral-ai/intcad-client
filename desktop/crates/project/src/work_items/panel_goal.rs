@@ -103,6 +103,7 @@ pub(super) struct Request {
     pub(super) item: String,
     pub(super) tip: String,
     pub(super) actor: String,
+    pub(super) trailers: String,
 }
 
 /// Move to a single-flight background worker. Runs only exact local reads and Engine.
@@ -164,6 +165,7 @@ impl GoalConfirmJob {
 
 pub(super) struct Review {
     pub(super) view: GoalReviewView,
+    pub(super) trailers: String,
     checkout: Checkout,
 }
 
@@ -319,7 +321,7 @@ fn review(git: &Git, request: &Request) -> Result<Review, String> {
                 .check
                 .as_ref()
                 .is_some_and(|check| check.result == CheckResult::Pass);
-        Ok(Review { view, checkout })
+        Ok(Review { view, trailers: request.trailers.clone(), checkout })
     };
     inspect().map_err(|error| error.to_string())
 }
@@ -653,7 +655,7 @@ fn unchanged(git: &Git, checkout: &Checkout, reference: &str, tip: &str) -> Resu
 fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, CheckError> {
     let git = Git::open(git.root())?.exact_local_objects();
     let read = git.bounded_history(false);
-    let view = review.view;
+    let Review { view, trailers, .. } = review;
     let reference = &view.reference;
     let tip = &view.tip;
     if !unchanged(&read, &review.checkout, reference, tip)? {
@@ -711,7 +713,11 @@ fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, C
     let bytes = |event| format::event_bytes(event).map_err(|error| invalid(error.to_string()));
     let (check_bytes, closure_bytes) = (bytes(&measurement)?, bytes(&decision)?);
     let tree = git.record_tree(tip, &[(&check_path, &check_bytes), (&closure_path, &closure_bytes)])?;
-    let commit = git.definition_commit(&tree, tip, "Work Items: record human goal closure\n")?;
+    let commit = git.definition_commit(
+        &tree,
+        tip,
+        &format!("Work Items: record human goal closure\n\n{trailers}"),
+    )?;
     if !exact_additions(&git, tip, &commit, [&check_path, &closure_path])?
         || !exact_file(&git, &commit, &check_path, &check_bytes)?
         || !exact_file(&git, &commit, &closure_path, &closure_bytes)?

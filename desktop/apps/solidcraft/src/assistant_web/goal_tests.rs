@@ -429,11 +429,11 @@ fn delivered_history() -> (Goal, Value) {
     let git = fixture.git.clone();
     let base = git.resolve(DELIVERY_REF).unwrap();
     let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
-        .finish_review(Some("goal"), "review\n").unwrap();
+        .finish_review(Some("goal"), &intcad_project::work_items::Actor::human("original").unwrap(), "review\n").unwrap();
     let delivery = deliver::deliver(&fixture.root, &Confirm {
         item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
         candidate: review.tree, review: review.review,
-    }, "original", "approved").unwrap();
+    }, &intcad_project::work_items::Actor::human("original").unwrap(), "approved").unwrap();
     git.text(&["checkout", "--detach", &base]).unwrap();
     let context = fixture.state()["workItemsContext"].clone();
     fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));

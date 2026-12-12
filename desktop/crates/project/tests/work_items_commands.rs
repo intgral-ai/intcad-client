@@ -946,6 +946,7 @@ mod panel_definitions {
         let mut goal = create(&panel);
         goal.kind = DefinitionKind::Goal;
         goal.title = "Ship the bracket".into();
+        goal.description = String::new();
         panel.submit_create(&agent, &context, "agent-goal", goal);
         let receipt = view(&panel)["definitionReceipt"].clone();
         assert_eq!(receipt["status"], "recorded", "{receipt}");
@@ -1058,7 +1059,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     assert_eq!(result(&panel)["status"], "refused");
     assert_eq!(git.resolve(&reference).unwrap(), initial);
     host.account = Some(tickets::Person { account: "native-account".into(), name: "Pat".into() });
-    let other = WorkItems::open(&root).unwrap().comment(id, "Other", "New note", None).unwrap().commit;
+    let other = WorkItems::open(&root).unwrap().comment(id, &intcad_project::work_items::Actor::human("Other").unwrap(), "New note", None).unwrap().commit;
     panel.submit_comment(&host, &context, id, &initial, "request-2", "Draft comment");
     assert_eq!(result(&panel)["status"], "stale");
     assert_eq!(git.resolve(&reference).unwrap(), other);
@@ -1072,7 +1073,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
     let events = WorkItems::open(&root).unwrap().events(id).unwrap();
     assert_eq!(events.len(), 2);
     let saved = events.iter().find(|event| event.text.as_deref() == Some("Draft comment")).unwrap();
-    assert_eq!(saved.actor, "Pat");
+    assert_eq!(saved.actor, "native-account");
     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
     assert_eq!(git.resolve(&reference).unwrap(), commit, "duplicate click must not record another event");
     assert_eq!(result(&panel)["status"], "recorded", "transport replay cannot erase the original receipt");
@@ -1316,7 +1317,7 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
     git.text(&["add", "--", ".intcad/tickets"]).unwrap();
     git.text(&["commit", "-qm", "legacy records"]).unwrap();
     let (branch, base) = git.branch_tip().unwrap();
-    let imported = migrate::import(&path).unwrap();
+    let imported = migrate::import(&path, &human_actor("synthetic")).unwrap();
     let receipt_commit = imported.receipt_commit.unwrap();
     let marker = ".intcad/work-items/legacy-read-only";
     let (task_ref, tip) = &imported.refs[0];
@@ -1332,7 +1333,7 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
     git.text(&["update-ref", task_ref, &old_task, tip]).unwrap();
     git.text(&["update-ref", &format!("refs/heads/{branch}"), &old_receipt, &receipt_commit]).unwrap();
     git.text(&["checkout", "-q", &branch]).unwrap();
-    assert!(migrate::import(&path).unwrap().rerun);
+    assert!(migrate::import(&path, &human_actor("synthetic")).unwrap().rerun);
     git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
     assert!(!path.join(marker).exists());
     assert!(!path.join(&imported.receipt).exists());
@@ -1403,6 +1404,10 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
     assert_eq!(first.result, CheckResult::Miss);
     assert_eq!(fresh["provenance"], "locally_recomputed");
     let evidence = fresh["evidenceCommit"].as_str().unwrap();
+    assert_eq!(
+        committed_actor(&git, evidence),
+        Some(human_actor("fixture"))
+    );
     let event_path = fresh["eventPath"].as_str().unwrap();
     let event_id = event_path.rsplit('/').next().unwrap().trim_end_matches(".json");
     let event = format::parse_event(&git.blob(evidence, event_path).unwrap().unwrap()).unwrap();
@@ -1565,11 +1570,11 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
     let source = git.resolve(&source_ref).unwrap();
     let parent = git.resolve(target).unwrap();
     let candidate = integrate::Integration::start(&root, &source_ref, "main").unwrap()
-        .finish_review(Some(&item), "review\n").unwrap();
+        .finish_review(Some(&item), &human_actor("reported-actor"), "review\n").unwrap();
     let delivery = deliver::deliver(&root, &Confirm {
         item: item.clone(), source: source.clone(), target_ref: target.into(),
         target: parent.clone(), candidate: candidate.tree.clone(), review: candidate.review,
-    }, "reported-actor", "approved").unwrap();
+    }, &human_actor("reported-actor"), "approved").unwrap();
     let receipt_bytes = git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap();
     let comment = Item::event_path(&item, "later-comment");
     std::fs::write(root.join(&comment), br#"{"v":1,"type":"comment","actor":"other","text":"later"}"#).unwrap();
@@ -1641,7 +1646,7 @@ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, 
     git.text(&["update-ref", &task_ref, &source]).unwrap();
     let main = git.resolve("refs/heads/main").unwrap();
     let candidate = integrate::Integration::start(&root, &task_ref, "main").unwrap()
-        .finish_review(Some(&item), "review\n").unwrap();
+        .finish_review(Some(&item), &human_actor("reported-actor"), "review\n").unwrap();
     let confirm = Confirm {
         item: item.clone(), source, target_ref: "refs/heads/main".into(), target: main,
         candidate: candidate.tree, review: candidate.review,
@@ -1654,7 +1659,7 @@ fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head(
     use intcad_project::work_items::deliver;
     let (root, git, _item, confirm) = checked_out_delivery();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
-    let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
+    let delivery = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap();
     assert!(delivery.checked_out);
     assert!(delivery.paths.iter().any(|path| path == "Bracket.sc"), "{:?}", delivery.paths);
     assert_eq!(git.resolve("refs/heads/main").unwrap(), delivery.commit, "the target moves exactly once");
@@ -1673,7 +1678,7 @@ fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
     let (root, git, _item, confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
-    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
+    let error = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap_err().to_string();
     assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
@@ -1692,10 +1697,10 @@ fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
     confirm.target_ref = "refs/heads/release".into();
     confirm.target = main.clone();
     let candidate = intcad_project::work_items::integrate::Integration::start(&root, &format!("refs/heads/task/{}", confirm.item), "release").unwrap()
-        .finish_review(Some(&confirm.item), "review\n").unwrap();
+        .finish_review(Some(&confirm.item), &human_actor("reported-actor"), "review\n").unwrap();
     confirm.candidate = candidate.tree;
     confirm.review = candidate.review;
-    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
+    let error = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap_err().to_string();
     assert!(error.contains(&format!("`release` is open in {}", other.display())), "{error}");
     assert_eq!(git.resolve("refs/heads/release").unwrap(), main);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"");
@@ -1710,7 +1715,7 @@ fn a_stale_delivery_target_is_refused_before_any_install() {
     let (root, git, _item, mut confirm) = checked_out_delivery();
     let main = git.resolve("refs/heads/main").unwrap();
     confirm.target = "0".repeat(40);
-    let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
+    let error = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap_err();
     assert!(matches!(error, deliver::DeliveryError::Stale { .. }), "{error:?}");
     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
     assert!(git.status().unwrap().is_empty());
@@ -1723,15 +1728,15 @@ fn undo_and_one_path_restore_install_on_the_checked_out_main() {
     let (root, git, _item, confirm) = checked_out_delivery();
     let old_bytes = std::fs::read(root.join("Bracket.sc")).unwrap();
     let delivered_bytes = git.blob(&confirm.candidate, "Bracket.sc").unwrap().unwrap();
-    let delivery = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap();
-    let undo = deliver::revert(&root, "main", &delivery.commit, Some(1)).unwrap();
+    let delivery = deliver::deliver(&root, &confirm, &human_actor("reported-actor"), "approved").unwrap();
+    let undo = deliver::revert(&root, &human_actor("reported-actor"), "main", &delivery.commit, Some(1)).unwrap();
     assert_eq!(git.resolve("refs/heads/main").unwrap(), undo);
     assert_eq!(git.parents(&undo).unwrap(), [delivery.commit.clone()]);
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), old_bytes);
     assert_eq!(git.text(&["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
     assert!(git.status().unwrap().is_empty());
 
-    let restore = deliver::restore(&root, "main", &delivery.commit, &["Bracket.sc".into()], "restore one path\n").unwrap();
+    let restore = deliver::restore(&root, &human_actor("reported-actor"), "main", &delivery.commit, &["Bracket.sc".into()], "restore one path\n").unwrap();
     assert!(restore.recorded);
     assert_eq!(git.resolve("refs/heads/main").unwrap(), restore.commit);
     assert_eq!(git.parents(&restore.commit).unwrap(), [undo.clone()]);
@@ -1896,11 +1901,11 @@ impl DeliveryChangeFixture {
         let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
         git.text(&["update-ref", &task, &source]).unwrap();
         let review = integrate::Integration::start(&root, &task, "main").unwrap()
-            .finish_review(Some(&item), "review\n").unwrap();
+            .finish_review(Some(&item), &human_actor("reported-actor"), "review\n").unwrap();
         let delivery = deliver::deliver(&root, &Confirm {
             item: item.clone(), source, target_ref: CHANGE_TARGET.into(), target: parent.clone(),
             candidate: review.tree, review: review.review,
-        }, "original", "approved").unwrap();
+        }, &human_actor("original"), "approved").unwrap();
         let comment = Item::event_path(&item, "later-decision");
         let mut changes = vec![(comment, Some(br#"{"v":1,"type":"decision","actor":"later","text":"preserve this"}"#.to_vec()))];
         changes.extend(later.iter().map(|(path, bytes)| (path.to_string(), bytes.map(<[u8]>::to_vec))));
@@ -2433,7 +2438,7 @@ fn panel_delivery_result_evidence_stales_after_undo_and_survives_an_unrelated_re
         "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false),
         vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
     );
-    let measured = check::measure_volume(&stale.root, &stale.tip, &stale.item, CHECK_REQUIREMENT).unwrap();
+    let measured = check::measure_volume(&stale.root, &human_actor("reported-actor"), &stale.tip, &stale.item, CHECK_REQUIREMENT).unwrap();
     assert_eq!(measured.check.result, CheckResult::Miss);
     assert!((measured.check.measured.unwrap() - 27.0).abs() < 1e-8);
     stale.git.text(&["update-ref", CHANGE_TARGET, &measured.evidence_commit, &stale.tip]).unwrap();
@@ -2460,7 +2465,7 @@ fn panel_delivery_result_evidence_stales_after_undo_and_survives_an_unrelated_re
         CHANGE_FILE, &[], b"old\n", b"delivered\n",
         vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
     );
-    let measured = check::measure_volume(&applicable.root, &applicable.tip, &applicable.item, CHECK_REQUIREMENT).unwrap();
+    let measured = check::measure_volume(&applicable.root, &human_actor("reported-actor"), &applicable.tip, &applicable.item, CHECK_REQUIREMENT).unwrap();
     applicable.git.text(&["update-ref", CHANGE_TARGET, &measured.evidence_commit, &applicable.tip]).unwrap();
     applicable.tip = measured.evidence_commit.clone();
     applicable.reload();
@@ -2485,7 +2490,7 @@ fn panel_delivery_result_keeps_forged_and_unverifiable_claims_reported_unverifie
         "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false),
         vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
     );
-    let measured = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
+    let measured = check::measure_volume(&f.root, &human_actor("reported-actor"), &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
     let original = format::parse_event(&f.git.blob(&measured.evidence_commit, &measured.event_path).unwrap().unwrap()).unwrap();
     let mut forged = original.clone();
     forged.extra.get_mut("check").unwrap()["measured"] = json!(1.0);
@@ -2537,7 +2542,7 @@ fn panel_delivery_result_recomputes_a_recorded_goal_closure() {
         ("Bracket.sc".into(), Some(delivered_box(2, false))),
     ]).unwrap();
     let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
-    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
+    let check = check::measure_volume(&f.root, &human_actor("reported-actor"), &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
     assert_eq!(check.result, CheckResult::Pass);
     let check_id = format::new_id();
     let check_path = Item::event_path(&f.item, &check_id);
@@ -2599,7 +2604,7 @@ fn panel_delivery_result_edge_stale_closure_keeps_its_locally_recomputed_check()
         ("Bracket.sc".into(), Some(delivered_box(2, false))),
     ]).unwrap();
     let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
-    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
+    let check = check::measure_volume(&f.root, &human_actor("reported-actor"), &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
     let check_id = format::new_id();
     let check_path = Item::event_path(&f.item, &check_id);
     let closure_path = Item::event_path(&f.item, &format::new_id());
@@ -2665,7 +2670,7 @@ fn panel_delivery_result_edge_forged_closure_cannot_consume_the_bound() {
     let mut records = Vec::new();
     let mut check_id = None;
     for _ in 0..32 {
-        let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
+        let run = check::measure_volume(&f.root, &human_actor("reported-actor"), &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
         let bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
         check_id.get_or_insert(format::event_id(&run.event_path, &f.item).unwrap());
         records.push((run.event_path, Some(bytes)));
@@ -2794,7 +2799,7 @@ fn panel_delivery_result_fix_reads_the_declared_evidence_bound() {
     );
     let mut records = Vec::new();
     for _ in 0..32 {
-        let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
+        let run = check::measure_volume(&f.root, &human_actor("reported-actor"), &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
         let bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
         records.push((run.event_path, Some(bytes)));
     }
@@ -2825,7 +2830,7 @@ fn panel_delivery_result_fix_forged_closure_does_not_hide_a_valid_check() {
         CHANGE_FILE, &[], b"old\n", b"delivered\n",
         vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
     );
-    let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
+    let run = check::measure_volume(&f.root, &human_actor("reported-actor"), &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
     let event_bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
     let event_id = format::event_id(&run.event_path, &f.item).unwrap();
     let inputs = run.check.inputs.clone();
@@ -2883,7 +2888,7 @@ fn panel_delivery_result_fix_readded_goal_closure_stays_verifiable() {
         ("Bracket.sc".into(), Some(delivered_box(2, false))),
     ]).unwrap();
     let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
-    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
+    let check = check::measure_volume(&f.root, &human_actor("reported-actor"), &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
     let check_id = format::new_id();
     let check_path = Item::event_path(&f.item, &check_id);
     let closure_path = Item::event_path(&f.item, &format::new_id());
@@ -3452,11 +3457,11 @@ fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
     let source = git.commit_object(&source_tree, &[parent.clone()], "deliver binary\n").unwrap();
     git.text(&["update-ref", &task, &source]).unwrap();
     let candidate = integrate::Integration::start(&root, &task, "main").unwrap()
-        .finish_review(Some(&item), "review\n").unwrap();
+        .finish_review(Some(&item), &human_actor("reported-actor"), "review\n").unwrap();
     let delivery = deliver::deliver(&root, &Confirm {
         item: item.clone(), source, target_ref: target.into(), target: parent,
         candidate: candidate.tree, review: candidate.review,
-    }, "reported-actor", "approved").unwrap();
+    }, &human_actor("reported-actor"), "approved").unwrap();
     let later = git.tree_from(Some(&delivery.commit), &[("payload.bin".into(), Some(b"\0later edit\n".to_vec()))]).unwrap();
     let later = git.commit_object(&later, &[delivery.commit.clone()], "later binary edit\n").unwrap();
     let claimed = git.tree_from(Some(&later), &[
@@ -4439,7 +4444,7 @@ fn an_agent_cannot_commit_work_item_records_directly() {
     assert!(
         refused
             .to_string()
-            .contains("Work Items records change only through Work Items commands"),
+            .contains("project settings and Work Items records change only through the app"),
         "{refused}"
     );
     let refused = command::execute(
@@ -4982,8 +4987,9 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
         json!({"source": work_ref, "target": "main", "item": item}),
     )
     .unwrap();
+    let source_tip = git.resolve(review["source"].as_str().unwrap()).unwrap();
     let confirm = json!({
-        "review": review["review"], "item": item, "source": review["source"],
+        "review": review["review"], "item": item, "source": source_tip,
         "target": "main", "expectedTarget": review["expectedTarget"],
         "candidate": review["candidate"], "decision": "approved"
     });
@@ -4997,6 +5003,36 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
         .unwrap_err();
     assert!(
         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn edit_refuses_a_goal_delivery_target() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let goal = command::execute(
+        &mut session,
+        &human,
+        "work_item.create",
+        &json!({"kind": "goal", "title": "Ship the bracket"}),
+    )
+    .unwrap()
+    .unwrap();
+    let id = goal["item"]["id"].as_str().unwrap();
+    let refused = command::execute(
+        &mut session,
+        &human,
+        "work_item.edit",
+        &json!({"id": id, "goal": {"deliveryTarget": "refs/heads/main"}}),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("`goal` is not a work_item.edit parameter"),
         "{refused}"
     );
     std::fs::remove_dir_all(path).unwrap();

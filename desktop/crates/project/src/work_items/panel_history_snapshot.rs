@@ -976,7 +976,7 @@ mod tests {
         let mut activity = Vec::new();
         let mut changes = Vec::new();
         for _ in 0..2 {
-            let run = check::measure_volume(&root, &candidate, "item", "requirement").unwrap();
+            let run = check::measure_volume(&root, &crate::work_items::Actor::human("alice").unwrap(), &candidate, "item", "requirement").unwrap();
             let bytes = git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
             activity.push(DeliverySnapshotActivity {
                 path: run.event_path.clone(), event: format::parse_event(&bytes).unwrap(),
