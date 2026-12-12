@@ -7,6 +7,7 @@
 //! so an unconsumed batch has to stay untrusted/fail closed until a real UI pass consumes it.
 
 use egui::{Event, Key, PointerButton, Pos2, Rect};
+use web_time::Instant;
 
 /// The pointer buttons this tracker follows. Other buttons are ignored, never aliased to one of
 /// these.
@@ -39,6 +40,8 @@ pub(crate) struct Tracker {
     synthetic_keys: bool,
     platform_accesskit: u8,
     synthetic_accesskit: bool,
+    /// Time the platform activation reached the input hook, before logic or paint.
+    activation_at: Option<Instant>,
     /// `None` nothing is pending; `Some(false)` an unconsumed all-platform batch; `Some(true)` an
     /// unconsumed batch that contained synthetic input and cannot be mapped through pre-hooks.
     retained: Option<bool>,
@@ -83,6 +86,7 @@ impl Tracker {
     /// drops the event. When `replayed` is true the batch contains the retained history again,
     /// so the pointer state is rebuilt from the start instead of applying a press twice.
     pub(crate) fn update(&mut self, events: &[Event], from_platform: &[bool], replayed: bool) {
+        let previous_activation = self.activation_at.take().filter(|_| replayed);
         if replayed {
             self.gesture = Default::default();
         }
@@ -150,6 +154,16 @@ impl Tracker {
                 }
             }
         }
+        if self.platform_keys > 0
+            || self.platform_accesskit > 0
+            || self.gesture[0].release_from_platform == Some(true)
+        {
+            self.activation_at = Some(previous_activation.unwrap_or_else(Instant::now));
+        }
+    }
+
+    pub(crate) fn activation_at(&self) -> Option<Instant> {
+        self.activation_at
     }
 
     /// This frame's pointer click is a trusted activation on `rect`.
