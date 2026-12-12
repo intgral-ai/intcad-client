@@ -1029,7 +1029,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut plan = fixture.plan("Alice", None);
         plan.reference.push_str("/nested");
-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
+        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
         assert!(matches!(&error, ContributionError::Refused { reason: crate::work_items::RefusalReason::InvalidInput, .. }), "{error}");
         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
         assert!(!plan.directory.exists());

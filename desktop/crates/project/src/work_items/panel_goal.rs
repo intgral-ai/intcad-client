@@ -1704,6 +1704,7 @@ mod tests {
         let request = Request {
             id: "review".into(), context: "ctx".into(), item: "goal".into(),
             tip, actor: "alice".into(),
+            trailers: Actor::person("alice").unwrap().trailers(),
         };
         super::super::git::set_test_spawn_cost(Duration::from_millis(200));
         super::super::git::reset_test_spawn_count();
@@ -1740,6 +1741,7 @@ mod tests {
         let request = Request {
             id: "review".into(), context: "ctx".into(), item: "goal".into(),
             tip, actor: "alice".into(),
+            trailers: Actor::person("alice").unwrap().trailers(),
         };
 
         super::super::git::set_test_facts_disabled(true);
