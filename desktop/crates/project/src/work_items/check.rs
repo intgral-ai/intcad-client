@@ -837,4 +837,233 @@ mod tests {
             assert!(matches!(mass_outcome(limit, &Mass::Measured(10.0)), MassOutcome::NotChecked(_)));
         }
     }
+
+    const ENVELOPE_GOAL: &str = "goal";
+    const ENVELOPE_REQUIREMENT: &str = "requirement";
+
+    fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
+        let mut design = solidcraft_engine::Session::default();
+        design
+            .execute("solid.box", &serde_json::json!({"length": length, "width": width, "height": height}))
+            .unwrap();
+        solidcraft_io::write_design(&design.doc)
+    }
+
+    fn sketch_design() -> Vec<u8> {
+        let mut design = solidcraft_engine::Session::default();
+        design
+            .execute("sketch.rectangle.two_point", &serde_json::json!({"p0": [0, 0], "p1": [20, 30]}))
+            .unwrap();
+        solidcraft_io::write_design(&design.doc)
+    }
+
+    fn envelope_requirement(max_mm: [f64; 3]) -> crate::work_items::Item {
+        let mut rule = crate::work_items::Item::new(
+            ENVELOPE_REQUIREMENT.into(),
+            "requirement",
+            "Envelope limit".into(),
+        );
+        rule.extra.insert("envelope".into(), serde_json::json!({"path": "Bracket.sc", "max_mm": max_mm}));
+        rule
+    }
+
+    fn volume_requirement(max_mm3: f64) -> crate::work_items::Item {
+        let mut rule = crate::work_items::Item::new(
+            ENVELOPE_REQUIREMENT.into(),
+            "requirement",
+            "Volume limit".into(),
+        );
+        rule.extra.insert("volume_limit".into(), serde_json::json!({"path": "Bracket.sc", "max_mm3": max_mm3}));
+        rule
+    }
+
+    /// A project with one box design and a goal that links (or does not link) its requirement.
+    fn envelope_project(
+        design: &[u8],
+        requirement: crate::work_items::Item,
+        linked: bool,
+    ) -> (std::path::PathBuf, Git, String) {
+        use crate::work_items::{Item, Link};
+        let root = crate::work_items::test_support::scratch_repo();
+        std::fs::write(root.join("Bracket.sc"), design).unwrap();
+        let git = Git::open(&root).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "envelope fixture"]).unwrap();
+        let head = git.resolve("HEAD").unwrap();
+        let mut goal = Item::new(ENVELOPE_GOAL.into(), "goal", "Envelope goal".into());
+        if linked {
+            goal.links.push(Link {
+                rel: "requires".into(),
+                id: ENVELOPE_REQUIREMENT.into(),
+                extra: Default::default(),
+            });
+        }
+        let tree = git
+            .tree_from(
+                Some(&head),
+                &[
+                    (Item::path(ENVELOPE_GOAL), Some(format::item_bytes(&goal).unwrap())),
+                    (Item::path(ENVELOPE_REQUIREMENT), Some(format::item_bytes(&requirement).unwrap())),
+                ],
+            )
+            .unwrap();
+        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "envelope candidate").unwrap();
+        (root, git, tip)
+    }
+
+    fn assert_extents(actual: [f64; 3], expected: [f64; 3]) {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_that_fits_passes() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::Pass);
+        assert_eq!(check.measured, None);
+        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+        assert!(check.uncovered.is_empty());
+        assert_eq!(check.inputs.method, ENVELOPE_METHOD);
+        assert_eq!(check.inputs.units, "mm");
+        assert_eq!(check.inputs.version, VOLUME_ENGINE);
+        assert_eq!(check.inputs.selection, Value::String("whole_design".into()));
+        assert_eq!(check.inputs.paths.len(), 1);
+        assert_eq!(check.inputs.paths[0].path, "Bracket.sc");
+        assert_eq!(check.inputs.paths[0].blob, git.resolve(&format!("{tip}:Bracket.sc")).unwrap());
+        assert_eq!(
+            check.inputs.requirements,
+            [RequirementPin {
+                id: ENVELOPE_REQUIREMENT.into(),
+                blob: git.resolve(&format!("{tip}:{}", format::Item::path(ENVELOPE_REQUIREMENT))).unwrap(),
+            }]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_envelope_miss_on_one_axis_misses() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 29.0, 40.0]), true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::Miss);
+        assert_eq!(check.measured, None);
+        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+        assert!(check.uncovered.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn axes_are_not_reordered() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), envelope_requirement([40.0, 30.0, 20.0]), true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::Miss, "sorting limits would let the 40 mm Z extent pass");
+        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_limit_exactly_equal_to_the_extent_passes() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 35.0, 45.0]), true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::Pass, "the X limit equals the X extent exactly");
+        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_manual_requirement_is_uncovered() {
+        let manual = crate::work_items::Item::new(
+            ENVELOPE_REQUIREMENT.into(),
+            "requirement",
+            "Manual requirement".into(),
+        );
+        let (root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::Manual);
+        assert_eq!(check.measured, None);
+        assert_eq!(check.extents_mm, None);
+        assert_eq!(check.uncovered, vec!["no measurable constraint".to_string()]);
+        assert!(check.inputs.paths.is_empty());
+        assert_eq!(check.inputs.method, ENVELOPE_METHOD);
+        assert_eq!(check.inputs.units, "mm");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_sketch_design_is_not_checked() {
+        let sketch = sketch_design();
+        let (root, git, tip) =
+            envelope_project(&sketch, envelope_requirement([20.0, 30.0, 40.0]), true);
+        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(check.result, CheckResult::NotChecked);
+        assert_eq!(check.measured, None);
+        assert_eq!(check.extents_mm, None);
+        assert_eq!(
+            check.uncovered,
+            vec![single_box_volume(&sketch).unwrap_err()],
+            "the envelope must refuse a sketch the way the volume path does"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_goal_that_does_not_require_it_is_refused() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), false);
+        let error = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap_err();
+        assert!(matches!(error, CheckError::Missing(_)), "{error:?}");
+        assert!(error.to_string().contains("not linked"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_volume_path_is_unchanged_through_measure_constraint() {
+        let (root, git, tip) =
+            envelope_project(&box_design(20, 30, 40), volume_requirement(24_000.0), true);
+        let (direct, _) = recompute_volume(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        let dispatched = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+        assert_eq!(dispatched, direct);
+        assert_eq!(dispatched.inputs.method, VOLUME_METHOD);
+        assert_eq!(dispatched.inputs.units, "mm3");
+        assert_eq!(dispatched.extents_mm, None);
+        assert!((dispatched.measured.unwrap() - 24_000.0).abs() < 1e-6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_or_invalid_bounding_box_has_no_extents() {
+        assert_eq!(extents_from_bbox(None), None);
+        let bbox = serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0, 40.0]});
+        assert_eq!(extents_from_bbox(Some(&bbox)), Some([20.0, 30.0, 40.0]));
+        for bbox in [
+            serde_json::json!({"min": [0.0, 0.0, 0.0]}),
+            serde_json::json!({"max": [20.0, 30.0, 40.0]}),
+            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 0.0, 40.0]}),
+            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0]}),
+            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0, "40"]}),
+            serde_json::json!({"min": [-1.0e308, 0.0, 0.0], "max": [1.0e308, 30.0, 40.0]}),
+        ] {
+            assert_eq!(extents_from_bbox(Some(&bbox)), None, "{bbox}");
+        }
+    }
+
+    #[test]
+    fn a_check_without_extents_serializes_as_before() {
+        let legacy = r#"{"inputs":{"paths":[],"requirements":[],"selection":null,"method":"m","version":"1","units":"mm3"},"measured":1.0,"uncovered":["stress not measured"],"result":"pass"}"#;
+        let check: Check = serde_json::from_str(legacy).unwrap();
+        assert_eq!(check.extents_mm, None);
+        assert_eq!(serde_json::to_string(&check).unwrap(), legacy, "a legacy check must round-trip byte for byte");
+        assert!(serde_json::to_value(&check).unwrap().get("extents_mm").is_none());
+
+        let mut with = check;
+        with.extents_mm = Some([20.0, 30.0, 40.0]);
+        let encoded = serde_json::to_string(&with).unwrap();
+        assert!(encoded.contains(r#""extents_mm":[20.0,30.0,40.0]"#), "{encoded}");
+        assert_eq!(serde_json::from_str::<Check>(&encoded).unwrap(), with);
+    }
 }
