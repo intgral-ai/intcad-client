@@ -1274,7 +1274,6 @@ mod tests {
         );
         assert_eq!(git.resolve(target).unwrap(), commit);
         eprintln!("undo publish spawns: {}", super::super::git::test_spawn_count());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

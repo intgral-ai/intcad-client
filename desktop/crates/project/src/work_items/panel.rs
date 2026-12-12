@@ -2922,7 +2922,6 @@ mod tests {
         assert_eq!(panel.delivery_results.len(), 1);
         assert!(panel.open(&context, "t01"));
         assert!(panel.delivery_results.is_empty(), "a successful same-item open must drop retained pins");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3119,7 +3118,6 @@ mod tests {
         assert_eq!(history[0].actor_provenance, "reported_unverified");
         assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
         assert_eq!(git.resolve("HEAD").unwrap(), head);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3182,7 +3180,6 @@ mod tests {
         panel.submit_create(&host, &context, "original", draft);
         assert_eq!(receipt(&panel)["status"], "recorded");
         assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), commit)]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3202,7 +3199,6 @@ mod tests {
         });
         assert!(matches!(receipt, CommentResult::Recorded { ref commit, needs_recovery: true } if commit == &git.resolve("HEAD").unwrap()));
         assert_eq!(git.blob("HEAD", &path).unwrap().unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3236,7 +3232,7 @@ mod tests {
         });
         assert!(matches!(result, CommentResult::Uncertain { .. }));
         let pending = CommentReply { item: "t01".into(), request: "original".into(), result };
-        panel.uncertain_items.insert((root.clone(), pending.item.clone()), pending.clone());
+        panel.uncertain_items.insert((root.to_path_buf(), pending.item.clone()), pending.clone());
         panel.comment_receipts.push_back(pending.clone());
         panel.snapshot.as_mut().unwrap().comment = Some(pending);
         assert!(panel.refresh(&context));
@@ -3248,11 +3244,10 @@ mod tests {
         assert!(panel.uncertain_items.is_empty());
         assert!(matches!(&panel.comment_receipts[0].result, CommentResult::Recorded { .. }));
         assert_eq!(git.resolve(reference).unwrap(), commit);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn work_items_repo() -> (PathBuf, Git, String) {
-        let root = scratch_repo();
+        let root = scratch_repo().keep();
         std::fs::write(root.join("Bracket.sc"), b"").unwrap();
         crate::project::attach(&root.join("Bracket.sc")).unwrap();
         let git = Git::open(&root).unwrap();
@@ -3801,19 +3796,19 @@ mod tests {
         let root_b = scratch_repo();
         let mut panel = Panel::default();
         panel.observe(Some(&root_a));
-        panel.uncertain_goals.insert((root_a.clone(), "goal".into()));
-        panel.uncertain_delivery_targets.insert((root_a.clone(), "refs/heads/main".into()));
+        panel.uncertain_goals.insert((root_a.to_path_buf(), "goal".into()));
+        panel.uncertain_delivery_targets.insert((root_a.to_path_buf(), "refs/heads/main".into()));
         panel.observe(Some(&root_b));
-        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
+        assert!(panel.uncertain_goals.contains(&(root_a.to_path_buf(), "goal".into())),
             "switching to another project dropped root A's uncertain goal hold");
-        assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
+        assert!(panel.uncertain_delivery_targets.contains(&(root_a.to_path_buf(), "refs/heads/main".into())));
         // A recovery of B may only clear B's holds.
         panel.clear_recovery_holds(&root_b);
-        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
+        assert!(panel.uncertain_goals.contains(&(root_a.to_path_buf(), "goal".into())),
             "a recovery of another project cleared root A's uncertain goal hold");
-        assert!(panel.uncertain_delivery_targets.contains(&(root_a.clone(), "refs/heads/main".into())));
+        assert!(panel.uncertain_delivery_targets.contains(&(root_a.to_path_buf(), "refs/heads/main".into())));
         panel.clear_recovery_holds(&root_a);
-        assert!(!panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())));
+        assert!(!panel.uncertain_goals.contains(&(root_a.to_path_buf(), "goal".into())));
         assert!(panel.uncertain_delivery_targets.is_empty());
         std::fs::remove_dir_all(root_a).unwrap();
         std::fs::remove_dir_all(root_b).unwrap();
@@ -3840,14 +3835,14 @@ mod tests {
                 receipt,
                 error: PageError::interrupted("unverifiable"),
             },
-            root: root_a.clone(),
+            root: root_a.to_path_buf(),
             _flight: Arc::new(()),
         };
         let result = panel.complete_goal_publication(completion);
         assert!(matches!(result, GoalPublication::Uncertain { .. }));
-        assert!(panel.uncertain_goals.contains(&(root_a.clone(), "goal".into())),
+        assert!(panel.uncertain_goals.contains(&(root_a.to_path_buf(), "goal".into())),
             "the hold was not keyed by the admitted checkout");
-        assert!(!panel.uncertain_goals.contains(&(root_b.clone(), "goal".into())),
+        assert!(!panel.uncertain_goals.contains(&(root_b.to_path_buf(), "goal".into())),
             "the current project inherited a hold from another checkout");
         panel.clear_recovery_holds(&root_a);
         assert!(panel.uncertain_goals.is_empty());

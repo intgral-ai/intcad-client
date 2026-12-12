@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+mod common;
 
+use common::Temp;
 use intcad_project::{
     project::tickets::{Host, Person},
     work_items::{
@@ -15,16 +16,10 @@ const REQUIREMENT: &str = "volume";
 const REFERENCE: &str = "refs/heads/task/goal";
 
 struct Project {
-    root: PathBuf,
     git: Git,
     head: String,
     tip: String,
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    root: Temp,
 }
 
 fn requirement(limit: f64) -> Item {
@@ -63,8 +58,7 @@ fn design(width: u32, additional_feature: bool) -> Vec<u8> {
 
 impl Project {
     fn new(limit: f64) -> Self {
-        let root = std::env::temp_dir().join(format!("intcad-goal-{}", format::new_id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Temp::new("goal");
         let init = std::process::Command::new("git")
             .current_dir(&root)
             .args(["init", "-qb", "main"])
