@@ -1369,7 +1369,7 @@ fn a_person_chooses_and_the_decision_becomes_read_only() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", Some(&goal.commit)), option("a2", None)],
         )
         .unwrap();
@@ -1444,7 +1444,7 @@ fn an_agent_cannot_choose() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -1479,7 +1479,7 @@ fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
             &agent(),
             "Accept the heavier bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", Some(&requirement.commit))],
         )
         .unwrap();
@@ -1520,7 +1520,7 @@ fn a_waiver_must_name_the_chosen_candidates_tree() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", Some(&requirement.commit)), option("a2", None)],
         )
         .unwrap();
@@ -1626,7 +1626,7 @@ fn open_decisions_for_lists_only_unresolved() {
             &agent(),
             "Goal question",
             "",
-            &[goal.item.id.clone()],
+            std::slice::from_ref(&goal.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -1635,7 +1635,7 @@ fn open_decisions_for_lists_only_unresolved() {
             &agent(),
             "Ticket question",
             "",
-            &[ticket.item.id.clone()],
+            std::slice::from_ref(&ticket.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -1644,7 +1644,7 @@ fn open_decisions_for_lists_only_unresolved() {
             &agent(),
             "Requirement question",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -1702,7 +1702,7 @@ fn open_decisions_for_lists_only_unresolved() {
     .unwrap();
 
     let listed = store
-        .open_decisions_for(&[goal.item.id.clone()])
+        .open_decisions_for(std::slice::from_ref(&goal.item.id))
         .unwrap();
     let ids: BTreeSet<String> = listed
         .iter()
@@ -1732,7 +1732,7 @@ fn open_decisions_for_lists_only_unresolved() {
     );
 
     let ticket_ids: Vec<String> = store
-        .open_decisions_for(&[ticket.item.id.clone()])
+        .open_decisions_for(std::slice::from_ref(&ticket.item.id))
         .unwrap()
         .iter()
         .map(|found| found.item.as_ref().unwrap().id.clone())
@@ -1740,7 +1740,7 @@ fn open_decisions_for_lists_only_unresolved() {
     assert_eq!(ticket_ids, vec![open_ticket.item.id.clone()]);
     assert!(
         store
-            .open_decisions_for(&[requirement.item.id.clone()])
+            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
             .unwrap()
             .is_empty(),
         "a resolved decision is not open"
@@ -1782,7 +1782,7 @@ fn opening_a_decision_refuses_resolves_it_cannot_use() {
             &agent(),
             "First decision",
             "",
-            &[goal.item.id.clone()],
+            std::slice::from_ref(&goal.item.id),
             alternatives.clone(),
         )
         .unwrap();
@@ -1791,7 +1791,7 @@ fn opening_a_decision_refuses_resolves_it_cannot_use() {
             &agent(),
             "Second decision",
             "",
-            &[first.item.id.clone()],
+            std::slice::from_ref(&first.item.id),
             alternatives.clone(),
         )
         .unwrap_err();
@@ -1976,7 +1976,7 @@ fn choosing_refuses_an_unknown_alternative() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -2006,7 +2006,7 @@ fn a_choice_reason_is_bounded_non_empty_lines() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", None)],
         )
         .unwrap();
@@ -2057,7 +2057,7 @@ fn a_waiver_needs_requirements_it_resolves_once() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", Some(&requirement.commit))],
         )
         .unwrap();
@@ -2130,7 +2130,7 @@ fn a_stale_choice_is_refused() {
             &agent(),
             "Which bracket",
             "",
-            &[requirement.item.id.clone()],
+            std::slice::from_ref(&requirement.item.id),
             vec![option("a1", None)],
         )
         .unwrap();

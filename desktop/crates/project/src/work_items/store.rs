@@ -19,6 +19,13 @@ use super::policy::{self, Change, KIND_CHANGE, Refusal};
 /// The core members an item definition writes, which a draft's extension map must not set.
 const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
 
+/// The most alternatives one decision may offer.
+const MAX_DECISION_ALTERNATIVES: usize = 16;
+/// The longest accepted reason in a decision choice, in bytes.
+const MAX_CHOICE_REASON_BYTES: usize = 2000;
+/// The most local task and contribution refs checked for one alternative's candidate.
+const MAX_CANDIDATE_REFS: usize = 1024;
+
 /// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
 type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
 
@@ -604,6 +611,18 @@ impl WorkItems {
     /// Create one definition for an actor: authorize it, base it on the right branch, then
     /// record it with the actor's trailers. The caller cannot choose the base.
     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
+        self.create_as_subject(actor, draft, None)
+    }
+
+    /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
+    /// generic `Work Items: create ...` subject; an operation whose subject the format fixes uses
+    /// its own. The base is always chosen here, never by the caller.
+    fn create_as_subject(
+        &self,
+        actor: &Actor,
+        draft: CreateDraft,
+        subject: Option<&str>,
+    ) -> Result<Created, StoreError> {
         if let Some(member) = ITEM_MEMBERS
             .iter()
             .find(|member| draft.extra.contains_key(**member))
@@ -636,13 +655,16 @@ impl WorkItems {
             None
         };
         let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
-        let message = format!(
-            "Work Items: create {} {}: {}\n\n{}",
-            item.kind,
-            item.key.as_deref().unwrap_or(&item.id),
-            item.title,
-            actor.trailers()
-        );
+        let message = match subject {
+            Some(subject) => format!("{subject}\n\n{}", actor.trailers()),
+            None => format!(
+                "Work Items: create {} {}: {}\n\n{}",
+                item.kind,
+                item.key.as_deref().unwrap_or(&item.id),
+                item.title,
+                actor.trailers()
+            ),
+        };
         let result = action::commit_on_ref(
             &self.git,
             &ref_name,
@@ -657,6 +679,134 @@ impl WorkItems {
             commit: result.commit,
             tree: result.tree,
         })
+    }
+
+    /// Open a decision for a person. An agent may open one; only a person chooses.
+    ///
+    /// Every id in `resolves` must name a local goal, ticket or requirement. The decision offers
+    /// 1 to 16 alternatives with unique, safe ids; a candidate must be a commit reachable from a
+    /// local `task/*` or `work/*` branch. It starts from the default branch and carries no choice.
+    pub fn open_decision(
+        &self,
+        actor: &Actor,
+        title: &str,
+        description: &str,
+        resolves: &[String],
+        alternatives: Vec<kinds::Alternative>,
+    ) -> Result<Created, StoreError> {
+        if resolves.is_empty() {
+            return Err(StoreError::Refused(
+                "a decision must say what it resolves".into(),
+            ));
+        }
+        let mut links = Vec::with_capacity(resolves.len());
+        for id in resolves {
+            if format::safe_id(id).is_err() {
+                return Err(StoreError::Refused(
+                    "a decision can only resolve an existing Work Item".into(),
+                ));
+            }
+            match self.local_item_kind(id)?.as_deref() {
+                Some("goal" | "ticket" | "requirement") => {}
+                Some("decision") => {
+                    return Err(StoreError::Refused(
+                        "a decision cannot resolve another decision".into(),
+                    ));
+                }
+                Some(_) => {
+                    return Err(StoreError::Refused(
+                        "a decision can only resolve a goal, a ticket or a requirement".into(),
+                    ));
+                }
+                None => {
+                    return Err(StoreError::Refused(
+                        "a decision can only resolve an existing Work Item".into(),
+                    ));
+                }
+            }
+            links.push(Link {
+                rel: "resolves".into(),
+                id: id.clone(),
+                extra: Map::new(),
+            });
+        }
+
+        if alternatives.is_empty() {
+            return Err(StoreError::Refused(
+                "a decision needs at least one alternative".into(),
+            ));
+        }
+        if alternatives.len() > MAX_DECISION_ALTERNATIVES {
+            return Err(StoreError::Refused(
+                "a decision offers at most 16 alternatives".into(),
+            ));
+        }
+        let mut alternative_ids = BTreeSet::new();
+        for alternative in &alternatives {
+            if format::safe_id(&alternative.id).is_err() {
+                return Err(StoreError::Refused(
+                    "an alternative id must be a safe name".into(),
+                ));
+            }
+            if !alternative_ids.insert(alternative.id.as_str()) {
+                return Err(StoreError::Refused(
+                    "each alternative needs its own id".into(),
+                ));
+            }
+            if let Some(candidate) = &alternative.candidate
+                && !self.candidate_on_task_or_work(candidate)?
+            {
+                return Err(StoreError::Refused(
+                    "an alternative's candidate must be a commit on a task or contribution branch"
+                        .into(),
+                ));
+            }
+        }
+
+        // The draft carries only the typed members; `create_as_subject` generates the identity,
+        // key and base exactly as it does for every other creation.
+        let mut typed = Item::new(String::new(), "decision", String::new());
+        kinds::set_decision(
+            &mut typed,
+            &kinds::DecisionSpec {
+                alternatives,
+                choice: None,
+            },
+        );
+        let draft = CreateDraft {
+            kind: "decision".into(),
+            title: title.into(),
+            key: None,
+            description: description.into(),
+            links,
+            extra: typed.extra,
+        };
+        self.create_as_subject(actor, draft, Some("Work Items: open decision"))
+    }
+
+    /// Whether a candidate is a commit reachable from a local task or contribution branch.
+    fn candidate_on_task_or_work(&self, candidate: &str) -> Result<bool, StoreError> {
+        let well_formed = matches!(candidate.len(), 40 | 64)
+            && candidate
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
+        if !well_formed || self.git.object_kind(candidate)?.as_deref() != Some("commit") {
+            return Ok(false);
+        }
+        let refs = self
+            .git
+            .refs(&["refs/heads/task", "refs/heads/work"])?;
+        for (_, tip) in refs.iter().take(MAX_CANDIDATE_REFS) {
+            if self
+                .git
+                .output(&["merge-base", "--is-ancestor", candidate, tip])?
+                .status
+                .success()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Validate a draft and build its definition bytes without writing anything.
@@ -851,6 +1001,51 @@ impl WorkItems {
             )));
         };
         Ok(found)
+    }
+
+    /// Every local unresolved decision whose `resolves` links name any of `ids`.
+    ///
+    /// Only local task refs are read. A decision whose typed members are malformed cannot be
+    /// known to be open, but it blocks the same work until a person repairs it: it is returned
+    /// with `error` set, as an unreadable definition is.
+    pub fn open_decisions_for(&self, ids: &[String]) -> Result<Vec<Found>, StoreError> {
+        let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut open = Vec::new();
+        for discovery in self.discover()? {
+            for found in &discovery.found {
+                if found.source != Source::Local {
+                    continue;
+                }
+                let Some(item) = &found.item else {
+                    continue;
+                };
+                if item.kind != "decision"
+                    || !item
+                        .links
+                        .iter()
+                        .any(|link| link.rel == "resolves" && wanted.contains(link.id.as_str()))
+                {
+                    continue;
+                }
+                let path = Item::path(&discovery.id);
+                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                    continue;
+                };
+                match kinds::decision(&bytes) {
+                    Ok(spec) if spec.choice.is_none() => open.push(found.clone()),
+                    Ok(_) => {}
+                    Err(error) => {
+                        let mut blocked = found.clone();
+                        blocked.error = Some(error.to_string());
+                        open.push(blocked);
+                    }
+                }
+            }
+        }
+        Ok(open)
     }
 
     /// Read one definition at an explicit ref tip without checking the work tree out.
@@ -1078,7 +1273,155 @@ impl WorkItems {
         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(bytes))], &message)
     }
 
-    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
+    /// Record a person's choice in one open decision, optionally waiving named requirements for
+    /// the chosen candidate's exact tree.
+    ///
+    /// The decision is read at the caller's reviewed tip; a moved ref refuses with
+    /// [`StoreError::Conflict`] and records nothing. The policy already makes a resolved decision
+    /// read-only for everyone, so choosing twice is refused here. An agent may never choose.
+    pub fn choose_decision(
+        &self,
+        actor: &Actor,
+        id: &str,
+        seen: &str,
+        alternative: &str,
+        reason: &str,
+        waive: Option<kinds::Waiver>,
+    ) -> Result<Commit, StoreError> {
+        format::safe_id(id)?;
+        let ref_name = task_ref(id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(id.into()));
+        };
+        if seen != tip {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(id);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+        let mut item = format::parse_item(&before_bytes)?;
+        if item.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if item.kind != "decision" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a decision".into(),
+            ));
+        }
+        let mut spec = kinds::decision(&before_bytes)
+            .map_err(|error| StoreError::Refused(error.to_string()))?;
+        policy::authorize(actor, &Change::ChooseDecision { before: &before_bytes })?;
+
+        let reason = reason.trim();
+        if reason.is_empty()
+            || reason.len() > MAX_CHOICE_REASON_BYTES
+            || reason.lines().any(|line| line.trim().is_empty())
+        {
+            return Err(StoreError::Refused(
+                "a reason is one or more non-empty lines of at most 2000 bytes".into(),
+            ));
+        }
+        let Some(chosen) = spec
+            .alternatives
+            .iter()
+            .find(|candidate| candidate.id == alternative)
+        else {
+            return Err(StoreError::Refused(
+                "that alternative is not in this decision".into(),
+            ));
+        };
+        if let Some(waiver) = &waive {
+            let Some(candidate) = &chosen.candidate else {
+                return Err(StoreError::Refused(
+                    "a waiver needs an alternative with a candidate".into(),
+                ));
+            };
+            let tree = match self.git.object_kind(candidate)?.as_deref() {
+                Some("commit") => self.git.commit_tree(candidate)?,
+                _ => {
+                    return Err(StoreError::Refused(
+                        "the waiver must name the chosen candidate's tree".into(),
+                    ));
+                }
+            };
+            if waiver.candidate_tree != tree {
+                return Err(StoreError::Refused(
+                    "the waiver must name the chosen candidate's tree".into(),
+                ));
+            }
+            if waiver.requirements.is_empty() {
+                return Err(StoreError::Refused(
+                    "a waiver needs at least one requirement".into(),
+                ));
+            }
+            let mut unique = BTreeSet::new();
+            for requirement in &waiver.requirements {
+                if !unique.insert(requirement.as_str()) {
+                    return Err(StoreError::Refused(
+                        "a waiver names each requirement once".into(),
+                    ));
+                }
+                let resolved = item
+                    .links
+                    .iter()
+                    .any(|link| link.rel == "resolves" && link.id == *requirement);
+                if !resolved
+                    || self.local_item_kind(requirement)?.as_deref() != Some("requirement")
+                {
+                    return Err(StoreError::Refused(
+                        "a waiver can only name a requirement this decision resolves".into(),
+                    ));
+                }
+            }
+        }
+
+        spec.choice = Some(kinds::Choice {
+            alternative: alternative.into(),
+            by: actor.account.clone(),
+            reason: reason.into(),
+            waiver: waive,
+        });
+        kinds::set_decision(&mut item, &spec);
+        let after_bytes = format::item_bytes(&item)?;
+        let after = format::parse_item(&after_bytes)?;
+        if after.id != id {
+            return Err(StoreError::Mismatch(
+                "this definition is for another Work Item".into(),
+            ));
+        }
+        if after.kind != "decision" {
+            return Err(StoreError::Refused(
+                "this Work Item is not a decision".into(),
+            ));
+        }
+        kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+        let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+        #[cfg(test)]
+        test_hooks::before_checked_commit();
+        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+    }
+
+    /// The local task branch's item kind, when its definition parses and names the same id.
+    fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let Some(tip) = self.git.ref_target(&task_ref(id))? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.git.blob(&tip, &Item::path(id))? else {
+            return Ok(None);
+        };
+        match format::parse_item(&bytes) {
+            Ok(item) if item.id == id => Ok(Some(item.kind)),
+            _ => Ok(None),
+        }
+    }    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
     /// every local goal branch whose definition links `requires` to it.
     ///
     /// The confirmation is one compare-and-swap commit on the requirement's reviewed tip. Each
