@@ -1123,8 +1123,8 @@ mod tests {
         assert_eq!(check.extents_mm, None);
         assert_eq!(check.uncovered, vec!["no measurable constraint".to_string()]);
         assert!(check.inputs.paths.is_empty());
-        assert_eq!(check.inputs.method, ENVELOPE_METHOD);
-        assert_eq!(check.inputs.units, "mm");
+        assert_eq!(check.inputs.method, "intcad.manual", "a manual check has its own neutral method");
+        assert!(check.inputs.units.is_empty(), "a manual check measures no unit");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1139,8 +1139,8 @@ mod tests {
         assert_eq!(check.extents_mm, None);
         assert_eq!(
             check.uncovered,
-            vec![single_box_volume(&sketch).unwrap_err()],
-            "the envelope must refuse a sketch the way the volume path does"
+            vec!["the local envelope method only covers a design with one box feature".to_string()],
+            "the envelope path must name its own design limit"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
