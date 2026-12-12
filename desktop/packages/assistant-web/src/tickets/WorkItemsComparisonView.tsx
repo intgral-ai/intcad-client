@@ -30,7 +30,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
     return () => window.removeEventListener('keydown', escape);
   }, [context, comparison, thirdEditor]);
   const retryRead = { run: () => post({ type: 'ticket_work_items_compare_prepare', context, comparison }) };
-  const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context }) };
+  const retryHeader = { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_read_retry', context, comparison }) };
   const unresolved = view.conflicts.filter(path => !path.choice).length;
   const sides = [
     { stage: 1, name: words.workItemsAncestor, revision: view.base },

@@ -2807,7 +2807,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         }
         "ticket_work_items_read_retry" => {
             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
-            app.tickets.work_items.retry_read(context).map_err(|error| error.details().to_string())
+            let comparison = action.get("comparison").and_then(serde_json::Value::as_str).unwrap_or_default();
+            app.tickets.work_items.retry_read(context, comparison).map_err(|error| error.details().to_string())
         }
         _ if app.tickets.work_items.snapshot().is_some() => Err("the Work Items view is read-only".into()),
         _ if kind.starts_with("ticket_") => act(app, ctx, kind, &action),

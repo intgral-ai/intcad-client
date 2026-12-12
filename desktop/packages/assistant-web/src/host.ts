@@ -930,7 +930,8 @@ type WorkItemsPanelAction = (
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' | 'ticket_work_items_read_retry'; context: string }
+  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+  | { type: 'ticket_work_items_read_retry'; context: string; comparison: string }
   | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
   | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }

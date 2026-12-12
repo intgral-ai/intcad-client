@@ -2022,11 +2022,23 @@ impl Panel {
         true
     }
 
-    /// Verify the open copy's header again without refreshing the item list or closing a
+    /// Verify the open copy's header again without refreshing the item list or closing the named
     /// comparison. The retry is one bounded read worker; the open review is left untouched.
-    pub fn retry_read(&mut self, context: &str) -> Result<(), PageError> {
-        if self.snapshot.as_ref().is_none_or(|view| view.context != context) {
+    pub fn retry_read(&mut self, context: &str, comparison: &str) -> Result<(), PageError> {
+        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else {
             return Err(PageError::refused(super::RefusalReason::CheckoutChanged, "the checkout changed"));
+        };
+        if !view.comparison.as_ref().is_some_and(|open| open.id == comparison) {
+            return Err(PageError::refused(
+                super::RefusalReason::ComparisonClosed,
+                "that comparison is no longer open; refresh before retrying the open copy",
+            ));
+        }
+        if view.checkout_pending || self.pending_read.is_some() || self.pending_read_job.is_some() {
+            return Err(PageError::refused(
+                super::RefusalReason::NotReady,
+                "a Work Items read is still running; wait for it before retrying the open copy",
+            ));
         }
         let git = self.store.as_ref()
             .ok_or_else(|| PageError::refused(super::RefusalReason::ProjectUnavailable, "the local project is unavailable"))?
@@ -3291,7 +3303,7 @@ mod tests {
         let context = panel.context();
         assert!(panel.open(&context, "t01"));
         let joint = panel.take_read_job().expect("the joint read");
-        assert!(panel.retry_read(&context).is_err(),
+        assert!(panel.retry_read(&context, "no-comparison").is_err(),
             "a header retry discarded the pending contribution read");
         assert!(panel.complete_read(joint.run()));
         let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
@@ -3317,18 +3329,18 @@ mod tests {
         panel.start_comparison(&host, &context, &reference, &start).unwrap();
         let comparison = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["id"]
             .as_str().unwrap().to_string();
-        assert!(panel.retry_read(&context).is_ok());
+        assert!(panel.retry_read(&context, &comparison).is_ok());
         let job = panel.take_read_job().expect("the comparison header retry");
         assert!(panel.complete_read(job.run()));
         let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
         assert!(snapshot["comparison"].is_object(), "a header retry dropped the live comparison: {snapshot}");
         // A duplicate while another header retry is pending must not replace its request.
-        assert!(panel.retry_read(&context).is_ok());
-        assert!(panel.retry_read(&context).is_err(),
+        assert!(panel.retry_read(&context, &comparison).is_ok());
+        assert!(panel.retry_read(&context, &comparison).is_err(),
             "an overlapping header retry replaced the pending request");
         panel.test_read_now();
         panel.cancel_comparison(&context, &comparison).unwrap();
-        assert!(panel.retry_read(&context).is_err(),
+        assert!(panel.retry_read(&context, &comparison).is_err(),
             "a retry from a closed comparison was accepted");
         std::fs::remove_dir_all(root).unwrap();
     }
