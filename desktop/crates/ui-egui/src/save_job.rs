@@ -808,17 +808,24 @@ pub fn clear_record_state(app: &mut SolveApp) {
     app.save_record.last = None;
 }
 
-/// The rule every new Work Items write follows: the native account port is installed and the
-/// host carries a non-empty signed-in account and has part tickets enabled
-/// (`workItemsCanComment`). The embedded page never supplies an identity.
-pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
+/// The account half of the Work Items write rule: the native account port is installed and the
+/// host carries a non-empty signed-in account. The Assistant's ticket, goal and Work Items writes
+/// follow it too (`execution_guard`). The embedded page never supplies an identity.
+pub fn signed_in_writer(app: &mut SolveApp) -> bool {
     if !app.account.is_installed() {
         return false;
     }
     crate::tickets::pass_host(app);
-    panel_write_available(app)
+    app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty())
 }
 
+/// The rule every new Work Items write follows: [`signed_in_writer`], with part tickets enabled
+/// (`workItemsCanComment`).
+pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
+    signed_in_writer(app) && app.tickets.host.enabled
+}
+
+/// The same rule read from `&SolveApp`, without refreshing the host, for page state.
 pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
     let account = app.account.view();
     app.account.is_installed() && app.preferences.part_tickets && account.signed_in
