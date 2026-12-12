@@ -2731,6 +2731,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
         ctx.request_repaint();
         return result;
     }
+    if kind == "ticket_work_items_record_inspect" {
+        // The banner's Recover/Inspect action is an explicit recovery request: its scan may
+        // resolve an unfinished journal before the read-only worker lists the saved bytes.
+        app.tickets.work_items_record.admit_recovery = true;
+    }
     observe_work_items(app);
     if let Some(operation) = review {
         let result = goal::receive(app, ctx, operation, &action);
@@ -3044,12 +3049,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         snapshot::dismiss(&mut app.tickets);
                         goal::after_refresh(&mut app.tickets);
                         contribution::after_refresh(&mut app.tickets);
-                        work_items_record::changed(app);
+                        work_items_record::refresh(app);
                         true
                     } else {
-                        // A stale context or an open comparison refuses the full reread, but the
-                        // banner is still read again and the page keeps its current view.
-                        work_items_record::changed(app);
+                        // A stale context or an open comparison refuses the full reread. It is
+                        // still a rejected read retry: do not invalidate the banner scan or
+                        // dismiss a pending decision, and never let it admit recovery.
                         false
                     }
                 }

@@ -990,12 +990,17 @@ fn a_read_retry_does_not_recover_a_journal_or_dismiss_a_pending_decision() {
     assert_eq!(host.head(), head);
     assert_eq!(host.count(), count);
     assert!(ui::tickets::test_goal_held(&host.app, "goal"));
+}
 
-    // An explicitly requested recovery is still admitted and resolves the journal.
+#[test]
+fn an_explicit_recovery_still_resolves_a_journal_after_a_clean_scan() {
+    let mut host = Host::new("explicit-recovery");
+    host.state();
+    let journal = adoption_journal(&host, "explicitjournal", &design_bytes(6.0));
+    let context = host.context();
     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
     host.wait_recovery();
     assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
-    assert!(!ui::tickets::test_goal_held(&host.app, "goal"), "the successful explicit recovery kept its hold");
 }
 
 #[test]

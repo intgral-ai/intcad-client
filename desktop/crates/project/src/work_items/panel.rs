@@ -2549,6 +2549,9 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
         if writable {
             match panel_definition::edit_target(store.git(), discovery) {
                 Ok(target) => view.edit_target = target,
+                // A checkout that cannot take the edit (for example the task branch is open in
+                // another worktree) is a true absence, not a failed read.
+                Err(super::WorkItemsError::Action(super::ActionError::Verification(_))) => {}
                 Err(error) => {
                     if view.error.is_none() {
                         view.error = Some(PageError::of_work_items_read(&error));

@@ -193,6 +193,12 @@ pub struct State {
     pub wait: Option<RecoveryWait>,
     /// The signed-in Recover anyway action asked to run despite the writer.
     pub(crate) force_recovery: bool,
+    /// The first checkout scanned in this state. Only this project-open scan may resolve an
+    /// interrupted journal or an abandoned writer marker without an explicit Recover.
+    pub(crate) initial_root: Option<PathBuf>,
+    /// The page's next message is an explicit recovery request (its Recover/Inspect action), so
+    /// the scan that precedes that dispatch may resolve an interrupted journal.
+    pub(crate) admit_recovery: bool,
     /// The page's Recover action after an incomplete publication, running on a worker.
     pub recovering: Option<RecoveryRun>,
     /// The page's Inspect action, reading the reported blobs on a worker.
@@ -204,7 +210,8 @@ pub struct State {
     pub test_recovery: Option<Vec<Recovery>>,
 }
 
-/// Read the banner again after a save recorded, a recovery ran, or the project changed.
+/// Read the banner again after a save recorded, a recovery ran, or the project changed. A
+/// data-changing event invalidates the pending decisions its scan produced.
 pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.scanned = None;
     app.tickets.work_items_record.inspect = None;
@@ -212,8 +219,18 @@ pub fn changed(app: &mut SolveApp) {
     app.tickets.work_items_record.discard_confirm = None;
 }
 
+/// Read the banner again for a read retry or panel refresh. This is not a write: pending
+/// restore/discard decisions stay visible, and recovery is not admitted by the rescan.
+pub fn refresh(app: &mut SolveApp) {
+    app.tickets.work_items_record.scanned = None;
+    app.tickets.work_items_record.inspect = None;
+}
+
 /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
 pub fn tick(app: &mut SolveApp) {
+    // The explicit Recover/Inspect message admits the scan that precedes its dispatch. Take it
+    // here so a tick that cannot scan never leaves a stale admission for a later read retry.
+    let admit_recovery = std::mem::take(&mut app.tickets.work_items_record.admit_recovery);
     poll_background(app);
     if app.tickets.work_items.snapshot().is_none() {
         clear(&mut app.tickets.work_items_record);
@@ -274,9 +291,8 @@ pub fn tick(app: &mut SolveApp) {
     app.tickets.work_items_record.wait = None;
     app.tickets.work_items_record.force_recovery = false;
     app.tickets.work_items_record.scanned = Some(key);
-    // A rescan, including a project/root change with the same archive id, invalidates a
-    // confirmation whose digests came from the previous scan.
-    app.tickets.work_items_record.restore_confirm = None;
+    // A read rescan keeps pending restore/discard decisions. They are cleared only when the
+    // scan is invalidated by a write or a project change, and are revalidated below otherwise.
     app.tickets.work_items_record.inspect = None;
     app.tickets.work_items_record.manual.clear();
     app.tickets.work_items_record.error = None;
@@ -301,6 +317,14 @@ pub fn tick(app: &mut SolveApp) {
     if let Some(error) = journal_error.as_ref() {
         state.error = Some(error.clone());
     }
+    // Only the first scan for this checkout is a project open, which may resolve an interrupted
+    // journal. Later scans are reads: a journal or abandoned lock that appeared since the last
+    // scan waits for an explicit Recover. The page's own Recover/Inspect dispatch admits one scan.
+    let first_scan = state.initial_root.as_deref() != Some(root.as_path());
+    if first_scan {
+        state.initial_root = Some(root.clone());
+    }
+    let admitted = first_scan || admit_recovery;
     // A marker without a journal is a writer that exited after taking the lock and before it
     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
@@ -314,7 +338,7 @@ pub fn tick(app: &mut SolveApp) {
                 // An unread journal directory is a read failure, not proof that there is no
                 // journal. Recovery must not run over a state the page could not read.
                 Some(LockNotice { pid, error: Some(error) })
-            } else {
+            } else if admitted {
                 match store.recover() {
                     Ok(_) => None,
                     Err(error) => {
@@ -323,6 +347,9 @@ pub fn tick(app: &mut SolveApp) {
                         Some(LockNotice { pid, error: Some(error) })
                     }
                 }
+            } else {
+                // A stale marker found by a later scan is shown for explicit recovery.
+                Some(LockNotice { pid, error: None })
             }
         }
         Err(error) => {
@@ -331,6 +358,10 @@ pub fn tick(app: &mut SolveApp) {
             Some(LockNotice { pid: None, error: Some(error) })
         }
     };
+    if lock.is_none() && journals && !admitted {
+        // A journal without a marker still needs the person's explicit Recover after a read.
+        lock = Some(LockNotice { pid: None, error: None });
+    }
     #[cfg(feature = "test-support")]
     let injected = state.test_recovery.take();
     #[cfg(not(feature = "test-support"))]
@@ -341,7 +372,7 @@ pub fn tick(app: &mut SolveApp) {
     // a second record for the person to make. With no journal this only reads a directory.
     let recovered = if let Some(outcomes) = injected {
         outcomes
-    } else if journals {
+    } else if journals && admitted {
         match store.recover() {
             Ok(outcomes) => {
                 lock = None;
@@ -449,6 +480,8 @@ fn clear(state: &mut State) {
     state.deferred_since = None;
     state.wait = None;
     state.force_recovery = false;
+    state.initial_root = None;
+    state.admit_recovery = false;
     state.paths.clear();
     state.manual.clear();
     state.archives.clear();

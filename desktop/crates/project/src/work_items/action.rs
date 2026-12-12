@@ -2378,8 +2378,9 @@ fn remove_adoption_journal(path: &Path) -> std::io::Result<()> {
 
 /// The mode, object and stage of the index entry for one literal path.
 fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
-    let literal = format!(":(literal){path}");
-    let output = git.output(&["ls-files", "--stage", "-z", "--", &literal])?;
+    // Bounded Git commands add `--literal-pathspecs`; asking for the same explicit rule here
+    // makes the lookup identical on both handles and keeps magic characters literal.
+    let output = git.output(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])?;
     if !output.status.success() {
         return Err(ActionError::Git(GitError::Repository(
             "`git ls-files` failed".into(),
@@ -2906,7 +2907,7 @@ fn recover_adoption(
     for entry in &journal.paths {
         let expected = git.tree_entry(&base_tree, &entry.path)?;
         let found = staged_entry(git, &entry.path)?;
-        let matches = match (expected, found) {
+        let matches = match (expected.clone(), found.clone()) {
             (None, None) => true,
             (Some((mode, object)), Some((found_mode, found_object, 0))) => {
                 mode == found_mode && object == found_object
