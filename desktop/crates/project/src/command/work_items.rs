@@ -598,9 +598,11 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
     let actor = actor_for(host, ID)?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
-    let mut item = store
+    let found = store
         .load(id)
-        .map_err(|error| bad(ID, error.to_string()))?
+        .map_err(|error| bad(ID, error.to_string()))?;
+    let loaded_tip = found.tip.clone();
+    let mut item = found
         .item
         .ok_or_else(|| bad(ID, "the definition could not be read"))?;
     #[cfg(any(test, feature = "test-support"))]
@@ -620,10 +622,16 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     if p.get("links").is_some() {
         item.links = parse_links_for(p, ID)?;
     }
-    let seen = str_(p, "seen");
+    let seen = match str_(p, "seen") {
+        Some(seen) => seen.to_string(),
+        None if actor.is_agent() => {
+            return Err(bad(ID, "an agent edit needs the revision it read"));
+        }
+        None => loaded_tip,
+    };
     let why = str_(p, "why");
     let edited = store
-        .edit_as(&actor, &item, seen, why)
+        .edit_as(&actor, &item, Some(&seen), why)
         .map_err(|error| bad(ID, error.to_string()))?;
     let skipped: Vec<Value> = edited
         .skipped

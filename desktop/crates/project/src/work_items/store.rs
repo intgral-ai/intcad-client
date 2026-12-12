@@ -651,14 +651,18 @@ impl WorkItems {
         };
         let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
         let message = match subject {
-            Some(subject) => format!("{subject}\n\n{}", actor.trailers()),
-            None => format!(
-                "Work Items: create {} {}: {}\n\n{}",
-                item.kind,
-                item.key.as_deref().unwrap_or(&item.id),
-                item.title,
-                actor.trailers()
-            ),
+            Some(subject) => super::actor::attributed_message(subject, actor)
+                .map_err(|reason| StoreError::Refused(reason.into()))?,
+            None => super::actor::attributed_message(
+                &format!(
+                    "Work Items: create {} {}: {}",
+                    item.kind,
+                    item.key.as_deref().unwrap_or(&item.id),
+                    item.title
+                ),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
         };
         let result = action::commit_on_ref(
             &self.git,
@@ -1213,19 +1217,21 @@ impl WorkItems {
             },
         )?;
         let message = match why {
-            Some(why) if !why.trim().is_empty() => format!(
-                "Work Items: edit {}: {}\n\n{}\n\n{}",
-                item.id,
-                item.title,
-                why.trim(),
-                actor.trailers()
-            ),
-            _ => format!(
-                "Work Items: edit {}: {}\n\n{}",
-                item.id,
-                item.title,
-                actor.trailers()
-            ),
+            Some(why) if !why.trim().is_empty() => super::actor::attributed_message(
+                &format!(
+                    "Work Items: edit {}: {}\n\n{}",
+                    item.id,
+                    item.title,
+                    why.trim()
+                ),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
+            _ => super::actor::attributed_message(
+                &format!("Work Items: edit {}: {}", item.id, item.title),
+                actor,
+            )
+            .map_err(|reason| StoreError::Refused(reason.into()))?,
         };
         #[cfg(any(test, feature = "test-support"))]
         test_hooks::before_checked_commit();
