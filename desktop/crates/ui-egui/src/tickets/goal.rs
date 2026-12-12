@@ -443,7 +443,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
         return Ok(()); // The view is no longer authoritative.
     }
     let blocked = if matches!(operation, DeliveryPreview | DeliveryConfirm) {
-        super::root(app).and_then(|root| super::session_update_blocker(app, &root, field("target")))
+        let target = if operation == DeliveryConfirm {
+            app.tickets.work_items.delivery_change_target(field("context"), field("generation"))
+                .unwrap_or_else(|| field("target").to_string())
+        } else {
+            field("target").to_string()
+        };
+        super::root(app).and_then(|root| super::session_update_blocker(app, &root, &target))
     } else {
         None
     };

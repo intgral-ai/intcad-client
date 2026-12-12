@@ -84,6 +84,7 @@ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
     ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
     ("workItemsRecoveryKeep", "ui.work_items_recovery_keep"),
     ("workItemsLockRecover", "ui.work_items_lock_recover"),
+    ("workItemsSessionEditing", "ui.work_items_session_editing"),
     ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
     ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
     ("workItemsCopyRegion", "ui.work_items_copy_region"),

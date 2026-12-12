@@ -141,60 +141,46 @@ pub struct Git {
     index: Option<PathBuf>,
     exact_local_objects: bool,
     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+    facts: RepoFacts,
+}
+
+/// Repository facts that cannot change during one operation: static hostile content is the
+/// threat, while concurrent same-user processes that rewrite config, replace the repository or
+/// toggle shallow/promisor state are out of scope. A `Git` handle is created per operation and
+/// cloned into that operation's reads, so the cache never outlives the work it describes.
+#[derive(Clone, Debug, Default)]
+struct RepoFacts {
+    common_dir: Arc<Mutex<Option<PathBuf>>>,
+    partial_clone: Arc<Mutex<Option<bool>>>,
+    shallow: Arc<Mutex<Option<bool>>>,
+    configs: Arc<Mutex<std::collections::BTreeMap<String, Vec<ConfigEntry>>>>,
 }
 
 /// Bounds apply to verification as well as traversal, including probes of malformed events.
-/// Each scan has a best-effort 45 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
-/// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
-/// short deadline so a limited scan can still report a ref race.
-///
-/// The wall-clock deadline is sized from the Windows acceptance measurement: a `git.exe` start
-/// costs 40–60 ms with Defender on, so the 512-command cap alone needs about 31 s. A goal review
-/// of the single-requirement fixture issues 42 commands; 45 s leaves room for the command cap
-/// and for slower bursts on that off-thread job. A 5 s window could not cover either.
+/// Each scan has a best-effort 30 s I/O deadline, 129 commands, 16 MiB total stdout/stderr,
+/// and at most 1 MiB captured per command. The final ref probe alone keeps a 1 s deadline, so a
+/// limited scan can still report a ref race. The command cap is the measured 43-command goal
+/// review ×3; the wall clock is that count × 200 ms × 3 (25.8 s, rounded up to 30 s), the
+/// measured Windows spawn cost. Long scans get their whole remaining deadline per command: the
+/// earlier 1 s per-command cap aborted a review after 12.6 s while its total budget had 32 s
+/// left.
 #[derive(Debug)]
 struct HistoryBudget {
     until: Instant,
     commands: usize,
     bytes: usize,
+    /// At most this long for one command. Long off-thread scans use their whole remaining
+    /// deadline: a single slow `git.exe` start must not abort an operation that still has time.
+    command_time: Duration,
     /// Unit tests: a simulated per-command cost, so a small real repository can prove the
     /// wall-clock budget at the measured Windows spawn rate without sleeping for it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     simulated: Duration,
 }
 
 const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
-// Unit tests count budgeted Git spawns and can charge a simulated spawn cost, matching the
-// measured 40–60 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see
-// each other's fake clock.
-#[cfg(test)]
-thread_local! {
-    static TEST_HISTORY_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static TEST_HISTORY_COMMAND_COST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_test_history_commands() {
-    TEST_HISTORY_COMMANDS.with(|count| count.set(0));
-}
-#[cfg(test)]
-pub(crate) fn test_history_commands() -> usize {
-    TEST_HISTORY_COMMANDS.with(std::cell::Cell::get)
-}
-#[cfg(test)]
-pub(crate) fn set_test_history_command_cost(cost: Duration) {
-    TEST_HISTORY_COMMAND_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
-}
-#[cfg(test)]
-fn test_history_command_cost() -> Duration {
-    Duration::from_millis(TEST_HISTORY_COMMAND_COST_MS.with(std::cell::Cell::get))
-}
-
-/// Configuration that makes a repository untrusted for Work Items writes. It can run a program
-/// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
-/// do not recognize) is refused.
 // Tests count every Git spawn and can charge a simulated spawn cost, matching the measured
 // 95–207 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see each
 // other's fake clock.
@@ -225,8 +211,6 @@ pub(crate) fn test_spawn_count() -> usize {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn set_test_spawn_cost(cost: Duration) {
     TEST_SPAWN_COST_MS.with(|ms| ms.set(cost.as_millis() as u64));
-    #[cfg(test)]
-    set_test_history_command_cost(cost);
 }
 #[cfg(any(test, feature = "test-support"))]
 fn test_spawn_cost() -> Duration {
@@ -249,6 +233,9 @@ fn test_facts_disabled() -> bool {
 #[cfg(not(any(test, feature = "test-support")))]
 fn test_facts_disabled() -> bool { false }
 
+/// Configuration that makes a repository untrusted for Work Items writes. It can run a program
+/// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
+/// do not recognize) is refused.
 pub(super) const UNSAFE_WRITE_CONFIG: &str = r"^(filter\..*|merge\..*|core\.hooksPath)$";
 
 /// Configuration that can run a program while Work Items inspects or writes a checkout.
@@ -292,6 +279,7 @@ impl Git {
             index: None,
             exact_local_objects: false,
             history_budget: None,
+            facts: RepoFacts::default(),
         })
     }
 
@@ -308,10 +296,21 @@ impl Git {
     /// index and HEAD but share this one; the writer lock lives here so two worktrees cannot
     /// write at once. Journals and other per-worktree state stay under [`Git::private`].
     pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        if !test_facts_disabled() && let Some(path) = self.facts.common_dir.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+            .clone()
+        {
+            return Ok(path);
+        }
         let text = self.text(&["rev-parse", "--git-common-dir"])?;
         let path = Path::new(text.trim());
         let path = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
-        canonical(&path)
+        let path = canonical(&path)?;
+        if !test_facts_disabled() {
+            *self.facts.common_dir.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(path.clone());
+        }
+        Ok(path)
     }
     /// The installed Git version.
     pub fn version(&self) -> Version {
@@ -364,6 +363,13 @@ impl Git {
 
     /// Run a command and return its trimmed standard output; a non-zero status is an error.
     pub fn text<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
+        // A configuration command can change the repository facts this handle cached. This
+        // app's own writes are visible immediately; another process is outside the threat model.
+        if args.first().is_some_and(|arg| arg.as_ref() == OsStr::new("config"))
+            && let Ok(mut configs) = self.facts.configs.lock()
+        {
+            configs.clear();
+        }
         let output = self.output(args)?;
         if !output.status.success() {
             return Err(git_failed(display_command(args), &output));
@@ -378,10 +384,9 @@ impl Git {
         if let Some(budget) = &self.history_budget {
             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
-                TEST_HISTORY_COMMANDS.with(|count| count.set(count.get() + 1));
-                let cost = test_history_command_cost();
+                let cost = test_spawn_cost();
                 if !cost.is_zero() {
                     budget.simulated += cost;
                     if Instant::now() + budget.simulated >= budget.until {
@@ -390,7 +395,7 @@ impl Git {
                 }
             }
             let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
-            let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
+            let until = budget.until.min(Instant::now() + budget.command_time);
             let output = bounded_history_output(&self.toplevel, args, cap, until)?;
             budget.bytes -= output.stdout.len() + output.stderr.len();
             return Ok(output);
@@ -407,6 +412,15 @@ impl Git {
         run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
     }
 
+    /// A handle for one operation, with fresh repository-fact caches. Jobs capture this at
+    /// admission; facts then cannot go stale across operations that reuse the store's handle.
+    pub(crate) fn operation(&self) -> Self {
+        let mut git = self.clone();
+        git.facts = RepoFacts::default();
+        git.history_budget = None;
+        git
+    }
+
     /// Read exact Git objects without replacement refs or lazy network fetches.
     pub(crate) fn exact_local_objects(mut self) -> Self {
         self.exact_local_objects = true;
@@ -414,18 +428,28 @@ impl Git {
     }
 
     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
-        let until = Instant::now()
-            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(45) };
-        self.bounded_reads(until, if final_probe { 1 } else { 512 })
+        let now = Instant::now();
+        let until = now
+            + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(30) };
+        self.bounded_reads_with_command_time(
+            until,
+            if final_probe { 1 } else { 129 },
+            until.saturating_duration_since(now),
+        )
     }
 
     pub(super) fn bounded_reads(&self, until: Instant, commands: usize) -> Self {
-        let mut git = self.clone().exact_local_objects();
+        self.bounded_reads_with_command_time(until, commands, until.saturating_duration_since(Instant::now()))
+    }
+
+    fn bounded_reads_with_command_time(&self, until: Instant, commands: usize, command_time: Duration) -> Self {
+        let mut git = self.operation().exact_local_objects();
         git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
             until,
             commands,
             bytes: 16 * HISTORY_COMMAND_BYTES,
-            #[cfg(test)]
+            command_time,
+            #[cfg(any(test, feature = "test-support"))]
             simulated: Duration::ZERO,
         })));
         git
@@ -489,12 +513,37 @@ impl Git {
     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
     /// on a path that promises not to fetch, even on the supported Git floor.
     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+        if !test_facts_disabled() && let Some(answer) = *self.facts.partial_clone.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+        {
+            return Ok(answer);
+        }
         let extension = self.output(&["config", "--get", "extensions.partialclone"])?;
         let remotes = self.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
         if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
             return Err(GitError::Repository("could not verify the repository's partial clone configuration".into()));
         }
-        Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
+        let answer = extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true"));
+        if !test_facts_disabled() {
+            *self.facts.partial_clone.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
+        }
+        Ok(answer)
+    }
+
+    /// Whether the repository is shallow. Complete-local checks ask this more than once.
+    pub(super) fn is_shallow(&self) -> Result<bool, GitError> {
+        if !test_facts_disabled() && let Some(answer) = *self.facts.shallow.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+        {
+            return Ok(answer);
+        }
+        let answer = self.text(&["rev-parse", "--is-shallow-repository"])? == "true";
+        if !test_facts_disabled() {
+            *self.facts.shallow.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))? = Some(answer);
+        }
+        Ok(answer)
     }
 
     /// The status entries of the work tree and index.
@@ -636,7 +685,20 @@ impl Git {
         &self,
         pattern: &str,
     ) -> Result<Vec<ConfigEntry>, GitError> {
-        untrusted_configuration(&self.toplevel, pattern)
+        if !test_facts_disabled() && let Some(found) = self.facts.configs.lock()
+            .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+            .get(pattern)
+            .cloned()
+        {
+            return Ok(found);
+        }
+        let found = untrusted_configuration(&self.toplevel, pattern)?;
+        if !test_facts_disabled() {
+            self.facts.configs.lock()
+                .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+                .insert(pattern.to_string(), found.clone());
+        }
+        Ok(found)
     }
 
     /// Set the repository's own author and committer identity; never the user's global one.
@@ -1152,6 +1214,16 @@ impl Git {
         let mut command: Vec<OsString> = vec![OsString::from("-c"), option];
         command.extend(args.iter().map(|arg| arg.as_ref().to_os_string()));
         self.text(&command)
+    }
+
+    /// Whether a publication's compare-and-swap landed, checked with one cheap command in a
+    /// fresh 10 s / 4-command budget. Never reuse an exhausted read budget here: a slow
+    /// verification must not turn a successful ref update into an "uncertain" result.
+    pub(super) fn ref_published(&self, reference: &str, expected: &str) -> Result<bool, GitError> {
+        let read = self.bounded_reads(Instant::now() + Duration::from_secs(10), 4);
+        let output = read.output(&["rev-parse", "--verify", "--quiet", reference])?;
+        Ok(output.status.success()
+            && String::from_utf8_lossy(&output.stdout).trim_end() == expected)
     }
 
     /// The object id a ref currently points to, or `None` when absent.

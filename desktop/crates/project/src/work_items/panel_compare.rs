@@ -316,7 +316,7 @@ impl Comparison {
         let author = |tip| store.git().text(&["show", "-s", "--no-show-signature", "--format=%an", tip])
             .ok().filter(|name| !name.is_empty());
         let base = integration.base_commit().to_owned();
-        let git = store.git().clone().exact_local_objects();
+        let git = store.git().operation().exact_local_objects();
         let conflicts = integration.conflicts()?.into_iter().map(|conflict| {
             let stages = conflict.stages.into_iter().map(|stage| {
                 let revision = match stage.stage {
@@ -397,7 +397,7 @@ impl Comparison {
             let file = candidate.models.as_ref().and_then(|models| models.iter().find(|file| file.path == path))
                 .ok_or("this candidate path has no native geometry preview")?;
             let object = file.object.as_ref().ok_or("the candidate removed this file")?;
-            return Ok(ComparisonPreviewJob { git: store.git().clone(), revision: candidate.commit.clone(),
+            return Ok(ComparisonPreviewJob { git: store.git().operation(), revision: candidate.commit.clone(),
                 path: path.into(), stage, mode: file.mode.clone(), object: object.clone() });
         }
         let revision = match stage {
@@ -412,7 +412,7 @@ impl Comparison {
         if pin.can_preview != Some(true) {
             return Err("the stage cannot be matched to a native file at this path in its pinned commit".into());
         }
-        Ok(ComparisonPreviewJob { git: store.git().clone(), revision: revision.clone(),
+        Ok(ComparisonPreviewJob { git: store.git().operation(), revision: revision.clone(),
             path: path.into(), stage, mode: pin.mode.clone(), object: pin.object.clone() })
     }
 

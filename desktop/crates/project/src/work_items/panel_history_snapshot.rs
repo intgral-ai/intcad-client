@@ -17,7 +17,6 @@ const MAX_RESULT_EVIDENCE: usize = 32;
 // bound is reachable. Exhausting that row budget is reported for that row, not
 // for the whole result view.
 const EVIDENCE_ROW_COMMANDS: usize = 256;
-const EVIDENCE_ROW_SECONDS: u64 = 5;
 const EVIDENCE_WORK_ROWS: usize = 48;
 const EVIDENCE_TOTAL_SECONDS: u64 = 30;
 
@@ -386,7 +385,9 @@ impl DeliveryResultModelJob {
 }
 
 fn local_read(git: &Git) -> Result<Git> {
-    let git = git.bounded_history(false);
+    // The snapshot classifies every delivered file; its 30 s budget needs the command room of
+    // the old 512-command view scan (the goal review's 129-command cap is for a different job).
+    let git = git.bounded_reads(Instant::now() + Duration::from_secs(30), 512);
     if git.is_partial_clone()? {
         return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
     }
@@ -575,8 +576,8 @@ fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
 /// becomes reported_unverified for that row; the inventory and header keep
 /// their strict whole-view limits.
 fn evidence_row_git(git: &Git, limits: &EvidenceLimits) -> Git {
-    let until = (Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS)).min(limits.until);
-    git.bounded_reads(until, EVIDENCE_ROW_COMMANDS)
+    // No nested 5 s cap: a slow spawn must fail only at the whole view's 30 s deadline.
+    git.bounded_reads(limits.until, EVIDENCE_ROW_COMMANDS)
 }
 
 fn evidence_slot(verified: &mut usize, limits: &EvidenceLimits) -> bool {

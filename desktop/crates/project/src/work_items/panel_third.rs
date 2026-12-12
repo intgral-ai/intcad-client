@@ -100,7 +100,7 @@ impl ThirdEdit {
     pub(super) fn test_pin(git: &Git) -> ComparisonPreviewJob {
         let revision = git.resolve("HEAD").unwrap();
         let (mode, object) = git.tree_entry(&revision, "Box.sc").unwrap().unwrap();
-        ComparisonPreviewJob { git: git.clone(), revision, path: "Box.sc".into(), stage: 0, mode, object }
+        ComparisonPreviewJob { git: git.operation(), revision, path: "Box.sc".into(), stage: 0, mode, object }
     }
 
     fn index(worktree: &std::path::Path) -> Result<String, String> {

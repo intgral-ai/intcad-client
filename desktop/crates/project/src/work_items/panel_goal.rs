@@ -131,7 +131,7 @@ pub(super) struct PreparedClosure {
 impl GoalConfirmJob {
     pub(super) fn new(git: &Git, request: Request, review: Review) -> Self {
         Self {
-            git: git.clone(),
+            git: git.operation(),
             request,
             review,
         }
@@ -194,7 +194,7 @@ impl Checkout {
 impl GoalReviewJob {
     pub(super) fn new(git: &Git, request: Request) -> Self {
         Self {
-            git: git.clone(),
+            git: git.operation(),
             request,
         }
     }
@@ -224,7 +224,7 @@ fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
 }
 
 fn complete_local(git: &Git) -> Result<(), GitError> {
-    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+    if git.is_partial_clone()? || git.is_shallow()? {
         return Err(invalid("goal evidence requires complete local Git history"));
     }
     // Like delivery history, don't let a removed promisor remote setting make
@@ -646,7 +646,7 @@ fn unchanged(git: &Git, checkout: &Checkout, reference: &str, tip: &str) -> Resu
 }
 
 fn prepare_inner(git: &Git, review: Review) -> Result<Option<PreparedClosure>, CheckError> {
-    let git = Git::open(git.root())?.exact_local_objects();
+    let git = git.clone().exact_local_objects();
     let read = git.bounded_history(false);
     let view = review.view;
     let reference = &view.reference;
@@ -752,8 +752,8 @@ fn publish_inner(
         task_refs: inspected_refs,
     } = prepared;
     let reference = &receipt.reference;
-    let until = Instant::now() + Duration::from_secs(5);
-    let read = git.bounded_reads(until, 64);
+    let until = Instant::now() + Duration::from_secs(30);
+    let read = git.bounded_reads(until, 111);
     let stale = || -> Result<bool, GitError> {
         Ok(!read.live_location_matches()?
             || !unchanged(&read, &checkout, reference, &tip)?

@@ -401,7 +401,7 @@ fn at_history_pin(
 
 fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
     let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
-    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+    if git.is_partial_clone()? || git.is_shallow()? {
         return Err(incomplete());
     }
     // Detect promisor packs even if a remote's promisor config was removed.

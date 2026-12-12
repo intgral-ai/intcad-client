@@ -507,7 +507,7 @@ fn prepare(
     let view = &review.view;
     let request = &view.request;
     let until = Instant::now() + Duration::from_secs(30);
-    let read = git.bounded_reads(until, 192);
+    let read = git.bounded_reads(until, 120);
     if !unchanged(&read, view)? {
         return Err(Stale);
     }
@@ -812,8 +812,8 @@ fn publish_with_ack(
     let Prepared { review, commit } = prepared;
     let view = &review.view;
     let request = &view.request;
-    let until = Instant::now() + Duration::from_secs(5);
-    let read = git.bounded_reads(until, 64);
+    let until = Instant::now() + Duration::from_secs(30);
+    let read = git.bounded_reads(until, 126);
     if !unchanged(&read, view)? {
         return Ok(Stale);
     }
@@ -869,12 +869,27 @@ fn publish_with_ack(
             Stale
         }
         Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
-        Err(DefinitionRefError::PossiblyCommitted(error)) => Uncertain {
-            target,
-            commit,
-            error: super::PageError::interrupted(error.to_string()),
-        },
+        Err(DefinitionRefError::PossiblyCommitted(error)) => {
+            if git.ref_published(&target, &commit).unwrap_or(false) {
+                let paths = if checked_out {
+                    action::checkout_write_set(git, &view.request.tip, &commit).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Recorded { target, commit, paths }
+            } else {
+                Uncertain { target, commit, error: super::PageError::interrupted(error.to_string()) }
+            }
+        }
         Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit, paths },
+        Ok(()) if git.ref_published(&target, &commit).unwrap_or(false) => {
+            let paths = if checked_out {
+                action::checkout_write_set(git, &view.request.tip, &commit).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Recorded { target, commit, paths }
+        }
         Ok(()) => Uncertain {
             target,
             commit,
@@ -933,6 +948,8 @@ mod tests {
             review: Review { view },
             commit: Some(commit.clone()),
         };
+        super::super::git::set_test_facts_disabled(false);
+        super::super::git::reset_test_spawn_count();
         let outcome = publish_with_ack(&git, prepared, |actual| {
             actual.expect("real Git committed the transaction");
             Err(DefinitionRefError::PossiblyCommitted(invalid(
@@ -945,6 +962,7 @@ mod tests {
             if reported == target && candidate == commit)
         );
         assert_eq!(git.resolve(target).unwrap(), commit);
+        eprintln!("undo publish spawns: {}", super::super::git::test_spawn_count());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -980,10 +998,12 @@ mod tests {
         super::super::git::set_test_spawn_cost(Duration::from_secs(2));
         match prepare(&git, timeout_review, None) {
             Err(DeliveryChangeOutcome::Limited) => {}
-            other => panic!("a budget that cannot finish must return Limited: {}", match other {
+            Err(DeliveryChangeOutcome::Refused { error, .. })
+                if error.details.contains("reading the project history took too long") => {}
+            other => panic!("a budget that cannot finish must say so: {}", match other {
                 Ok(_) => "ok".into(),
                 Err(DeliveryChangeOutcome::Stale) => "stale".into(),
-                Err(DeliveryChangeOutcome::Refused{error,..}) => error.details,
+                Err(DeliveryChangeOutcome::Refused { error, .. }) => error.details,
                 Err(_) => "other".into(),
             }),
         }

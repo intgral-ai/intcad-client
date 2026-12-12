@@ -430,7 +430,7 @@ impl Panel {
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
-        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().operation();
         let request = DeliverySnapshotRequest {
             id: format::new_id(), context: context.into(), generation: generation.into(),
             item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
@@ -470,7 +470,7 @@ impl Panel {
         if self.delivery_inspection_busy() {
             return Err(DeliverySnapshotError::Busy);
         }
-        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().operation();
         let request = DeliverySnapshotModelRequest { id: format::new_id(), snapshot: snapshot.clone(), model: model.clone() };
         self.delivery_snapshot.selected = Some(request.clone());
         let flight = Arc::new(());
@@ -519,7 +519,7 @@ impl Panel {
             return Err(DeliverySnapshotError::Busy);
         }
         let git = self.store.as_ref()
-            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().operation();
         let request = DeliveryResultRequest {
             id: format::new_id(), context: context.into(), generation: generation.into(),
             item: pin.item, target: pin.target, receipt_path: pin.receipt_path,
@@ -562,7 +562,7 @@ impl Panel {
             return Err(DeliverySnapshotError::Busy);
         }
         let git = self.store.as_ref()
-            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().operation();
         let request = DeliveryResultModelRequest { id: format::new_id(), result: result.clone(), model: model.clone() };
         self.delivery_result.selected = Some(request.clone());
         let flight = Arc::new(());
@@ -608,7 +608,7 @@ impl Panel {
         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
         let receipt = history_receipt(history, commit, receipt_path)
             .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
-        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
+        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().operation();
         if self.uncertain_delivery_targets.contains(&(git.root().to_owned(), history.request.target.clone())) {
             return Err(refused("a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
         }
@@ -666,7 +666,7 @@ impl Panel {
         if self.delivery_change_flight.upgrade().is_some() {
             return Err(refused("a delivery change preview or confirmation is already running"));
         }
-        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
+        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().operation();
         let review = self.delivery_change_review.take().expect("matched native delivery review");
         let flight = Arc::new(());
         self.delivery_change_flight = Arc::downgrade(&flight);
@@ -740,6 +740,12 @@ impl Panel {
         let review = self.delivery_change_review.take().is_some();
         let confirmation = self.pending_delivery_confirmation.take().is_some();
         preview || review || confirmation
+    }
+
+    /// The checked-out target of the displayed delivery history, for the owner's live guard at
+    /// confirmation time (the page does not need to repeat it).
+    pub fn delivery_change_target(&self, context: &str, generation: &str) -> Option<String> {
+        self.delivery_history(context, generation).map(|history| history.request.target.clone())
     }
 
     fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
@@ -928,7 +934,7 @@ impl Panel {
         }
         let label = contribution_default_label(host, label)?;
         let directory = directory.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone().exact_local_objects();
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().operation().exact_local_objects();
         let request = ContributionPlanRequest {
             request: request.into(),
             context: context.into(),
@@ -994,7 +1000,7 @@ impl Panel {
             return Err("a contribution is already being planned or started".into());
         }
         let label = contribution_default_label(host, label)?;
-        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().operation();
         let request = ContributionStartRequest {
             request: request.into(),
             context: context.into(),
@@ -1119,7 +1125,7 @@ impl Panel {
         let request = HistoryTargetsRequest { context: context.into(), generation: self.history_generation.to_string(), item: item.into() };
         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
         view.history = None;
-        let job = HistoryTargetsJob { git: git.clone(), request };
+        let job = HistoryTargetsJob { git: git.operation(), request };
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
         self.clear_delivery_change();
@@ -1156,7 +1162,7 @@ impl Panel {
             target: pin.reference.clone(), tip: pin.tip.clone(),
         };
         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
-        let job = HistoryJob { git: git.clone(), request };
+        let job = HistoryJob { git: git.operation(), request };
         self.delivery_snapshot.clear();
         self.delivery_result.clear();
         self.clear_delivery_change();
@@ -1908,6 +1914,9 @@ fn finish_comment_publication(
             BranchEvidence::Recorded => CommentResult::Recorded { commit, needs_recovery: true },
             BranchEvidence::Absent { changed: true } => CommentResult::Stale,
             BranchEvidence::Absent { changed: false } => CommentResult::Refused { error: original_error, identity: false },
+            BranchEvidence::Unknown if git.ref_published(&publication.update.name, &publication.update.new).unwrap_or(false) => {
+                CommentResult::Recorded { commit, needs_recovery: true }
+            }
             BranchEvidence::Unknown => CommentResult::Uncertain { error: PageError::interrupted(original_error.details.clone()), publication },
         };
     }
@@ -2959,7 +2968,12 @@ mod tests {
         assert_eq!(checkout_of(&panel), before);
         let job = panel.begin_history(&context, "t01", &WorkItems::task_ref_for("t01"), &task).unwrap();
         assert_eq!(checkout_of(&panel), before);
-        assert!(panel.complete_history(job.run()));
+        super::super::git::reset_test_spawn_count();
+        let completed = panel.complete_history(job.run());
+        let history_spawns = super::super::git::test_spawn_count();
+        assert!(completed);
+        assert!(history_spawns > 0 && history_spawns <= 9,
+            "the delivery-history fixture spawn count grew: {history_spawns}");
         assert_eq!(checkout_of(&panel), before);
 
         let host = Host { enabled: true, account: Some(crate::project::tickets::Person {

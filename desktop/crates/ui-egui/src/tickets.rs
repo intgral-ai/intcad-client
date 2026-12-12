@@ -1393,8 +1393,35 @@ pub(crate) fn attach_round_pictures(app: &mut SolveApp, picture: impl Fn(&SolveA
     }
 }
 
-/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, or an open
-/// design in that checkout has unsaved edits. The caller turns this into its normal refusal.
+/// Whether a design edit is still being applied, queued or open in a dialog. Its in-memory
+/// change may not have reached `Session::is_dirty` yet, so a delivery that reloads the design
+/// would lose it. Conservative on purpose: a pending command or an open feature dialog counts.
+#[cfg(not(target_arch = "wasm32"))]
+fn edit_in_flight(app: &SolveApp) -> bool {
+    app.applying.is_some()
+        || app.editing_state.is_some()
+        || app.pending_feature_edit.is_some()
+        || app.dialog.is_some()
+        || app.params.is_some()
+        || app.deferred.is_some()
+        || !app.deferred_queue.is_empty()
+        || app.delete_check.is_some()
+}
+
+/// The active design's path relative to `root`, or its display name for an unsaved design.
+#[cfg(not(target_arch = "wasm32"))]
+fn editing_file(app: &SolveApp, root: &std::path::Path) -> Option<String> {
+    match app.session.path.as_deref() {
+        Some(path) => intcad_project::path::relative_within(std::path::Path::new(path), root)
+            .map(|relative| relative.display().to_string()),
+        None => Some(app.session.doc.name.clone()),
+    }
+}
+
+/// Why a checked-out delivery, undo or restore must wait: a save or load is writing, an edit is
+/// still being applied or queued, or an open design in that checkout has unsaved edits. The
+/// caller turns this into its normal refusal; confirmation routes call it again just before
+/// publishing so an edit that began after the review opened still stops the write.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, target: &str) -> Option<String> {
     let git = intcad_project::work_items::Git::open(root).ok()?;
@@ -1408,6 +1435,12 @@ pub(crate) fn session_update_blocker(app: &SolveApp, root: &std::path::Path, tar
         })
     {
         return Some(trf("ui.work_items_session_busy", &[]));
+    }
+    if edit_in_flight(app)
+        && let Some(path) = editing_file(app, root)
+    {
+        let path = format!("\u{2068}{}\u{2069}", path);
+        return Some(trf("ui.work_items_session_editing", &[("path", &path)]));
     }
     for session in crate::documents::open_sessions(app) {
         let Some(path) = session.path.as_deref() else { continue };
@@ -1428,9 +1461,15 @@ fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
         return;
     }
     let Some(root) = root(app) else { return };
+    let edit_pending = edit_in_flight(app);
+    let editing = app.session.path.clone();
     let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
         .into_iter()
-        .filter_map(|session| session.path.clone().map(|path| (path, session.is_dirty())))
+        .filter_map(|session| session.path.clone().map(|path| {
+            let pending_edit = edit_pending && editing.as_deref()
+                .is_some_and(|editing| crate::documents::same_path(editing, &path));
+            (path, session.is_dirty() || pending_edit)
+        }))
         .collect();
     for (path, dirty) in open {
         if intcad_project::path::relative_within(std::path::Path::new(&path), &root).is_none() {
@@ -2774,6 +2813,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
         ("workItemsLockNotice", "ui.work_items_lock_notice"),
         ("workItemsLockRecover", "ui.work_items_lock_recover"),
+        ("workItemsSessionEditing", "ui.work_items_session_editing"),
         ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
         ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
         ("workItemsNew", "ui.work_items_new"),

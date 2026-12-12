@@ -228,10 +228,16 @@ fn start_gtk() -> bool {
 #[cfg(all(target_os = "linux", test))]
 static GTK_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Whether this start should ask GDK for core device events.
+/// Whether this start should ask GDK for core device events. XI2 emulated button 4/5 wheel
+/// events (VNC, VMs, remote desktops) are not forwarded by GDK's XI2 path into the embedded
+/// WebKitGTK child; core device events deliver them. The GDK API is a process-wide switch that
+/// must be set before the display opens, so an explicit `GDK_CORE_DEVICE_EVENTS=0` is respected
+/// and every other value (including an unset variable) takes the API. The variable is never
+/// written: GTK is started on the app's main thread before the first window, so there is no
+/// other thread to race with.
 #[cfg(target_os = "linux")]
-fn should_disable_multidevice(_configured: Option<&std::ffi::OsStr>) -> bool {
-    false
+fn should_disable_multidevice(configured: Option<&std::ffi::OsStr>) -> bool {
+    configured != Some(std::ffi::OsStr::new("0"))
 }
 
 /// [`start_gtk`]'s one start.
@@ -242,6 +248,10 @@ fn start_gtk_now() -> bool {
     // In a Wayland session the app's window is an XWayland one, and GDK left to choose opens the
     // Wayland display. The view is a child of the app's X11 window, on the X11 display.
     gtk::gdk::set_allowed_backends("x11");
+    // Core device events for XI2 emulated wheel buttons (#168), before any display opens.
+    if should_disable_multidevice(std::env::var_os("GDK_CORE_DEVICE_EVENTS").as_deref()) {
+        gtk::gdk::DeviceManager::disable_multidevice();
+    }
     // GTK would set the process to the user's locale; the app reads and writes numbers in C's.
     gtk::disable_setlocale();
     match gtk::init() {
@@ -1288,6 +1298,7 @@ mod tests {
         assert!(!super::should_disable_multidevice(Some(OsStr::new("0"))), "an explicit 0 is respected");
         assert!(super::should_disable_multidevice(None), "an unset variable enables core events");
         assert!(super::should_disable_multidevice(Some(OsStr::new("1"))));
+        assert!(super::should_disable_multidevice(Some(OsStr::new(""))));
     }
 
     #[cfg(target_os = "linux")]
