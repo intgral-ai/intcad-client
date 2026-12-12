@@ -1592,7 +1592,8 @@ impl WorkItems {
                     .iter()
                     .any(|link| link.rel == "resolves" && link.id == *requirement);
                 if !resolved
-                    || self.local_item_kind(requirement)?.as_deref() != Some("requirement")
+                    || self.local_item_kind_with(&exact_git, requirement)?.as_deref()
+                        != Some("requirement")
                 {
                     return Err(StoreError::Refused(
                         "a waiver can only name a requirement this decision resolves".into(),
@@ -1706,10 +1707,16 @@ impl WorkItems {
 
     /// The local task branch's item kind, when its definition parses and names the same id.
     fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
-        let Some(tip) = self.git.ref_target(&task_ref(id))? else {
+        self.local_item_kind_with(&self.git, id)
+    }
+
+    /// The same read through a caller-supplied handle, so an exact-local decision view also
+    /// checks requirement kinds without replacement refs.
+    fn local_item_kind_with(&self, git: &Git, id: &str) -> Result<Option<String>, StoreError> {
+        let Some(tip) = git.ref_target(&task_ref(id))? else {
             return Ok(None);
         };
-        let Some(bytes) = self.git.blob(&tip, &Item::path(id))? else {
+        let Some(bytes) = git.blob(&tip, &Item::path(id))? else {
             return Ok(None);
         };
         match format::parse_item(&bytes) {
