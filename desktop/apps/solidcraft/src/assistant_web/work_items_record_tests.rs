@@ -197,6 +197,31 @@ impl Host {
         assert!(output.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     }
+
+    /// Replace the signed-in account the window reads; `None` signs out.
+    fn set_account(&mut self, label: Option<&str>) {
+        let view = match label {
+            Some(label) => AccountView { signed_in: true, account_label: Some(label.into()), ..AccountView::signed_out() },
+            None => AccountView::signed_out(),
+        };
+        self.app.account = ui::account::State::with_port(Box::new(WindowAccount(
+            std::sync::Arc::new(std::sync::Mutex::new(view)),
+        )));
+    }
+}
+
+struct WindowAccount(std::sync::Arc<std::sync::Mutex<AccountView>>);
+
+impl AccountPort for WindowAccount {
+    fn view(&self) -> AccountView { self.0.lock().unwrap().clone() }
+    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+    fn own_model_view(&self) -> Option<OwnModelView> { None }
+    fn begin_device_code(&mut self) -> Result<DeviceCode, Refusal> { unreachable!() }
+    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
+    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
 }
 
 #[test]
@@ -1425,4 +1450,103 @@ fn tickets_identity_child() {
     assert!(intcad_project::command::find("project.identity").is_none());
     assert!(intcad_project::command::find("ticket_work_items_identity").is_none());
     assert!(intcad_project::command::find("ticket_work_items_record_identity").is_none());
+}
+
+#[test]
+fn window_work_one_session() {
+    let mut host = Host::new("window-one-session");
+    let binding = ui::work_items_session::bind(&mut host.app, "g01")
+        .expect("a signed-in window with a project and a copy binds");
+    let lease = ui::work_items_session::admit(&mut host.app, &binding)
+        .expect("an unchanged window admits its binding");
+    assert_eq!(lease.actor().account, "alice");
+    assert_eq!(lease.goal(), "g01");
+    assert_eq!(lease.project(), host.root.as_path());
+    assert_eq!(lease.copy(), host.root.as_path());
+    assert_eq!(lease.branch(), Some("main"), "the active copy names its branch");
+
+    let second = ui::work_items_session::bind(&mut host.app, "g02");
+    assert!(second.is_err(), "a second bind in one window is refused: {second:?}");
+    assert!(second.unwrap_err().to_string().contains("already has an assistant session"));
+
+    // A page read and a read-only history view change no identity: only an app-confirmed copy
+    // creation rebinds an active conversation.
+    let context = host.context();
+    host.send(json!({"type": "ticket_work_items_history_close", "context": context}))
+        .expect("closing a read-only history view is accepted");
+    let _ = host.state();
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_ok(),
+        "history previews and page reads do not rebind the conversation");
+    let page = ui::agent_chat::web::act(&mut host.app, &host.ctx,
+        &json!({"type": "window_work_bind", "goal": "g02"}).to_string()).unwrap_err();
+    assert!(page.contains("unknown action"), "the page cannot bind a session: {page}");
+    assert!(intcad_project::command::find("work_item.bind").is_none());
+    assert!(intcad_project::command::find("assistant.bind").is_none());
+
+    // Ending the conversation frees the slot. A lease already issued keeps its own work.
+    ui::work_items_session::end(&mut host.app, &binding).expect("the active session ends");
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err());
+    assert_eq!(lease.actor().account, "alice", "an issued lease keeps its actor");
+    assert_eq!(lease.goal(), "g01", "an issued lease keeps its goal");
+    let next = ui::work_items_session::bind(&mut host.app, "g02").expect("the freed slot binds again");
+    assert_eq!(next.session(), binding.session() + 1);
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
+    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err(),
+        "the ended session's binding is not admitted");
+}
+
+#[test]
+fn window_work_changed_before_approval() {
+    let mut host = Host::new("window-changed-before-approval");
+    let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
+    let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
+
+    host.set_account(None);
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::SignedOut), "{error:?}");
+    assert!(error.to_string().starts_with("sign in"), "{error}");
+    assert_eq!(lease.actor().account, "alice", "a lease already issued keeps its work");
+
+    host.set_account(Some("bob"));
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::AccountChanged), "{error:?}");
+    assert!(error.to_string().contains("account changed"), "{error}");
+
+    host.set_account(Some("alice"));
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::ContextChanged), "{error:?}");
+
+    let other = Host::new("window-other-project");
+    host.app.session.path = Some(other.design.to_string_lossy().into_owned());
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::ProjectChanged), "{error:?}");
+    assert!(error.to_string().contains("open project changed"), "{error}");
+
+    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
+    host.git_text(&["switch", "-q", "-c", "work/window-alternate"]);
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::CopyChanged), "{error:?}");
+    assert!(error.to_string().contains("editing copy changed"), "{error}");
+    host.git_text(&["switch", "-q", "main"]);
+
+    ui::work_items_session::end(&mut host.app, &binding).unwrap();
+    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::GoalEnded), "{error:?}");
+
+    // The goal ended: the same window binds a new goal and the old binding stays refused.
+    let next = ui::work_items_session::bind(&mut host.app, "g02").unwrap();
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
+    let old_admission = ui::work_items_session::admit(&mut host.app, &binding);
+    assert!(old_admission.is_err(), "an ended goal does not admit its old binding");
+    assert!(matches!(old_admission.unwrap_err(), ui::work_items_session::BindError::UnknownSession));
+
+    // A second window is independent, and a restart is a different window.
+    let mut second = Host::new("window-second");
+    let second_binding = ui::work_items_session::bind(&mut second.app, "g01")
+        .expect("a second window binds while the first one holds its session");
+    let error = ui::work_items_session::admit(&mut second.app, &next).unwrap_err();
+    assert!(matches!(error, ui::work_items_session::BindError::WrongWindow), "{error:?}");
+    ui::work_items_session::end(&mut second.app, &second_binding).unwrap();
+    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok(),
+        "ending another window's session leaves this one bound");
 }

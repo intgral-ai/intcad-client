@@ -316,6 +316,8 @@ mod theme_options;
 #[cfg(test)]
 mod thin_extrude_tests;
 pub mod tickets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod work_items_session;
 pub mod timeline;
 pub mod timeline_left;
 pub mod titlebar;
