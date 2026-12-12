@@ -1818,7 +1818,6 @@ pub(crate) fn session_update_blocker_error(
 fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _paths: &[String]) {
     let edit_pending = edit_in_flight(app);
     let editing = app.session.path.clone();
-    let queued = crate::file_tree::reload_queue(app);
     let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
         .into_iter()
         .filter_map(|session| session.path.clone().map(|path| {
@@ -1832,7 +1831,7 @@ fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _p
             continue;
         }
         if crate::file_tree::reload_kept(app, &path)
-            || queued.iter().any(|request| crate::documents::same_path(&request.path, &path))
+            || crate::file_tree::reload_queued(app, &path)
             || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
         {
             continue;
@@ -1856,7 +1855,6 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
     }) {
         return false;
     }
-    let queued = crate::file_tree::reload_queue(app);
     crate::documents::open_sessions(app).into_iter().all(|session| {
         let Some(path) = session.path.as_deref() else { return true };
         if intcad_project::path::relative_within(std::path::Path::new(path), root).is_none() {
@@ -1874,7 +1872,7 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
             return false;
         }
         std::path::Path::new(path).is_file()
-            && !queued.iter().any(|request| crate::documents::same_path(&request.path, path))
+            && !crate::file_tree::reload_queued(app, path)
             && !app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, path))
     })
 }

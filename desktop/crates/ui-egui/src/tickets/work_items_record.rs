@@ -662,6 +662,8 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
             }
             #[cfg(feature = "test-support")]
             let injected = take_test_recovery_outcomes(&root);
+            #[cfg(not(feature = "test-support"))]
+            let injected: Option<Vec<Recovery>> = None;
             let result = if let Some(outcomes) = injected {
                 Ok(outcomes)
             } else {
@@ -793,6 +795,8 @@ fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError
         move || {
             #[cfg(feature = "test-support")]
             let injected = take_test_lock_outcomes(&root);
+            #[cfg(not(feature = "test-support"))]
+            let injected: Option<Vec<Recovery>> = None;
             let result = if let Some(outcomes) = injected {
                 Ok(outcomes)
             } else {

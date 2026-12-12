@@ -1772,6 +1772,11 @@ fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
     show_next_reload(app);
 }
 
+/// Whether this design already waits for its reload question.
+pub(crate) fn reload_queued(app: &SolveApp, path: &str) -> bool {
+    app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path))
+}
+
 /// Whether the person explicitly kept this design's edits instead of reloading.
 pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
     app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
