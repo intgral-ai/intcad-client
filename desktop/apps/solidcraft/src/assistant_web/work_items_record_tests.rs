@@ -440,6 +440,8 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
     let reason = &state["workItemsRecord"]["reason"];
     assert_eq!(reason["situation"], "foreign_changes", "{reason}");
+    assert_eq!(reason["action"], "retry", "a retryable foreign-change record offers Retry: {reason}");
+    assert!(reason["next"].as_str().unwrap().contains("Retry"), "the next step names its action: {reason}");
     assert!(reason["details"].as_str().unwrap().contains("notes.txt"), "{reason}");
     assert!(!reason["summary"].as_str().unwrap().contains("git "), "{reason}");
     assert_eq!(state["workItemsRecord"]["retryable"], true);

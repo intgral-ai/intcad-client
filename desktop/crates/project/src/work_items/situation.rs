@@ -247,6 +247,8 @@ pub enum RefusalReason {
     CheckoutMoved,
     /// A saved file was not recorded; Retry attempts it again.
     SavedNotRecorded,
+    /// Other project changes blocked recording the saved file.
+    SavedNotRecordedForeignChanges,
     /// A saved file was not recorded because another program held the repository.
     SavedNotRecordedBusy,
     /// The contribution name is empty, too long, or contains forbidden characters.
@@ -305,6 +307,7 @@ impl RefusalReason {
             Self::DeliveryMoved => "delivery_moved",
             Self::CheckoutMoved => "checkout_moved",
             Self::SavedNotRecorded => "saved_not_recorded",
+            Self::SavedNotRecordedForeignChanges => "saved_not_recorded_foreign_changes",
             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
             Self::ContributionLabel => "contribution_label",
             Self::NameTaken => "name_taken",
@@ -346,6 +349,7 @@ impl RefusalReason {
             "delivery_moved" => Self::DeliveryMoved,
             "checkout_moved" => Self::CheckoutMoved,
             "saved_not_recorded" => Self::SavedNotRecorded,
+            "saved_not_recorded_foreign_changes" => Self::SavedNotRecordedForeignChanges,
             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
             "contribution_label" => Self::ContributionLabel,
             "name_taken" => Self::NameTaken,
@@ -448,6 +452,10 @@ impl RefusalReason {
             Self::SavedNotRecorded => (
                 "Your file is saved. It has not been recorded as a version yet.",
                 "文件已保存，但尚未记录为版本。",
+            ),
+            Self::SavedNotRecordedForeignChanges => (
+                "Your file is saved. Other project changes blocked recording it.",
+                "文件已保存。项目中的其他更改阻止了记录。",
             ),
             Self::SavedNotRecordedBusy => (
                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
@@ -594,6 +602,10 @@ impl RefusalReason {
                 "Use Retry to record it.",
                 "请使用“重试”来记录。",
             ),
+            Self::SavedNotRecordedForeignChanges => (
+                "Review or commit those changes, then use Retry.",
+                "请检查或提交这些更改，然后使用“重试”。",
+            ),
             Self::SavedNotRecordedBusy => (
                 "Wait a moment, then use Retry to record it.",
                 "请稍等片刻，然后重试记录。",
@@ -688,12 +700,13 @@ impl Situation {
 }
 
 impl RefusalReason {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
-        Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedBusy, Self::ContributionLabel,
+        Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
+        Self::SavedNotRecordedBusy, Self::ContributionLabel,
         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
@@ -709,7 +722,7 @@ impl RefusalReason {
             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
             | Self::ContributionLabel | Self::NameTaken => Action::None,
             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
-            Self::SavedNotRecorded | Self::SavedNotRecordedBusy => Action::Retry,
+            Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
             Self::SignIn => Action::SignIn,
             Self::AlreadyDone | Self::FileChanged | Self::CheckoutChanged | Self::ItemUnavailable
             | Self::DeliveryMoved | Self::CheckoutMoved | Self::NothingToRecord
@@ -966,6 +979,7 @@ impl PageError {
         if retryable {
             let mut error = match situation {
                 Situation::NotRecorded => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecorded),
+                Situation::ForeignChanges => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedForeignChanges),
                 Situation::Busy => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedBusy),
                 _ => Self::new(situation, details),
             };
