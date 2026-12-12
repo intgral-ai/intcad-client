@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use intcad_project::work_items::{CreateDraft, PageError, WorkItems};
+use intcad_project::work_items::{CreateDraft, PageError, RefusalReason, Situation, WorkItems};
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_ui_egui as ui;
@@ -144,6 +144,33 @@ fn tab_until(host: &mut Host, language: &str, size: egui::Vec2, wanted: &str) ->
 
 fn activate(host: &mut Host, language: &str, size: egui::Vec2) -> egui::FullOutput {
     host.dialog_frame(language, size, vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)])
+}
+
+/// The labels the visible text quotes with “…” — each must be a button in the same state.
+fn quoted_labels(text: &str) -> Vec<&str> {
+    text.split('“').skip(1).filter_map(|part| part.split('”').next()).collect()
+}
+
+/// Whether the accessibility tree shows a button with this exact label, and whether it is enabled.
+fn button_enabled(output: &egui::FullOutput, label: &str) -> Option<bool> {
+    let tree = output.platform_output.accesskit_update.as_ref()?;
+    tree.nodes
+        .iter()
+        .rev()
+        .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+        .map(|(_, node)| !node.is_disabled())
+}
+
+fn no_technical_terms(output: &egui::FullOutput, sentences: &[&str]) {
+    for sentence in sentences {
+        for marker in ["`", "symbolic-ref", "intcad-work-items", ".git/", "detached HEAD", "git config"] {
+            assert!(!sentence.contains(marker), "a plain sentence names technical detail: {sentence:?}");
+        }
+    }
+    let texts = accessible_texts(output);
+    for marker in ["technical detail", "inside another Git repository", "could not run", "the project could not be read"] {
+        assert!(!texts.iter().any(|text| text.contains(marker)), "raw diagnostics escaped the folded details: {texts:?}");
+    }
 }
 
 fn pointer_event(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -757,7 +784,7 @@ fn new_project_identity_write_failure_child() {
         } else {
             (
                 "This may have been only partly done.",
-                "Check again to see what was written before trying again.",
+                "Choose “Check again” to see what was written before trying again.",
                 "Check again",
                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
             )
@@ -893,7 +920,7 @@ fn new_project_read_after_applied_init_child() {
         } else {
             (
                 "Version history was created, but it could not be confirmed.",
-                "Check again to confirm it. Nothing else will be written.",
+                "Choose “Check again” to confirm it. Nothing else will be written.",
                 "Check again",
                 "Version history is ready.",
             )
@@ -982,7 +1009,7 @@ fn new_project_check_again_finds_an_already_created_baseline_on_any_platform() {
     let size = egui::vec2(1400.0, 1000.0);
     let output = settle_dialog(&mut host, "en", size);
     assert!(says(&output, "Version history was created, but it could not be confirmed."));
-    assert!(says(&output, "Check again to confirm it. Nothing else will be written."));
+    assert!(says(&output, "Choose “Check again” to confirm it. Nothing else will be written."));
     assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "Check again is on screen");
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Create is disabled on the stale plan");
     no_recover(&output);
@@ -1041,27 +1068,25 @@ fn new_project_missing_git_child() {
     assert!(baseline.plan.is_none());
     assert!(!root.join(".git").exists());
 
-    for (language, summary, install, next, close) in [
+    for (language, summary, install, close) in [
         (
             "en",
             "Something went wrong and this was not completed. Nothing was changed.",
-            "Git is not installed. Install Git, then choose Close and reopen this step to create version history.",
-            "Fix the cause, then choose Close and reopen this step to check again.",
+            "Git is not installed. Install Git, then choose “Close” and reopen this step to create version history.",
             "Close",
         ),
         (
             "zh",
             "出了问题，此操作未完成。没有更改任何内容。",
             "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
-            "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
             "关闭",
         ),
     ] {
         host.app.new_project_baseline = Some(ui::new_project_baseline::Baseline::new(&root));
         let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
         assert!(says(&output, summary), "{language}: the failure is explained in plain words: {:?}", accessible_texts(&output));
-        assert!(says(&output, install), "{language}: the dedicated Git install guidance stays visible: {:?}", accessible_texts(&output));
-        assert!(says(&output, next), "{language}: the next step says how to retry in this dialog: {:?}", accessible_texts(&output));
+        assert!(says(&output, install), "{language}: the dedicated Git install guidance is the one next step: {:?}", accessible_texts(&output));
+        assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no second next-step sentence competes with the install guidance");
         assert!(says(&output, close), "{language}: the next step names the Close control");
         assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
         no_recover(&output);
@@ -1086,7 +1111,7 @@ fn assert_preview_failure_is_plain(language: &str) {
     } else {
         (
             "This project cannot be used for Work Items.",
-            "Fix the cause, then choose Close and reopen this step to check again.",
+            "Fix the cause, then choose “Close” and reopen this step to check again.",
             "Close",
         )
     };
@@ -1133,7 +1158,7 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
     } else {
         (
             "Another program is using this project. Nothing was lost.",
-            "Check again to see what was written before trying again.",
+            "Choose “Check again” to see what was written before trying again.",
             "Check again",
             "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
             "Create repository and baseline",
@@ -1218,7 +1243,7 @@ fn assert_check_again_unreadable(language: &str) {
         )
     } else {
         (
-            "It still could not be checked. Check again after fixing the cause.",
+            "It still could not be checked. Choose “Check again” after fixing the cause.",
             "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
             "Check again",
             "Create repository and baseline",
@@ -1316,6 +1341,341 @@ fn new_project_failure_controls_work_from_the_keyboard_only() {
     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "Create is usable after the keyboard readback");
 }
 
+struct ExpectedRow {
+    summaries: &'static [&'static str],
+    next: &'static str,
+    next_key: &'static str,
+    buttons: &'static [(&'static str, bool)],
+    disabled_quoted: &'static [&'static str],
+}
+
+const NEXT_KEYS: [&str; 4] = ["baseline_error_next", "baseline_install", "baseline_confirm_error_next", "baseline_check_result"];
+
+fn state_fixture(host: &mut Host, language: &str, index: usize) -> ui::new_project_baseline::Baseline {
+    use ui::new_project_baseline::{Baseline, CheckOutcome, ConfirmState};
+    let suffix = if language == "zh" { "Zh" } else { "En" };
+    let root = host.project(&format!("State{index}{suffix}"));
+    let mut baseline = Baseline::new(&root);
+    match index {
+        0 => {
+            baseline.plan = None;
+            baseline.needs_identity = false;
+            baseline.error = Some(PageError::new(Situation::ProjectUnusable, "inside another Git repository"));
+        }
+        1 => {
+            baseline.plan = None;
+            baseline.needs_identity = false;
+            baseline.git_missing = true;
+            baseline.error = Some(PageError::new(Situation::GitMissing, "could not run `git`"));
+        }
+        2 => {
+            init_repository(&root);
+            assert!(git(&root, &["checkout", "--detach"]).status.success());
+            baseline = Baseline::new(&root);
+            baseline.confirm_error = Some(PageError::refused(RefusalReason::CheckoutChanged, "technical detail"));
+            baseline.confirm_state = ConfirmState::BeforeWrite;
+        }
+        3 => {
+            baseline.needs_identity = true;
+            baseline.name = "Bad\nName".into();
+            baseline.email = "bad@example.invalid".into();
+            let error = baseline.confirm().unwrap_err();
+            baseline.confirm_error = Some(error);
+        }
+        4 => {
+            enter_identity(&mut baseline);
+            baseline.name = "Kept Person".into();
+            baseline.email = "kept@example.invalid".into();
+            baseline.confirm_error = Some(PageError::incomplete("technical detail"));
+            baseline.confirm_state = ConfirmState::MayHaveWritten;
+        }
+        5 => {
+            enter_identity(&mut baseline);
+            baseline.name = "Kept Person".into();
+            baseline.email = "kept@example.invalid".into();
+            baseline.confirm_error = Some(PageError::incomplete("technical detail"));
+            baseline.confirm_state = ConfirmState::AppliedUnread;
+        }
+        6 => {
+            baseline.applied = Some(ui::new_project_baseline::Applied {
+                branch: "main".into(),
+                commit: "a".repeat(40),
+                identity_saved: false,
+            });
+        }
+        7 => {
+            baseline.needs_identity = false;
+            baseline.check_outcome = CheckOutcome::NotFoundBaseline;
+        }
+        8 => {
+            init_repository(&root);
+            baseline = Baseline::new(&root);
+            baseline.identity_mode = true;
+            baseline.needs_identity = true;
+            baseline.name = "Local Person".into();
+            baseline.email = "local@example.invalid".into();
+            baseline.check_outcome = CheckOutcome::NotFoundIdentity;
+        }
+        9 => {
+            enter_identity(&mut baseline);
+            baseline.name = "Kept Person".into();
+            baseline.email = "kept@example.invalid".into();
+            baseline.confirm_error = Some(PageError::incomplete("technical detail"));
+            baseline.confirm_state = ConfirmState::MayHaveWritten;
+            baseline.check_outcome = CheckOutcome::Unreadable;
+            baseline.error = Some(PageError::new(Situation::ProjectUnusable, "the project could not be read"));
+        }
+        10 => {
+            enter_identity(&mut baseline);
+            baseline.name = "Kept Person".into();
+            baseline.email = "kept@example.invalid".into();
+            baseline.confirm_error = Some(PageError::incomplete("technical detail"));
+            baseline.confirm_state = ConfirmState::AppliedUnread;
+            baseline.check_outcome = CheckOutcome::Unreadable;
+            baseline.error = Some(PageError::new(Situation::ProjectUnusable, "the project could not be read"));
+        }
+        _ => unreachable!("state row {index}"),
+    }
+    baseline
+}
+
+fn assert_state_row(host: &mut Host, language: &str, index: usize, expected: &ExpectedRow, primary: &str) {
+    let size = egui::vec2(1400.0, 1000.0);
+    let output = settle_dialog(host, language, size);
+    let texts = accessible_texts(&output);
+    for summary in expected.summaries {
+        assert!(says(&output, summary), "row {index} ({language}): the summary {summary:?} is visible: {texts:?}");
+    }
+    let shown_nexts: Vec<&str> = NEXT_KEYS
+        .iter()
+        .copied()
+        .filter(|key| ui::scenario::rect_of(&format!("dialog:report:{key}")).is_some())
+        .collect();
+    if expected.next_key.is_empty() {
+        assert!(shown_nexts.is_empty(), "row {index} ({language}): no next-step sentence is shown, got {shown_nexts:?}");
+    } else {
+        assert_eq!(shown_nexts, vec![expected.next_key], "row {index} ({language}): exactly one next-step sentence is shown");
+        let next = expected.next;
+        assert!(says(&output, next), "row {index} ({language}): the next step is {next:?}: {texts:?}");
+    }
+    for (label, enabled) in expected.buttons {
+        assert_eq!(
+            button_enabled(&output, label),
+            Some(*enabled),
+            "row {index} ({language}): button {label:?} exists and enabled={enabled}: {texts:?}"
+        );
+    }
+    for label in quoted_labels(expected.next) {
+        let wanted = !expected.disabled_quoted.contains(&label);
+        assert_eq!(
+            button_enabled(&output, label),
+            Some(wanted),
+            "row {index} ({language}): the quoted control {label:?} exists with enabled={wanted}"
+        );
+    }
+    no_recover(&output);
+    let mut sentences: Vec<&str> = expected.summaries.to_vec();
+    if !expected.next.is_empty() {
+        sentences.push(expected.next);
+    }
+    no_technical_terms(&output, &sentences);
+    assert!(text_saying(&output, "technical detail").is_none(), "row {index} ({language}): raw text stays folded");
+
+    if index == 3 {
+        // The text says to correct the fields first; after that the named primary must work.
+        host.app.new_project_baseline.as_mut().expect("the invalid-identity state stays open").name = "Good Name".into();
+        let corrected = settle_dialog(host, language, size);
+        assert_eq!(button_enabled(&corrected, primary), Some(true), "row 3 ({language}): correcting enables {primary:?}");
+        click_dialog(host, language, size, "dialog:ok");
+        settle_dialog(host, language, size);
+        assert!(
+            host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).is_some(),
+            "row 3 ({language}): the corrected primary applies the preview"
+        );
+    }
+}
+
+#[test]
+fn new_project_failure_state_table_names_only_controls_the_dialog_shows() {
+    const CLOSE_EN: &str = "Close";
+    const CLOSE_ZH: &str = "关闭";
+    const LATER_EN: &str = "Not now";
+    const LATER_ZH: &str = "暂不创建";
+    const CHECK_EN: &str = "Check again";
+    const CHECK_ZH: &str = "检查";
+    const CREATE_EN: &str = "Create repository and baseline";
+    const CREATE_ZH: &str = "创建仓库和基线";
+    const SAVE_EN: &str = "Save name and email";
+    const SAVE_ZH: &str = "保存姓名和邮箱";
+
+    let en = [
+        ExpectedRow {
+            summaries: &["This project cannot be used for Work Items."],
+            next: "Fix the cause, then choose “Close” and reopen this step to check again.",
+            next_key: "baseline_error_next",
+            buttons: &[(CLOSE_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["Git is not installed or is too old for Work Items."],
+            next: "Git is not installed. Install Git, then choose “Close” and reopen this step to create version history.",
+            next_key: "baseline_install",
+            buttons: &[(CLOSE_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["The project changed since you looked."],
+            next: "Fix the cause, then choose “Not now” and reopen this step to try again.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["Some information is missing or not valid."],
+            next: "Correct the name or email, then choose “Create repository and baseline” again.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[CREATE_EN],
+        },
+        ExpectedRow {
+            summaries: &["This may have been only partly done."],
+            next: "Choose “Check again” to see what was written before trying again.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_EN, true), (CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["Version history was created, but it could not be confirmed."],
+            next: "Choose “Check again” to confirm it. Nothing else will be written.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_EN, true), (CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["Version history is ready."],
+            next: "",
+            next_key: "",
+            buttons: &[(CLOSE_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &[],
+            next: "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+            next_key: "baseline_check_result",
+            buttons: &[(CREATE_EN, true), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &[],
+            next: "Your name and email were not saved. Review the form, then choose “Save name and email”.",
+            next_key: "baseline_check_result",
+            buttons: &[(SAVE_EN, true), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["This may have been only partly done.", "This project cannot be used for Work Items."],
+            next: "It still could not be checked. Choose “Check again” after fixing the cause.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_EN, true), (CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["Version history was created, but it could not be confirmed.", "This project cannot be used for Work Items."],
+            next: "It still could not be checked. Choose “Check again” after fixing the cause.",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_EN, true), (CREATE_EN, false), (LATER_EN, true)],
+            disabled_quoted: &[],
+        },
+    ];
+    let zh = [
+        ExpectedRow {
+            summaries: &["此项目无法用于工作项。"],
+            next: "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
+            next_key: "baseline_error_next",
+            buttons: &[(CLOSE_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["未安装 Git，或 Git 版本过旧，无法使用工作项。"],
+            next: "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
+            next_key: "baseline_install",
+            buttons: &[(CLOSE_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["自你上次查看后项目已变化。"],
+            next: "请解决问题，然后选择“暂不创建”并重新打开此步骤以重试。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["部分信息缺失或无效。"],
+            next: "请修正姓名或邮箱，然后再次选择“创建仓库和基线”。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[CREATE_ZH],
+        },
+        ExpectedRow {
+            summaries: &["此操作可能只完成了一部分。"],
+            next: "请选择“检查”查看已写入的内容，然后再重试。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_ZH, true), (CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["版本历史已创建，但无法确认。"],
+            next: "请选择“检查”以确认；不会写入其他内容。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_ZH, true), (CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["版本历史已就绪。"],
+            next: "",
+            next_key: "",
+            buttons: &[(CLOSE_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &[],
+            next: "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+            next_key: "baseline_check_result",
+            buttons: &[(CREATE_ZH, true), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &[],
+            next: "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
+            next_key: "baseline_check_result",
+            buttons: &[(SAVE_ZH, true), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["此操作可能只完成了一部分。", "此项目无法用于工作项。"],
+            next: "仍然无法检查。请解决问题后再次选择“检查”。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_ZH, true), (CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+        ExpectedRow {
+            summaries: &["版本历史已创建，但无法确认。", "此项目无法用于工作项。"],
+            next: "仍然无法检查。请解决问题后再次选择“检查”。",
+            next_key: "baseline_confirm_error_next",
+            buttons: &[(CHECK_ZH, true), (CREATE_ZH, false), (LATER_ZH, true)],
+            disabled_quoted: &[],
+        },
+    ];
+    for (language, rows, primary) in [("en", &en[..], CREATE_EN), ("zh", &zh[..], CREATE_ZH)] {
+        for (index, expected) in rows.iter().enumerate() {
+            let mut host = Host::new();
+            host.app.preferences.language = language.into();
+            host.app.new_project_baseline = Some(state_fixture(&mut host, language, index));
+            assert_state_row(&mut host, language, index, expected, primary);
+        }
+    }
+}
+
 #[test]
 fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
     let mut host = Host::new();
@@ -1329,11 +1689,17 @@ fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
     let mut baseline = ui::new_project_baseline::Baseline::new(&root);
     enter_identity(&mut baseline);
     baseline.confirm_error = Some(PageError::incomplete(long));
+    baseline.confirm_state = ui::new_project_baseline::ConfirmState::AppliedUnread;
     host.app.new_project_baseline = Some(baseline);
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
     host.dialog_frame("en", screen.size(), Vec::new());
     host.dialog_frame("en", screen.size(), Vec::new());
+    let shown = accessible_texts(&host.dialog_frame("en", screen.size(), Vec::new()));
+    assert!(shown.iter().any(|text| text == "Version history was created, but it could not be confirmed."), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "Choose “Check again” to confirm it. Nothing else will be written."), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "Check again"), "the next step names the Check again button: {shown:?}");
+    assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Create is disabled while the result is unconfirmed");
     for (name, rect) in [
         ("window", ui::scenario::rect_of("dialog:window")),
         ("failure text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
@@ -1342,7 +1708,7 @@ fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
         let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
         assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
     }
-    for handle in ["dialog:ok", "dialog:cancel", "dialog:details:baseline_confirm_error"] {
+    for handle in ["dialog:ok", "dialog:cancel", "dialog:check_again", "dialog:details:baseline_confirm_error"] {
         let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} has no visible handle"));
         assert!(screen.contains(at), "{handle} must be clickable at 1024x720: {at:?}");
     }
@@ -1353,7 +1719,7 @@ fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
     assert!(screen.contains_rect(viewport), "the details viewport fits the 1024x720 screen: {viewport:?}");
     let content = ui::scenario::count_of("dialog:details:baseline_confirm_error:content_height").expect("the details content is measured");
     assert!(content > f64::from(viewport.height()), "the long raw text scrolls inside its bounded area: {content} in {viewport:?}");
-    for handle in ["dialog:ok", "dialog:cancel", "dialog:details:baseline_confirm_error"] {
+    for handle in ["dialog:ok", "dialog:cancel", "dialog:check_again", "dialog:details:baseline_confirm_error"] {
         let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} has no handle with the details open"));
         assert!(screen.contains(at), "{handle} stays clickable at 1024x720: {at:?}");
     }
