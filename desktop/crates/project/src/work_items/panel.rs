@@ -812,6 +812,7 @@ impl Panel {
 
     /// Start the explicit affirmative action and consume the shown review before
     /// dispatch. The worker prepares evidence but has no publication authority.
+    #[allow(clippy::result_large_err)]
     pub fn begin_goal_confirmation(&mut self, host: &Host, context: &str, review_id: &str, item: &str, tip: &str, tree: &str) -> Result<GoalConfirmJob, GoalPublication> {
         use panel_goal::refused;
         self.goal_detail(context, item).map_err(refused)?;
@@ -2373,7 +2374,7 @@ mod tests {
         panel.submit_requirement(&Host::default(), &context, "signed-out", draft.clone());
         let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["requirementReceipt"].clone();
         assert_eq!(receipt(&panel)["status"], "refused");
-        assert!(receipt(&panel)["error"].as_str().unwrap().contains("sign in"));
+        assert!(receipt(&panel)["error"]["details"].as_str().unwrap().contains("sign in"));
         let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
             account: "native-account".into(), name: "Pat".into(),
         }), ..Default::default() };

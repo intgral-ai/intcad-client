@@ -450,7 +450,14 @@ mod tests {
 
     #[test]
     fn error_variants_map_to_their_typed_situation() {
-        assert_eq!(Situation::of_git(&failed("fatal: Unable to create 'x/.git/index.lock': File exists")), Situation::Busy);
+        assert_eq!(
+            Situation::of_git(&GitError::Busy {
+                command: "add -- Box.sc".into(),
+                status: Some(128),
+                stderr: "fatal: Unable to create 'x/.git/index.lock': File exists".into(),
+            }),
+            Situation::Busy,
+        );
         assert_eq!(Situation::of_action(&ActionError::Dirty(Vec::new())), Situation::ForeignChanges);
         assert_eq!(Situation::of_git(&GitError::Unavailable("not found".into())), Situation::GitMissing);
         assert_eq!(Situation::of_store(&StoreError::GitMissing("not found".into())), Situation::GitMissing);

@@ -634,6 +634,7 @@ fn refused_git(error: &GitError, identity: bool) -> GoalPublication {
     GoalPublication::Refused { error: super::PageError::of_git(error), identity }
 }
 
+#[allow(clippy::result_large_err)]
 fn prepare(git: &Git, review: Review) -> Result<PreparedClosure, GoalPublication> {
     prepare_inner(git, review)
         .map_err(|error| refused_error(&error, error.is_identity()))?

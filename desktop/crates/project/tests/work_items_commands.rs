@@ -446,7 +446,7 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
     assert!(panel.complete_preview(&context, comparison, result).is_ok());
     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert_eq!(view["comparison"]["previewPending"], false);
-    assert!(view["comparison"]["previewError"].as_str().unwrap().contains("no renderer"));
+    assert!(view["comparison"]["previewError"]["details"].as_str().unwrap().contains("no renderer"));
     let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
     assert_eq!(git.resolve(&work).unwrap(), moved);
@@ -815,7 +815,7 @@ mod panel_definitions {
         assert!(panel.refresh(&context));
         let blocked = view(&panel);
         assert!(blocked["createBase"].is_null());
-        assert!(blocked["definitionAdmissionError"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
+        assert!(blocked["definitionAdmissionError"]["details"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
         git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
         assert!(panel.refresh(&context));
         assert!(view(&panel)["definitionAdmissionError"].is_null());
@@ -929,7 +929,8 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
     panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
     let refused = view(&panel);
     assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
-        "error": "close the open comparison before submitting a comment", "identity": false}));
+        "error": {"situation": "refused", "summary": "close the open comparison before submitting a comment",
+            "details": "close the open comparison before submitting a comment"}, "identity": false}));
     assert_eq!(refused["comparison"]["id"], review);
     assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
@@ -1089,11 +1090,11 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
     assert!(panel.open(&current, id));
     let invalid = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
     assert!(invalid["detail"]["definition"].is_null());
-    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"].is_string()));
+    assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"]["details"].is_string()));
     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
     assert!(panel.refresh(&current));
     let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
-    assert!(partial["error"].as_str().unwrap().contains("partial clone"));
+    assert!(partial["error"]["details"].as_str().unwrap().contains("partial clone"));
     assert!(partial["detail"].is_null());
     git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
     panel.observe(None);
