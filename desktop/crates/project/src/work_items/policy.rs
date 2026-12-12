@@ -29,6 +29,8 @@ const DECISION_RESOLVED: &str = "this decision is resolved; open a new one";
 const CHOOSE_DECISION: &str = "only a person chooses in a decision";
 /// The refusal for an agent closing or delivering without enough evidence.
 const GATE_UNSATISFIED: &str = "the evidence gate is not satisfied; open a decision";
+/// The refusal for changing what kind of Work Item a branch holds.
+const KIND_CHANGE: &str = "a Work Item's kind cannot change";
 
 /// One Work Item change whose write the policy must allow or refuse.
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +107,11 @@ enum Members {
 }
 
 fn authorize_create(actor: &Actor, kind: &str, after: &[u8]) -> Result<(), Refusal> {
-    let members = read_members(kind, after).map_err(|member| malformed(actor, member))?;
+    let item = parse_item(after).map_err(|_| malformed(actor, "item"))?;
+    if item.kind != kind {
+        return Err(refusal(KIND_CHANGE));
+    }
+    let members = read_members(&item.kind, after).map_err(|member| malformed(actor, member))?;
     if !actor.is_agent() {
         return Ok(());
     }
@@ -144,7 +150,7 @@ fn authorize_agent_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
     let before_item = parse_item(before).map_err(|_| repair("item"))?;
     let after_item = parse_item(after).map_err(|_| repair("item"))?;
     if before_item.kind != after_item.kind {
-        return Err(repair("kind"));
+        return Err(refusal(KIND_CHANGE));
     }
     let before_members = read_members(&before_item.kind, before).map_err(repair)?;
     let after_members = read_members(&before_item.kind, after).map_err(repair)?;
@@ -187,7 +193,7 @@ fn authorize_human_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
     let before_item = parse_item(before);
     let kind = match &before_item {
         Ok(item) if item.kind == after_item.kind => item.kind.as_str(),
-        Ok(_) => return Err(leave_malformed("kind")),
+        Ok(_) => return Err(refusal(KIND_CHANGE)),
         Err(_) => after_item.kind.as_str(),
     };
     let after_members = read_members(kind, after).map_err(leave_malformed)?;
@@ -205,10 +211,23 @@ fn authorize_human_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
 
 fn authorize_choose(actor: &Actor, before: &[u8]) -> Result<(), Refusal> {
     require_person(actor)?;
-    if matches!(kinds::decision(before), Ok(spec) if spec.choice.is_some()) {
-        return Err(refusal(DECISION_RESOLVED));
+    let item = parse_item(before)
+        .map_err(|_| refusal("this decision has a malformed item member; repair it first"))?;
+    if item.kind != "decision" {
+        return Err(refusal(
+            "this decision has a malformed kind member; repair it first",
+        ));
     }
-    Ok(())
+    match kinds::decision(before) {
+        Ok(spec) if spec.choice.is_some() => Err(refusal(DECISION_RESOLVED)),
+        Ok(_) => Ok(()),
+        Err(KindError::Malformed { member, .. }) => Err(refusal(format!(
+            "this decision has a malformed {member} member; repair it first"
+        ))),
+        Err(KindError::WrongKind) => Err(refusal(
+            "this decision has a malformed kind member; repair it first",
+        )),
+    }
 }
 
 fn authorize_gate(actor: &Actor, gate: &GateSummary) -> Result<(), Refusal> {

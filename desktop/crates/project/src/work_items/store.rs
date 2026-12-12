@@ -9,9 +9,15 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::action::{self, ActionError};
+use super::actor::Actor;
 use super::format::{self, Event, FormatError, Item, KINDS, Link};
 use super::git::{Git, GitError};
+use super::kinds;
 use super::lock;
+use super::policy::{self, Change, Refusal};
+
+/// The refusal for changing what kind of Work Item a branch holds.
+const KIND_CHANGE: &str = "a Work Item's kind cannot change";
 
 /// Why the store refused an operation.
 #[derive(Debug)]
@@ -34,6 +40,8 @@ pub enum StoreError {
     },
     /// An action could not be recorded.
     Action(ActionError),
+    /// The policy refused the change, with its text unchanged.
+    Refused(String),
     /// Another writer holds the project lock.
     Lock(lock::LockError),
     /// A file could not be read or written.
@@ -63,6 +71,7 @@ impl fmt::Display for StoreError {
                 "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
             ),
             Self::Action(error) => write!(f, "{error}"),
+            Self::Refused(message) => write!(f, "{message}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Io(message) => write!(f, "{message}"),
             Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
@@ -96,6 +105,11 @@ impl From<FormatError> for StoreError {
 impl From<ActionError> for StoreError {
     fn from(error: ActionError) -> Self {
         Self::Action(error)
+    }
+}
+impl From<Refusal> for StoreError {
+    fn from(error: Refusal) -> Self {
+        Self::Refused(error.0)
     }
 }
 impl From<lock::LockError> for StoreError {
@@ -545,6 +559,82 @@ impl WorkItems {
 
     /// Create one definition and its task branch in a single commit. The ref must not exist.
     pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
+        let (item, bytes, ref_name) = self.prepare_create(draft)?;
+        let message = format!(
+            "Work Items: create {} {}: {}\n",
+            item.kind,
+            item.key.as_deref().unwrap_or(&item.id),
+            item.title
+        );
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            Some("HEAD"),
+            &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            true,
+        )?;
+        Ok(Created {
+            item,
+            branch: ref_name,
+            commit: result.commit,
+            tree: result.tree,
+        })
+    }
+
+    /// Create one definition for an actor: authorize it, base it on the right branch, then
+    /// record it with the actor's trailers. The caller cannot choose the base.
+    pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
+        let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
+        // These bytes are authoritative: parse them before any typed kind reader, so a caller
+        // that disagrees with them cannot get a different kind past the policy.
+        let item = format::parse_item(&bytes)?;
+        if item.id != prepared.id {
+            return Err(StoreError::Format(FormatError::Missing(
+                "id",
+                format!("{} does not match {}", item.id, prepared.id),
+            )));
+        }
+        policy::authorize(
+            actor,
+            &Change::Create {
+                kind: &prepared.kind,
+                after: &bytes,
+            },
+        )?;
+        let delivery_target = if item.kind == "goal" {
+            kinds::goal(&bytes)
+                .map_err(|error| StoreError::Refused(error.to_string()))?
+                .delivery_target
+        } else {
+            None
+        };
+        let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
+        let message = format!(
+            "Work Items: create {} {}: {}\n\n{}",
+            item.kind,
+            item.key.as_deref().unwrap_or(&item.id),
+            item.title,
+            actor.trailers()
+        );
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            Some(&base),
+            &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            true,
+        )?;
+        Ok(Created {
+            item,
+            branch: ref_name,
+            commit: result.commit,
+            tree: result.tree,
+        })
+    }
+
+    /// Validate a draft and build its definition bytes without writing anything.
+    fn prepare_create(&self, draft: CreateDraft) -> Result<(Item, Vec<u8>, String), StoreError> {
         if !KINDS.contains(&draft.kind.as_str()) {
             return Err(StoreError::NotAProject(format!(
                 "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
@@ -572,7 +662,7 @@ impl WorkItems {
                 .filter(|key| !key.trim().is_empty())
                 .unwrap_or_else(|| format::next_key(&draft.kind, &taken)),
         );
-        let mut item = Item::new(id.clone(), &draft.kind, title.clone());
+        let mut item = Item::new(id.clone(), &draft.kind, title);
         item.key = key;
         item.description = draft.description;
         item.links = draft.links;
@@ -585,26 +675,63 @@ impl WorkItems {
                 "`{ref_name}` already exists"
             ))));
         }
-        let message = format!(
-            "Work Items: create {} {}: {}\n",
-            item.kind,
-            item.key.as_deref().unwrap_or(&id),
-            title
-        );
-        let result = action::commit_on_ref(
-            &self.git,
-            &ref_name,
-            Some("HEAD"),
-            &[(Item::path(&id), Some(bytes))],
-            &message,
-            true,
-        )?;
-        Ok(Created {
-            item,
-            branch: ref_name,
-            commit: result.commit,
-            tree: result.tree,
-        })
+        Ok((item, bytes, ref_name))
+    }
+
+    /// The commit a new item starts from. A goal's typed delivery target is not part of
+    /// `kind`/`links`; [`Self::create_as`] supplies it through the private selection.
+    pub fn base_for(&self, kind: &str, links: &[Link]) -> Result<String, StoreError> {
+        self.base_for_target(kind, links, None)
+    }
+
+    fn base_for_target(
+        &self,
+        kind: &str,
+        links: &[Link],
+        delivery_target: Option<&str>,
+    ) -> Result<String, StoreError> {
+        match kind {
+            "goal" => match delivery_target {
+                Some(target) => Ok(self.git.resolve(target)?),
+                None => self.default_branch_tip(),
+            },
+            "ticket" => {
+                for link in links.iter().filter(|link| link.rel == "parent") {
+                    let ref_name = task_ref(&link.id);
+                    let Some(tip) = self.git.ref_target(&ref_name)? else {
+                        continue;
+                    };
+                    let Some(bytes) = self.git.blob(&tip, &Item::path(&link.id))? else {
+                        continue;
+                    };
+                    let parent = format::parse_item(&bytes)?;
+                    if parent.id == link.id && parent.kind == "goal" {
+                        return Ok(tip);
+                    }
+                }
+                self.default_branch_tip()
+            }
+            _ => self.default_branch_tip(),
+        }
+    }
+
+    /// The tip of the branch the main worktree has checked out. A detached main worktree has no
+    /// project default branch.
+    fn default_branch_tip(&self) -> Result<String, StoreError> {
+        let worktrees = self.git.text(&["worktree", "list", "--porcelain"])?;
+        let mut lines = worktrees.lines().map(str::trim_end);
+        lines.next();
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            if let Some(branch) = line.strip_prefix("branch ") {
+                return Ok(self.git.resolve(branch)?);
+            }
+        }
+        Err(StoreError::Refused(
+            "the project has no default branch checked out".into(),
+        ))
     }
 
     /// Every item id under local and fetched task refs, with every tip that claims it.
@@ -838,6 +965,96 @@ impl WorkItems {
             &ref_name,
             None,
             &[(Item::path(&item.id), Some(bytes))],
+            &message,
+            false,
+        )?;
+        Ok(Commit {
+            ref_name,
+            commit: result.commit,
+            tree: result.tree,
+            recorded: result.recorded,
+        })
+    }
+
+    /// Replace one definition for an actor. The bytes before the edit come from the task tip,
+    /// never from the caller; a definition for another item or another kind is refused before
+    /// the policy sees it.
+    pub fn edit_as(
+        &self,
+        actor: &Actor,
+        item: &Item,
+        seen: Option<&str>,
+        why: Option<&str>,
+    ) -> Result<Commit, StoreError> {
+        item.validate()?;
+        let ref_name = task_ref(&item.id);
+        let Some(tip) = self.git.ref_target(&ref_name)? else {
+            return Err(StoreError::Missing(item.id.clone()));
+        };
+        if let Some(seen) = seen
+            && seen != tip
+        {
+            return Err(StoreError::Conflict {
+                ref_name,
+                expected: seen.into(),
+                found: tip,
+            });
+        }
+        let path = Item::path(&item.id);
+        let before_bytes = self
+            .git
+            .blob(&tip, &path)?
+            .ok_or_else(|| StoreError::Missing(format!("{} at {tip}", item.id)))?;
+        let before = format::parse_item(&before_bytes)?;
+        if before.id != item.id {
+            return Err(StoreError::Format(FormatError::Missing(
+                "id",
+                format!("{} does not match {}", before.id, item.id),
+            )));
+        }
+        if before.kind != item.kind {
+            return Err(StoreError::Refused(KIND_CHANGE.into()));
+        }
+        let bytes = format::item_bytes(item)?;
+        // The typed bytes are the ones the policy reads: parse them first so no kinds reader can
+        // choose a different top-level kind than the definition names.
+        let after = format::parse_item(&bytes)?;
+        if after.id != item.id {
+            return Err(StoreError::Format(FormatError::Missing(
+                "id",
+                format!("{} does not match {}", after.id, item.id),
+            )));
+        }
+        if after.kind != item.kind {
+            return Err(StoreError::Refused(KIND_CHANGE.into()));
+        }
+        policy::authorize(
+            actor,
+            &Change::Edit {
+                before: &before_bytes,
+                after: &bytes,
+            },
+        )?;
+        let message = match why {
+            Some(why) if !why.trim().is_empty() => format!(
+                "Work Items: edit {}: {}\n\n{}\n\n{}",
+                item.id,
+                item.title,
+                why.trim(),
+                actor.trailers()
+            ),
+            _ => format!(
+                "Work Items: edit {}: {}\n\n{}",
+                item.id,
+                item.title,
+                actor.trailers()
+            ),
+        };
+        let result = action::commit_on_ref(
+            &self.git,
+            &ref_name,
+            None,
+            &[(path, Some(bytes))],
             &message,
             false,
         )?;

@@ -82,7 +82,8 @@ impl Actor {
     }
 }
 
-/// The actor a Work Items commit names in its trailers, if it names one.
+/// The actor a Work Items commit names in its trailers, if it names one. A final trailer
+/// paragraph with a repeated actor or agent line, or an agent before its actor, names nobody.
 pub fn actor_of_commit(message: &str) -> Option<Actor> {
     let mut trailers = message
         .lines()
@@ -90,12 +91,24 @@ pub fn actor_of_commit(message: &str) -> Option<Actor> {
         .take_while(|line| !line.trim().is_empty())
         .collect::<Vec<_>>();
     trailers.reverse();
-    let actor = trailers.iter().rposition(|line| line.starts_with(ACTOR_TRAILER))?;
-    let account = trailers[actor].strip_prefix(ACTOR_TRAILER)?;
-    let agent = trailers[actor + 1..].iter().find_map(|line| line.strip_prefix(AGENT_TRAILER));
+    let mut account = None;
+    let mut agent = None;
+    for line in trailers {
+        if let Some(found) = line.strip_prefix(ACTOR_TRAILER) {
+            if account.is_some() {
+                return None;
+            }
+            account = Some(found);
+        } else if let Some(found) = line.strip_prefix(AGENT_TRAILER) {
+            if agent.is_some() || account.is_none() {
+                return None;
+            }
+            agent = Some(found);
+        }
+    }
     match agent {
-        Some(agent) => Actor::agent(account, agent).ok(),
-        None => Actor::human(account).ok(),
+        Some(agent) => Actor::agent(account?, agent).ok(),
+        None => Actor::human(account?).ok(),
     }
 }
 
@@ -115,10 +128,13 @@ fn agent_name(agent: &str) -> Result<String, &'static str> {
     }
 }
 
-/// A name that fits on one trailer line: non-empty, at most 200 bytes, no control characters.
+/// A name that fits on one trailer line: not blank, at most 200 bytes, no control characters.
 fn clean_name(name: &str) -> Option<String> {
-    (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control))
-        .then(|| name.to_owned())
+    (!name.is_empty()
+        && !name.trim().is_empty()
+        && name.len() <= MAX_NAME_BYTES
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
 }
 
 #[cfg(test)]
