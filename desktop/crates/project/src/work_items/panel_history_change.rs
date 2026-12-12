@@ -890,7 +890,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panel_delivery_change_lost_ack_remains_uncertain_after_real_ref_publication() {
+    fn panel_delivery_change_lost_ack_is_recorded_after_a_fresh_ref_check() {
         let root = super::super::test_support::scratch_repo();
         let git = Git::open(&root).unwrap();
         let head = git.resolve("HEAD").unwrap();
@@ -941,7 +941,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            matches!(outcome, DeliveryChangeOutcome::Uncertain { target: reported, commit: candidate, .. }
+            matches!(outcome, DeliveryChangeOutcome::Recorded { target: reported, commit: candidate, .. }
             if reported == target && candidate == commit)
         );
         assert_eq!(git.resolve(target).unwrap(), commit);
