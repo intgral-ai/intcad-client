@@ -1,0 +1,10 @@
+{
+  "en": {
+    "ui.work_items_technical_details": "Technical details (for reporting a problem)",
+    "ui.work_items_technical_copy": "Copy"
+  },
+  "zh": {
+    "ui.work_items_technical_details": "技术详情（报告问题时用）",
+    "ui.work_items_technical_copy": "复制"
+  }
+}

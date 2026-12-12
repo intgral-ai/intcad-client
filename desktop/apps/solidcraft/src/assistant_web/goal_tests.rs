@@ -274,7 +274,7 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
     assert!(signed_out.send(payload(target.clone(), None)).is_ok());
     let refused = signed_out.state()["workItems"]["requirementReceipt"].clone();
     assert_eq!(refused["status"], "refused", "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("sign in"));
+    assert!(refused["error"]["details"].as_str().unwrap().contains("sign in"));
 
     let mut goal = Goal::bare();
     let state = goal.state();
@@ -1655,7 +1655,7 @@ fn tickets_delivery_confirmation_rechecks_the_guard_before_publishing() {
     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "the save blocked publication");
     let state = fixture.state();
     assert_eq!(state["workItemsDeliveryChange"]["status"], "failed", "{state}");
-    assert!(state["workItemsDeliveryChange"]["error"].as_str()
+    assert!(state["workItemsDeliveryChange"]["error"]["details"].as_str()
         .is_some_and(|error| error.contains("Wait for the current save")), "{state}");
 }
 
@@ -1692,7 +1692,7 @@ fn tickets_guard_refusal_clears_after_a_successful_open() {
         "target": "refs/heads/main", "targetTip": main,
     }));
     open(&mut goal).unwrap_err();
-    assert!(goal.state()["workItems"]["comparisonError"].as_str()
+    assert!(goal.state()["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "the refusal is shown");
     goal.app.run("file.save", json!({})).unwrap();
     assert!(!goal.app.session.is_dirty());
@@ -1765,7 +1765,7 @@ fn tickets_formal_delivery_confirmation_guard_is_visible() {
     })).unwrap_err();
     assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
-    assert!(state["workItems"]["comparisonError"].as_str()
+    assert!(state["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard")), "{state}");
     assert_eq!(goal.git.resolve("refs/heads/main").unwrap(), main, "nothing published");
 }
@@ -1783,7 +1783,7 @@ fn tickets_delivery_guard_refusal_reaches_the_page_and_answers_the_ask() {
     })).unwrap_err();
     assert!(error.contains("Save or discard") && error.contains("Box.sc"), "{error}");
     let state = goal.state();
-    assert!(state["workItems"]["comparisonError"].as_str()
+    assert!(state["workItems"]["comparisonError"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(goal.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(41) && !*ok),
         "the page's ask is answered with the refusal: {:?}", goal.app.tickets.answered);
@@ -1801,7 +1801,7 @@ fn tickets_delivery_preview_guard_refusal_is_a_failed_page_reply() {
     let state = fixture.state();
     let reply = &state["workItemsDeliveryChange"];
     assert_eq!(reply["status"], "failed", "{state}");
-    assert!(reply["error"].as_str()
+    assert!(reply["error"]["details"].as_str()
         .is_some_and(|error| error.contains("Save or discard") && error.contains("Box.sc")), "{state}");
     assert!(fixture.app.tickets.answered.iter().any(|(_, ask, ok)| *ask == Some(42) && !*ok),
         "the page's ask is answered with the refusal: {:?}", fixture.app.tickets.answered);
@@ -1962,7 +1962,7 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     goal.post(prepare.clone());
     let refused = goal.state();
     assert_eq!(refused["workItems"]["comparisonIdentity"], true, "the refusal is typed as identity: {refused}");
-    assert!(refused["workItems"]["comparisonError"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
+    assert!(refused["workItems"]["comparisonError"]["details"].as_str().is_some_and(|error| error.contains("identity")), "{refused}");
     assert_eq!(refused["workItems"]["comparison"]["id"], comparison, "the refused comparison stays open");
 
     // An identity form can outlive the project it was opened for. Saving another project's
@@ -1971,7 +1971,7 @@ fn tickets_identity_save_keeps_an_open_delivery_comparison() {
     let untouched = goal.state();
     assert_eq!(untouched["workItems"]["comparisonIdentity"], true,
         "another project's identity save must leave this refusal untouched: {untouched}");
-    assert!(untouched["workItems"]["comparisonError"].as_str().is_some(), "{untouched}");
+    assert!(untouched["workItems"]["comparisonError"]["details"].as_str().is_some(), "{untouched}");
 
     // The identity-only form is what that refusal opens. Saving it must not re-observe the
     // project panel: that would discard the comparison the person is reviewing.

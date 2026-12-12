@@ -198,8 +198,8 @@ fn contribution_busy_reply_reaches_the_page() {
     let state = host.state();
     assert_eq!(state["workItemsContributionPlan"]["request"], "plan-busy-second", "{state}");
     assert_eq!(state["workItemsContributionPlan"]["status"], "refused", "{state}");
-    assert!(state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("running")
-        || state["workItemsContributionPlan"]["error"].as_str().unwrap().contains("already"), "{state}");
+    assert!(state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("running")
+        || state["workItemsContributionPlan"]["error"]["details"].as_str().unwrap().contains("already"), "{state}");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn contribution_open_refusal_reaches_the_page() {
         "item": host.item, "request": "start-open-error",
     }));
     let state = host.state();
-    assert_eq!(state["workItemsContributionOpenError"], "no display is available", "{state}");
+    assert_eq!(state["workItemsContributionOpenError"]["details"], "no display is available", "{state}");
 }
 
 #[test]

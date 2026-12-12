@@ -352,8 +352,10 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     assert_eq!(host.count(), base, "nothing was recorded while another tracked file was modified");
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
-    let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
-    assert!(reason.contains("notes.txt"), "{reason}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert_eq!(reason["situation"], "foreign_changes", "{reason}");
+    assert!(reason["details"].as_str().unwrap().contains("notes.txt"), "{reason}");
+    assert!(!reason["summary"].as_str().unwrap().contains("git "), "{reason}");
     assert_eq!(state["workItemsRecord"]["retryable"], true);
     // Only tracked regular native designs are proposed for adoption; the unrelated notes file
     // blocks the record by name but is never listed as adoptable.
@@ -365,6 +367,29 @@ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_rem
     host.wait_record();
     assert_eq!(host.count(), base + 1, "Retry records after the other change is fixed");
     assert_eq!(host.commit_paths("HEAD"), vec![host.relative()]);
+}
+
+#[test]
+fn a_record_blocked_by_a_locked_index_is_busy_and_hides_the_git_command_in_details() {
+    let mut host = Host::new("record-busy");
+    host.change_design();
+    std::fs::write(host.root.join(".git/index.lock"), b"").unwrap();
+    host.save("file.save", json!({}));
+    let state = host.state();
+    assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert!(
+        matches!(reason["situation"].as_str(), Some("busy" | "not_recorded")),
+        "a failed record is busy or saved-but-not-recorded: {reason}"
+    );
+    let details = reason["details"].as_str().expect("the technical details");
+    assert!(details.contains("git "), "the Git command line is in details: {details}");
+    let summary = reason["summary"].as_str().expect("the plain summary");
+    for forbidden in ["git ", "fatal:", "refs/", ".git", "`"] {
+        assert!(!summary.contains(forbidden), "the summary must not show {forbidden:?}: {summary}");
+    }
+    assert!(!summary.split(|c: char| c.is_ascii_hexdigit()).any(|part| part.len() >= 40),
+        "the summary must not show a 40-character hash: {summary}");
 }
 
 #[test]
@@ -380,7 +405,7 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
     let status = ui::save_job::record_status(&host.app).expect("a record attempt was reported");
     assert_eq!(status.path.as_deref(), host.design.to_str());
     match &status.view {
-        ui::save_job::RecordStateView::NotRecorded { reason: got, retryable, identity } => {
+        ui::save_job::RecordStateView::NotRecorded { reason: got, retryable, identity, .. } => {
             assert_eq!(got, &reason);
             assert!(retryable, "a later save may be recorded after the design shrinks");
             assert!(!identity);
@@ -389,7 +414,8 @@ fn record_snapshot_refusal_keeps_the_save_and_shows_saved_not_recorded() {
     }
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
-    assert_eq!(state["workItemsRecord"]["reason"], reason, "{state}");
+    assert_eq!(state["workItemsRecord"]["reason"]["situation"], "not_recorded", "{state}");
+    assert_eq!(state["workItemsRecord"]["reason"]["details"], reason, "{state}");
     assert!(!host.app.session.is_dirty(), "the save itself stays made");
     assert!(host.app.status.as_ref().is_some_and(|(_, _, error)| !*error),
         "not a failed save: {:?}", host.app.status);
@@ -438,8 +464,9 @@ fn record_missing_identity_child() {
     let state = host.state();
     assert_eq!(state["workItemsRecord"]["status"], "notRecorded", "{state}");
     assert_eq!(state["workItemsRecord"]["identity"], true, "{state}");
-    let reason = state["workItemsRecord"]["reason"].as_str().unwrap();
-    assert!(reason.to_ascii_lowercase().contains("identity"), "{reason}");
+    let reason = &state["workItemsRecord"]["reason"];
+    assert_eq!(reason["situation"], "identity", "{reason}");
+    assert!(reason["details"].as_str().unwrap().to_ascii_lowercase().contains("identity"), "{reason}");
 
     // The page's identity action opens the form; its OK button (the real window action) writes
     // the repository-local identity and retries the record by itself.
@@ -880,6 +907,24 @@ fn publication_archive_can_be_discarded_only_after_confirmation() {
     assert!(!host.root.join(&path).exists(), "the discarded checkout still holds the delivered file");
     assert_eq!(host.git_text(&["write-tree"]), host.git_text(&["rev-parse", "HEAD^{tree}"]), "the index was not reset");
     assert!(host.root.join(".git/intcad-work-items/recovery/resolved/pubstuck").is_dir());
+}
+
+#[test]
+fn publication_archive_discard_refuses_a_staged_edit_hidden_by_the_old_bytes() {
+    let mut host = Host::new("discard-publication-staged");
+    let path = publication_archive(&mut host, "pubstaged");
+    // A person stages an edit at the journal path and then restores the work tree to the old
+    // version. The work-tree bytes alone would look discardable; the index would be overwritten.
+    std::fs::write(host.root.join(&path), b"staged edit\n").unwrap();
+    host.git_text(&["add", "--", &path]);
+    std::fs::remove_file(host.root.join(&path)).unwrap();
+    let staged = host.git_text(&["rev-parse", &format!(":{}", path)]);
+    let context = host.context();
+    let error = host.send(json!({"type":"ticket_work_items_recovery_discard","context":context,"action":"pubstaged","confirm":true})).unwrap_err();
+    assert!(error.contains("neither the unfinished delivery's old nor new version"), "{error}");
+    assert!(host.root.join(".git/intcad-work-items/recovery/pubstaged").is_dir(), "the archive was retired after a refusal");
+    assert_eq!(host.git_text(&["rev-parse", &format!(":{}", path)]), staged, "the staged edit did not survive");
+    assert!(!host.root.join(&path).exists(), "the old work-tree bytes were left alone");
 }
 
 #[test]
@@ -1424,7 +1469,7 @@ fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
     host.wait_record();
     let status = ui::save_job::record_status(&host.app).expect("a record attempt ran");
     match &status.view {
-        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity } => {
+        ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity, .. } => {
             assert!(!retryable, "a fresh retry cannot succeed: {reason}");
             assert!(!identity, "{reason}");
             assert!(reason.contains("recover"), "the refusal names recovery: {reason}");
